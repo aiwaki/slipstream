@@ -1,6 +1,22 @@
 # Current Project State
 
-## Current continuation — 2026-11-20, preview .36
+## December 1 — delayed Geph readiness after starting .36
+
+The installed .36 reported `daemon-geph-not-up` after the root service had
+started. The owned client logged failed connection attempts around the incident.
+A later start had a different daemon PID, advancing heartbeats, active PF and
+an owned Geph client reporting up. A failed start in .36 persists a stop intent
+for crash recovery while leaving Start enabled. Start requires a completed stop,
+so the offered action cannot resolve that state.
+
+The tray now retries readiness once on a fresh positive Geph observation and
+offers a manual check. Both are tied to the original live root process and
+the owned client. A crash still leads to the original full-stop recovery.
+All 253 tests of the Rust tray library passed locally on Apple Silicon. The
+new menu has not been installed or exercised on the user’s machine. Public
+.35 → .36 update qualification in PR #490 is a separate open gate.
+
+## Previous checkpoint — 2026-11-20, preview .36
 
 Physical checkout: `/Users/aiwaki/.codex/worktrees/geph-route-continuity/slipstream-codebase-audit-20260905`.
 Branch `codex/public36-feed-reset-wait`, HEAD
