@@ -1,10 +1,40 @@
 # Current Project State
 
-## Current continuation — 2026-11-20, preview .36
+## Current continuation — 2026-12-01, preview .36
+
+Physical checkout: `/Users/aiwaki/.codex/worktrees/geph-route-continuity/slipstream-codebase-audit-20260905`,
+branch `codex/public36-qualification-december`, HEAD `cb96d764b7b02c80237500ddbe2f8fbf37df2461`.
+PR #487 merged. CI 44721032306 and audit 44721032004 passed. The merged tree
+matches the tested checkout. The shipped .35 and .36 builds are unchanged.
+
+Public commit [46678220790/1](https://github.com/aiwaki/slipstream/actions/runs/46678220790)
+finished on a GitHub-hosted macOS runner. Both release payloads were downloaded
+and verified. At 15:34:21 UTC the runner received HTTP 403 on the anonymous
+release feed (0 of 60 remaining, reset 15:46:56 UTC, 755 seconds away).
+That exceeded the 60-second wait. One feed request, no app launch or update
+transaction, no cleanup errors. Job 142751957035 failed. Result artifact
+15504968507 was authenticated (SHA-256
+`a85a2f7f99c37758567a0007efd731c0ffabc6ade52511050f6cb834de5e15cc`).
+The watcher, report collector, source binding and evidence are under
+`output/continuation-20261120/preview36-main/public-update36/reset-wait/attempt`.
+The previous run 44711034559/1 stopped before starting the app. The local
+preflight now authenticates the published release manifests independently of
+the retention period of the historical CI ZIPs. Both attestations verified.
+The hosted root qualification artifacts were still available through Dec 3.
+No GetMac sign-in or changes to the user's installation were required.
+
+The December follow-up gives the anonymous feed check its own time budget for
+one hourly reset on the same macOS runner. The app's transaction keeps its
+original budget. Commit/Cancel and pre-ACK rollback still require evidence from
+the published apps. Preserve the prior failed reports. Do not rerun the old
+workflow, substitute its feed or inject credentials. A workstation update
+requires a separate agreed window.
+
+## Previous checkpoint — 2026-11-20, preview .36
 
 Physical checkout: `/Users/aiwaki/.codex/worktrees/geph-route-continuity/slipstream-codebase-audit-20260905`.
 Branch `codex/public36-feed-reset-wait`, HEAD
-`c86f08599a61675ca949b0bac64b056e278f369b` (PR487), based on actual observer
+`4344a9d51cffe035552325ef9414a6de9579d34c` (PR487), based on actual observer
 merge `e1f1a6ea5f51dd48998fa7cb27b19e41256c1345` (PR486).
 Frozen published product remains `a598fe8e7d4954f0b0892e9af2d3960c00b018a4`,
 product tree `acc25810dcbf1363bed63fe5b22bf3b5146b0f4d`.
@@ -58,7 +88,19 @@ Primary verification SHA `ef0e9f1397c534ea705a01d4a531a310a8bbe948da736cf6ee8168
 App raw OSV independent recomputation is not claimed; Geph recomputation passed.
 Chromium integrity-only review expiresDec3; Geph source reviewDec10.
 
-**In progress:** PR487 source follow-up. Initial headc86 CI44713668357/1
+**In progress:** PR487 source follow-up. Current head4344 is pushed. New CI44721032306/1 is running/partly queued;
+audit44721032004/1 passed. Only watcher64262 monitors them, under U/reset-wait/pr,
+with35s polling. One transient metadata GET EOF recovered; read-errors.jsonl retains
+it. All3 earlier review threads are resolved after fixes/explicit canonical-policy
+disposition. No merge/new public dispatch occurred. New checker21509070 has10
+focused tests including exact late-start boundary; preparationbee40c038a1e7cdf0790fba33f600cdabfc1a311316b503377413acba3fee520.
+Unbound attempt updated only literal pins to head4344/newCI/newchecker; prior11files
+archived in attempt-before-deadline. Preparation0f7c2c589f26ee966318f6a8391df1a2876e2dbbf8020c4e0df9e7538d42aab4;
+binder28896a9a0bcf9862e1cbce6e6b83a07e7849ab3b07eeeaa088783d871bcb3361.
+Root rehashed current files and confirmed all4helper function ASTs unchanged.
+Actualmerge/proof/publicrun pins remain None/PENDING; preserve priorfailedrun.
+
+Initial headc86 CI44713668357/1
 (8success/5expected skips) and audit44713668501/1 (4success) passed. Exact tested
 merge6793c63d20a739ec5db9f8d126dc9ab9c957ba10/tree dd67e16320d73435b8985ff8ccc4c2476a4d7cc2.
 Terminal receipt448b1e9f5193dc861cf552653826629a1d7ee58aed6956a678dbf808a224c422

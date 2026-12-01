@@ -27,6 +27,11 @@ DISCOVERY_HEADERS = {"User-Agent": "Slipstream-Updater/1", "Accept": "applicatio
 DIAGNOSTIC_HEADERS = ("x-ratelimit-remaining", "x-ratelimit-reset", "x-ratelimit-limit",
                       "retry-after", "x-github-request-id", "content-type")
 DISCOVERY_BODY_LIMIT = 16384
+# GitHub's anonymous primary quota can reset up to an hour from its response.
+# Allow rounding of the HTTP Date and the one-second offset after reset.
+MAX_RESET_WAIT_SECONDS = 3605
+FEED_ADMISSION_SECONDS = 3650
+FEED_SUBPROCESS_SECONDS = FEED_ADMISSION_SECONDS + 5
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -275,12 +280,12 @@ def _near_reset_target(sample, headers):
 
 
 def public_feed_admission_with_reset_wait(*, opener=None):
-    """At most two unchanged anonymous probes, separated by one nearby proven reset."""
+    """At most two unchanged anonymous probes, separated by one proven hourly reset."""
     started, started_at = time.monotonic(), time.time()
-    deadline = started + 75
+    deadline = started + FEED_ADMISSION_SECONDS
     recorder = _FeedProbeOpener(opener)
     result = {"kind": "prelaunch_public_feed_admission", "schema_version": 2,
-              "policy": "one_near_reset_v1", "authenticated": False, "redirects_followed": False,
+              "policy": "one_hour_reset_v1", "authenticated": False, "redirects_followed": False,
               "requests_attempted": 1, "started_at_unix": started_at, "admitted": False,
               "classification": "external_unknown", "future_request_availability_guaranteed": False,
               "samples": [], "reset_wait": None}
@@ -289,7 +294,7 @@ def public_feed_admission_with_reset_wait(*, opener=None):
         result["finished_at_unix"] = time.time()
         result["elapsed_seconds"] = time.monotonic() - started
         result["requests_attempted"] = len(result["samples"])
-        if (not 0 <= result["elapsed_seconds"] <= 75
+        if (not 0 <= result["elapsed_seconds"] <= FEED_ADMISSION_SECONDS
                 or result["finished_at_unix"] < started_at
                 or abs(result["finished_at_unix"] - started_at - result["elapsed_seconds"]) > 1
                 or not all(_sample_clock_valid(sample) for sample in result["samples"])):
@@ -309,7 +314,7 @@ def public_feed_admission_with_reset_wait(*, opener=None):
         return finish()
     wait_started, wait_started_at = time.monotonic(), time.time()
     requested = target["target_unix"] - wait_started_at
-    if (not 0 < requested <= 60 or wait_started + requested + 10 > deadline
+    if (not 0 < requested <= MAX_RESET_WAIT_SECONDS or wait_started + requested + 10 > deadline
             or wait_started_at < first["finished_at_unix"]
             or abs(wait_started_at - started_at - (wait_started - started)) > 1):
         return finish()
@@ -360,9 +365,14 @@ def public_feed_admission_with_reset_wait(*, opener=None):
 
 def require_public_feed(backend):
     started, started_at = time.monotonic(), time.time()
+    transaction_deadline = backend.deadline
     try:
+        require(transaction_deadline > started, "transaction budget exhausted before public feed admission")
+        # Native.run clamps each subprocess to backend.deadline. This prelaunch
+        # network wait has its own budget, before any installation or UI action.
+        backend.deadline = started + FEED_SUBPROCESS_SECONDS
         response = backend.run([sys.executable, str(Path(__file__).resolve()), "--prelaunch-public-feed"],
-                               timeout=80, env=backend.env)
+                               timeout=FEED_SUBPROCESS_SECONDS, env=backend.env)
         require(len(response.stdout) <= 16384, "public feed admission output exceeded bound")
         report = json.loads(response.stdout)
         require(type(report) is dict and report.get("kind") == "prelaunch_public_feed_admission",
@@ -372,6 +382,11 @@ def require_public_feed(backend):
                   "classification": "external_unknown", "error_type": type(error).__name__,
                   "started_at_unix": started_at, "finished_at_unix": time.time(),
                   "elapsed_seconds": time.monotonic() - started, "requests_attempted": None}
+    finally:
+        # Restore the time left for the transaction, including on refusal/timeout.
+        # Time beyond the bounded subprocess budget still counts against it.
+        elapsed = min(time.monotonic() - started, FEED_SUBPROCESS_SECONDS)
+        backend.deadline = transaction_deadline + elapsed
     backend.record("public_feed_admission", report)
     require(report.get("admitted") is True and report.get("classification") == "ready",
             "public feed admission refused; external sample retained; OLD not launched")

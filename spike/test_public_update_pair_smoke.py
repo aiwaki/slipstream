@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import textwrap
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -964,7 +965,7 @@ def test_preview33_prelaunch_refusal_prevents_install_and_retains_receipt(previe
     receipt = {"kind": "prelaunch_public_feed_admission", "admitted": False,
                "classification": classification, "status": 403 if classification == "external_rate_limited" else None}
     events, commands = [], []
-    backend = SimpleNamespace(env={"HOME": "/fixture", "PATH": "/usr/bin"},
+    backend = SimpleNamespace(deadline=time.monotonic() + 720, env={"HOME": "/fixture", "PATH": "/usr/bin"},
                               record=lambda kind, value: events.append((kind, value)))
     def run(command, **kwargs):
         commands.append((command, kwargs))
@@ -983,7 +984,7 @@ def test_preview33_prelaunch_refusal_prevents_install_and_retains_receipt(previe
     command, options = commands[0]
     assert Path(command[1]).name == Path(menu.__file__).name
     assert command[2:] == ["--prelaunch-public-feed"]
-    expected_timeout = 80 if menu.VERSION == "0.1.9-preview.36" else 10
+    expected_timeout = 3655 if menu.VERSION == "0.1.9-preview.36" else 10
     assert options == {"timeout": expected_timeout, "env": backend.env}
     assert not any(key in options["env"] for key in ("GH_TOKEN", "GITHUB_TOKEN", "HTTPS_PROXY"))
 
@@ -991,7 +992,7 @@ def test_preview33_prelaunch_refusal_prevents_install_and_retains_receipt(previe
 def test_preview33_prelaunch_ready_is_recorded_before_install(preview33_modules, monkeypatch):
     receipt = {"kind": "prelaunch_public_feed_admission", "admitted": True, "classification": "ready"}
     events = []
-    backend = SimpleNamespace(env={}, record=lambda kind, value: events.append((kind, value)),
+    backend = SimpleNamespace(deadline=time.monotonic() + 720, env={}, record=lambda kind, value: events.append((kind, value)),
         run=lambda *_a, **_k: SimpleNamespace(stdout=json.dumps(receipt).encode()))
     class AtInstall(Exception): pass
     def install(value):
@@ -1119,7 +1120,8 @@ def test_preview33_feed_command_failure_retains_unknown_and_never_installs(previ
         if response is None:
             raise subprocess.TimeoutExpired(command, 10, output=b'private detail')
         return SimpleNamespace(stdout=response)
-    backend = SimpleNamespace(env={}, run=run, record=lambda kind, value: events.append((kind, value)))
+    backend = SimpleNamespace(env={}, deadline=time.monotonic() + 720, run=run,
+                              record=lambda kind, value: events.append((kind, value)))
     monkeypatch.setattr(driver, "install_old", lambda _b: pytest.fail("install after failed admission"))
     with pytest.raises(Refused, match="public feed admission"):
         driver.drive(backend)
@@ -1140,7 +1142,7 @@ def test_preview33_feed_refusal_is_saved_by_actual_driver_finally(preview33_feed
     args.pair_manifest.write_text(json.dumps({"schema_version": 1, **driver.PAIR}))
     denied = {"kind": "prelaunch_public_feed_admission", "classification": "external_rate_limited",
               "admitted": False, "status": 403}
-    backend = SimpleNamespace(env={}, expected={}, events=[], identity=None, install_attempted=False)
+    backend = SimpleNamespace(env={}, deadline=time.monotonic() + 720, expected={}, events=[], identity=None, install_attempted=False)
     backend.record = lambda kind, value: backend.events.append({"kind": kind, "value": value})
     backend.artifact = lambda *_a: {}
     backend.run = lambda command, **_k: SimpleNamespace(stdout=json.dumps({} if command[0] == "gh" else denied).encode())

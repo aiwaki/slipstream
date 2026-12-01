@@ -26,7 +26,7 @@ jobs:
     name: Public UI update (${{ inputs.mode || 'commit' }})
     if: github.repository == 'aiwaki/slipstream' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: macos-15
-    timeout-minutes: 35
+    timeout-minutes: 100
     env:
       SLIPSTREAM_DISPOSABLE_CI: "1"
       CASE_MODE: ${{ inputs.mode || 'commit' }}
@@ -100,7 +100,7 @@ jobs:
           path: ${{ runner.temp }}/root-gate-prerequisite
       - name: Exercise normal public discovery, update UI and transaction
         id: qualify
-        timeout-minutes: 20
+        timeout-minutes: 85
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
