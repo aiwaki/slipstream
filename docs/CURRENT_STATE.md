@@ -39,6 +39,15 @@ No application payload downloaded/executed locally. Independent publication revi
 CLEAR; receiptSHA59b3d685bd6ec941411f99e64d0d71173542c50197bdb87ebf726ff3a98fa9af.
 Do not repeat publication or accepted qualification.
 
+**December 2 dependency update.** The earlier green audits describe the published
+candidate. New advisories blocked both audits on the December changes. The app
+dependency update replaces cookie, url and the Dalek signature stack. The native
+Apple Silicon app audit scanned 372 packages and found zero blocking advisories
+and eight informational findings. The four consumer locks agree on the fixed
+curve version. Core tests and the production Windows cross-check passed on
+Rust 1.85, the new minimum for those two crates. The separately bundled Geph
+client has its own dependency graph and audit.
+
 **Main accepted:** CI44633339140/1 and dependency-audit44633339135/1 SUCCESS.
 All12common consumers plus Windows and all4audit jobs passed.
 Watcher57048 and metadata collector61146 terminated0; do not repeat.
