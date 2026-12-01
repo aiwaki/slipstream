@@ -5,6 +5,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Intent {
@@ -57,13 +58,13 @@ pub(crate) fn refresh_enabled_login(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DaemonInstance {
     pub(crate) pid: i64,
-    pub(crate) started: String,
+    pub(crate) started: Duration,
 }
 
 pub(crate) fn resume_daemon_instance(
     expected: Option<&DaemonInstance>,
     pid: i64,
-    birth: impl FnOnce(i64) -> Option<String>,
+    birth: impl FnOnce(i64) -> Option<Duration>,
 ) -> Result<DaemonInstance, &'static str> {
     if expected.is_some_and(|known| known.pid != pid) {
         return Err("daemon-instance-changed");
@@ -84,6 +85,31 @@ pub(crate) enum StartAction {
         // Present only after the original start, consumed with the action.
         auto_after: Option<(u64, String)>,
     },
+}
+
+impl StartAction {
+    pub(crate) fn delayed_geph_check(
+        daemon: Option<&DaemonInstance>,
+        reason: &str,
+        auto_after: Option<(u64, String)>,
+    ) -> Option<Self> {
+        match reason {
+            "daemon-geph-not-up"
+            | "owned-geph-readiness-unconfirmed"
+            | "daemon-recovering"
+            | "heartbeat-not-progressing"
+            | "health-sample-not-progressing"
+            | "health-sample-missing"
+            | "heartbeat-sequence-missing"
+            | "heartbeat-sequence-zero"
+            | "status-stale"
+            | "status-missing-or-invalid" => Some(Self::CheckGeph {
+                daemon: daemon?.clone(),
+                auto_after,
+            }),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -124,8 +150,12 @@ impl Gate {
     pub(crate) fn start_action(&self, updater_pending: bool) -> Option<StartAction> {
         let mut state = self.0.lock().unwrap();
         if updater_pending {
-            // Once an updater owns the services, a previous readiness ticket is obsolete.
-            state.start_action = None;
+            // Only readiness is pinned to a particular live instance. A completed Stop
+            // is durable and its intent is checked again when Start is selected.
+            if matches!(state.start_action, Some(StartAction::CheckGeph { .. })) {
+                state.start_action = None;
+            }
+            return None;
         }
         if state.busy {
             None
@@ -452,10 +482,13 @@ mod tests {
     fn resume_recheck_requires_the_same_daemon_instance() {
         let known = DaemonInstance {
             pid: 42,
-            started: "before".into(),
+            started: Duration::from_micros(1_000_001),
         };
         assert_eq!(
-            resume_daemon_instance(Some(&known), 42, |_| Some("before".into())),
+            resume_daemon_instance(Some(&known), 42, |pid| {
+                assert_eq!(pid, 42);
+                Some(known.started)
+            }),
             Ok(known.clone())
         );
         assert_eq!(
@@ -463,13 +496,57 @@ mod tests {
             Err("daemon-instance-changed")
         );
         assert_eq!(
-            resume_daemon_instance(Some(&known), 42, |_| Some("later".into())),
+            resume_daemon_instance(Some(&known), 42, |_| Some(Duration::from_micros(1_000_002))),
             Err("daemon-instance-changed")
         );
         assert_eq!(
             resume_daemon_instance(Some(&known), 42, |_| None),
             Err("daemon-birth-unconfirmed")
         );
+    }
+
+    #[test]
+    fn late_geph_at_deadline_allows_another_check_even_between_health_samples() {
+        let daemon = DaemonInstance {
+            pid: 42,
+            started: Duration::from_secs(1),
+        };
+        for reason in [
+            "daemon-geph-not-up",
+            "owned-geph-readiness-unconfirmed",
+            "daemon-recovering",
+            "heartbeat-not-progressing",
+            "health-sample-not-progressing",
+            "health-sample-missing",
+            "heartbeat-sequence-missing",
+            "heartbeat-sequence-zero",
+            "status-stale",
+            "status-missing-or-invalid",
+        ] {
+            let mark = Some((28, "last-verified".to_owned()));
+            assert_eq!(
+                StartAction::delayed_geph_check(Some(&daemon), reason, mark.clone()),
+                Some(StartAction::CheckGeph {
+                    daemon: daemon.clone(),
+                    auto_after: mark
+                })
+            );
+            assert_eq!(StartAction::delayed_geph_check(None, reason, None), None);
+        }
+        for reason in [
+            "update-pending",
+            "daemon-instance-changed",
+            "daemon-birth-unconfirmed",
+            "daemon-pid-ownership-unconfirmed",
+            "attested-pid-mismatch",
+            "daemon-phase-unsettled",
+            "live-state-pf-mismatch",
+        ] {
+            assert_eq!(
+                StartAction::delayed_geph_check(Some(&daemon), reason, None),
+                None
+            );
+        }
     }
 
     #[test]
@@ -495,12 +572,14 @@ mod tests {
         gate.block("stop incomplete");
         assert!(gate.acquire_start().is_none());
         gate.offer_start(StartAction::Start);
+        assert_eq!(gate.start_action(true), None);
+        assert_eq!(gate.start_action(false), Some(StartAction::Start));
         let (startup, action) = gate.acquire_start().unwrap();
         assert_eq!(action, StartAction::Start);
         let check = StartAction::CheckGeph {
             daemon: DaemonInstance {
                 pid: 42,
-                started: "first".into(),
+                started: Duration::from_secs(1),
             },
             auto_after: Some((28, "before".into())),
         };
@@ -529,7 +608,7 @@ mod tests {
         let gate = Gate::default();
         let daemon = DaemonInstance {
             pid: 42,
-            started: "first".into(),
+            started: Duration::from_secs(1),
         };
         gate.offer_start(StartAction::CheckGeph {
             daemon: daemon.clone(),

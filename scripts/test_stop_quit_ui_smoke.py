@@ -22,15 +22,16 @@ class StopQuitObserverTests(unittest.TestCase):
         start = source.index(marker, enabled_write) + len(marker)
         end = source.index('\n                            }\n                        }\n                        ID_LAUNCH', start)
         disable = source[start:end]
-        start = source.index('    if !geph_enabled(app) {', source.index('fn ensure_geph_launch_agent('))
-        startup = source[start:source.index('    let Some(secret)', start)]
+        start = source.index('    let secret = match saved_geph(app) {', source.index('fn ensure_geph_launch_agent('))
+        startup = source[start:source.index('    let paths', start)]
         config = (source_dir / "geph_config.rs").read_text()
-        start = config.index('fn resolve_geph_enabled_state(')
-        resolver = config[start:config.index('/// Whether Slipstream', start)]
+        start = config.index('fn resolve_saved_geph(')
+        resolver = config[start:config.index('/// Use the same Keychain result', start)]
         fixture = r"""
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicUsize, Ordering};
-#[derive(Clone, Copy, PartialEq)] enum GephSecretAvailability { Present, Missing }
+enum KeychainSecretState { Present(String), Missing, Unavailable }
+enum SavedGeph { Disabled, Enabled(String), KeychainUnavailable { explicitly_enabled: bool } }
 struct App { path: std::path::PathBuf, save_ok: Cell<bool>, cleanup: Cell<u8>, calls: Cell<usize>, alive: Cell<bool>, notes: RefCell<Vec<String>> }
 impl App { fn new() -> Self {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -54,7 +55,7 @@ fn geph_launch_agent_disable(app: &App) -> Result<(), String> {
 }
 fn notify(app: &App, text: &str) { app.notes.borrow_mut().push(text.into()); }
 fn tr(text: &str) -> String { text.into() }
-fn geph_enabled(app: &App) -> bool { resolve_geph_enabled_state(geph_field(app,"enabled").as_deref(), true, GephSecretAvailability::Present).0 }
+fn saved_geph(app: &App) -> SavedGeph { resolve_saved_geph(geph_field(app,"enabled").as_deref(), true, KeychainSecretState::Present("fixture".into())) }
 fn startup(app: &App) -> Result<bool, String> { STARTUP panic!("disabled preference must not reach bootstrap"); }
 fn disable(app: &App, enable_h: &Check) { DISABLE }
 #[test] fn crash_after_cleanup_retains_disabled_preference_and_reopen_cleans_only() {

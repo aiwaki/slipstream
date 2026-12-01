@@ -912,11 +912,64 @@ def _preflight(app_bundle: Path, paths: GephPaths) -> Path:
     return executable
 
 
+def _qualify_tray_recovery(tray, paths, uid, sentinel, coordination, abort_reason):
+    tray.start()
+    initial = _wait_for_owned_geph(paths, uid)
+    initial_payload = _wait_for_payload(abort_reason=abort_reason)
+    sentinel.check()
+    # Coordinated installed-daemon scenarios intentionally boot out and
+    # bootstrap the backend. Stop this exact tray first so its own lifecycle
+    # reconciliation cannot compete with the fixture. Native messaging still
+    # launches the packaged executable independently from its manifest.
+    if coordination is not None:
+        tray.crash()
+        _assert_owned_geph(paths, uid, initial)
+        trayless_payload = _wait_for_payload(abort_reason=abort_reason)
+        sentinel.check()
+    active = _publish_ready_and_wait(
+        coordination,
+        paths,
+        uid,
+        initial,
+        abort_reason=abort_reason,
+    )
+
+    if coordination is None:
+        tray.crash()
+        _assert_owned_geph(paths, uid, active)
+        trayless_payload = _wait_for_payload(abort_reason=abort_reason)
+        sentinel.check()
+
+    _kill_owned_geph(paths, uid, active)
+    recovered = _wait_for_owned_geph(paths, uid, previous_pid=active.pid)
+    recovered_payload = _wait_for_payload(abort_reason=abort_reason)
+    sentinel.check()
+
+    return {
+        "result": "pass",
+        "restricted_to": "protected disposable GitHub Actions macOS runner",
+        "root_daemon": "absent and disabled",
+        "packaged_tray": "crashed without stopping owned Geph",
+        "owned_geph": "KeepAlive replaced the verified PID",
+        "payload": {
+            "initial": initial_payload,
+            "trayless": trayless_payload,
+            "recovered": recovered_payload,
+        },
+        "external_listener": "preserved",
+        "system_network_state": "not mutated",
+    }
+
+
 def run_qualification(
     app_bundle: Path,
     coordination: CoordinationPaths | None = None,
+    *,
+    delayed_start: bool = False,
 ) -> dict[str, object]:
     _require_disposable_ci()
+    if delayed_start and coordination is not None:
+        raise QualificationError("delayed startup requires an independent runner fixture")
     secret = _take_secret()
     redaction_secret = secret
     home = Path.home().resolve()
@@ -936,53 +989,14 @@ def run_qualification(
         keychain_created = True
         secret = ""
 
-        tray.start()
-        initial = _wait_for_owned_geph(paths, uid)
         abort_reason = lambda: _owned_geph_abort_reason(paths, redaction_secret)
-        initial_payload = _wait_for_payload(abort_reason=abort_reason)
-        sentinel.check()
-        # Coordinated installed-daemon scenarios intentionally boot out and
-        # bootstrap the backend. Stop this exact tray first so its own lifecycle
-        # reconciliation cannot compete with the fixture. Native messaging still
-        # launches the packaged executable independently from its manifest.
-        if coordination is not None:
-            tray.crash()
-            _assert_owned_geph(paths, uid, initial)
-            trayless_payload = _wait_for_payload(abort_reason=abort_reason)
+        if delayed_start:
+            from delayed_geph_start_smoke import qualify_delayed_start
+
+            result = qualify_delayed_start(app_bundle, paths, abort_reason)
             sentinel.check()
-        active = _publish_ready_and_wait(
-            coordination,
-            paths,
-            uid,
-            initial,
-            abort_reason=abort_reason,
-        )
-
-        if coordination is None:
-            tray.crash()
-            _assert_owned_geph(paths, uid, active)
-            trayless_payload = _wait_for_payload(abort_reason=abort_reason)
-            sentinel.check()
-
-        _kill_owned_geph(paths, uid, active)
-        recovered = _wait_for_owned_geph(paths, uid, previous_pid=active.pid)
-        recovered_payload = _wait_for_payload(abort_reason=abort_reason)
-        sentinel.check()
-
-        result = {
-            "result": "pass",
-            "restricted_to": "protected disposable GitHub Actions macOS runner",
-            "root_daemon": "absent and disabled",
-            "packaged_tray": "crashed without stopping owned Geph",
-            "owned_geph": "KeepAlive replaced the verified PID",
-            "payload": {
-                "initial": initial_payload,
-                "trayless": trayless_payload,
-                "recovered": recovered_payload,
-            },
-            "external_listener": "preserved",
-            "system_network_state": "not mutated",
-        }
+        else:
+            result = _qualify_tray_recovery(tray, paths, uid, sentinel, coordination, abort_reason)
     except BaseException as exc:
         diagnostics = _geph_failure_diagnostics(paths, redaction_secret)
         failure = QualificationError(f"{exc}; Geph diagnostics: {diagnostics}")
@@ -1080,6 +1094,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--app-bundle", type=Path)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--delayed-start", action="store_true")
     parser.add_argument("--ready-file", type=Path)
     parser.add_argument("--release-file", type=Path)
     args = parser.parse_args(argv)
@@ -1093,7 +1108,7 @@ def main(argv: list[str] | None = None) -> int:
             args.ready_file,
             args.release_file,
         )
-        result = run_qualification(args.app_bundle, coordination)
+        result = run_qualification(args.app_bundle, coordination, delayed_start=args.delayed_start)
     except Exception as exc:
         print(f"owned Geph qualification failed: {exc}", file=sys.stderr)
         return 1

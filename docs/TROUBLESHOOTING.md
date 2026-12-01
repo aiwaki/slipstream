@@ -765,7 +765,11 @@ interruption is convenient. Settings are retained.
 
 With the tray fix, a fresh Geph-ready heartbeat from the same daemon triggers
 one automatic readiness check. **Check startup again** also lets you repeat
-the check manually. Both paths use the running service and its owned client.
+the check manually after a timeout. A sample taken while the daemon reports
+`recovering` leaves the automatic check available for the next active sample.
+Both paths use the running service and its owned client. If the Keychain is
+temporarily unavailable while starting, Slipstream reports the error and keeps
+the saved Geph configuration.
 The `att` fields in diagnostics describe the installation receipt. `live_pf`
 describes the latest observed rules and can change after installation.
 

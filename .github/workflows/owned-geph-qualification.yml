@@ -8,6 +8,11 @@ on:
         required: true
         type: boolean
         default: false
+      delayed_start:
+        description: "Test native Start while the bundled Geph SOCKS port is occupied, then release it."
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -128,6 +133,7 @@ jobs:
 
       - name: Install qualified Chrome for Testing
         id: chrome-for-testing
+        if: ${{ !inputs.delayed_start }}
         uses: browser-actions/setup-chrome@2e1d749697dd1612b833dba4a722266286fbefcd # v2.1.2
         with:
           # The protected gate needs the same complete, LaunchServices-valid
@@ -223,11 +229,15 @@ jobs:
           CI: "true"
           GITHUB_ACTIONS: "true"
           SLIPSTREAM_DISPOSABLE_CI: "1"
+          DELAYED_START: ${{ inputs.delayed_start }}
           SLIPSTREAM_GEPH_ACCOUNT_SECRET: ${{ secrets.SLIPSTREAM_GEPH_ACCOUNT_SECRET }}
         run: |
           set -euo pipefail
           test -n "$SLIPSTREAM_GEPH_ACCOUNT_SECRET"
           app="$RUNNER_TEMP/candidate-app/Slipstream.app"
+          if [ "$DELAYED_START" = true ]; then
+            exec python3 scripts/geph_owned_lifecycle_smoke.py --app-bundle "$app" --delayed-start
+          fi
           ready="$RUNNER_TEMP/slipstream-owned-geph.ready"
           release="$RUNNER_TEMP/slipstream-owned-geph.release"
           geph_log="$RUNNER_TEMP/slipstream-owned-geph.log"

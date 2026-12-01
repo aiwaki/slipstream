@@ -202,45 +202,58 @@ pub(super) fn geph_secret_availability(app: &AppHandle) -> GephSecretAvailabilit
     }
 }
 
-fn resolve_geph_enabled_state(
-    explicit: Option<&str>,
-    legacy_config_present: bool,
-    secret: GephSecretAvailability,
-) -> (bool, bool) {
-    if let Some(value) = explicit {
-        return (
-            value != "0" && secret != GephSecretAvailability::Missing,
-            false,
-        );
-    }
-    let migrate_legacy_opt_in = legacy_config_present && secret == GephSecretAvailability::Present;
-    (migrate_legacy_opt_in, migrate_legacy_opt_in)
+pub(super) enum SavedGeph {
+    Disabled,
+    Enabled(String),
+    KeychainUnavailable { explicitly_enabled: bool },
 }
 
-/// Whether Slipstream's bundled Geph should run. A valid legacy config plus
-/// credentials is migrated once; an orphaned Keychain secret cannot recreate
-/// deleted state.
-pub(super) fn geph_enabled(app: &AppHandle) -> bool {
-    let explicit = geph_field(app, "enabled");
-    let legacy_config_present = config_path(app)
+fn resolve_saved_geph(
+    explicit: Option<&str>,
+    has_config: bool,
+    secret: KeychainSecretState,
+) -> SavedGeph {
+    if explicit == Some("0") || (explicit.is_none() && !has_config) {
+        return SavedGeph::Disabled;
+    }
+    match secret {
+        KeychainSecretState::Missing => SavedGeph::Disabled,
+        KeychainSecretState::Present(secret) => SavedGeph::Enabled(secret),
+        KeychainSecretState::Unavailable => SavedGeph::KeychainUnavailable {
+            explicitly_enabled: explicit.is_some(),
+        },
+    }
+}
+
+/// Use the same Keychain result to decide whether to launch and to configure the job.
+pub(super) fn saved_geph(app: &AppHandle) -> SavedGeph {
+    let config = config_path(app)
         .and_then(|path| fs::read_to_string(path).ok())
-        .and_then(|text| config_map(&text))
-        .is_some();
-    let secret = geph_secret_availability(app);
-    let (enabled, migrate) =
-        resolve_geph_enabled_state(explicit.as_deref(), legacy_config_present, secret);
-    if migrate {
+        .and_then(|text| config_map(&text));
+    let explicit = config.as_ref().and_then(|map| map.get("enabled")?.as_str());
+    let saved = resolve_saved_geph(explicit, config.is_some(), geph_secret_state(app));
+    if explicit.is_none() && matches!(saved, SavedGeph::Enabled(_)) {
         geph_config_set(app, "enabled", "1");
     }
-    enabled
+    saved
+}
+
+pub(super) fn geph_enabled(app: &AppHandle) -> bool {
+    matches!(
+        saved_geph(app),
+        SavedGeph::Enabled(_)
+            | SavedGeph::KeychainUnavailable {
+                explicitly_enabled: true
+            }
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         classify_keychain_read, config_map, config_with_field, config_without_field,
-        keychain_delete_args, migrate_legacy_secret, resolve_geph_enabled_state,
-        GephSecretAvailability, KeychainSecretState,
+        keychain_delete_args, migrate_legacy_secret, resolve_saved_geph, KeychainSecretState,
+        SavedGeph,
     };
 
     #[test]
@@ -263,39 +276,32 @@ mod tests {
     }
 
     #[test]
-    fn legacy_opt_in_migrates_without_reviving_orphaned_secrets() {
-        assert_eq!(
-            resolve_geph_enabled_state(Some("0"), true, GephSecretAvailability::Present),
-            (false, false)
-        );
-        assert_eq!(
-            resolve_geph_enabled_state(Some("1"), true, GephSecretAvailability::Present),
-            (true, false)
-        );
-        assert_eq!(
-            resolve_geph_enabled_state(Some("1"), true, GephSecretAvailability::Missing),
-            (false, false)
-        );
-        assert_eq!(
-            resolve_geph_enabled_state(Some("1"), true, GephSecretAvailability::Unavailable),
-            (true, false)
-        );
-        assert_eq!(
-            resolve_geph_enabled_state(None, true, GephSecretAvailability::Present),
-            (true, true)
-        );
-        assert_eq!(
-            resolve_geph_enabled_state(None, false, GephSecretAvailability::Present),
-            (false, false)
-        );
-        assert_eq!(
-            resolve_geph_enabled_state(None, true, GephSecretAvailability::Missing),
-            (false, false)
-        );
-        assert_eq!(
-            resolve_geph_enabled_state(None, true, GephSecretAvailability::Unavailable),
-            (false, false)
-        );
+    fn saved_geph_uses_only_one_credential_observation_and_preserves_intent() {
+        let present = || KeychainSecretState::Present("fixture".into());
+        for explicit in [None, Some("1")] {
+            assert!(matches!(resolve_saved_geph(explicit, true, present()),
+                SavedGeph::Enabled(value) if value == "fixture"));
+            assert!(matches!(
+                resolve_saved_geph(explicit, true, KeychainSecretState::Missing),
+                SavedGeph::Disabled
+            ));
+            assert!(
+                matches!(resolve_saved_geph(explicit, true, KeychainSecretState::Unavailable),
+                SavedGeph::KeychainUnavailable { explicitly_enabled } if explicitly_enabled == explicit.is_some())
+            );
+        }
+        for (explicit, has_config) in [(Some("0"), true), (None, false)] {
+            for secret in [
+                present(),
+                KeychainSecretState::Missing,
+                KeychainSecretState::Unavailable,
+            ] {
+                assert!(matches!(
+                    resolve_saved_geph(explicit, has_config, secret),
+                    SavedGeph::Disabled
+                ));
+            }
+        }
     }
 
     #[test]

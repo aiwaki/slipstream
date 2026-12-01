@@ -9,12 +9,20 @@ an owned Geph client reporting up. A failed start in .36 persists a stop intent
 for crash recovery while leaving Start enabled. Start requires a completed stop,
 so the offered action cannot resolve that state.
 
-The tray now retries readiness once on a fresh positive Geph observation and
-offers a manual check. Both are tied to the original live root process and
-the owned client. A crash still leads to the original full-stop recovery.
-All 253 tests of the Rust tray library passed locally on Apple Silicon. The
-new menu has not been installed or exercised on the user’s machine. Public
-.35 → .36 update qualification in PR #490 is a separate open gate.
+PR #491 ties each recheck to the original root PID and kernel start time in
+microseconds. A late Geph response, a cached health sample, or a recovering
+daemon can leave the manual check available. Only a fresh active observation
+can trigger the one automatic check. A temporary Keychain error preserves the
+configured client and prevents startup from being marked successful. Full
+Stop still works, and crash recovery retains the saved intent.
+
+All 256 tray library tests passed on Apple Silicon. The protected Geph diagnostic
+now includes an optional native-menu test (`diagnostic_only=true`,
+`delayed_start=true`). Its controller was tested locally. A packaged candidate
+on main is still needed to exercise the real delayed connection. The Mac still
+runs the published .36. The separate .35 → .36 update test remains open in
+PR #490. PR #492 updates application dependencies. Its app audit and native
+Windows checks passed; the bundled Geph audit is independent.
 
 ## Previous checkpoint — 2026-11-20, preview .36
 
