@@ -1,5 +1,48 @@
 # Current Project State
 
+## December 2 — delayed Geph readiness after starting .36
+
+The installed .36 reported `daemon-geph-not-up` after the root service had
+started. The owned client logged failed connection attempts around the incident.
+A later start had a different daemon PID, advancing heartbeats, active PF and
+an owned Geph client reporting up. A failed start in .36 persists a stop intent
+for crash recovery while leaving Start enabled. Start requires a completed stop,
+so the offered action cannot resolve that state.
+
+PR #491 ties each recheck to the original root PID and kernel start time in
+microseconds. A late Geph response, a cached health sample, or a recovering
+daemon can leave the manual check available. Only a fresh active observation
+can trigger the one automatic check. A temporary Keychain error preserves the
+configured client and prevents startup from being marked successful. Full
+Stop still works, and crash recovery retains the saved intent.
+
+All 256 tray library tests passed on Apple Silicon, including on the combined
+source with PR #492 head 4ac111534. The tray suite used the same placeholder
+sidecars as product CI. The protected Geph diagnostic
+now includes an optional native-menu test (`diagnostic_only=true`,
+`delayed_start=true`). At head `8f8f01dc8`, all required PR checks passed, including the
+[dependency audit](https://github.com/aiwaki/slipstream/actions/runs/46907460439).
+The packaged app passed the browser and service lifecycle checks on hosted
+macOS. The protected test that delays the owned Geph connection still needs
+a packaged build from main.
+The standalone Geph client was running on the user's Mac on December 2.
+Neither Applications folder contained Slipstream, and its root launchd service
+was absent. [PR CI](https://github.com/aiwaki/slipstream/actions/runs/46907460143)
+
+PR #490 merged as `405e02d05`. Head `6fabc1025` passed all 52 reset-wait
+tests locally. Removing the deadline guard made the new assertion fail on the
+first probe. The published .35 → .36 update and pre-ACK rollback still await
+native evidence. [PR #490](https://github.com/aiwaki/slipstream/pull/490)
+
+In the GitHub Chrome contract on 0d97539f7 the browser PID and full command
+matched after launch, but the process group changed. The observer now checks
+the kernel process birth time for continuity and still rechecks the full tuple
+before sending a cleanup signal. Both Chromium test modules passed (114 tests).
+An isolated local Chrome 149 confirmed the process identity, then timed out
+in Page.navigate. Hosted Chrome 151 passed on the corrected observer. The
+recovery case made two document requests and loaded each expected stylesheet,
+script and image once. [Chrome log](https://github.com/aiwaki/slipstream/actions/runs/46907460143/job/143553625217)
+
 ## Current continuation — 2026-12-01, preview .36
 
 Physical checkout: `/Users/aiwaki/.codex/worktrees/geph-route-continuity/slipstream-codebase-audit-20260905`,

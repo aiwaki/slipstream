@@ -753,6 +753,26 @@ it requests administrator access to start the saved configuration. Login launch
 keeps the recorded stop. An automatic upgrade prompt is valid only for an
 existing, explicitly enabled installation whose bundled daemon changed.
 
+### Start times out while waiting for Geph
+
+On preview .36 a message containing `readiness=daemon-geph-not-up` means the
+daemon passed the identity and PF checks, but its latest sample had not confirmed
+Geph by the end of the 45-second startup check. The menu can still show **Start
+Slipstream** even though .36 will refuse that action because the previous start
+is incomplete. If the menu is back to normal, no action is needed. If .36 stays
+blocked, **Stop Slipstream and Quit**, then reopen Slipstream when a brief
+interruption is convenient. Settings are retained.
+
+With the tray fix, a fresh Geph-ready heartbeat from the same daemon triggers
+one automatic readiness check. **Check startup again** also lets you repeat
+the check manually after a timeout. A sample taken while the daemon reports
+`recovering` leaves the automatic check available for the next active sample.
+Both paths use the running service and its owned client. If the Keychain is
+temporarily unavailable while starting, Slipstream reports the error and keeps
+the saved Geph configuration.
+The `att` fields in diagnostics describe the installation receipt. `live_pf`
+describes the latest observed rules and can change after installation.
+
 ## Removing Slipstream
 
 `Stop Slipstream and Quit` stops the background routing service, then the

@@ -221,7 +221,7 @@ def applescript(script, *, sensitive=False, check=True, timeout=15):
 
 # Query the specific app's menu bars instead of assuming menu bar 2. All menu
 # interaction belongs to the verified process; no global mouse coordinates.
-def menu_action(pid, labels=None):
+def menu_action(pid, labels=None, *, observe_enabled=False):
     label_list = "{" + ",".join(map(apple_string, labels or [])) + "}"
     script = f'''
     tell application "System Events"
@@ -237,6 +237,12 @@ def menu_action(pid, labels=None):
                 set labelsFound to name of every menu item of menu 1 of itemRef
                 repeat with wanted in {label_list}
                   if labelsFound contains (contents of wanted) then
+                    if {str(observe_enabled).lower()} then
+                      set itemEnabled to enabled of menu item (contents of wanted) of menu 1 of itemRef
+                      key code 53
+                      if itemEnabled then return "enabled:" & (contents of wanted)
+                      return "disabled:" & (contents of wanted)
+                    end if
                     if not (enabled of menu item (contents of wanted) of menu 1 of itemRef) then return "disabled:" & (contents of wanted)
                     click menu item (contents of wanted) of menu 1 of itemRef
                     return "clicked:" & (contents of wanted)
@@ -255,10 +261,11 @@ def menu_action(pid, labels=None):
         end repeat
       end tell
     end tell
+    if {str(observe_enabled).lower()} then return "absent"
     error "Slipstream status menu/action unavailable"
     '''
     response = applescript(script)
-    if response.startswith("disabled:"):
+    if not observe_enabled and response.startswith("disabled:"):
         raise QualificationError("native Stop menu item was disabled before click")
     return response
 

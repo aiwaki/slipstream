@@ -45,7 +45,7 @@ use diagnostics::{
 };
 use geph_config::{
     geph_config_set, geph_enabled, geph_field, geph_secret, geph_secret_availability,
-    keychain_delete, keychain_set, GephSecretAvailability,
+    keychain_delete, keychain_set, saved_geph, GephSecretAvailability, SavedGeph,
 };
 use geph_lifecycle::{
     classify_launch_agent, classify_owned_process, classify_process, classify_process_census,
@@ -81,11 +81,15 @@ struct DaemonActionsBlocked(Arc<AtomicBool>);
 // It is separate from the updater gate, whose poller may release its own flag.
 struct ServiceLifecycle(service_lifecycle::Gate);
 
+use service_lifecycle::{resume_daemon_instance, DaemonInstance, StartAction};
+
 struct ServiceEffects {
     app: AppHandle,
     store: service_lifecycle::IntentStore,
     gate: service_lifecycle::Gate,
     expect_geph: bool,
+    started_daemon: Option<DaemonInstance>,
+    allow_auto_check: bool,
 }
 
 fn resume_status_identity(
@@ -118,6 +122,9 @@ fn resume_status_identity(
         attestation.pf_active,
     ) {
         return Err("attested-state-pf-mismatch");
+    }
+    if phase == "recovering" {
+        return Err("daemon-recovering");
     }
     if phase != "active" {
         return Err("daemon-phase-unsettled");
@@ -192,6 +199,55 @@ fn resume_state_label(value: Option<&str>) -> &'static str {
     }
 }
 
+fn observed_geph_ready(status: &Value) -> Option<(i64, u64, &str)> {
+    if status.get("phase")?.as_str()? != "active" || status.get("geph")?.as_str()? != "up" {
+        return None;
+    }
+    Some((
+        status.get("pid")?.as_i64()?,
+        status.get("heartbeat_seq")?.as_u64()?,
+        status.get("health_updated_at")?.as_str()?,
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn daemon_birth(pid: i64) -> Option<Duration> {
+    let pid = i32::try_from(pid).ok().filter(|&pid| pid > 1)?;
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
+    // Darwin's public kinfo_proc starts with kp_proc.p_un.__p_starttime (timeval).
+    // KERN_PROC_PID permits reading that field for the root daemon as a regular user.
+    let mut record = [0u8; 4096];
+    let mut length = record.len();
+    // SAFETY: the writable MIB and output buffers are sized as passed to sysctl.
+    let result = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as _,
+            record.as_mut_ptr().cast(),
+            &mut length,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if result != 0 || length < std::mem::size_of::<libc::timeval>() || length > record.len() {
+        return None;
+    }
+    // SAFETY: the kernel wrote at least one timeval; a byte buffer need not be aligned.
+    let time = unsafe { std::ptr::read_unaligned(record.as_ptr().cast::<libc::timeval>()) };
+    if time.tv_sec <= 0 || !(0..1_000_000).contains(&time.tv_usec) {
+        return None;
+    }
+    Some(Duration::new(
+        time.tv_sec as u64,
+        time.tv_usec as u32 * 1000,
+    ))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn daemon_birth(_pid: i64) -> Option<Duration> {
+    None
+}
+
 impl ServiceEffects {
     fn root_command(&self, argument: &str, phase: &str) -> Result<(), String> {
         self.gate.block(phase);
@@ -207,11 +263,14 @@ impl ServiceEffects {
         }
         Ok(())
     }
-    fn wait_ready(&self, with_geph: bool) -> Result<(), String> {
+    fn wait_ready(&self, with_geph: bool) -> Result<DaemonInstance, String> {
         let deadline = Instant::now() + Duration::from_secs(45);
         let mut baseline: Option<(i64, u64, String)> = None;
+        let mut health_mark = None;
+        let mut expected_instance = self.started_daemon.clone();
         loop {
             let mut detail = String::new();
+            let mut instance = None;
             let observed = (|| {
                 let bundled = bundled_daemon_path(&self.app).ok_or("bundled-daemon-unavailable")?;
                 let attestation = daemon_install_attestation(&bundled)
@@ -245,13 +304,49 @@ impl ServiceEffects {
                         None => "unknown",
                     }
                 ));
-                resume_status_identity(
+                if pending_daemon_actions_for_setup(&self.app) {
+                    return Err("update-pending");
+                }
+                if let (Some(known), Some(live_pid)) = (
+                    &self.started_daemon,
+                    status.get("pid").and_then(Value::as_i64),
+                ) {
+                    if live_pid != known.pid {
+                        return Err("daemon-instance-changed");
+                    }
+                }
+                instance = Some(resume_daemon_instance(
+                    expected_instance.as_ref(),
+                    attestation.launchd.pid,
+                    daemon_birth,
+                )?);
+                if let Some(state) = status.get("geph").and_then(Value::as_str) {
+                    let state = match state {
+                        "up" | "down" | "off" => state,
+                        _ => "unknown",
+                    };
+                    detail.push_str(&format!(" geph={state}"));
+                }
+                let observation = resume_status_identity(
                     &status,
                     &attestation,
                     with_geph && self.expect_geph,
                     daemon_pid_owned,
                     daemon_label_disabled,
-                )
+                );
+                if self.allow_auto_check
+                    && (observation.is_ok() || matches!(observation, Err("daemon-geph-not-up")))
+                {
+                    health_mark = status
+                        .get("heartbeat_seq")
+                        .and_then(Value::as_u64)
+                        .zip(status.get("health_updated_at").and_then(Value::as_str))
+                        .map(|(sequence, health)| (sequence, health.to_owned()));
+                }
+                if expected_instance.is_none() && observation.is_ok() {
+                    expected_instance = instance.clone();
+                }
+                observation
             })();
             let mut reason = observed
                 .as_ref()
@@ -277,19 +372,26 @@ impl ServiceEffects {
             baseline = observed;
             if progressing {
                 if !with_geph || !self.expect_geph || owned_geph_ready(&self.app) {
-                    return Ok(());
+                    return instance.ok_or_else(|| "Resume: daemon identity unavailable".into());
                 }
                 reason = "owned-geph-readiness-unconfirmed";
             }
-            if Instant::now() >= deadline {
-                return Err(format!(
-                    "Resume: readiness={reason}; {detail}; {}",
-                    if with_geph {
-                        "automatic repair remains blocked"
-                    } else {
-                        "Geph was not started"
+            if matches!(reason, "daemon-instance-changed" | "update-pending")
+                || Instant::now() >= deadline
+            {
+                if with_geph && self.expect_geph {
+                    if let Some(check) = StartAction::delayed_geph_check(
+                        self.started_daemon.as_ref(),
+                        reason,
+                        health_mark,
+                    ) {
+                        eprintln!("Slipstream service lifecycle: awaiting readiness; readiness={reason}; {detail}");
+                        self.gate.offer_start(check);
+                        return Err(tr("Waiting for fresh Slipstream and Geph status. Choose Check startup again."));
                     }
-                ));
+                }
+                eprintln!("Slipstream service lifecycle: Resume: readiness={reason}; {detail}");
+                return Err(tr("Startup could not be confirmed. Choose Stop Slipstream and Quit, then open Slipstream again."));
             }
             std::thread::sleep(Duration::from_secs(1));
         }
@@ -353,24 +455,25 @@ impl service_lifecycle::Effects for ServiceEffects {
     }
     fn root_ready(&mut self) -> Result<(), String> {
         self.gate.block("Waiting for Slipstream background service");
-        self.wait_ready(false)
+        self.started_daemon = Some(self.wait_ready(false)?);
+        Ok(())
     }
     fn start_geph(&mut self) -> Result<(), String> {
         self.gate.block("Starting saved Geph configuration");
-        if geph_enabled(&self.app)
-            && geph_secret_availability(&self.app) == GephSecretAvailability::Unavailable
-        {
-            return Err("Resume: Keychain unavailable; Geph has not been restarted".into());
-        }
         self.expect_geph =
             ensure_geph_launch_agent(&self.app, false).map_err(|e| format!("Resume Geph: {e}"))?;
         Ok(())
     }
     fn all_ready(&mut self) -> Result<(), String> {
         self.gate.block("Confirming resumed services");
-        self.wait_ready(true)
+        self.wait_ready(true).map(|_| ())
     }
     fn clear(&mut self) -> Result<(), String> {
+        if pending_daemon_actions_for_setup(&self.app)
+            || self.store.read()? != Some(service_lifecycle::Intent::Stopping)
+        {
+            return Err(tr("Startup could not be confirmed. Choose Stop Slipstream and Quit, then open Slipstream again."));
+        }
         self.store.clear()
     }
 }
@@ -479,29 +582,43 @@ fn pending_daemon_actions_for_setup(app: &AppHandle) -> bool {
 }
 
 fn start_service_lifecycle(app: &AppHandle, resume: bool, quit: bool) {
-    if app
-        .state::<DaemonActionsBlocked>()
-        .0
-        .load(Ordering::Acquire)
-    {
+    let gate = app.state::<ServiceLifecycle>().0.clone();
+    if pending_daemon_actions_for_setup(app) {
+        gate.start_action(true);
         notify(
             app,
             "Finish the current update before stopping or starting Slipstream",
         );
         return;
     }
-    let gate = app.state::<ServiceLifecycle>().0.clone();
-    let Some(lease) = gate.acquire(true) else {
+    let admission = if resume {
+        gate.acquire_start()
+            .map(|(lease, action)| (lease, Some(action)))
+    } else {
+        gate.acquire(true).map(|lease| (lease, None))
+    };
+    let Some((lease, action)) = admission else {
         notify(
             app,
             "Another Slipstream service action is still running; try again when it finishes",
         );
         return;
     };
-    gate.block(if resume {
-        "Starting Slipstream…"
-    } else {
-        "Stopping Slipstream…"
+    run_service_lifecycle(app, gate, lease, action, quit);
+}
+
+fn run_service_lifecycle(
+    app: &AppHandle,
+    gate: service_lifecycle::Gate,
+    lease: service_lifecycle::Lease,
+    action: Option<StartAction>,
+    quit: bool,
+) {
+    let resume = action.is_some();
+    gate.block(match &action {
+        Some(StartAction::CheckGeph { .. }) => tr("Checking startup…"),
+        Some(StartAction::Start) => tr("Starting Slipstream…"),
+        None => tr("Stopping Slipstream…"),
     });
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -510,21 +627,24 @@ fn start_service_lifecycle(app: &AppHandle, resume: bool, quit: bool) {
             let store = service_lifecycle::IntentStore::new(
                 app.path().app_config_dir().map_err(|e| e.to_string())?,
             );
-            if resume && store.read()? != Some(service_lifecycle::Intent::Stopped) {
-                return Err(
-                    "Stop is incomplete. Retry Stop Slipstream before starting it again.".into(),
-                );
-            }
             let mut effects = ServiceEffects {
                 app: app.clone(),
                 store,
                 gate: gate.clone(),
                 expect_geph: false,
+                started_daemon: None,
+                allow_auto_check: matches!(action, Some(StartAction::Start)),
             };
-            if resume {
-                service_lifecycle::resume(&mut effects)
-            } else {
-                service_lifecycle::stop(&mut effects)
+            match action {
+                Some(StartAction::Start) if effects.store.read()? == Some(service_lifecycle::Intent::Stopped) =>
+                    service_lifecycle::resume(&mut effects),
+                Some(StartAction::CheckGeph { daemon, .. }) if effects.store.read()? == Some(service_lifecycle::Intent::Stopping) => {
+                    effects.started_daemon = Some(daemon);
+                    effects.expect_geph = true;
+                    service_lifecycle::confirm_resume(&mut effects)
+                }
+                Some(_) => Err(tr("Startup could not be confirmed. Choose Stop Slipstream and Quit, then open Slipstream again.")),
+                None => service_lifecycle::stop(&mut effects),
             }
         })();
         match result {
@@ -535,6 +655,7 @@ fn start_service_lifecycle(app: &AppHandle, resume: bool, quit: bool) {
             Ok(()) if quit => app.exit(0),
             Ok(()) => {
                 gate.block("Slipstream stopped. Choose Start Slipstream to resume.");
+                gate.offer_start(StartAction::Start);
                 notify(&app, "Slipstream stopped; saved settings are retained");
             }
             Err(error) => {
@@ -668,6 +789,14 @@ fn tr(en: &str) -> String {
         "Uninstall Slipstream…" => "Удалить Slipstream…",
         "Stop Slipstream and Quit" => "Остановить Slipstream и выйти",
         "Start Slipstream" => "Запустить Slipstream",
+        "Checking startup…" => "Проверяем запуск…",
+        "Starting Slipstream…" => "Запускаем Slipstream…",
+        "Stopping Slipstream…" => "Останавливаем Slipstream…",
+        "Check startup again" => "Проверить запуск ещё раз",
+        "Waiting for fresh Slipstream and Geph status. Choose Check startup again." =>
+            "Ожидаются свежие данные о Slipstream и Geph. Выберите «Проверить запуск ещё раз».",
+        "Startup could not be confirmed. Choose Stop Slipstream and Quit, then open Slipstream again." =>
+            "Не удалось подтвердить запуск. Выберите «Остановить Slipstream и выйти», затем снова откройте Slipstream.",
         "Quit menu bar app (keep routing)" => "Закрыть значок (прокси продолжит работать)",
         other => other,
     }
@@ -4025,13 +4154,15 @@ fn geph_launch_agent_uninstall(app: &AppHandle) -> Result<(), String> {
 /// tray process. Returns false when Geph is intentionally disabled or no account
 /// secret has been configured yet.
 fn ensure_geph_launch_agent(app: &AppHandle, force_restart: bool) -> Result<bool, String> {
-    if !geph_enabled(app) {
-        geph_launch_agent_disable(app)?;
-        return Ok(false);
-    }
-    let Some(secret) = geph_secret(app) else {
-        // Keep an already-configured job alive if Keychain is temporarily locked.
-        return Ok(false);
+    let secret = match saved_geph(app) {
+        SavedGeph::Disabled => {
+            geph_launch_agent_disable(app)?;
+            return Ok(false);
+        }
+        SavedGeph::KeychainUnavailable { .. } => {
+            return Err("Keychain unavailable; Geph configuration was preserved".into());
+        }
+        SavedGeph::Enabled(secret) => secret,
     };
     let paths = geph_launch_agent_paths_for_app(app)?;
     let uid = current_numeric_id("-u").ok_or_else(|| "user id unavailable".to_string())?;
@@ -4186,6 +4317,10 @@ pub fn run() {
             let lifecycle = service_lifecycle::Gate::default();
             let startup_intent = service_lifecycle::IntentStore::new(app.path().app_config_dir()?).read();
             match &startup_intent {
+                Ok(Some(service_lifecycle::Intent::Stopped)) => {
+                    lifecycle.block("Resolving saved Slipstream stop state…");
+                    lifecycle.offer_start(StartAction::Start);
+                }
                 Ok(Some(_)) => lifecycle.block("Resolving saved Slipstream stop state…"),
                 Err(error) => lifecycle.block(error.clone()),
                 Ok(None) => {}
@@ -4305,7 +4440,7 @@ pub fn run() {
             )));
 
             let start_item = MenuItemBuilder::with_id(ID_START, tr("Start Slipstream"))
-                .enabled(lifecycle.blocked() && !pending_daemon_actions.load(Ordering::Acquire))
+                .enabled(lifecycle.start_action(pending_daemon_actions.load(Ordering::Acquire)).is_some())
                 .build(app)?;
             let quit_item = MenuItemBuilder::with_id(ID_QUIT, tr("Stop Slipstream and Quit"))
                 .accelerator("CmdOrCtrl+Q")
@@ -4606,6 +4741,7 @@ pub fn run() {
             let tg_offer_reset_watch = tg_offer_reset.clone();
             tauri::async_runtime::spawn(async move {
                 let mut last_state = String::new();
+                let mut last_start_label = "Start Slipstream";
                 // Debounced Geph up/down notification: geph flaps with the network,
                 // and notifying on every transition spammed the user. Only fire when
                 // a state has HELD for ~3 polls (6s) and differs from what we last
@@ -4660,7 +4796,24 @@ pub fn run() {
                     let _ = uninstall_item.set_enabled(service_actions_enabled);
                     let _ = update_item.set_enabled(service_actions_enabled || retained_preparation);
                     let _ = quit_item.set_enabled(!pending_daemon_actions.load(Ordering::Acquire));
-                    let _ = start_item.set_enabled(lifecycle.blocked() && !pending_daemon_actions.load(Ordering::Acquire));
+                    let updater_pending = pending_daemon_actions.load(Ordering::Acquire);
+                    if !updater_pending {
+                        if let Some((pid, sequence, health)) = status.as_ref().and_then(observed_geph_ready) {
+                            if let Some((lease, check)) = lifecycle.acquire_ready_check(pid, sequence, health) {
+                                run_service_lifecycle(&app_handle, lifecycle.clone(), lease, Some(check), false);
+                            }
+                        }
+                    }
+                    let next_start = lifecycle.start_action(updater_pending);
+                    let start_label = if matches!(next_start, Some(StartAction::CheckGeph { .. })) {
+                        "Check startup again"
+                    } else {
+                        "Start Slipstream"
+                    };
+                    if start_label != last_start_label && start_item.set_text(tr(start_label)).is_ok() {
+                        last_start_label = start_label;
+                    }
+                    let _ = start_item.set_enabled(next_start.is_some());
                     let now = Instant::now();
                     if status.is_some() {
                         has_seen_daemon_status = true;
@@ -4825,6 +4978,20 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
+    fn daemon_birth_uses_the_live_kernel_record_and_rejects_missing_pids() {
+        let pid = i64::from(std::process::id());
+        let started = super::daemon_birth(pid).expect("own Darwin process is visible");
+        assert_eq!(super::daemon_birth(pid), Some(started));
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let child_pid = i64::from(child.id());
+        child.wait().unwrap();
+        assert_eq!(super::daemon_birth(child_pid), None);
+        assert_eq!(super::daemon_birth(0), None);
+        assert_eq!(super::daemon_birth(i64::MAX), None);
+    }
+
+    #[test]
     fn resume_readiness_keeps_identity_across_settled_health_transitions() {
         let mut attestation = resume_readiness_attestation();
         for (attested, attested_pf) in [("active", true), ("dormant", false)] {
@@ -4902,6 +5069,15 @@ mod tests {
     }
 
     #[test]
+    fn recovering_heartbeat_does_not_consume_the_automatic_geph_check() {
+        let mut status = json!({"geph":"up","phase":"recovering","pid":42,
+            "heartbeat_seq":28,"health_updated_at":"fresh"});
+        assert_eq!(super::observed_geph_ready(&status), None);
+        status["phase"] = json!("active");
+        assert_eq!(super::observed_geph_ready(&status), Some((42, 28, "fresh")));
+    }
+
+    #[test]
     fn resume_readiness_explains_health_rejection_before_os_probes() {
         let attestation = resume_readiness_attestation();
         let mut status = json!({"state":"active","phase":"recovering","pid":42,"heartbeat_seq":8,
@@ -4916,7 +5092,7 @@ mod tests {
                 no_process_probe,
                 no_label_probe
             ),
-            Err("daemon-phase-unsettled")
+            Err("daemon-recovering")
         );
         status["phase"] = json!("active");
         status["state"] = json!("dormant");

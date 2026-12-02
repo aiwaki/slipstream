@@ -5,6 +5,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Intent {
@@ -54,10 +55,68 @@ pub(crate) fn refresh_enabled_login(
     Ok(())
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct DaemonInstance {
+    pub(crate) pid: i64,
+    pub(crate) started: Duration,
+}
+
+pub(crate) fn resume_daemon_instance(
+    expected: Option<&DaemonInstance>,
+    pid: i64,
+    birth: impl FnOnce(i64) -> Option<Duration>,
+) -> Result<DaemonInstance, &'static str> {
+    if expected.is_some_and(|known| known.pid != pid) {
+        return Err("daemon-instance-changed");
+    }
+    let started = birth(pid).ok_or("daemon-birth-unconfirmed")?;
+    let current = DaemonInstance { pid, started };
+    if expected.is_some_and(|known| known != &current) {
+        return Err("daemon-instance-changed");
+    }
+    Ok(current)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum StartAction {
+    Start,
+    CheckGeph {
+        daemon: DaemonInstance,
+        // Present only after the original start, consumed with the action.
+        auto_after: Option<(u64, String)>,
+    },
+}
+
+impl StartAction {
+    pub(crate) fn delayed_geph_check(
+        daemon: Option<&DaemonInstance>,
+        reason: &str,
+        auto_after: Option<(u64, String)>,
+    ) -> Option<Self> {
+        match reason {
+            "daemon-geph-not-up"
+            | "owned-geph-readiness-unconfirmed"
+            | "daemon-recovering"
+            | "heartbeat-not-progressing"
+            | "health-sample-not-progressing"
+            | "health-sample-missing"
+            | "heartbeat-sequence-missing"
+            | "heartbeat-sequence-zero"
+            | "status-stale"
+            | "status-missing-or-invalid" => Some(Self::CheckGeph {
+                daemon: daemon?.clone(),
+                auto_after,
+            }),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 struct GateState {
     busy: bool,
     blocked: bool,
+    start_action: Option<StartAction>,
     detail: String,
 }
 
@@ -83,6 +142,53 @@ impl Gate {
     pub(crate) fn detail(&self) -> String {
         self.0.lock().unwrap().detail.clone()
     }
+    pub(crate) fn offer_start(&self, action: StartAction) {
+        let mut state = self.0.lock().unwrap();
+        state.blocked = true;
+        state.start_action = Some(action);
+    }
+    pub(crate) fn start_action(&self, updater_pending: bool) -> Option<StartAction> {
+        let mut state = self.0.lock().unwrap();
+        if updater_pending {
+            // Only readiness is pinned to a particular live instance. A completed Stop
+            // is durable and its intent is checked again when Start is selected.
+            if matches!(state.start_action, Some(StartAction::CheckGeph { .. })) {
+                state.start_action = None;
+            }
+            return None;
+        }
+        if state.busy {
+            None
+        } else {
+            state.start_action.clone()
+        }
+    }
+    pub(crate) fn acquire_start(&self) -> Option<(Lease, StartAction)> {
+        self.acquire_matching_start(|_| true)
+    }
+    pub(crate) fn acquire_ready_check(
+        &self,
+        pid: i64,
+        sequence: u64,
+        health: &str,
+    ) -> Option<(Lease, StartAction)> {
+        self.acquire_matching_start(|action| matches!(action,
+            StartAction::CheckGeph { daemon, auto_after: Some((previous, stamp)) }
+                if pid == daemon.pid && sequence > *previous && !health.is_empty() && health != stamp
+        ))
+    }
+    fn acquire_matching_start(
+        &self,
+        allow: impl FnOnce(&StartAction) -> bool,
+    ) -> Option<(Lease, StartAction)> {
+        let mut state = self.0.lock().unwrap();
+        if state.busy || !allow(state.start_action.as_ref()?) {
+            return None;
+        }
+        let action = state.start_action.take()?;
+        state.busy = true;
+        Some((Lease(self.clone()), action))
+    }
     pub(crate) fn acquire(&self, lifecycle: bool) -> Option<Lease> {
         let mut state = self.0.lock().unwrap();
         if state.busy || (state.blocked && !lifecycle) {
@@ -90,6 +196,7 @@ impl Gate {
         }
         state.busy = true;
         if lifecycle {
+            state.start_action = None;
             state.blocked = true;
         }
         Some(Lease(self.clone()))
@@ -97,6 +204,7 @@ impl Gate {
     pub(crate) fn resumed(&self) {
         let mut state = self.0.lock().unwrap();
         state.blocked = false;
+        state.start_action = None;
         state.detail.clear();
     }
 }
@@ -243,6 +351,11 @@ pub(crate) fn resume(effects: &mut impl Effects) -> Result<(), String> {
     effects.start_root()?;
     effects.root_ready()?;
     effects.start_geph()?;
+    confirm_resume(effects)
+}
+
+/// Retry only the observations and final intent clear, never root install or provider startup.
+pub(crate) fn confirm_resume(effects: &mut impl Effects) -> Result<(), String> {
     effects.all_ready()?;
     effects.clear()
 }
@@ -365,6 +478,160 @@ mod tests {
         assert_eq!(f.intent, None);
         assert_eq!(f.preferences, before);
     }
+    #[test]
+    fn resume_recheck_requires_the_same_daemon_instance() {
+        let known = DaemonInstance {
+            pid: 42,
+            started: Duration::from_micros(1_000_001),
+        };
+        assert_eq!(
+            resume_daemon_instance(Some(&known), 42, |pid| {
+                assert_eq!(pid, 42);
+                Some(known.started)
+            }),
+            Ok(known.clone())
+        );
+        assert_eq!(
+            resume_daemon_instance(Some(&known), 43, |_| panic!("PID changed")),
+            Err("daemon-instance-changed")
+        );
+        assert_eq!(
+            resume_daemon_instance(Some(&known), 42, |_| Some(Duration::from_micros(1_000_002))),
+            Err("daemon-instance-changed")
+        );
+        assert_eq!(
+            resume_daemon_instance(Some(&known), 42, |_| None),
+            Err("daemon-birth-unconfirmed")
+        );
+    }
+
+    #[test]
+    fn late_geph_at_deadline_allows_another_check_even_between_health_samples() {
+        let daemon = DaemonInstance {
+            pid: 42,
+            started: Duration::from_secs(1),
+        };
+        for reason in [
+            "daemon-geph-not-up",
+            "owned-geph-readiness-unconfirmed",
+            "daemon-recovering",
+            "heartbeat-not-progressing",
+            "health-sample-not-progressing",
+            "health-sample-missing",
+            "heartbeat-sequence-missing",
+            "heartbeat-sequence-zero",
+            "status-stale",
+            "status-missing-or-invalid",
+        ] {
+            let mark = Some((28, "last-verified".to_owned()));
+            assert_eq!(
+                StartAction::delayed_geph_check(Some(&daemon), reason, mark.clone()),
+                Some(StartAction::CheckGeph {
+                    daemon: daemon.clone(),
+                    auto_after: mark
+                })
+            );
+            assert_eq!(StartAction::delayed_geph_check(None, reason, None), None);
+        }
+        for reason in [
+            "update-pending",
+            "daemon-instance-changed",
+            "daemon-birth-unconfirmed",
+            "daemon-pid-ownership-unconfirmed",
+            "attested-pid-mismatch",
+            "daemon-phase-unsettled",
+            "live-state-pf-mismatch",
+        ] {
+            assert_eq!(
+                StartAction::delayed_geph_check(Some(&daemon), reason, None),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn confirm_late_geph_only_observes_then_clears_the_existing_intent() {
+        let mut effects = Fake::new(Some("all ready"));
+        effects.intent = Some(Intent::Stopped);
+        assert!(resume(&mut effects).is_err());
+        assert_eq!(effects.intent, Some(Intent::Stopping));
+        effects.calls.clear();
+        assert!(confirm_resume(&mut effects).is_err());
+        assert_eq!(effects.calls, ["all ready"]);
+        assert_eq!(effects.intent, Some(Intent::Stopping));
+        effects.fail = None;
+        effects.calls.clear();
+        confirm_resume(&mut effects).unwrap();
+        assert_eq!(effects.calls, ["all ready", "clear"]);
+        assert_eq!(effects.intent, None);
+    }
+
+    #[test]
+    fn menu_offers_only_admissible_actions_and_discards_stale_checks() {
+        let gate = Gate::default();
+        gate.block("stop incomplete");
+        assert!(gate.acquire_start().is_none());
+        gate.offer_start(StartAction::Start);
+        assert_eq!(gate.start_action(true), None);
+        assert_eq!(gate.start_action(false), Some(StartAction::Start));
+        let (startup, action) = gate.acquire_start().unwrap();
+        assert_eq!(action, StartAction::Start);
+        let check = StartAction::CheckGeph {
+            daemon: DaemonInstance {
+                pid: 42,
+                started: Duration::from_secs(1),
+            },
+            auto_after: Some((28, "before".into())),
+        };
+        gate.offer_start(check.clone());
+        assert_eq!(gate.start_action(false), None);
+        assert!(gate.acquire_start().is_none());
+        drop(startup);
+        assert_eq!(gate.start_action(false), Some(check.clone()));
+        assert_eq!(gate.acquire_start().unwrap().1, check);
+        assert!(gate.acquire_start().is_none());
+        gate.offer_start(check.clone());
+        drop(gate.acquire(true).unwrap()); // explicit stop supersedes readiness
+        assert!(gate.acquire_start().is_none());
+        gate.offer_start(check);
+        assert_eq!(gate.start_action(true), None); // updater took ownership
+        assert_eq!(gate.start_action(false), None);
+        assert!(gate.blocked());
+        assert_eq!(
+            startup_action(Some(Intent::Stopping), false, false),
+            StartupAction::FinishStop
+        );
+    }
+
+    #[test]
+    fn automatic_recheck_requires_a_new_health_sample_and_never_acquires_start() {
+        let gate = Gate::default();
+        let daemon = DaemonInstance {
+            pid: 42,
+            started: Duration::from_secs(1),
+        };
+        gate.offer_start(StartAction::CheckGeph {
+            daemon: daemon.clone(),
+            auto_after: Some((28, "before".into())),
+        });
+        assert!(gate.acquire_ready_check(43, 29, "after").is_none());
+        assert!(gate.acquire_ready_check(42, 28, "after").is_none());
+        assert!(gate.acquire_ready_check(42, 29, "before").is_none());
+        let (lease, _) = gate.acquire_ready_check(42, 29, "after").unwrap();
+        assert!(gate.acquire_start().is_none());
+        gate.offer_start(StartAction::CheckGeph {
+            daemon,
+            auto_after: None,
+        });
+        drop(lease);
+        assert!(gate.acquire_ready_check(42, 30, "later").is_none());
+        assert!(gate.acquire_start().is_some());
+        // Also covers a later completed Stop winning a race with the poller.
+        gate.offer_start(StartAction::Start);
+        assert!(gate.acquire_ready_check(42, 31, "new").is_none());
+        assert_eq!(gate.acquire_start().unwrap().1, StartAction::Start);
+    }
+
     #[test]
     fn crash_or_failure_during_resume_forces_stop_before_any_retry() {
         for phase in [
