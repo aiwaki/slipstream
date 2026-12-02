@@ -1,0 +1,27 @@
+[package]
+name = "geph-dalek-wire-compat"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+ed2 = { package = "ed25519-dalek", version = "=2.2.0", default-features = false, features = ["serde", "std"] }
+ed3 = { package = "ed25519-dalek", version = "=3.0.0", default-features = false, features = ["serde", "alloc"] }
+x2 = { package = "x25519-dalek", version = "=2.0.1", default-features = false, features = ["serde"] }
+x3 = { package = "x25519-dalek", version = "=3.0.0", default-features = false, features = ["serde", "getrandom"] }
+rand_core06 = { package = "rand_core", version = "=0.6.4", features = ["getrandom"] }
+blake3 = { version = "=1.8.7", features = ["serde"] }
+bytes = { version = "=1.12.1", features = ["serde"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.151"
+serde_with = { version = "=3.24.0", features = ["hex"] }
+stdcode = "=0.1.14"
+thiserror = "=1.0.69"
+
+[dependencies.ed25519-wire]
+package = "ed25519"
+version = "=2.2.3"
+default-features = false
+features = ["serde"]

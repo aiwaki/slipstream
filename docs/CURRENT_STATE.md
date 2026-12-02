@@ -30,6 +30,31 @@ the published apps. Preserve the prior failed reports. Do not rerun the old
 workflow, substitute its feed or inject credentials. A workstation update
 requires a separate agreed window.
 
+## December 2 — bundled Geph dependency repair
+
+The macOS Geph dependency audit for PR #491 identified three blocking
+registry findings. This branch updates the Geph 0.4.3 vendor source to
+revision 6. Both Darwin target graphs resolved with the reviewed lock, and the
+source materialized from the original registry archive. A local scan with the
+pinned OSV scanner found zero blocking findings across 408 registry packages
+and six source-owned packages. Six informational findings remain. The existing
+exception rules and source-review expiry were preserved.
+
+A direct Dalek 3 upgrade failed three of four initial compatibility checks.
+The adapted encoders passed seven tests, including old/new signed handshakes
+in both directions. See the [wire test receipt](../security/geph-source-owned-review/dalek-20261202/wire/receipt.json).
+PR #492 includes the application and Geph changes together. GitHub passed both
+dependency audits, product checks, the Chrome contract and native Windows checks
+on a6b9eb0e0. The final checks job flagged trailing blank lines in two extracted
+RPC fixtures. The corrected extracts passed the seven wire tests and their
+review bindings were refreshed. All required checks on 4ac111534 passed.
+PR #492 merged as 08a171115. GitHub started the universal vendor build
+[46904431860](https://github.com/aiwaki/slipstream/actions/runs/46904431860).
+The published .35 and .36 are unchanged. Original ZIPs for the two root reports
+from 44635969609/1 were checked against the live GitHub SHA-256 digests on
+December 2. Their first expiry is December 3 at 23:17:06 UTC. The observer
+still needs to complete an ordinary public update and pre-ACK rollback.
+
 ## Previous checkpoint — 2026-11-20, preview .36
 
 Physical checkout: `/Users/aiwaki/.codex/worktrees/geph-route-continuity/slipstream-codebase-audit-20260905`.
@@ -68,6 +93,15 @@ files. Same6candidatepayloads; previous35assets retained, title archived only.
 No application payload downloaded/executed locally. Independent publication review
 CLEAR; receiptSHA59b3d685bd6ec941411f99e64d0d71173542c50197bdb87ebf726ff3a98fa9af.
 Do not repeat publication or accepted qualification.
+
+**December 2 dependency update.** The earlier green audits describe the published
+candidate. New advisories blocked both audits on the December changes. The app
+dependency update replaces cookie, url and the Dalek signature stack. The native
+Apple Silicon app audit scanned 372 packages and found zero blocking advisories
+and eight informational findings. The four consumer locks agree on the fixed
+curve version. Core tests and the production Windows cross-check passed on
+Rust 1.85, the new minimum for those two crates. The separately bundled Geph
+client has its own dependency graph and audit.
 
 **Main accepted:** CI44633339140/1 and dependency-audit44633339135/1 SUCCESS.
 All12common consumers plus Windows and all4audit jobs passed.

@@ -129,10 +129,11 @@ class SyntheticRunnerTests(unittest.TestCase):
         contract = json.loads(self.contract.read_text())
         contract["embedded_packages"] = json.loads(
             (ROOT / "vendor/geph/SOURCE.json").read_text())["embedded_packages"]
-        # Keep r4 coverage explicit after the production contract moves to r5.
+        # Exercise the original three-package closure even on newer producer sources.
         contract["embedded_packages"]["packages"] = [
             p for p in contract["embedded_packages"]["packages"]
-            if p["path"] != runner.geph_rsa_fixture.SQLX_SQLITE_PATH]
+            if p["path"] not in runner.geph_rsa_fixture.DALEK_PROTOCOL_PACKAGES
+            and p["path"] != runner.geph_rsa_fixture.SQLX_SQLITE_PATH]
         if sqlite:
             from test_geph_embedded_source import sqlx_package
             contract["embedded_packages"]["packages"].append(sqlx_package())
@@ -179,6 +180,29 @@ class SyntheticRunnerTests(unittest.TestCase):
         self.assertNotEqual(Path(builds[1][builds[1].index("--manifest-path") + 1]).parent, self.source)
         self.assertNotIn("composition_refresh", (self.source / "src/auth.rs").read_text())
         self.assertFalse(self.built_source.exists(), "temporary test tree must be removed")
+
+    def test_dalek_derivatives_require_their_own_exact_production_binding(self):
+        self.configure("0.4.3")
+        self.configure_rsa(sqlite=True)
+        description = json.loads(self.contract.read_bytes())
+        production = json.loads((ROOT / "vendor/geph/SOURCE.json").read_bytes())
+        description["embedded_packages"]["packages"].extend(
+            p for p in production["embedded_packages"]["packages"]
+            if p["path"] in runner.geph_rsa_fixture.DALEK_PROTOCOL_PACKAGES
+        )
+        self.contract.write_text(json.dumps(description))
+        fixture = self.sqlite_fixtures / "closure.json"
+        binding = json.loads(fixture.read_bytes())
+        binding["source_sha256"] = runner.digest(self.contract)
+        current = self.root / "dalek-closure.json"
+        current.write_text(json.dumps(binding))
+        kwargs = dict(fixtures=self.fixtures, sqlite_fixtures=self.sqlite_fixtures)
+        with self.assertRaisesRegex(ValueError, "bind current SOURCE"):
+            self.original_prepare(self.source, self.contract, self.root / "old-binding",
+                                  dalek_binding=fixture, **kwargs)
+        result = self.original_prepare(self.source, self.contract, self.root / "new-binding",
+                                       dalek_binding=current, **kwargs)
+        self.assertEqual(result["production_files"], binding["production_files"])
 
     def test_sqlite_derivative_runs_thirty_three_in_same_existing_build(self):
         result = self.orchestration("0.4.3", rsa=True, sqlite=True)

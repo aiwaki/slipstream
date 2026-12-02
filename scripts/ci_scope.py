@@ -522,24 +522,37 @@ def geph_physical_root_delta_from_git() -> dict | None:
 # source/tooling/review delivery, including newly added files. It cannot admit
 # unrelated changes or authorize packaged qualification on main.
 SQLITE_REPAIR_BINDINGS_PATH = "scripts/fixtures/geph-sqlite-repair-bootstrap.json"
-SQLITE_REPAIR_BINDINGS_SHA256 = "a71cd54bf10dbc250f74fff452f333bb2bb50e4ed51d34f5851aed42e511bc77"
-SQLITE_REPAIR_SUPPORT_PATHS = frozenset({
-    SQLITE_REPAIR_BINDINGS_PATH, "scripts/ci_scope.py", "scripts/test_ci_scope.py",
+DALEK_REPAIR_BINDINGS_PATH = "scripts/fixtures/geph-dalek-bootstrap.json"
+# Each public source transition is bound independently. A PR may use only one.
+REPAIR_MANIFEST_DIGESTS = {
+    SQLITE_REPAIR_BINDINGS_PATH: "a71cd54bf10dbc250f74fff452f333bb2bb50e4ed51d34f5851aed42e511bc77",
+    DALEK_REPAIR_BINDINGS_PATH: "13e69a1ec1659c21609d4ea4900cc513b1fd2b348c9b46ac0bef6aa514ae8bd3",
+}
+REPAIR_SUPPORT_PATHS = frozenset({
+    "scripts/ci_scope.py", "scripts/test_ci_scope.py",
     "docs/CURRENT_STATE.md", "docs/DECISIONS.md", "docs/ROUTING_RESEARCH.md",
     "docs/RELEASES.md", "vendor/geph/README.md", "THIRD_PARTY_NOTICES.md",
 })
 
 
-def sqlite_repair_bindings() -> dict:
+def changed_repair_manifest(paths: set[str]) -> str | None:
+    matches = REPAIR_MANIFEST_DIGESTS.keys() & paths
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def repair_bindings(manifest: str) -> dict:
+    expected_digest = REPAIR_MANIFEST_DIGESTS.get(manifest)
+    if expected_digest is None:
+        return {}
     try:
-        payload = (Path(__file__).resolve().parent.parent / SQLITE_REPAIR_BINDINGS_PATH).read_bytes()
-        if len(payload) > 128 * 1024 or hashlib.sha256(payload).hexdigest() != SQLITE_REPAIR_BINDINGS_SHA256:
+        payload = (Path(__file__).resolve().parent.parent / manifest).read_bytes()
+        if len(payload) > 128 * 1024 or hashlib.sha256(payload).hexdigest() != expected_digest:
             return {}
         raw = json.loads(payload)
         if not isinstance(raw, dict) or not GEPH_BOOTSTRAP_REQUIRED <= raw.keys() or not 3 <= len(raw) <= 256:
             return {}
         for path, pair in raw.items():
-            if _validate_path(path) in SQLITE_REPAIR_SUPPORT_PATHS or not isinstance(pair, list) or len(pair) != 2:
+            if _validate_path(path) in REPAIR_SUPPORT_PATHS or path in REPAIR_MANIFEST_DIGESTS or not isinstance(pair, list) or len(pair) != 2:
                 return {}
             if (pair[0] is not None and (not isinstance(pair[0], str) or not re.fullmatch(r"[0-9a-f]{64}", pair[0]))) or not isinstance(pair[1], str) or not re.fullmatch(r"[0-9a-f]{64}", pair[1]):
                 return {}
@@ -548,7 +561,7 @@ def sqlite_repair_bindings() -> dict:
         return {}
 
 
-def reviewed_sqlite_repair_delta(deltas: dict | None, bindings: dict) -> bool:
+def reviewed_repair_delta(deltas: dict | None, bindings: dict) -> bool:
     if not bindings or not isinstance(deltas, dict) or deltas.keys() != bindings.keys():
         return False
     for path, expected in bindings.items():
@@ -565,7 +578,7 @@ def reviewed_sqlite_repair_delta(deltas: dict | None, bindings: dict) -> bool:
     return True
 
 
-def sqlite_repair_delta_from_git(bindings: dict) -> dict | None:
+def repair_delta_from_git(bindings: dict) -> dict | None:
     refs = (os.environ.get("BASE_SHA", ""), os.environ.get("GITHUB_SHA", ""))
     if not bindings or not all(re.fullmatch(r"[0-9a-f]{40}", ref) for ref in refs):
         return None
@@ -804,7 +817,7 @@ def classify_paths(paths: list[str], *, event_name: str,
                    python_lock_delta: dict[str, tuple[bytes, bytes]] | None = None,
                    rsa_only_delta: dict | None = None,
                    geph_physical_root_delta: dict | None = None,
-                   sqlite_repair_delta: dict | None = None) -> CiScope:
+                   repair_delta: dict | None = None) -> CiScope:
     if event_name not in {"pull_request", "push"}:
         raise ValueError(f"unsupported CI event: {event_name}")
     changed = {_validate_path(path) for path in paths if path}
@@ -860,17 +873,18 @@ def classify_paths(paths: list[str], *, event_name: str,
         and ("scripts/ci_scope.py" not in changed or "scripts/test_ci_scope.py" in changed)
         and reviewed_geph_physical_root_delta(geph_physical_root_delta)
     )
-    sqlite_bindings = sqlite_repair_bindings() if sqlite_repair_delta is not None else {}
-    sqlite_repair_bootstrap = (
+    manifest = changed_repair_manifest(changed)
+    bindings = repair_bindings(manifest) if manifest and repair_delta is not None else {}
+    source_repair_bootstrap = (
         event_name == "pull_request"
-        and bool(sqlite_bindings)
-        and sqlite_bindings.keys() <= changed
-        and changed <= sqlite_bindings.keys() | SQLITE_REPAIR_SUPPORT_PATHS
-        and {SQLITE_REPAIR_BINDINGS_PATH, "scripts/ci_scope.py", "scripts/test_ci_scope.py"} <= changed
-        and reviewed_sqlite_repair_delta(sqlite_repair_delta, sqlite_bindings)
+        and bool(bindings)
+        and bindings.keys() <= changed
+        and changed <= bindings.keys() | REPAIR_SUPPORT_PATHS | {manifest}
+        and {"scripts/ci_scope.py", "scripts/test_ci_scope.py"} <= changed
+        and reviewed_repair_delta(repair_delta, bindings)
     )
     return CiScope(
-        geph_bootstrap=geph_bootstrap or rsa_only_bootstrap or physical_root_bootstrap or sqlite_repair_bootstrap,
+        geph_bootstrap=geph_bootstrap or rsa_only_bootstrap or physical_root_bootstrap or source_repair_bootstrap,
         product=product,
         windows=windows,
     )
@@ -899,16 +913,17 @@ def main(argv: list[str] | None = None) -> int:
     python_lock_delta = (python_lock_delta_from_git()
         if args.event_name == "pull_request" and set(paths) & PYTHON_LOCK_FILE_BINDINGS.keys() else None)
     rsa_only_delta = (rsa_only_delta_from_git()
-        if args.event_name == "pull_request" and RSA_ONLY_REVIEW in paths else None)
+        if args.event_name == "pull_request" and RSA_ONLY_FILE_BINDINGS.keys() <= set(paths) else None)
     physical_root_delta = (geph_physical_root_delta_from_git()
         if args.event_name == "pull_request" and GEPH_PHYSICAL_ROOT_REQUIRED <= set(paths) else None)
-    sqlite_delta = (sqlite_repair_delta_from_git(sqlite_repair_bindings())
-        if args.event_name == "pull_request" and SQLITE_REPAIR_BINDINGS_PATH in paths else None)
+    manifest = changed_repair_manifest(set(paths))
+    repair_delta = (repair_delta_from_git(repair_bindings(manifest))
+        if args.event_name == "pull_request" and manifest else None)
     scope = classify_paths(paths, event_name=args.event_name, app_lock_delta=delta,
                            delivery_delta=delivery_delta, python_lock_delta=python_lock_delta,
                            rsa_only_delta=rsa_only_delta,
                            geph_physical_root_delta=physical_root_delta,
-                           sqlite_repair_delta=sqlite_delta)
+                           repair_delta=repair_delta)
     write_github_output(args.github_output, scope)
     print(json.dumps(asdict(scope), sort_keys=True, separators=(",", ":")))
     return 0
