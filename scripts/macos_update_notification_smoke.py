@@ -332,7 +332,15 @@ def _producer_invalid(message: str, *, stage: str = "input_invalid") -> Notifica
 def _read_bounded_json_file(path: Path, *, label: str) -> dict:
     try:
         payload = _read_bounded_regular_file(path, PRODUCER_EVIDENCE_MAX_BYTES)
+    except NotificationQualificationError as exc:
+        raise _producer_invalid(f"{label} is invalid") from exc
+    return parse_producer_document(payload, label=label)
 
+
+def parse_producer_document(payload: bytes, *, label: str) -> dict:
+    if not isinstance(payload, bytes) or not 0 < len(payload) <= PRODUCER_EVIDENCE_MAX_BYTES:
+        raise _producer_invalid(f"{label} is invalid")
+    try:
         def unique_object(pairs: list[tuple[str, object]]) -> dict:
             value = {}
             for key, item in pairs:
@@ -418,9 +426,22 @@ def validate_candidate_producer_evidence(
     ):
         raise _producer_invalid("candidate producer attempt is invalid", stage="attempt_invalid")
 
+    return producer_job_artifact(
+        repository=repository, source_commit=source_commit, candidate_run_id=candidate_run_id,
+        producer_attempt=producer_attempt, qualification_run_attempt=qualification_run_attempt,
+        run=_read_bounded_json_file(run_metadata_path, label="workflow run evidence"),
+        jobs_payload=_read_bounded_json_file(jobs_path, label="workflow jobs evidence"),
+        artifacts_payload=_read_bounded_json_file(artifacts_path, label="workflow artifacts evidence"),
+    )
+
+
+def producer_job_artifact(
+    *, repository: str, source_commit: str, candidate_run_id: int, producer_attempt: int,
+    qualification_run_attempt: int, run: dict, jobs_payload: dict, artifacts_payload: dict,
+) -> CandidateProducerEvidence:
+    """Bind the assembler job in one attempt to the artifact it uploaded."""
     pending = []
     observed = {}
-    run = _read_bounded_json_file(run_metadata_path, label="workflow run evidence")
     repository_value = run.get("repository")
     head_repository = run.get("head_repository")
     if (
@@ -450,7 +471,6 @@ def validate_candidate_producer_evidence(
     ):
         raise _producer_invalid("workflow run evidence is invalid", stage="run_invalid")
 
-    jobs_payload = _read_bounded_json_file(jobs_path, label="workflow jobs evidence")
     jobs = jobs_payload.get("jobs")
     if (
         not isinstance(jobs, list)
@@ -494,10 +514,6 @@ def validate_candidate_producer_evidence(
             if job_completed < job_started:
                 raise _producer_invalid("candidate producer job timing is invalid", stage="job_timing_invalid")
 
-    artifacts_payload = _read_bounded_json_file(
-        artifacts_path,
-        label="workflow artifacts evidence",
-    )
     artifacts = artifacts_payload.get("artifacts")
     if (
         not isinstance(artifacts, list)

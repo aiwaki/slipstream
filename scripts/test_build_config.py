@@ -430,7 +430,6 @@ class BuildConfigTests(unittest.TestCase):
         self.assertEqual(ci.count("name: release-candidate-${{ github.sha }}"), 1)
         self.assertEqual(ci.count("artifact-ids: ${{ needs.assemble-release-candidate.outputs.candidate-artifact-id }}"), 4)
 
-        self.assertIn("release-candidate-${{ github.sha }}", qualification)
         self.assertIn("scripts/release_candidate.py verify", qualification)
         self.assertIn("name: owned-geph-diagnostic", qualification)
         self.assertIn("inputs.diagnostic_only == true", qualification)
@@ -443,7 +442,6 @@ class BuildConfigTests(unittest.TestCase):
         self.assertNotIn("Build the frozen daemon", qualification)
         self.assertNotIn("Build the packaged app", qualification)
 
-        self.assertIn("release-candidate-${{ github.sha }}", readiness)
         self.assertIn("scripts/live_site_release_smoke.py", readiness)
         self.assertIn("scripts/packaged_invisibility_soak.py", readiness)
         self.assertIn("--duration-seconds 1800", readiness)
@@ -543,7 +541,31 @@ class BuildConfigTests(unittest.TestCase):
         self.assertNotIn("Build the frozen daemon", readiness)
         self.assertNotIn("Build the packaged app", readiness)
 
-        for protected in (qualification, readiness):
+        for protected, resolver in ((qualification, "candidate-run"), (readiness, "candidate")):
+            outputs = "${{ steps." + resolver + ".outputs."
+            selection = protected.index("scripts/release_candidate_producer.py select")
+            download = protected.index("- uses: actions/download-artifact@")
+            producer = protected.index("scripts/release_candidate_producer.py verify")
+            first_use = protected.index("scripts/release_candidate.py verify")
+            self.assertLess(selection, download)
+            self.assertLess(download, producer)
+            self.assertLess(producer, first_use)
+            self.assertIn('[[ "$artifact_id" =~ ^[1-9][0-9]*$ ]]', protected[selection:download])
+            self.assertIn("artifact-ids: " + outputs + "artifact_id }}", protected[download:producer])
+            self.assertIn("digest-mismatch: error", protected[download:producer])
+            self.assertIn("ARTIFACT_ID: " + outputs + "artifact_id }}", protected[download:producer])
+            self.assertIn("QUALIFICATION_ATTEMPT: " + outputs + "qualification_attempt }}", protected[download:producer])
+            self.assertIn('--artifact-id "$ARTIFACT_ID"', protected[producer:first_use])
+            self.assertNotIn("name: release-candidate-", protected[download:producer])
+            candidate_attempts = re.findall(
+                r'--(?:expected-workflow|expected-candidate|candidate)-run-attempt "([^"]+)"',
+                protected[first_use:],
+            )
+            self.assertEqual(
+                candidate_attempts,
+                ["${{ steps.candidate-producer.outputs.run_attempt }}"]
+                * (2 if protected == qualification else 5),
+            )
             self.assertNotRegex(
                 protected,
                 r"(?m)^\s+!\s+(?:sudo\s+)?launchctl\s+print\b",
@@ -780,7 +802,14 @@ class BuildConfigTests(unittest.TestCase):
         self.assertIn("- assemble-release-candidate", workflow)
 
         self.assertIn("release_candidate_run_id", publisher)
-        self.assertIn("release_candidate_run_attempt", publisher)
+        self.assertIn("candidate_ci_attempt", publisher)
+        producer_attempt = '"${{ steps.candidate-producer.outputs.run_attempt }}"'
+        for flag in (
+            "--expected-workflow-run-attempt",
+            "--expected-candidate-run-attempt",
+            "--candidate-run-attempt",
+        ):
+            self.assertIn(f"{flag} {producer_attempt}", publisher)
         self.assertIn("qualification_run_id", publisher)
         self.assertIn("qualification_run_attempt", publisher)
         self.assertIn("readiness_run_id", publisher)
@@ -1776,9 +1805,23 @@ class BuildConfigTests(unittest.TestCase):
             "publisher repair requires all four exact evidence run IDs", publication
         )
         self.assertIn('echo "source_commit=$source_commit"', resolution)
-        self.assertIn(
-            "release-candidate-${{ steps.ver.outputs.source_commit }}", publication
-        )
+        download = publication.index("- uses: actions/download-artifact@")
+        producer = publication.index("- name: Authenticate candidate producer attempt")
+        audit = publication.index("- name: Download the exact full Geph dependency audit")
+        select = publication.index("scripts/release_candidate_producer.py select")
+        self.assertLess(select, download)
+        self.assertIn('--source-commit "$SOURCE_COMMIT"', publication[select:download])
+        self.assertIn('--qualification-attempt "$candidate_ci_attempt"', publication[select:download])
+        self.assertIn('[[ "$candidate_artifact_id" =~ ^[1-9][0-9]*$ ]]', publication[select:download])
+        self.assertIn("artifact-ids: ${{ steps.runs.outputs.candidate_artifact_id }}", publication[download:producer])
+        self.assertIn("digest-mismatch: error", publication[download:producer])
+        verify = publication[producer:audit]
+        self.assertIn("SOURCE_COMMIT: ${{ steps.ver.outputs.source_commit }}", verify)
+        self.assertIn("ARTIFACT_ID: ${{ steps.runs.outputs.candidate_artifact_id }}", verify)
+        self.assertIn("QUALIFICATION_ATTEMPT: ${{ steps.runs.outputs.candidate_ci_attempt }}", verify)
+        self.assertIn("scripts/release_candidate_producer.py verify", verify)
+        self.assertIn('--source-commit "$SOURCE_COMMIT"', verify)
+        self.assertIn('--artifact-id "$ARTIFACT_ID"', verify)
         self.assertIn('--source-commit "$SOURCE_COMMIT"', publication)
         self.assertIn('--source-digest "$SOURCE_COMMIT"', publication)
         self.assertIn(

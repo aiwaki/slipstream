@@ -1,5 +1,6 @@
-import io
+import copy
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ from unittest import mock
 import pytest
 
 from scripts import macos_update_notification_smoke as smoke
+from scripts import release_candidate_producer as producer
 
 
 SOURCE = "1" * 40
@@ -183,6 +185,52 @@ def _producer_payloads(*, producer_attempt=1, qualification_attempt=2):
         ],
     }
     return manifest, run, jobs, artifacts
+
+
+@pytest.mark.parametrize("case", [
+    "initial", "retained", "ci_still_running", "ci_failed", "wrong_download",
+    "failed_assembler", "different_artifact", "future_builder", "missing_original_jobs",
+])
+def test_completed_release_candidate_producer(tmp_path, case):
+    latest = 1 if case == "initial" else 2
+    manifest, run, original, artifacts = _producer_payloads(qualification_attempt=latest)
+    repo = "aiwaki/slipstream"
+    base = f"repos/{repo}/actions/runs/77"
+    run.update(status="completed", conclusion="success")
+    logical = copy.deepcopy(original)
+    logical["jobs"][0].update(run_attempt=latest)
+    download = 201
+    if case == "ci_still_running":
+        run.update(status="in_progress", conclusion=None)
+    elif case == "ci_failed":
+        run["conclusion"] = "failure"
+    elif case == "wrong_download":
+        download += 1
+    elif case == "failed_assembler":
+        original["jobs"][0]["conclusion"] = "failure"
+    elif case == "different_artifact":
+        # The later attempt built another artifact. Its ID cannot vouch for OLD.
+        logical["jobs"][0].update(started_at="2026-08-20T01:00:00Z", completed_at="2026-08-20T01:05:00Z")
+        download += 1
+        artifacts["artifacts"].append(dict(artifacts["artifacts"][0], id=download, created_at="2026-08-20T01:04:00Z"))
+        artifacts["total_count"] += 1
+    elif case == "future_builder":
+        manifest["builder"]["run_attempt"] = latest + 1
+    elif case == "missing_original_jobs":
+        original.update(jobs=[], total_count=0)
+    docs = {base: run, base + "/artifacts?per_page=100": artifacts,
+            base + "/attempts/1/jobs?per_page=100": original,
+            base + f"/attempts/{latest}/jobs?per_page=100": logical}
+    def fetch(endpoint, timeout):
+        return json.dumps(docs[endpoint]).encode()
+
+    (tmp_path / smoke.release_candidate.MANIFEST_NAME).write_text(json.dumps(manifest), encoding="utf-8")
+    if case in {"initial", "retained"}:
+        assert producer._verified_assembly(repo, SOURCE, 77, latest, fetch=fetch).artifact_id == download
+        assert producer.verified_producer(tmp_path, repo, SOURCE, 77, latest, artifact_id=download, fetch=fetch) == 1
+    else:
+        with pytest.raises((RuntimeError, ValueError)):
+            producer.verified_producer(tmp_path, repo, SOURCE, 77, latest, artifact_id=download, fetch=fetch)
 
 
 def _write_producer_evidence(root: Path, payloads) -> dict:

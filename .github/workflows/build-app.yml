@@ -566,15 +566,23 @@ jobs:
               raise SystemExit("run attempt is invalid")
           ' "$SOURCE_COMMIT" "${{ github.repository }}" workflow_dispatch \
             release-readiness.yml <<< "$readiness_metadata"
-          candidate_attempt="$(python3 -c \
+          candidate_ci_attempt="$(python3 -c \
             'import json,sys; print(json.load(sys.stdin)["run_attempt"])' \
             <<< "$candidate_metadata")"
+          candidate_artifact_id="$(python3 scripts/release_candidate_producer.py select \
+            --repository "$GITHUB_REPOSITORY" --source-commit "$SOURCE_COMMIT" \
+            --run-id "$candidate_run" --qualification-attempt "$candidate_ci_attempt")"
+          [[ "$candidate_artifact_id" =~ ^[1-9][0-9]*$ ]] || {
+            echo "expected one numeric release candidate artifact ID" >&2
+            exit 1
+          }
           readiness_attempt="$(python3 -c \
             'import json,sys; print(json.load(sys.stdin)["run_attempt"])' \
             <<< "$readiness_metadata")"
           qualification_attempt="$readiness_attempt"
           echo "release_candidate_run_id=$candidate_run" >> "$GITHUB_OUTPUT"
-          echo "release_candidate_run_attempt=$candidate_attempt" >> "$GITHUB_OUTPUT"
+          echo "candidate_ci_attempt=$candidate_ci_attempt" >> "$GITHUB_OUTPUT"
+          echo "candidate_artifact_id=$candidate_artifact_id" >> "$GITHUB_OUTPUT"
           echo "dependency_audit_run_id=$dependency_audit_run" >> "$GITHUB_OUTPUT"
           echo "dependency_audit_run_attempt=$dependency_audit_attempt" >> "$GITHUB_OUTPUT"
           echo "qualification_run_id=$qualification_run" >> "$GITHUB_OUTPUT"
@@ -595,10 +603,27 @@ jobs:
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: release-candidate-${{ steps.ver.outputs.source_commit }}
+          artifact-ids: ${{ steps.runs.outputs.candidate_artifact_id }}
+          digest-mismatch: error
           path: dist-candidate
           run-id: ${{ steps.runs.outputs.release_candidate_run_id }}
           github-token: ${{ github.token }}
+
+      - name: Authenticate candidate producer attempt
+        id: candidate-producer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_COMMIT: ${{ steps.ver.outputs.source_commit }}
+          CI_RUN_ID: ${{ steps.runs.outputs.release_candidate_run_id }}
+          QUALIFICATION_ATTEMPT: ${{ steps.runs.outputs.candidate_ci_attempt }}
+          ARTIFACT_ID: ${{ steps.runs.outputs.candidate_artifact_id }}
+        run: |
+          set -euo pipefail
+          builder_attempt="$(python3 scripts/release_candidate_producer.py verify \
+            --candidate-dir dist-candidate --repository "$GITHUB_REPOSITORY" \
+            --source-commit "$SOURCE_COMMIT" --run-id "$CI_RUN_ID" \
+            --qualification-attempt "$QUALIFICATION_ATTEMPT" --artifact-id "$ARTIFACT_ID")"
+          echo "run_attempt=$builder_attempt" >> "$GITHUB_OUTPUT"
 
       - name: Download the exact full Geph dependency audit
         if: steps.ver.outputs.resume_release_id == ''
@@ -649,7 +674,7 @@ jobs:
             --source-date-epoch "${{ steps.ver.outputs.source_date_epoch }}" \
             --target "$SLIPSTREAM_TAURI_TARGET" \
             --expected-workflow-run-id "${{ steps.runs.outputs.release_candidate_run_id }}" \
-            --expected-workflow-run-attempt "${{ steps.runs.outputs.release_candidate_run_attempt }}" \
+            --expected-workflow-run-attempt "${{ steps.candidate-producer.outputs.run_attempt }}" \
             --app-tree "$RUNNER_TEMP/candidate-app/Slipstream.app"
           python3 scripts/release_candidate.py verify-proof \
             --candidate-dir dist-candidate \
@@ -657,7 +682,7 @@ jobs:
             --expected-qualification-run-id "${{ steps.runs.outputs.qualification_run_id }}" \
             --expected-qualification-run-attempt "${{ steps.runs.outputs.qualification_run_attempt }}" \
             --expected-qualification-workflow .github/workflows/release-readiness.yml \
-            --expected-candidate-run-attempt "${{ steps.runs.outputs.release_candidate_run_attempt }}"
+            --expected-candidate-run-attempt "${{ steps.candidate-producer.outputs.run_attempt }}"
           python3 scripts/release_readiness.py verify \
             --candidate-dir dist-candidate \
             --app-tree "$RUNNER_TEMP/candidate-app/Slipstream.app" \
@@ -665,7 +690,7 @@ jobs:
             --soak-report dist-readiness/invisibility-soak.json \
             --transport-report dist-readiness/transport-mechanics.json \
             --candidate-run-id "${{ steps.runs.outputs.release_candidate_run_id }}" \
-            --candidate-run-attempt "${{ steps.runs.outputs.release_candidate_run_attempt }}" \
+            --candidate-run-attempt "${{ steps.candidate-producer.outputs.run_attempt }}" \
             --readiness-run-id "${{ steps.runs.outputs.readiness_run_id }}" \
             --readiness-run-attempt "${{ steps.runs.outputs.readiness_run_attempt }}" \
             --proof dist-readiness/release-readiness.json \

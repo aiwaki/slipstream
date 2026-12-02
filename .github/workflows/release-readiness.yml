@@ -129,18 +129,42 @@ jobs:
           if not isinstance(run.get("run_attempt"), int) or run["run_attempt"] <= 0:
               raise SystemExit("candidate run attempt is invalid")
           ' "$GITHUB_SHA" "${{ github.repository }}" <<< "$metadata"
-          run_attempt="$(python3 -c \
+          qualification_attempt="$(python3 -c \
             'import json,sys; print(json.load(sys.stdin)["run_attempt"])' \
             <<< "$metadata")"
+          artifact_id="$(python3 scripts/release_candidate_producer.py select \
+            --repository "$GITHUB_REPOSITORY" --source-commit "$GITHUB_SHA" \
+            --run-id "$run_id" --qualification-attempt "$qualification_attempt")"
+          [[ "$artifact_id" =~ ^[1-9][0-9]*$ ]] || {
+            echo "expected one numeric release candidate artifact ID" >&2
+            exit 1
+          }
           echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
-          echo "run_attempt=$run_attempt" >> "$GITHUB_OUTPUT"
+          echo "qualification_attempt=$qualification_attempt" >> "$GITHUB_OUTPUT"
+          echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: release-candidate-${{ github.sha }}
+          artifact-ids: ${{ steps.candidate.outputs.artifact_id }}
+          digest-mismatch: error
           path: dist-candidate
           run-id: ${{ steps.candidate.outputs.run_id }}
           github-token: ${{ github.token }}
+
+      - name: Authenticate candidate producer attempt
+        id: candidate-producer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN_ID: ${{ steps.candidate.outputs.run_id }}
+          QUALIFICATION_ATTEMPT: ${{ steps.candidate.outputs.qualification_attempt }}
+          ARTIFACT_ID: ${{ steps.candidate.outputs.artifact_id }}
+        run: |
+          set -euo pipefail
+          builder_attempt="$(python3 scripts/release_candidate_producer.py verify \
+            --candidate-dir dist-candidate --repository "$GITHUB_REPOSITORY" \
+            --source-commit "$GITHUB_SHA" --run-id "$CI_RUN_ID" \
+            --qualification-attempt "$QUALIFICATION_ATTEMPT" --artifact-id "$ARTIFACT_ID")"
+          echo "run_attempt=$builder_attempt" >> "$GITHUB_OUTPUT"
 
       - name: Verify and unpack exact candidate
         env:
@@ -171,7 +195,7 @@ jobs:
             --source-date-epoch "$(git show -s --format=%ct "$GITHUB_SHA")" \
             --target "$SLIPSTREAM_TAURI_TARGET" \
             --expected-workflow-run-id "${{ steps.candidate.outputs.run_id }}" \
-            --expected-workflow-run-attempt "${{ steps.candidate.outputs.run_attempt }}" \
+            --expected-workflow-run-attempt "${{ steps.candidate-producer.outputs.run_attempt }}" \
             --app-tree "$RUNNER_TEMP/candidate-app/Slipstream.app"
           app="$RUNNER_TEMP/candidate-app/Slipstream.app"
           test "$(
@@ -209,7 +233,7 @@ jobs:
             --app-bundle "$RUNNER_TEMP/candidate-app/Slipstream.app" \
             --source-commit "$GITHUB_SHA" \
             --candidate-run-id "${{ steps.candidate.outputs.run_id }}" \
-            --candidate-run-attempt "${{ steps.candidate.outputs.run_attempt }}" \
+            --candidate-run-attempt "${{ steps.candidate-producer.outputs.run_attempt }}" \
             --readiness-run-id "$GITHUB_RUN_ID" \
             --readiness-run-attempt "$GITHUB_RUN_ATTEMPT" \
             --output dist-readiness/transport-mechanics.json
@@ -540,7 +564,7 @@ jobs:
             --qualification-run-id "$GITHUB_RUN_ID" \
             --qualification-run-attempt "$GITHUB_RUN_ATTEMPT" \
             --qualification-workflow .github/workflows/release-readiness.yml \
-            --expected-candidate-run-attempt "${{ steps.candidate.outputs.run_attempt }}" \
+            --expected-candidate-run-attempt "${{ steps.candidate-producer.outputs.run_attempt }}" \
             --app-tree "$RUNNER_TEMP/candidate-app/Slipstream.app"
           python3 scripts/release_readiness.py create \
             --candidate-dir dist-candidate \
@@ -551,7 +575,7 @@ jobs:
             --soak-exit-status "$soak_status" \
             --transport-report dist-readiness/transport-mechanics.json \
             --candidate-run-id "${{ steps.candidate.outputs.run_id }}" \
-            --candidate-run-attempt "${{ steps.candidate.outputs.run_attempt }}" \
+            --candidate-run-attempt "${{ steps.candidate-producer.outputs.run_attempt }}" \
             --readiness-run-id "$GITHUB_RUN_ID" \
             --readiness-run-attempt "$GITHUB_RUN_ATTEMPT" \
             --output dist-readiness/release-readiness.json
@@ -590,7 +614,7 @@ jobs:
             --soak-report dist-readiness/invisibility-soak.json \
             --transport-report dist-readiness/transport-mechanics.json \
             --candidate-run-id "${{ steps.candidate.outputs.run_id }}" \
-            --candidate-run-attempt "${{ steps.candidate.outputs.run_attempt }}" \
+            --candidate-run-attempt "${{ steps.candidate-producer.outputs.run_attempt }}" \
             --readiness-run-id "$GITHUB_RUN_ID" \
             --readiness-run-attempt "$GITHUB_RUN_ATTEMPT" \
             --proof dist-readiness/release-readiness.json \

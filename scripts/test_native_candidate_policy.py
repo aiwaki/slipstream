@@ -25,8 +25,10 @@ class NativeCandidatePolicyTests(unittest.TestCase):
         self.events, self.policy_paths = [], []
         self.policy_mode = "ok"
         self.attestation_ok = True
-        self.metadata = dict(head_sha=self.source, head_branch="main", event="push",
-                             conclusion="success", path=".github/workflows/ci.yml")
+        self.metadata = dict(id=42, run_attempt=1, head_sha=self.source, head_branch="main", event="push",
+                             repository={"full_name": fixtures.REPOSITORY}, head_repository={"full_name": fixtures.REPOSITORY},
+                             status="completed", conclusion="success", path=".github/workflows/ci.yml")
+        self.latest = dict(self.metadata, run_attempt=2)
         self.native = driver.Native.__new__(driver.Native)
         self.native.args = SimpleNamespace(repository=fixtures.REPOSITORY, gh="fixture-gh")
         self.native.candidate = SimpleNamespace(
@@ -48,6 +50,11 @@ class NativeCandidatePolicyTests(unittest.TestCase):
         if argv[1:3] == ["api", f"repos/{fixtures.REPOSITORY}/actions/runs/42/attempts/1"]:
             self.events.append("main-ci")
             return SimpleNamespace(returncode=0, stdout=json.dumps(self.metadata).encode())
+        if argv[1:4] == ["api", "-H", "Cache-Control: no-cache"]:
+            self.assertGreater(kwargs["timeout"], 0)
+            self.assertEqual(argv[4], f"repos/{fixtures.REPOSITORY}/actions/runs/42")
+            self.events.append("latest-ci")
+            return SimpleNamespace(returncode=0, stdout=json.dumps(self.latest).encode())
         self.assertEqual(argv[1:], ["api", "-H", "Accept: application/vnd.github.raw+json",
             f"repos/{fixtures.REPOSITORY}/contents/security/dependency-audit-policy.json?ref={self.source}"])
         self.events.append("policy")
@@ -87,8 +94,9 @@ class NativeCandidatePolicyTests(unittest.TestCase):
         self.assertEqual(self.events, ["attestation"])
 
     def test_no_policy_fetch_before_successful_exact_main_ci(self):
-        for field, bad in (("head_sha", "b" * 40), ("head_branch", "topic"),
-                           ("event", "pull_request"), ("conclusion", "failure"),
+        for field, bad in (("head_sha", "b" * 40), ("head_branch", "topic"), ("event", "pull_request"),
+                           ("repository", {"full_name": "other/repo"}), ("head_repository", {"full_name": "fork/repo"}),
+                           ("status", "in_progress"), ("id", 43), ("run_attempt", 2),
                            ("path", ".github/workflows/other.yml")):
             with self.subTest(field=field):
                 original = self.metadata[field]
@@ -98,6 +106,40 @@ class NativeCandidatePolicyTests(unittest.TestCase):
                     self.verify()
                 self.assertEqual(self.events, ["attestation", "main-ci"])
                 self.metadata[field] = original
+
+    def test_retained_candidate_uses_later_qualification_but_keeps_builder_pin(self):
+        self.metadata["conclusion"] = "failure"
+
+        def prove(directory, repository, source, run_id, qualification_attempt, *, fetch):
+            self.assertEqual((directory, repository, source, run_id, qualification_attempt),
+                             (self.fixture.release, fixtures.REPOSITORY, self.source, 42, 2))
+            self.assertEqual(json.loads(fetch(f"repos/{repository}/actions/runs/{run_id}", 7)), self.latest)
+            return 1
+
+        with mock.patch("release_candidate_producer.verified_producer", side_effect=prove):
+            self.assertEqual(self.verify(), self.manifest)
+        self.assertEqual(self.events, ["attestation", "main-ci", "latest-ci", "latest-ci", "policy"])
+        self.assertEqual(self.pinned["run_attempt"], self.manifest["builder"]["run_attempt"])
+
+    def test_retained_candidate_refuses_incomplete_or_unrelated_rerun(self):
+        self.metadata["conclusion"] = "failure"
+        for field, bad in (("conclusion", "failure"), ("status", "in_progress"), ("run_attempt", 1),
+                           ("run_attempt", True), ("id", 43), ("head_sha", "b" * 40),
+                           ("repository", {"full_name": "other/repo"}), ("path", ".github/workflows/other.yml")):
+            with self.subTest(field=field), mock.patch.dict(self.latest, {field: bad}):
+                self.events.clear()
+                with self.assertRaisesRegex(driver.Refused, "successful exact main CI"):
+                    self.verify()
+                self.assertEqual(self.events, ["attestation", "main-ci", "latest-ci"])
+
+    def test_later_success_requires_proof_for_the_pinned_builder(self):
+        self.metadata["conclusion"] = "failure"
+        for wrong in (2, True):
+            with self.subTest(wrong=wrong), mock.patch("release_candidate_producer.verified_producer", return_value=wrong):
+                self.events.clear()
+                with self.assertRaisesRegex(driver.Refused, "retained candidate producer mismatch"):
+                    self.verify()
+                self.assertEqual(self.events, ["attestation", "main-ci", "latest-ci"])
 
     def test_source_pin_mismatch_stops_before_github(self):
         self.pinned["source_commit"] = "b" * 40
