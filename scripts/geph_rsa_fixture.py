@@ -7,10 +7,11 @@ from pathlib import Path
 import re
 import shutil
 import stat
-from geph_vendor_source import SQLX_SQLITE_PATH, embedded_package_specs
+from geph_vendor_source import DALEK_PROTOCOL_PACKAGES, SQLX_SQLITE_PATH, embedded_package_specs
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures/geph-rsa-auth"
 SQLITE_FIXTURES = Path(__file__).resolve().parent / "fixtures/geph-sqlite-engine"
+DALEK_BINDING = Path(__file__).resolve().parent / "fixtures/geph-dalek-synthetic.json"
 SQLITE_WRAPPER_TESTS = tuple("sqlite_wrapper_tests::" + name for name in (
     "fixed_engine_identity_and_actual_cache_wal_roundtrip",
     "transaction_rollback_commit_and_column_metadata",
@@ -74,7 +75,7 @@ def has_sqlite_derivative(description: dict) -> bool:
 
 
 def prepare(source: Path, contract: Path, root: Path, *, fixtures: Path = FIXTURES,
-            sqlite_fixtures: Path = SQLITE_FIXTURES) -> dict:
+            sqlite_fixtures: Path = SQLITE_FIXTURES, dalek_binding: Path = DALEK_BINDING) -> dict:
     """Copy current inputs; never copy an older implementation or resolve a lock."""
     catalog_bytes = _read(fixtures / "closure.json")
     catalog = json.loads(catalog_bytes)
@@ -88,7 +89,9 @@ def prepare(source: Path, contract: Path, root: Path, *, fixtures: Path = FIXTUR
     binding = catalog
     binding_bytes = catalog_bytes
     if sqlite:
-        binding_bytes = _read(sqlite_fixtures / "closure.json")
+        packages = embedded_package_specs(description["embedded_packages"])
+        binding_path = dalek_binding if DALEK_PROTOCOL_PACKAGES.keys() <= packages.keys() else sqlite_fixtures / "closure.json"
+        binding_bytes = _read(binding_path)
         binding = json.loads(binding_bytes)
         if (not isinstance(binding, dict) or binding.get("schema_version") != 1
                 or set(binding) != {"schema_version", "source_sha256", "lock_sha256", "production_files",

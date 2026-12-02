@@ -84,3 +84,14 @@ geo-exit routes; local bypass groups such as Discord and YouTube never use it.
 
 `Flowseal/tg-ws-proxy` is Python and is vendored directly into the daemon under
 `vendor/tg-ws-proxy`. It has a separate update and license path.
+
+
+Revision 6 of Geph 0.4.3 updates url, etherparse and curve25519-dalek.
+The client, broker protocol, RPC types and transport use Dalek 3. The signed
+wire fields keep their original serde encoding through the format-only
+ed25519 2.2.3 crate. An unchanged peer can verify a message signed by the
+updated client and the updated client can verify a response from that peer.
+The [compatibility tests](../../security/geph-source-owned-review/dalek-20261202/wire)
+cover both directions with JSON and stdcode. The test fixture includes the old
+implementation for comparison. The shipped Cargo.lock selects curve25519-dalek
+5.1.0.
