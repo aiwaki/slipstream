@@ -996,8 +996,8 @@
       "id": "dalek-wire-2",
       "kind": "review",
       "path": "dalek-20261202/wire/receipt.json",
-      "sha256": "3c58eee971ad26a8e48559cf3167970a81479fcfdd4f5f7a133ca354b140b83f",
-      "size": 2991
+      "sha256": "55be549b49d21d43ff14621fa76be844424ffb05788d41ac2ac8c6eb948bdbc0",
+      "size": 3010
     },
     {
       "id": "dalek-wire-3",
@@ -1010,8 +1010,8 @@
       "id": "dalek-wire-4",
       "kind": "review",
       "path": "dalek-20261202/wire/src/new/rpc.rs",
-      "sha256": "965c5764e1520e645bf9009e607b48a3212fb4748a824f08754281bba896e7d1",
-      "size": 1888
+      "sha256": "7217b22b973cac8fa96a4778ea0693d6fa7eed4c17235ac71d0d42130bc24338",
+      "size": 1887
     },
     {
       "id": "dalek-wire-5",
@@ -1024,8 +1024,8 @@
       "id": "dalek-wire-6",
       "kind": "review",
       "path": "dalek-20261202/wire/src/old/rpc.rs",
-      "sha256": "b1870af7d952884b238f4402bf4197b7150fd5813569a9b07a168d14e82b64c8",
-      "size": 1827
+      "sha256": "1fcb91748ade0963c95b6549e7385bc2dcab4c1f2d5ebf3e7720f4273775107b",
+      "size": 1826
     },
     {
       "id": "dalek-wire-7",

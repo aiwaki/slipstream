@@ -9,9 +9,9 @@
     "Cargo.lock": "79056c67a1d20b5bcd38e5711b3e8216ecf59ec26b75bc9dbc2862f1339dbf69",
     "Cargo.toml": "577b5e2408d6d33e3da36f5bdf874081624ea87519afcb2a81afc8cbf80ceba7",
     "src/lib.rs": "839f9e2a35f63ade5f751d1b352bd85e19adef6c3ac97c8c9c6f97b818a33a58",
-    "src/new/rpc.rs": "965c5764e1520e645bf9009e607b48a3212fb4748a824f08754281bba896e7d1",
+    "src/new/rpc.rs": "7217b22b973cac8fa96a4778ea0693d6fa7eed4c17235ac71d0d42130bc24338",
     "src/new/signed.rs": "b96a8906dfb20256c4a1a61de069e755760b5ce0ed7b75dc7b33327d0f7cd44c",
-    "src/old/rpc.rs": "b1870af7d952884b238f4402bf4197b7150fd5813569a9b07a168d14e82b64c8",
+    "src/old/rpc.rs": "1fcb91748ade0963c95b6549e7385bc2dcab4c1f2d5ebf3e7720f4273775107b",
     "src/old/signed.rs": "1de66fced75c78c5ce71372b2dc5200ff169cfcc6dc932559abb61ac480d27a2"
   },
   "host": "aarch64-apple-darwin",
@@ -51,7 +51,7 @@
     "wrong_domain_and_untrusted_signer_are_rejected_on_both_versions",
     "x25519_ephemeral_handshake_with_json_public_keys"
   ],
-  "rpc_snapshot": "Exact UTF-8 byte range from /// ClientHello represents (inclusive) to /// ClientExitCryptPipe (exclusive) in geph5-misc-rpc/src/exit.rs.",
+  "rpc_snapshot": "UTF-8 source from /// ClientHello represents to the last declaration before /// ClientExitCryptPipe in geph5-misc-rpc/src/exit.rs, ending with one newline.",
   "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14) (Homebrew)",
   "schema_version": 1,
   "scope": "Offline, unprivileged user-space wire interoperability on Apple Silicon. No live broker, exit or account was used. These fixtures compare released and candidate DTOs, not a complete session or release build.",

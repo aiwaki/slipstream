@@ -526,7 +526,7 @@ DALEK_REPAIR_BINDINGS_PATH = "scripts/fixtures/geph-dalek-bootstrap.json"
 # Each public source transition is bound independently. A PR may use only one.
 REPAIR_MANIFEST_DIGESTS = {
     SQLITE_REPAIR_BINDINGS_PATH: "a71cd54bf10dbc250f74fff452f333bb2bb50e4ed51d34f5851aed42e511bc77",
-    DALEK_REPAIR_BINDINGS_PATH: "3dba45479abaf44f3111967a240ab44ad2189986088a3553d1b52be4f724cda9",
+    DALEK_REPAIR_BINDINGS_PATH: "13e69a1ec1659c21609d4ea4900cc513b1fd2b348c9b46ac0bef6aa514ae8bd3",
 }
 REPAIR_SUPPORT_PATHS = frozenset({
     "scripts/ci_scope.py", "scripts/test_ci_scope.py",

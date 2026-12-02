@@ -13,8 +13,12 @@ exception rules and source-review expiry were preserved.
 A direct Dalek 3 upgrade failed three of four initial compatibility checks.
 The adapted encoders passed seven tests, including old/new signed handshakes
 in both directions. See the [wire test receipt](../security/geph-source-owned-review/dalek-20261202/wire/receipt.json).
-Hosted PR checks, main vendor publication, and an account-backed connection
-from a packaged build still require verification.
+PR #492 includes the application and Geph changes together. GitHub passed both
+dependency audits, product checks, the Chrome contract and native Windows checks
+on a6b9eb0e0. The final checks job flagged trailing blank lines in two extracted
+RPC fixtures. The corrected extracts passed the seven wire tests and their
+review bindings were refreshed. Hosted checks on the corrected tree, publication
+of the universal vendor binary and a packaged account-backed connection are pending.
 
 ## Current continuation — 2026-11-20, preview .36
 

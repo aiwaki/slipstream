@@ -42,4 +42,3 @@ pub enum ExitHelloInner {
     /// An X25519 public key to be used in the key exchange process
     X25519(x25519_dalek::PublicKey),
 }
-

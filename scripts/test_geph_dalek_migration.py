@@ -32,7 +32,7 @@ class DalekMigrationTests(unittest.TestCase):
         reviewed_source = vendor.DALEK_MIGRATION_REVIEW_SOURCE_BINDING
         current["source_owned_review"].update(
             source_sha256=reviewed_source[2],
-            review_sha256="18977ded55cbf3fa9ae29e99fe1df7eab0ce9cbd0563d659f6fe5211757c5d34",
+            review_sha256="d128c43273028872737c0d04c94b5508e1c1a91e8b8f13f38110263ce6c5e98a",
         )
 
         def verify(binding):
