@@ -1,5 +1,19 @@
 # Release Policy
 
+## Preview .37 in preparation
+
+Preview .37 includes the tray startup recovery from PR #491. A late owned Geph
+connection can clear the pending start on the original daemon. The updater
+qualification starts with the published .36 build.
+
+The OLD pins are CI `44633339140/1`, source
+`a598fe8e7d4954f0b0892e9af2d3960c00b018a4` and candidate manifest SHA-256
+`e4d4ed65c7c4bf78036ff53afc507d2e414f52cf4a29a596273f241e2361a568`.
+Obtain NEW's pins from the successful .37 main build. Qualify this exact pair
+with the native-root and packaged updater workflows and run protected release
+readiness for the same candidate before promotion. The real public .36 → .37
+update requires the published .37 inventory. [Published OLD preview](https://github.com/aiwaki/slipstream/releases/tag/v0.1.9-preview.36)
+
 ## Unreleased update-cancellation repair — 2026-11-19
 
 The source repair distinguishes a confirmed native Cancel from an installation

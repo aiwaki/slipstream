@@ -1,5 +1,19 @@
 # Current Project State
 
+## Preview .37 preparation — delayed Geph startup
+
+The local .37 source includes the startup recovery from PR #491. The publisher
+requires sequence 37. The packaged updater gate requires .36 → .37 for both
+the normal commit and the crash before acknowledgement. The packaged pair,
+source-binding and native-root tests passed locally (199 tests). The historical
+public-pair and reset-wait tests passed (368 tests, 15 skipped).
+
+The published OLD .36 is `a598fe8e7`, CI `44633339140/1`. Its candidate
+artifact `14583416096` expires on December 3 at 23:07:28 UTC. The native-root
+and packaged workflows both download that artifact. NEW's source SHA, CI run
+and manifest digest must come from the merged .37 candidate. The delayed-start
+diagnostic and the .37 qualification results are still outstanding.
+
 ## December 2 — delayed Geph readiness after starting .36
 
 The installed .36 reported `daemon-geph-not-up` after the root service had
