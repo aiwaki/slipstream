@@ -1460,7 +1460,8 @@ class ChromiumSemanticPackagedSmokeTests(unittest.TestCase):
 
     def test_chrome_cleanup_revalidates_identity_before_signal(self) -> None:
         expected = smoke.ChromeProcess(410, 410, "browser")
-        replacement = smoke.ChromeProcess(410, 999, "foreign")
+        # A group transition allowed for read-only observation still blocks a signal.
+        replacement = smoke.ChromeProcess(410, 999, "browser")
         with mock.patch.object(
             smoke,
             "_owned_chrome_processes",
@@ -2011,6 +2012,8 @@ class ChromiumSemanticPackagedSmokeTests(unittest.TestCase):
                 "_wait_for_owned_chrome_process",
                 return_value=browser,
             ), mock.patch.object(
+                smoke, "_process_start_abstime", return_value=12345,
+            ), mock.patch.object(
                 smoke,
                 "_wait_for_extension_worker",
                 return_value=49152,
@@ -2071,7 +2074,7 @@ class ChromiumSemanticPackagedSmokeTests(unittest.TestCase):
             )
 
     def _exercise_liveness_observation(self, *, launch_pid=4242, browser_state="exact", ready=False, cleanup_error=False,
-                                       launch_query=None):
+                                       launch_query=None, observed_start=12345, becomes_ready=False):
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             root = Path(tmp)
             executable = _fake_chrome_for_testing(root)
@@ -2091,6 +2094,8 @@ class ChromiumSemanticPackagedSmokeTests(unittest.TestCase):
                                 scenario=smoke.INCOMPLETE_RESPONSE_SCENARIO,
                                 snapshot=mock.Mock(return_value=initial))
             clock = [100.0]
+            if becomes_ready:
+                fixture.snapshot.side_effect = (initial, smoke.FixtureSnapshot(2, 1, 1, 1, 1))
             for owner, name, value in (
                 (smoke.lifecycle, "_user_environment", ({"HOME": str(root)}, root)),
                 (smoke, "_launchservices_app_bundle", executable.parents[2]),
@@ -2106,7 +2111,10 @@ class ChromiumSemanticPackagedSmokeTests(unittest.TestCase):
             ):
                 stack.enter_context(mock.patch.object(owner, name, return_value=value))
             stack.enter_context(mock.patch.object(smoke.time, "monotonic", side_effect=lambda: clock[0]))
-            stack.enter_context(mock.patch.object(smoke.time, "sleep", side_effect=AssertionError("unexpected wait")))
+            sleep = stack.enter_context(mock.patch.object(smoke.time, "sleep"))
+            if not becomes_ready:
+                sleep.side_effect = AssertionError("unexpected wait")
+            stack.enter_context(mock.patch.object(smoke, "_process_start_abstime", side_effect=(12345, observed_start)))
             bootstrap = stack.enter_context(mock.patch.object(smoke, "_bootstrap_chrome_launch_agent", return_value=launch))
             admitted = stack.enter_context(mock.patch.object(smoke, "_wait_for_owned_chrome_process", return_value=browser))
             if launch_query is None:
@@ -2138,7 +2146,8 @@ class ChromiumSemanticPackagedSmokeTests(unittest.TestCase):
             admitted.assert_called_once()
             navigation.assert_called_once_with(49152, fixture)
             stop.assert_called_once()
-            fixture.snapshot.assert_called_once()
+            self.assertEqual(fixture.snapshot.call_count, 2 if becomes_ready else 1)
+            self.assertEqual(sleep.call_count, 1 if becomes_ready else 0)
             self.assertEqual(launched.call_count, 0 if ready else 1)
             if launch_query is not None and not ready:
                 launched.assert_called_once_with(("/bin/launchctl", "print", launch.target), check=False)
@@ -2147,10 +2156,11 @@ class ChromiumSemanticPackagedSmokeTests(unittest.TestCase):
 
     def _liveness_detail(self, error):
         self.assertIsInstance(error, smoke.QualificationError)
-        self.assertIn("owned Chrome exited before semantic completion", str(error))
+        self.assertIn("could not verify owned Chrome before semantic completion", str(error))
         self.assertIn("; liveness=", str(error), "first failed liveness predicate was discarded")
         detail = json.loads(str(error).split("; liveness=", 1)[1])
         self.assertEqual(detail["elapsed_ms"], 2500)
+        self.assertEqual(detail["scenario"], smoke.INCOMPLETE_RESPONSE_SCENARIO)
         self.assertEqual(detail["fixture"], {
             "root_visits": 2, "css_requests": 1, "script_requests": 0,
             "image_requests": 1, "ready_requests": 0, "pending_navigation_signals": 0,
@@ -2171,8 +2181,7 @@ class ChromiumSemanticPackagedSmokeTests(unittest.TestCase):
                 self.assertEqual(detail["browser"], {"state": "not_checked"})
 
     def test_liveness_failure_retains_tuple_flags_from_one_process_query(self):
-        for state, flags in (("pid_absent", (False, False, False)),
-                             ("pgid", (True, False, True)), ("command", (True, True, False))):
+        for state, flags in (("pid_absent", (False, False, False)), ("command", (True, True, False))):
             with self.subTest(state=state):
                 result, error, _ = self._exercise_liveness_observation(browser_state=state)
                 self.assertIsNone(result)
@@ -2183,6 +2192,22 @@ class ChromiumSemanticPackagedSmokeTests(unittest.TestCase):
                     "state": "pid_not_in_owned_snapshot" if state == "pid_absent" else "tuple_mismatch",
                     "pid_match": flags[0], "pgid_match": flags[1], "command_match": flags[2], "exact_match": False,
                 })
+
+    def test_liveness_allows_new_pgid_only_for_same_process_generation(self):
+        result, error, _ = self._exercise_liveness_observation(browser_state="pgid", becomes_ready=True)
+        self.assertIsNone(error)
+        self.assertEqual(result, smoke.FixtureSnapshot(2, 1, 1, 1, 1))
+
+    def test_liveness_rejects_unavailable_and_replaced_process_generation(self):
+        for state in ("exact", "pgid"):
+            for start, reason in ((None, "start_unavailable"), (12346, "start_mismatch")):
+                with self.subTest(state=state, start=start):
+                    result, error, _ = self._exercise_liveness_observation(browser_state=state, observed_start=start)
+                    self.assertIsNone(result)
+                    self.assertEqual(self._liveness_detail(error)["browser"], {
+                        "state": reason, "pid_match": True, "command_match": True,
+                        "pgid_match": state == "exact", "exact_match": state == "exact",
+                    })
 
     def test_liveness_failure_retains_the_same_launcher_query_result(self):
         cases = (
@@ -2397,6 +2422,8 @@ class ChromiumSemanticPackagedSmokeTests(unittest.TestCase):
                 smoke,
                 "_wait_for_owned_chrome_process",
                 return_value=browser,
+            ), mock.patch.object(
+                smoke, "_process_start_abstime", return_value=12345,
             ), mock.patch.object(
                 smoke,
                 "_wait_for_extension_worker",

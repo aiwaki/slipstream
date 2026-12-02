@@ -1991,27 +1991,56 @@ def _wait_for_owned_chrome_process(
     raise QualificationError("launcher did not publish the exact Chrome process")
 
 
+class _RusageInfoV0(ctypes.Structure):
+    # Fixed Darwin rusage_info_v0 layout from <sys/resource.h>.
+    _fields_ = [
+        ("uuid", ctypes.c_ubyte * 16),
+        ("usage_counters", ctypes.c_uint64 * 8),
+        ("proc_start_abstime", ctypes.c_uint64),
+        ("proc_exit_abstime", ctypes.c_uint64),
+    ]
+
+
+def _process_start_abstime(pid: int) -> int | None:
+    info = _RusageInfoV0()
+    query = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage
+    query.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_void_p)
+    query.restype = ctypes.c_int
+    if query(pid, 0, ctypes.byref(info)) != 0 or info.proc_exit_abstime:
+        return None
+    return info.proc_start_abstime or None
+
+
 def _owned_chrome_process_alive(
     expected: ChromeProcess,
     uid: int,
     executable: Path,
     profile: Path,
-    ownership: ChromeOwnership | None = None,
+    ownership: ChromeOwnership,
     *,
-    observation: dict[str, object] | None = None,
+    expected_start: int,
+    observation: dict[str, object],
 ) -> bool:
     processes = _owned_chrome_processes(uid, executable, profile, ownership)
-    alive = any(process == expected for process in processes)
-    if observation is not None:
-        same_pid = tuple(process for process in processes if process.pid == expected.pid)
-        observation.update({
-            "state": "exact" if alive else "tuple_mismatch" if same_pid else "pid_not_in_owned_snapshot",
-            "pid_match": bool(same_pid),
-            "pgid_match": any(process.process_group == expected.process_group for process in same_pid),
-            "command_match": any(process.command == expected.command for process in same_pid),
-            "exact_match": alive,
-        })
-    return alive
+    current = next((process for process in processes if process.pid == expected.pid), None)
+    if current is None:
+        observation.update(state="pid_not_in_owned_snapshot", pid_match=False,
+                           pgid_match=False, command_match=False, exact_match=False)
+        return False
+    command_match = current.command == expected.command
+    observation.update(pid_match=True, pgid_match=current.process_group == expected.process_group,
+                       command_match=command_match, exact_match=current == expected)
+    if not command_match:
+        observation["state"] = "tuple_mismatch"
+        return False
+    # PGID can change within a live process. Only its kernel birth time can
+    # establish continuity across that transition or reject a recycled PID.
+    start = _process_start_abstime(current.pid)
+    if start != expected_start:
+        observation["state"] = "start_unavailable" if start is None else "start_mismatch"
+        return False
+    observation["state"] = "same_process"
+    return True
 
 
 def _signal_owned_chrome_processes(
@@ -2023,13 +2052,8 @@ def _signal_owned_chrome_processes(
 ) -> None:
     observed = _owned_chrome_processes(uid, executable, profile, ownership)
     for process in reversed(observed):
-        if not _owned_chrome_process_alive(
-            process,
-            uid,
-            executable,
-            profile,
-            ownership,
-        ):
+        # A signal requires the full, freshly enumerated tuple, including PGID.
+        if process not in _owned_chrome_processes(uid, executable, profile, ownership):
             continue
         try:
             os.kill(process.pid, signal_number)
@@ -2645,6 +2669,9 @@ def _run_chrome(
             profile,
             ownership,
         )
+        browser_start = _process_start_abstime(browser.pid)
+        if browser_start is None:
+            raise QualificationError("cannot verify the owned Chrome process start time")
         devtools_port = (
             _wait_for_extension_worker(profile, uid)
             if extension is not None
@@ -2692,6 +2719,7 @@ def _run_chrome(
                     executable,
                     profile,
                     ownership,
+                    expected_start=browser_start,
                     observation=browser_observation,
                 )
             ):
@@ -2704,6 +2732,7 @@ def _run_chrome(
                     "launcher": launcher_observation,
                     "browser": browser_observation,
                     "elapsed_ms": max(0, round((time.monotonic() - launch_started_at) * 1000)),
+                    "scenario": fixture.scenario if fixture.scenario in FIXTURE_SCENARIOS else "unknown",
                     "fixture": {name: getattr(snapshot, name) for name in (
                         "root_visits", "css_requests", "script_requests", "image_requests",
                         "ready_requests", "pending_navigation_signals",
@@ -2711,7 +2740,7 @@ def _run_chrome(
                 }
                 liveness_json = json.dumps(liveness, separators=(",", ":"), sort_keys=True)
                 raise _ChromeLivenessError(
-                    "owned Chrome exited before semantic completion; liveness=" + liveness_json,
+                    "could not verify owned Chrome before semantic completion; liveness=" + liveness_json,
                     liveness_json=liveness_json,
                 )
             time.sleep(0.1)

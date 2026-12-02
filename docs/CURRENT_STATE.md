@@ -19,10 +19,18 @@ Stop still works, and crash recovery retains the saved intent.
 All 256 tray library tests passed on Apple Silicon. The protected Geph diagnostic
 now includes an optional native-menu test (`diagnostic_only=true`,
 `delayed_start=true`). Its controller was tested locally. A packaged candidate
-on main is still needed to exercise the real delayed connection. The Mac still
-runs the published .36. The separate .35 → .36 update test remains open in
-PR #490. PR #492 updates application dependencies. Its app audit and native
-Windows checks passed; the bundled Geph audit is independent.
+on main is still needed to exercise the real delayed connection. A later read-only check on December 2 found the standalone
+Geph client running and no installed Slipstream bundle or root launchd service.
+The separate .35 → .36 update test remains open in PR #490. PR #492 carries
+both audited dependency updates needed by this branch.
+
+In the GitHub Chrome contract on 0d97539f7 the browser PID and full command
+matched after launch, but the process group changed. The observer now checks
+the kernel process birth time for continuity and still rechecks the full tuple
+before sending a cleanup signal. Both Chromium test modules passed (114 tests).
+An isolated local Chrome 149 confirmed the process identity, then timed out
+in Page.navigate. The hosted Chrome version was 151. The end-to-end result
+on the corrected observer is pending.
 
 ## Previous checkpoint — 2026-11-20, preview .36
 
