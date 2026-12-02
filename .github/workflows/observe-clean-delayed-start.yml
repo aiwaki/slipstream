@@ -1,0 +1,78 @@
+name: Observe delayed-start preflight on unused macOS
+on:
+  push:
+    branches: [codex/observe-clean-delayed-start]
+    paths: [.github/workflows/observe-clean-delayed-start.yml]
+permissions:
+  contents: read
+jobs:
+  clean-mac:
+    runs-on: macos-15
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+          ref: ab5f9a816dbd47c97060a49cf4006e877fb764ee
+      - name: Observe the original preflight on a fresh machine
+        env:
+          SLIPSTREAM_DISPOSABLE_CI: '1'
+          PYTHONPATH: scripts
+        run: |
+          set -euo pipefail
+          test ! -e /Library/LaunchDaemons/dev.slipstream.tproxy.plist
+          sudo -n launchctl disable system/dev.slipstream.tproxy
+          python3 - <<'PY'
+          import json, re
+          from pathlib import Path
+          import stop_quit_ui_smoke as ui
+          import geph_owned_lifecycle_smoke as geph
+
+          ui.require_disposable()
+          observed = {}
+          actual = ui.run
+
+          def measured(args, **kw):
+              p = actual(args, **kw)
+              out, err = p.stdout.splitlines(), p.stderr.splitlines()
+              row = {"rc": p.returncode, "stdout_lines": len(out), "stderr_lines": len(err)}
+              command = args[2:] if args[:2] == ["/usr/bin/sudo", "-n"] else args
+              name = Path(command[0]).name
+              if name == "launchctl":
+                  name += ":" + command[1]
+                  row["missing"] = b'Could not find service "dev.slipstream.tproxy" in domain for system' in p.stderr
+                  row["disabled"] = any(re.search(rb'"dev\.slipstream\.tproxy"\s*=>\s*(?:true|disabled)\s*,?\s*$', l) for l in out)
+              if name == "ps":
+                  rows = [l.split(None, 2) for l in out]
+                  row["short_rows"] = sum(len(r) != 3 for r in rows)
+                  row["probe_present"] = any(len(r) == 3 and b"--pending-navigation-browser-probe" in r[2].split() for r in rows)
+                  row["root_daemon"] = any(len(r) == 3 and r[0] == b"0" and r[2].split()[0:1] == [b"/usr/local/slipstream/slipstreamd"] for r in rows)
+              if name == "pfctl":
+                  name = " ".join(command)
+                  row["stderr_kinds"] = sorted({
+                      "altq" if b"ALTQ" in l else "invalid-argument" if b"Invalid argument" in l
+                      else "denied" if b"denied" in l.lower() else "other" for l in err
+                  })
+                  if "Anchors" in command:
+                      words = {l.strip().rstrip(b"/") for l in out}
+                      row["com_apple"] = b"com.apple" in words
+                      row["slipstream"] = bool({b"slipstream", b"com.apple/slipstream"} & words)
+              observed[name] = row
+              return p
+
+          sentinel = geph.ExternalListenerSentinel()
+          try:
+              ui.run = measured
+              observed["install_dir"] = ui.INSTALL_DIR.exists()
+              observed["root_plist"] = ui.ROOT_PLIST.exists()
+              observed["control_occupied"] = bool(geph._listener_pids(9955))
+              observed["residue_names"] = [p.name for p in ui.STOP_RESIDUE if p.exists() or p.is_symlink()]
+              observed["original_root_stopped"] = ui.root_stopped()
+              for selector in ("-sn", "-sr"):
+                  measured(["/usr/bin/sudo", "-n", "/sbin/pfctl", "-a", "com.apple/slipstream", selector], check=False)
+              for options in ([], ["-a", "com.apple"], ["-a", "*"]):
+                  measured(["/usr/bin/sudo", "-n", "/sbin/pfctl", *options, "-s", "Anchors"], check=False)
+              print("CLEAN_MAC_OBSERVATION=" + json.dumps(observed, sort_keys=True))
+          finally:
+              sentinel.close()
+          PY
