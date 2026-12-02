@@ -10,12 +10,14 @@ import subprocess
 import sys
 import time
 from types import SimpleNamespace
+from unittest.mock import Mock
 import urllib.error
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import public_update_preview36_menu_smoke as menu
+import native_root_update as native
 
 EPOCH = 1795160000
 
@@ -140,7 +142,7 @@ def run(clock, responses, durations=None):
     opener = Opener(clock, responses, durations)
     report = menu.public_feed_admission_with_reset_wait(opener=opener)
     assert len(json.dumps(report).encode()) <= 16384
-    assert report["schema_version"] == 2 and report["policy"] == "one_near_reset_v1"
+    assert report["schema_version"] == 2 and report["policy"] == "one_hour_reset_v1"
     assert report["requests_attempted"] == len(opener.calls) == len(report["samples"]) <= 2
     assert report["authenticated"] is report["redirects_followed"] is False
     assert report["future_request_availability_guaranteed"] is False
@@ -158,6 +160,49 @@ def test_eight_second_reset_preserves_original_sample_and_waits_before_second(cl
     wait = report["reset_wait"]
     assert wait["target_unix"] == EPOCH + 9 and wait["requested_seconds"] == wait["elapsed_seconds"] == 9
     assert wait["completed"] is True and wait["refusal_reason"] is None
+
+
+@pytest.mark.parametrize("reset_in", [755, 3600, 3604])
+def test_same_runner_waits_for_hourly_reset_and_rechecks_once(clock, reset_in):
+    report, opener = run(clock, [Response(reset=EPOCH + reset_in),
+                                 Response(200, date=EPOCH + reset_in + 1)])
+    assert report["admitted"] and report["reset_wait"]["completed"]
+    assert clock.sleeps == [reset_in + 1]
+    assert [int(wall - EPOCH) for wall, _ in opener.calls] == [0, reset_in + 1]
+
+
+@pytest.mark.parametrize("admitted", [True, False])
+def test_long_feed_wait_preserves_remaining_native_transaction_budget(clock, monkeypatch, admitted):
+    backend = object.__new__(native.Native)
+    backend.env = {}
+    backend.deadline = clock.monotonic() + 530  # Authentication already used 190 seconds.
+    recorded = []
+    backend.record = lambda kind, value: recorded.append((kind, value))
+    monkeypatch.setattr(native, "time", clock)
+    def finish(argv, *, timeout, **_):
+        assert argv[-1] == "--prelaunch-public-feed"
+        assert timeout == 3655
+        clock.advance(3601)
+        report = {"kind": "prelaunch_public_feed_admission", "admitted": admitted,
+                  "classification": "ready" if admitted else "external_rate_limited"}
+        return subprocess.CompletedProcess(argv, 0, json.dumps(report).encode(), b"")
+    monkeypatch.setattr(subprocess, "run", finish)
+    if admitted:
+        menu.require_public_feed(backend)
+    else:
+        with pytest.raises(native.Refused, match="admission refused"):
+            menu.require_public_feed(backend)
+    assert backend.deadline - clock.monotonic() == 530
+    assert recorded[0][0] == "public_feed_admission" and recorded[0][1]["admitted"] == admitted
+
+
+def test_expired_native_budget_does_not_start_a_new_probe(clock):
+    deadline = clock.monotonic() - 1
+    backend = SimpleNamespace(deadline=deadline, env={}, record=lambda *_: None, run=Mock())
+    with pytest.raises(native.Refused, match="admission refused"):
+        menu.require_public_feed(backend)
+    backend.run.assert_not_called()
+    assert backend.deadline == deadline
 
 
 def test_already_ready_uses_one_probe_and_no_date_requirement(clock):
@@ -191,9 +236,9 @@ def test_untrusted_or_unrelated_failure_never_waits_or_retries(clock, case):
     elif case == "duplicatereset":
         response.headers["X-RateLimit-Reset"] = str(EPOCH + 8)
     elif case == "longreset":
-        response.headers.replace_header("X-RateLimit-Reset", str(EPOCH + 60))
+        response.headers.replace_header("X-RateLimit-Reset", str(EPOCH + menu.MAX_RESET_WAIT_SECONDS))
     elif case == "longretry":
-        response.headers["Retry-After"] = "61"
+        response.headers["Retry-After"] = str(menu.MAX_RESET_WAIT_SECONDS + 1)
     elif case == "staledate":
         response.headers.replace_header("Date", http_date(EPOCH - 2))
     elif case == "futuredate":
@@ -251,13 +296,15 @@ def test_expired_sample_and_overall_deadline_fail_closed(clock, duration):
     assert len(opener.calls) == 2
 
 
-def test_wait_reserves_full_second_sample_budget(clock):
+def test_wait_reserves_full_second_sample_budget(clock, monkeypatch):
+    monkeypatch.setattr(menu, "FEED_ADMISSION_SECONDS", 75)
     response = Response(reset=EPOCH + 69, date=EPOCH + 9)
     report, opener = run(clock, [response], [10])
     assert not report["admitted"] and len(opener.calls) == 1 and clock.sleeps == []
 
 
-def test_late_wake_cannot_spend_reserved_second_sample_budget(clock):
+def test_late_wake_cannot_spend_reserved_second_sample_budget(clock, monkeypatch):
+    monkeypatch.setattr(menu, "FEED_ADMISSION_SECONDS", 75)
     clock.sleep_adjustment = 1
     response = Response(reset=EPOCH + 64, date=EPOCH + 9)
     report, opener = run(clock, [response], [10])
@@ -265,7 +312,7 @@ def test_late_wake_cannot_spend_reserved_second_sample_budget(clock):
     assert report["reset_wait"]["refusal_reason"] == "overall_deadline"
 
 
-@pytest.mark.parametrize("jump,wall,reason", [(70, 0, "overall_deadline"), (3, 0, "late_wake"),
+@pytest.mark.parametrize("jump,wall,reason", [(menu.FEED_ADMISSION_SECONDS, 0, "overall_deadline"), (3, 0, "late_wake"),
                                             (0, 2, "clock_changed")])
 def test_time_change_between_wake_validation_and_second_probe_refuses(clock, monkeypatch, jump, wall, reason):
     original = clock.monotonic

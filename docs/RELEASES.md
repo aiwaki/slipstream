@@ -284,14 +284,14 @@ Evidence is in `preview36-main/public-update36/commit`. No success context or
 public-update acceptance was created, and no automatic retry or rollback was
 started. The published preview and previously accepted candidate gates remain valid.
 
-The follow-up changes only the new public observer's environment preparation.
-It preserves the first response and permits one additional anonymous sample on
-that same runner after a valid nearby reset, with at most60seconds of waiting.
-Both samples, wait timing and final positive quota must pass a separately pinned
-schema2 checker before a public update result can be accepted. Generic403,
-network failures and a second refusal do not authorize more attempts. Historical
-one-sample observers and the failed report above are unchanged. No new hosted
-attempt has yet qualified this observer.
+On December 1 the macOS runner authenticated both published releases. The
+anonymous release feed then returned HTTP 403 with 755 seconds until reset.
+The original 60-second window expired before the updater could be tested.
+[Run 46678220790](https://github.com/aiwaki/slipstream/actions/runs/46678220790)
+
+The revised test can wait through one GitHub quota window on the same runner.
+It retries once after the reported reset time. A second refusal ends the test.
+The update and rollback each still require evidence from the installed app.
 
 Source inspection confirms that the published `.35` and `.36` use the same
 anonymous release-list discovery and return an error on non-200 responses, with

@@ -1,37 +1,32 @@
 # Decisions
 
-### 2026-11-20: bounded prelaunch feed reset wait for public preview .36 tests
+### 2026-12-01: wait for one GitHub quota reset on the same macOS runner
 
-The new `.35 -> .36` observer may prepare its disposable runner with at most two
-anonymous samples of the unchanged public feed before installing or launching
-OLD. A second sample is permitted only after an explicit HTTP403/429 with zero
-remaining quota, complete valid quota headers, a fresh server Date and a reset
-whose wait target is no more than 60 seconds away. The observer deliberately
-accepts only canonical unsigned decimal Retry-After or IMF-fixdate HTTP dates,
-matching the observed GitHub response. Other HTTP date/number representations
-remain unsupported by this narrow admission policy, even if a general HTTP client
-could parse them. Unsupported, malformed or duplicate values cannot authorize a
-retry. The target includes one
-second after reset. One monotonic wait must reach that target without a clock
-discontinuity or excessive oversleep. Each sample is bounded to 10 seconds, the
-whole preparation to 75 seconds, and its subprocess to 80 seconds. An owned POSIX
-interval timer interrupts blocking response reads; a socket inactivity timeout
-alone is insufficient. Unsupported platforms/threads or an already active timer
-refuse admission without taking over the caller's timer.
+The public `.35 → .36` test uses the same macOS runner for release discovery
+and the update. Before launching .35 it makes one anonymous feed request. If
+GitHub returns 403 or 429 with zero quota, the runner may wait once until one
+second past reset or until Retry-After, whichever is later. GitHub applies
+the hourly anonymous quota to the originating IP.
+[GitHub REST rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)
 
-Schema2 retains both original samples and the requested and observed wait. The
-offline checker must independently validate their order, timings and eligibility;
-only the final positive sample with remaining quota admits installation. Generic
-403, transport failures, long reset windows or a second refusal stop the attempt.
-No app action, workflow dispatch, credential, feed substitution or published
-payload change is part of this retry. Historical observers and accepted reports
-retain their one-sample contract.
+The observer requires complete, unique quota headers and a fresh server Date.
+It accepts canonical unsigned decimal Retry-After values and IMF-fixdate dates.
+Invalid headers, clock discontinuities, excessive oversleep and a second refusal
+end the attempt. Each probe has a 10-second deadline. An owned POSIX interval
+timer interrupts blocked reads. An unavailable or already occupied timer
+prevents admission.
 
-This prepares a test environment; it neither reserves future quota nor proves
-that the published application recovers from a rate-limit response. A new hosted
-attempt requires the reviewed observer and matching checker/source pins. The
-failed first `.36` attempt remains failed evidence and is never reinterpreted as
-a passing update or permission for an automatic workflow retry loop.
+The `one_hour_reset_v1` policy permits a wait of up to 3,605 seconds, with
+3,650 seconds for the feed check and 3,655 seconds for its subprocess. The
+native transaction keeps its own time budget. The offline checker validates
+the recorded policy, samples, order and observed times. A positive final
+response permits the real app test to start. Only the app can demonstrate
+discovery, Cancel, installation and rollback.
+
+Runs 44711034559 and 46678220790 stopped before starting .35. The second
+runner had 755 seconds until reset, beyond the previous 60-second policy.
+Keep both original reports. A new attempt requires the reviewed observer
+and matching checker and source pins.
 
 ### 2026-11-10: repair bundled SQLite without opening the native SQLite lane
 
