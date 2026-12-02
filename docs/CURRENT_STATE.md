@@ -2,11 +2,19 @@
 
 ## Preview .37 preparation — delayed Geph startup
 
-The local .37 source includes the startup recovery from PR #491. The publisher
-requires sequence 37. The packaged updater gate requires .36 → .37 for both
+PR #491 merged into main as `7a596421b`. Preview .37 includes its tray startup
+recovery. The publisher requires sequence 37. The packaged updater gate requires .36 → .37 for both
 the normal commit and the crash before acknowledgement. The packaged pair,
 source-binding and native-root tests passed locally (199 tests). The historical
 public-pair and reset-wait tests passed (368 tests, 15 skipped).
+
+The published .35 → .36 Cancel and Install path passed in
+[46932093180](https://github.com/aiwaki/slipstream/actions/runs/46932093180).
+The first pre-ACK rollback job in [46953801118](https://github.com/aiwaki/slipstream/actions/runs/46953801118)
+was cancelled before a runner executed any steps. The fresh
+[rollback run 46958155211](https://github.com/aiwaki/slipstream/actions/runs/46958155211)
+started on the same observer source `405e02d05` and authenticated both published
+candidates. Its rollback outcome remains open.
 
 The published OLD .36 is `a598fe8e7`, CI `44633339140/1`. Its candidate
 artifact `14583416096` expires on December 3 at 23:07:28 UTC. The native-root
