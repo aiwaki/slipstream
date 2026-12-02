@@ -48,8 +48,11 @@ dependency audits, product checks, the Chrome contract and native Windows checks
 on a6b9eb0e0. The final checks job flagged trailing blank lines in two extracted
 RPC fixtures. The corrected extracts passed the seven wire tests and their
 review bindings were refreshed. All required checks on 4ac111534 passed.
-PR #492 merged as 08a171115. GitHub started the universal vendor build
-[46904431860](https://github.com/aiwaki/slipstream/actions/runs/46904431860).
+PR #492 merged as 08a171115. The [vendor build](https://github.com/aiwaki/slipstream/actions/runs/46904431860)
+passed on GitHub, including the universal binary, synthetic tests, audit and
+attestation verification. The [r6 dependency release](https://github.com/aiwaki/slipstream/releases/tag/geph-vendor-0.4.3-r6)
+targets the same commit and contains all nine expected files. The 52 isolated
+public-update reset tests passed on the merged dependencies.
 The published .35 and .36 are unchanged. Original ZIPs for the two root reports
 from 44635969609/1 were checked against the live GitHub SHA-256 digests on
 December 2. Their first expiry is December 3 at 23:17:06 UTC. The observer
