@@ -3,6 +3,7 @@
 from contextlib import ExitStack, contextmanager, nullcontext
 import json
 import os
+import subprocess
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -35,9 +36,9 @@ class DelayedStartTests(unittest.TestCase):
             patch(ui, 'INSTALL_DIR', new=root / 'unused-install')
             patch(ui, 'ROOT_PLIST', new=root / 'unused-plist')
             patch(ui, 'STATUS', new=status)
-            patch(ui, 'root_stopped', return_value=True)
+            patch(smoke, 'require_fresh_start_state')
             patch(ui, 'applescript', return_value='true')
-            patch(geph, '_listener_pids', side_effect=[(), (81,)])
+            patch(geph, '_listener_pids', return_value=(81,))
             patch(ui, 'fixture_admin', return_value=nullcontext(('login', 'password')))
             tray = patch(ui, 'Tray').return_value
             tray.start.return_value = 72
@@ -126,3 +127,92 @@ class DelayedStartTests(unittest.TestCase):
             with self.subTest(after=after, birth=birth, change=change):
                 with self.assertRaises(smoke.ui.QualificationError):
                     smoke.assert_recovered((8, 3), after, b'old', birth, **(good | change))
+
+class FreshStateTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        for key in ("INSTALL_DIR", "ROOT_PLIST"):
+            stack.enter_context(mock.patch.object(smoke.ui, key, self.root / key))
+        stack.enter_context(mock.patch.object(smoke.ui, "STOP_RESIDUE", (self.root / "slipstream.status",)))
+        self.commands = []
+        self.default = {
+            "launchd job": (113, b"", b'Bad request.\nCould not find service "dev.slipstream.tproxy" in domain for system\n'),
+            "launchd disabled state": (0, b'    "dev.slipstream.tproxy" => disabled\n', b""),
+            "listener 1080": (1, b"", b""), "listener 9955": (1, b"", b""),
+            "process census": (0, b"0 1 /sbin/launchd\n501 99 /usr/bin/python\n", b""),
+            "pf NAT rules": (0, b"", b"No ALTQ support in kernel\nALTQ related functions disabled\n"),
+            "pf filter rules": (0, b"", b""),
+            "pf root anchor inventory": (0, b"  com.apple\n", b""),
+            "pf Apple anchor inventory": (0, b"  com.apple/250.Other\n", b""),
+        }
+
+    def check(self, **overrides):
+        def probe(label, args):
+            self.commands.append((label, tuple(args)))
+            return subprocess.CompletedProcess(args, *(self.default | overrides)[label])
+        with mock.patch.object(smoke, "_probe", side_effect=probe):
+            smoke.require_fresh_start_state()
+
+    def test_existing_empty_anchor_and_authoritative_queries(self):
+        self.check()
+        by_label = dict(self.commands)
+        self.assertNotIn("pf root anchor inventory", by_label)
+        self.assertEqual(by_label["launchd job"][:4], ("/usr/bin/sudo", "-n", "/bin/launchctl", "print"))
+        self.assertIn("-iTCP@127.0.0.1:9955", by_label["listener 9955"])
+
+    def test_absent_ruleset_requires_successful_parent_inventory(self):
+        missing = (0, b"", b"No ALTQ support in kernel\nALTQ related functions disabled\n"
+                   b"pfctl: DIOCGETRULES: Invalid argument\n")
+        for root, children in ((b"", None), (b"com.apple\n", b""), (b"  com.apple/\n", b"  other/\n")):
+            with self.subTest(root=root, children=children):
+                self.commands.clear()
+                self.check(**{"pf NAT rules": missing, "pf filter rules": missing,
+                              "pf root anchor inventory": (0, root, b""),
+                              "pf Apple anchor inventory": (0, children, b"")})
+                self.assertIn("pf root anchor inventory", dict(self.commands))
+                self.assertEqual(children is not None, "pf Apple anchor inventory" in dict(self.commands))
+        for child in (b"slipstream", b"com.apple/slipstream"):
+            with self.subTest(child=child), self.assertRaisesRegex(smoke.ui.QualificationError, "listed anchor"):
+                self.check(**{"pf NAT rules": missing, "pf filter rules": missing,
+                              "pf Apple anchor inventory": (0, child, b"")})
+        for result in ((1, b"", b""), (0, b"", b"unknown warning"), (0, b"unparseable entry", b"")):
+            with self.subTest(result=result), self.assertRaisesRegex(smoke.ui.QualificationError, "inventory"):
+                self.check(**{"pf NAT rules": missing, "pf filter rules": missing, "pf root anchor inventory": result})
+        with self.assertRaisesRegex(smoke.ui.QualificationError, "inconsistent pf"):
+            self.check(**{"pf filter rules": missing})
+        for result in ((1, b"", missing[2]), (0, b"", missing[2] * 2),
+                       (0, b"", b"pfctl: permission denied: Invalid argument")):
+            with self.subTest(result=result), self.assertRaisesRegex(smoke.ui.QualificationError, "unavailable"):
+                self.check(**{"pf NAT rules": result})
+
+    def test_each_blocker_has_a_bounded_reason(self):
+        failures = [
+            ("launchd job", (0, b"private service data", b""), "launchd job present"),
+            ("launchd job", (1, b"", b"operation not permitted"), "launchd job unavailable"),
+            ("launchd disabled state", (1, b"", b"denied"), "disabled state unavailable"),
+            ("launchd disabled state", (0, b"", b""), "disabled state unconfirmed"),
+            ("listener 1080", (0, b"999", b""), "listener 1080 present"),
+            ("listener 9955", (1, b"", b"denied"), "listener 9955 unavailable"),
+            ("process census", (1, b"", b"denied"), "census unavailable"),
+            ("process census", (0, b"unknown private", b""), "census malformed"),
+            ("process census", (0, b"0 2 " + os.fsencode(smoke.ui.INSTALL_DIR / "slipstreamd"), b""), "daemon process present"),
+            ("process census", (0, b"2 3 private --pending-navigation-browser-probe", b""), "browser probe process present"),
+            ("pf NAT rules", (0, b"private rule", b""), "pf NAT rules present"),
+            ("pf filter rules", (1, b"", b"private"), "pf filter rules unavailable"),
+        ]
+        for label, result, reason in failures:
+            with self.subTest(label=label, reason=reason), self.assertRaisesRegex(smoke.ui.QualificationError, reason) as caught:
+                self.check(**{label: result})
+            self.assertNotIn("private", str(caught.exception))
+        for path in (smoke.ui.INSTALL_DIR, smoke.ui.ROOT_PLIST, *smoke.ui.STOP_RESIDUE):
+            path.symlink_to(self.root / "absent")
+            with self.subTest(path=path.name), self.assertRaisesRegex(smoke.ui.QualificationError, "existing " + path.name):
+                self.check()
+            path.unlink()
+
+    def test_command_timeout_is_reported_without_arguments_or_stderr(self):
+        with mock.patch.object(smoke.ui, "run", side_effect=subprocess.TimeoutExpired("private", 10)):
+            with self.assertRaisesRegex(smoke.ui.QualificationError, "^fresh startup: launchd job unavailable$"):
+                smoke.require_fresh_start_state()

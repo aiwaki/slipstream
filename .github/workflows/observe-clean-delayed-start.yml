@@ -13,7 +13,6 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           persist-credentials: false
-          ref: ab5f9a816dbd47c97060a49cf4006e877fb764ee
       - name: Observe the original preflight on a fresh machine
         env:
           SLIPSTREAM_DISPOSABLE_CI: '1'
@@ -73,6 +72,10 @@ jobs:
               for options in ([], ["-a", "com.apple"], ["-a", "*"]):
                   measured(["/usr/bin/sudo", "-n", "/sbin/pfctl", *options, "-s", "Anchors"], check=False)
               print("CLEAN_MAC_OBSERVATION=" + json.dumps(observed, sort_keys=True))
+              ui.run = actual
+              import delayed_geph_start_smoke as delayed
+              delayed.require_fresh_start_state()
+              print("CORRECTED_DELAYED_START_PREFLIGHT=passed")
           finally:
               sentinel.close()
           PY
