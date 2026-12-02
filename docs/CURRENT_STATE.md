@@ -1,5 +1,21 @@
 # Current Project State
 
+## December 2 — bundled Geph dependency repair
+
+The macOS Geph dependency audit for PR #491 identified three blocking
+registry findings. This branch updates the Geph 0.4.3 vendor source to
+revision 6. Both Darwin target graphs resolved with the reviewed lock, and the
+source materialized from the original registry archive. A local scan with the
+pinned OSV scanner found zero blocking findings across 408 registry packages
+and six source-owned packages. Six informational findings remain. The existing
+exception rules and source-review expiry were preserved.
+
+A direct Dalek 3 upgrade failed three of four initial compatibility checks.
+The adapted encoders passed seven tests, including old/new signed handshakes
+in both directions. See the [wire test receipt](../security/geph-source-owned-review/dalek-20261202/wire/receipt.json).
+Hosted PR checks, main vendor publication, and an account-backed connection
+from a packaged build still require verification.
+
 ## Current continuation — 2026-11-20, preview .36
 
 Physical checkout: `/Users/aiwaki/.codex/worktrees/geph-route-continuity/slipstream-codebase-audit-20260905`.

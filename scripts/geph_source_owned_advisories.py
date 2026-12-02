@@ -287,7 +287,7 @@ def _osv(payload: bytes, ancestors: set[tuple[str, str]]) -> dict:
     for group in results:
         if not isinstance(group, dict) or group.get("error") or group.get("errors"):
             raise ValueError("source-owned ancestor OSV result is invalid")
-        for entry in _list(group.get("packages"), "OSV packages", 3, nonempty=True):
+        for entry in _list(group.get("packages"), "OSV packages", len(ancestors), nonempty=True):
             if not isinstance(entry, dict) or not isinstance(entry.get("package"), dict) or entry.get("error") or entry.get("errors"):
                 raise ValueError("source-owned ancestor OSV package is invalid")
             package = entry["package"]
@@ -364,7 +364,7 @@ def _query_receipt(receipt_id: str, records: dict, payloads: dict, used: set,
         return identity
 
     found, completed = {}, []
-    for record in _list(receipt["records" if is_records else "queries"], "OSV receipt records", 3, nonempty=True):
+    for record in _list(receipt["records" if is_records else "queries"], "OSV receipt records", 5, nonempty=True):
         common = {"method", "url", "http_status", "path", "sha256"}
         _keys(record, common | ({"query", "size_bytes", "findings", "started_at_utc", "completed_at_utc"}
               if is_records else {"request", "size", "advisories", "request_path", "request_sha256", "requested_at", "received_at"}),
@@ -408,7 +408,7 @@ def _query_receipt(receipt_id: str, records: dict, payloads: dict, used: set,
 def _query_bindings(review: dict, inherited: dict, records: dict, payloads: dict,
                     used: set, evaluated_on: date) -> None:
     selected, receipts = set(), {}
-    for query in _list(review["osv_queries"], "OSV query bindings", 3, nonempty=True):
+    for query in _list(review["osv_queries"], "OSV query bindings", len(inherited), nonempty=True):
         _keys(query, {"name", "version", "response_evidence", "receipt_evidence", "request_evidence"}, "OSV query binding")
         identity = (_text(query["name"], "OSV query name"), _text(query["version"], "OSV query version"))
         if identity not in inherited or identity in selected:
@@ -467,7 +467,7 @@ def validate_source_owned_review(policy_entry: dict, *, sbom: dict, source_path:
     descriptors = {p["path"]: p for p in source["embedded_packages"]["packages"]}
     derivatives = {(p["provenance"]["name"], p["provenance"]["version"]): p for p in descriptors.values() if p["provenance"]["kind"] == "derivative"}
     used, ancestors = set(), set()
-    for ancestor in _list(review["ancestors"], "ancestors", 3, nonempty=True):
+    for ancestor in _list(review["ancestors"], "ancestors", len(derivatives), nonempty=True):
         _keys(ancestor, {"name", "version", "archive_evidence"}, "ancestor")
         identity = (_text(ancestor["name"], "ancestor name"), _text(ancestor["version"], "ancestor version"))
         if identity not in derivatives or identity in ancestors:
@@ -481,7 +481,7 @@ def validate_source_owned_review(policy_entry: dict, *, sbom: dict, source_path:
         _query_bindings(review, inherited, records, payloads, used, evaluated_on)
     packages = {}
     unresolved = affected = 0
-    for package in _list(review["packages"], "packages", 4, nonempty=True):
+    for package in _list(review["packages"], "packages", len(descriptors), nonempty=True):
         _keys(package, {"path", "source_review", "inherited_findings", "manual_findings"}, "package review")
         path = _text(package["path"], "package path")
         if path not in descriptors or path in packages:

@@ -1,0 +1,142 @@
+{
+  "app-tauri/src-tauri/Cargo.lock": [
+    "d725971ef8cca8806364ab57d6eb3cb2d6380e6a120b1ecb13bb26af620817fa",
+    "a7c355b8b17ea60d38a2fe8b14c6880a88e3aeab895a00671746ec3fae283888"
+  ],
+  "crates/slipstream-core/Cargo.lock": [
+    "63d6e31792dc66e8b681361a39076655c86560ce9e4bb4d9c31484a00304d335",
+    "e77f7589b6c14afdace12d04efedae7dd5ce7e20f9a17ed888e299612bc732f6"
+  ],
+  "crates/slipstream-core/Cargo.toml": [
+    "fc35976c3c1b927d9c05e60e23aa4ad9c94baff2585fa578ddc19b2e79a5a514",
+    "6354a6d618c0c23c7812a15acfbbafff489322a0416edede490ab4eb5ad91d37"
+  ],
+  "crates/slipstream-core/src/route_policy_bundle/v1.rs": [
+    "b42d7560552c6b9590f186fa16d6621d8279c7272ec6e43d8c5e70919db279e3",
+    "ae4beb5bcf65400bbcf3b9590735eae6c31c62816315cd6cf07a564038c622c1"
+  ],
+  "crates/slipstream-userspace-stack-effect-evaluation/Cargo.lock": [
+    "c70369df0824eedacc724ce0e71c993feb201af71581dacd5f77166067fa2cc6",
+    "630f75d740be141293f483de36de59c16eb2357839adb35a664f9150c57fdb7f"
+  ],
+  "crates/slipstream-windows-adapter/Cargo.lock": [
+    "7b2299960c57640c26dcd9d96a33e20c9a6cc708d48e0fee76ed2b1bd756c67d",
+    "a4dd1ec3b95296935147afae2a5a2b763001ddffd79954064ebb7414d18ff3b3"
+  ],
+  "crates/slipstream-windows-adapter/Cargo.toml": [
+    "8d3742aaa23cdec738a2e52f4ff4a1c61cd4c0abef8b1cd4cff718a90094c302",
+    "beec62235c41d067227a8c85aac99a48ec8544261c193efe67cef261da4beec9"
+  ],
+  "crates/slipstream-windows-adapter/src/service_scm/v1.rs": [
+    "dea29b9d1f37dd50690ab013a7a27b46e83f6eee8fa96ee4f72a80b8f49761e7",
+    "7a05d82c7b09c93d5dd2c26b199fedcc3d549a68ab5e2c3babb77809268b3d4b"
+  ],
+  "scripts/fixtures/geph-dalek-synthetic.json": [
+    null,
+    "faed6ae14ca304b2b0a6fdee998d820208fcb1d591c58ce38df5dba5003d5b46"
+  ],
+  "scripts/geph_rsa_fixture.py": [
+    "2c6d75a1d6af37e60f4c4bf10ea5861e1f4e8e6257bccad78fad0bebdcde967a",
+    "3453e6af8903e5480d8571fcae48abfb260174d7afa19daa0cb468d9d0e9301b"
+  ],
+  "scripts/geph_source_owned_advisories.py": [
+    "362771d5c30d894e91c22d2b6534e1e3d0632b87d4f239f39d8e73ea04cc851e",
+    "34c22e8e5a8869bec3956418924fbb44111aae491c6950072ac9b15114744b52"
+  ],
+  "scripts/geph_vendor_source.py": [
+    "e20b7e533c5b639f7c9d124cc5514d8cb10cdca7319049fc7c85aaf94471a40a",
+    "089c303b0f5a92ed514eb37a2adead3494b94ef3d97178dbfbaecaad21865673"
+  ],
+  "scripts/test_geph_dalek_migration.py": [
+    null,
+    "c19b54ed14a91f6bc94424d3d4e92b6b4de3237d0785b81ff07087d2ae5f5549"
+  ],
+  "scripts/test_run_geph_synthetic_tests.py": [
+    "c6bc8ea95bb9f19208f1b881104acfcdb741205e67d1846f3176f6129b77d872",
+    "1d427eefed6a5b5016b889421dceea81d1266699d2243237e5b24c1b54e53925"
+  ],
+  "security/geph-dependency-audit-policy.json": [
+    "f3dd676c2de1faf4d5cb2eca455de4b752a84b885fc06fb580a43d1351b75855",
+    "14c0fb5f5b80ed77095483c42765a40fdb08000bcc4f54391457f03ce4da7941"
+  ],
+  "security/geph-source-owned-review/dalek-20261202/ancestors.json": [
+    null,
+    "f7e917d27fd9a69ac95e08849d097eaec2e25d558bba386a4767810dc5ec98d4"
+  ],
+  "security/geph-source-owned-review/dalek-20261202/geph5-misc-rpc-0.4.3.crate": [
+    null,
+    "da2f2ff154323d481ca20e4ed9bbb919407a1dbc6a4ee910ce89cf107404b51a"
+  ],
+  "security/geph-source-owned-review/dalek-20261202/geph5-misc-rpc-request.json": [
+    null,
+    "58b0c1be950dc8fa493a2ae758a8c975abbf80384b5a6156904a3d25f33dd374"
+  ],
+  "security/geph-source-owned-review/dalek-20261202/geph5-misc-rpc-response.json": [
+    null,
+    "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  ],
+  "security/geph-source-owned-review/dalek-20261202/osv-receipt.json": [
+    null,
+    "9439be121fdf097d6ff1e6bf82e44b7d13d3886d9bdfece91d3e48dd59421417"
+  ],
+  "security/geph-source-owned-review/dalek-20261202/sillad-sosistab3-0.3.2.crate": [
+    null,
+    "94906b85976ced9a49897216522bc7b475285fb6c4359ef38aecfd9b6a5b31fa"
+  ],
+  "security/geph-source-owned-review/dalek-20261202/sillad-sosistab3-request.json": [
+    null,
+    "3269028ed7ba9c354c890a34195ed11549619037e789c96374c51c41b33b00bb"
+  ],
+  "security/geph-source-owned-review/dalek-20261202/sillad-sosistab3-response.json": [
+    null,
+    "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  ],
+  "security/geph-source-owned-review/dalek-20261202/source-review.json": [
+    null,
+    "1f2178930bed6170ee6afcfb4fd1559bd921b641133d09c25de0f5da401c5c5b"
+  ],
+  "security/geph-source-owned-review/dalek-20261202/wire/Cargo.lock": [
+    null,
+    "79056c67a1d20b5bcd38e5711b3e8216ecf59ec26b75bc9dbc2862f1339dbf69"
+  ],
+  "security/geph-source-owned-review/dalek-20261202/wire/Cargo.toml": [
+    null,
+    "577b5e2408d6d33e3da36f5bdf874081624ea87519afcb2a81afc8cbf80ceba7"
+  ],
+  "security/geph-source-owned-review/dalek-20261202/wire/receipt.json": [
+    null,
+    "3c58eee971ad26a8e48559cf3167970a81479fcfdd4f5f7a133ca354b140b83f"
+  ],
+  "security/geph-source-owned-review/dalek-20261202/wire/src/lib.rs": [
+    null,
+    "839f9e2a35f63ade5f751d1b352bd85e19adef6c3ac97c8c9c6f97b818a33a58"
+  ],
+  "security/geph-source-owned-review/dalek-20261202/wire/src/new/rpc.rs": [
+    null,
+    "965c5764e1520e645bf9009e607b48a3212fb4748a824f08754281bba896e7d1"
+  ],
+  "security/geph-source-owned-review/dalek-20261202/wire/src/new/signed.rs": [
+    null,
+    "b96a8906dfb20256c4a1a61de069e755760b5ce0ed7b75dc7b33327d0f7cd44c"
+  ],
+  "security/geph-source-owned-review/dalek-20261202/wire/src/old/rpc.rs": [
+    null,
+    "b1870af7d952884b238f4402bf4197b7150fd5813569a9b07a168d14e82b64c8"
+  ],
+  "security/geph-source-owned-review/dalek-20261202/wire/src/old/signed.rs": [
+    null,
+    "1de66fced75c78c5ce71372b2dc5200ff169cfcc6dc932559abb61ac480d27a2"
+  ],
+  "security/geph-source-owned-review/review.json": [
+    "9e9c629f87efd1f9e19fddbafa6bc32a6c3b1bdf5b8913cc4fc86a63bd5b8eb4",
+    "18977ded55cbf3fa9ae29e99fe1df7eab0ce9cbd0563d659f6fe5211757c5d34"
+  ],
+  "vendor/geph/Cargo.lock": [
+    "2d017b845167e97d0a2178acc589851aeffa2269809fca8c63de0d0c925d4143",
+    "f86d5bb7e361369a69cc25e6ae8de17fa342140bece5ce1a3c75eb66b707b83b"
+  ],
+  "vendor/geph/SOURCE.json": [
+    "1fdd3e49418c7a47e06e092dbac411cb8c41022e6688b7115a071bd89c81f9c8",
+    "c1b665dad8b8cd7c3c569598a05a1f829cac7b16d851a7b74f5fe33728a2a0e5"
+  ]
+}

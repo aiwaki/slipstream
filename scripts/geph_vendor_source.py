@@ -92,6 +92,17 @@ SQLITE_REPAIR_REVIEW_POLICY_BINDING = (
     "9a7bbd5d240c14d921bb7d31f4be4a5e4f0c309db217a14815a33c1a1bfe166f",
     "2d1f4f4e70d4a7a354d5f5d22fc00552e0a61067d1131ea286d30df0e8d4eef0",
 )
+# The r5 -> r6 Dalek upgrade preserves the original wire format and review expiry.
+DALEK_MIGRATION_REVIEW_SOURCE_BINDING = (
+    "1fdd3e49418c7a47e06e092dbac411cb8c41022e6688b7115a071bd89c81f9c8",
+    "2d017b845167e97d0a2178acc589851aeffa2269809fca8c63de0d0c925d4143",
+    "c1b665dad8b8cd7c3c569598a05a1f829cac7b16d851a7b74f5fe33728a2a0e5",
+    "f86d5bb7e361369a69cc25e6ae8de17fa342140bece5ce1a3c75eb66b707b83b",
+)
+DALEK_MIGRATION_REVIEW_POLICY_BINDING = (
+    "2d1f4f4e70d4a7a354d5f5d22fc00552e0a61067d1131ea286d30df0e8d4eef0",
+    "86d80923625e1cd97e6242ef340861431e731ff20c47b7ac69f78385f6151380",
+)
 MAX_SOURCE_BYTES = 4 * 1024 * 1024
 MAX_EMBEDDED_FILE_BYTES = 256 * 1024
 MAX_EMBEDDED_BYTES = 1024 * 1024
@@ -161,8 +172,42 @@ SQLX_SQLITE_SPEC = {
 }
 
 
+# Exact local Geph protocol and transport packages required by the Dalek 3 migration.
+DALEK_PROTOCOL_PACKAGES = {
+    "slipstream-vendor/geph5-misc-rpc": {
+        "name": "geph5-misc-rpc", "version": "0.4.3", "license": "ISC",
+        "upstream": ("geph5-misc-rpc", "0.4.3"), "local_dependency": None,
+        "upstream_sha256": "da2f2ff154323d481ca20e4ed9bbb919407a1dbc6a4ee910ce89cf107404b51a",
+        "descriptor_sha256": "9a82b607b17c232e0de21b091c42134d080bf61b06f84480a58fa9f230a19331",
+        "sources": {
+            "src/bridge.rs",
+            "src/client_config.rs",
+            "src/client_control.rs",
+            "src/exit.rs",
+            "src/lib.rs",
+            "src/manager_control.rs",
+            "src/tunnel_command.rs",
+        },
+    },
+    "slipstream-vendor/sillad-sosistab3": {
+        "name": "sillad-sosistab3", "version": "0.3.2", "license": "ISC",
+        "upstream": ("sillad-sosistab3", "0.3.2"), "local_dependency": None,
+        "upstream_sha256": "94906b85976ced9a49897216522bc7b475285fb6c4359ef38aecfd9b6a5b31fa",
+        "descriptor_sha256": "a53b338471d7b62799169c7a95686f37ffc9d679b84458918d1b728d51387b5d",
+        "sources": {
+            "src/dedup.rs",
+            "src/dialer.rs",
+            "src/handshake.rs",
+            "src/lib.rs",
+            "src/listener.rs",
+            "src/state.rs",
+        },
+    },
+}
+
+
 def embedded_package_specs(section: dict) -> dict:
-    """Select either the exact historical closure or its reviewed SQLx addition."""
+    """Select the exact historical, SQLite, or Dalek source closure."""
     packages = section.get("packages")
     if not isinstance(packages, list) or any(not isinstance(p, dict) for p in packages):
         raise ValueError("embedded packages must be reviewed package objects")
@@ -170,10 +215,13 @@ def embedded_package_specs(section: dict) -> dict:
     if any(not isinstance(path, str) for path in paths) or len(paths) != len(set(paths)):
         raise ValueError("unknown or duplicate embedded package path")
     specs = dict(EMBEDDED_PACKAGES)
-    if set(paths) == set(specs) | {SQLX_SQLITE_PATH}:
+    if set(paths) == set(specs) | {SQLX_SQLITE_PATH} | DALEK_PROTOCOL_PACKAGES.keys():
+        specs.update(DALEK_PROTOCOL_PACKAGES)
+        specs[SQLX_SQLITE_PATH] = SQLX_SQLITE_SPEC
+    elif set(paths) == set(specs) | {SQLX_SQLITE_PATH}:
         specs[SQLX_SQLITE_PATH] = SQLX_SQLITE_SPEC
     elif set(paths) != set(specs):
-        raise ValueError("exact legacy three or reviewed SQLite four packages are required")
+        raise ValueError("embedded packages must match a complete reviewed closure")
     return specs
 
 
@@ -185,6 +233,9 @@ def embedded_root_edges(section: dict) -> dict:
     }
     if SQLX_SQLITE_PATH in specs:
         edges[("patch", "crates-io", "sqlx-sqlite")] = ("sqlx-sqlite", SQLX_SQLITE_PATH)
+    for path, package in DALEK_PROTOCOL_PACKAGES.items():
+        if path in specs:
+            edges[("patch", "crates-io", package["name"])] = (package["name"], path)
     return edges
 
 
@@ -295,8 +346,15 @@ def _validate_source_contract(source: dict) -> None:
     if not isinstance(revision, int) or isinstance(revision, bool) or revision < 1:
         raise ValueError("Geph release revision is invalid")
     edits = source.get("source_edits", [])
-    if not isinstance(edits, list) or len(edits) > 16:
+    if not isinstance(edits, list) or len(edits) > 17:
         raise ValueError("invalid Geph source edits")
+    if len(edits) == 17 and (
+        not isinstance(edits[-1], dict)
+        or edits[-1].get("path") != "src/session.rs"
+        or edits[-1].get("before") != "x25519_dalek::EphemeralSecret::random_from_rng(rand_core::OsRng)"
+        or edits[-1].get("after") != "x25519_dalek::EphemeralSecret::random()"
+    ):
+        raise ValueError("unrecognized additional session entropy change")
     for edit in edits:
         if not isinstance(edit, dict):
             raise ValueError("invalid Geph source edit")
@@ -403,6 +461,8 @@ def _validate_embedded_packages(section: object) -> None:
         descriptor = {key: value for key, value in package.items() if key != "sha256"}
         if package["sha256"] != _canonical_digest(descriptor):
             raise ValueError("embedded package descriptor digest mismatch")
+        if "descriptor_sha256" in spec and package["sha256"] != spec["descriptor_sha256"]:
+            raise ValueError("Geph protocol adapter differs from its reviewed source")
         file_list = package["files"]
         mandatory = {"Cargo.toml"} | spec["sources"]
         notices = spec.get("notices", {"LICENSE-ISC.txt": ISC_STANDARD_TEXT_SHA256})
@@ -687,6 +747,13 @@ def _verify_policy_transition(
         hashlib.sha256(previous_canonical.encode("utf-8")).hexdigest(),
         hashlib.sha256(current_canonical.encode("utf-8")).hexdigest(),
     )
+    if (
+        not previous_h2_present
+        and not current_h2_present
+        and verified_source_binding == DALEK_MIGRATION_REVIEW_SOURCE_BINDING
+        and policy_binding == DALEK_MIGRATION_REVIEW_POLICY_BINDING
+    ):
+        return "updated-crypto-and-preserved-geph-wire-format"
     if (
         not previous_h2_present
         and not current_h2_present
