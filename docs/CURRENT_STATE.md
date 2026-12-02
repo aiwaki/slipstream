@@ -23,8 +23,8 @@ now includes an optional native-menu test (`diagnostic_only=true`,
 `delayed_start=true`). Its controller was tested locally. A packaged candidate
 on main is still needed to exercise the real delayed connection. A later read-only check on December 2 found the standalone
 Geph client running and no installed Slipstream bundle or root launchd service.
-The separate .35 → .36 update test remains open in PR #490. PR #492 carries
-both audited dependency updates needed by this branch.
+The separate .35 → .36 update test remains open in PR #490. PR #492 merged into main as 08a171115. The verified universal Geph r6
+release is available for packaging the tray fix.
 
 In the GitHub Chrome contract on 0d97539f7 the browser PID and full command
 matched after launch, but the process group changed. The observer now checks
@@ -51,8 +51,11 @@ PR #492 includes the application and Geph changes together. GitHub passed both
 dependency audits, product checks, the Chrome contract and native Windows checks
 on a6b9eb0e0. The final checks job flagged trailing blank lines in two extracted
 RPC fixtures. The corrected extracts passed the seven wire tests and their
-review bindings were refreshed. Hosted checks on the corrected tree, publication
-of the universal vendor binary and a packaged account-backed connection are pending.
+review bindings were refreshed. All required checks on 4ac111534 passed.
+The [vendor build](https://github.com/aiwaki/slipstream/actions/runs/46904431860)
+built the universal binary, ran its synthetic tests and verified the uploaded
+attestations. The GitHub release tag points to 08a171115 and its nine expected
+assets are present. The packaged delayed-start test still requires a run.
 
 ## Previous checkpoint — 2026-11-20, preview .36
 
