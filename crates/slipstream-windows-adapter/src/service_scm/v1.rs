@@ -173,9 +173,9 @@ fn valid_stable_records(
     intent: Option<&WindowsServiceIntentRecordV1>,
     active_install: Option<&WindowsServiceActiveInstallRecordV1>,
 ) -> bool {
-    intent.map_or(true, |record| record.validate().is_ok())
-        && active_install.map_or(true, |record| record.validate().is_ok())
-        && active_install.map_or(true, |active| {
+    intent.is_none_or(|record| record.validate().is_ok())
+        && active_install.is_none_or(|record| record.validate().is_ok())
+        && active_install.is_none_or(|active| {
             intent.and_then(|record| record.identity.as_ref()) == Some(&active.identity)
         })
 }
@@ -206,7 +206,7 @@ fn intent_allows(
                 intent
                     .identity
                     .as_ref()
-                    .map_or(true, |value| value == identity)
+                    .is_none_or(|value| value == identity)
                     && intent.crash_restart_attempts == 0
             }
             WindowsServiceDesiredState::Unknown | WindowsServiceDesiredState::Running => false,
@@ -216,7 +216,7 @@ fn intent_allows(
                 && intent
                     .identity
                     .as_ref()
-                    .map_or(true, |value| value == identity)
+                    .is_none_or(|value| value == identity)
                 && intent.crash_restart_attempts == 0
         }
     }
@@ -230,7 +230,7 @@ fn active_install_allows(
     match kind {
         ScmActionKind::Register => active_install.is_none(),
         ScmActionKind::Start | ScmActionKind::Stop | ScmActionKind::Unregister => {
-            active_install.map_or(true, |record| &record.identity == identity)
+            active_install.is_none_or(|record| &record.identity == identity)
         }
     }
 }

@@ -123,7 +123,11 @@ pub fn route_policy_canonical_bytes(manifest: &RoutePolicyManifest) -> Vec<u8> {
 
 pub fn route_policy_hash(manifest: &RoutePolicyManifest) -> String {
     let digest = Sha256::digest(route_policy_canonical_bytes(manifest));
-    format!("{digest:x}")
+    let mut hash = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        write!(hash, "{byte:02x}").expect("writing to String cannot fail");
+    }
+    hash
 }
 
 pub fn verify_signed_route_policy_bundle_json(

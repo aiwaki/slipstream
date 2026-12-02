@@ -1,0 +1,66 @@
+{
+  "current_broker_descriptor_sha256": "116eed9b55092e4c3b5789d78c489d00c9f59b20700f17b07bf991c1d73740f1",
+  "lock_sha256": "f86d5bb7e361369a69cc25e6ae8de17fa342140bece5ce1a3c75eb66b707b83b",
+  "original_broker_descriptor_sha256": "5c2d8819035ca6f55da1d8cceca30fba28f274457b00c2375a1ef05abf713cde",
+  "runtime_changes": [
+    "Upgraded signing and key agreement to the upstream Dalek 3 APIs backed by curve25519-dalek 5.1.0.",
+    "The serialized signature fields in the broker and in the RPC validation response delegate to the original ed25519 2.2.3 serde implementation. The former producer/consumer and new implementation exchange bytes through the original stdcode/JSON types.",
+    "The Geph session and sillad transport obtain ephemeral secrets from x25519-dalek 3 using the OS getrandom feature. No application RNG or peer-provided seed is used.",
+    "The runtime implementation of the two new local crates uses the registry source archive except for the exact listed files. The crate manifests disable publication, select the new dependency APIs, and omit an example CLI target and its dev dependency from the bundled transport."
+  ],
+  "source_sha256": "c1b665dad8b8cd7c3c569598a05a1f829cac7b16d851a7b74f5fe33728a2a0e5",
+  "verified_archive_delta": {
+    "geph5-misc-rpc": {
+      "changed": {
+        "Cargo.toml": {
+          "adapted": "a6981061e41a1965fc618f3762aa10992f0284040e6decc4062345131dfb04d2",
+          "original": "6ccd915cb3a0b7b013d6bb691c6553cf2a8ca0f94c11f61143c2c1f135c78430"
+        },
+        "src/exit.rs": {
+          "adapted": "9350cdb30885e42560041cdc3ac5545b44761480a847ebca343ac30c33e7573e",
+          "original": "adc079b856e337b11255715dde6b41d5d6fe1aa9809ded063498babf74fc26f4"
+        }
+      },
+      "license": "ISC (registry manifest)",
+      "original_archive_sha256": "da2f2ff154323d481ca20e4ed9bbb919407a1dbc6a4ee910ce89cf107404b51a",
+      "unchanged": [
+        "src/bridge.rs",
+        "src/client_config.rs",
+        "src/client_control.rs",
+        "src/lib.rs",
+        "src/manager_control.rs",
+        "src/tunnel_command.rs"
+      ]
+    },
+    "sillad-sosistab3": {
+      "changed": {
+        "Cargo.toml": {
+          "adapted": "53cb55f5bfe98772d5152b4df749486d076a6afdbcd5596ea62248c24d3e63e4",
+          "original": "a2010cf37387f90ffece33d6a55b7fbecd012b8ca5046ba83c3acfd582555fd9"
+        },
+        "src/dialer.rs": {
+          "adapted": "10834a6887c0b4567ea4244be072fe51419a57df33d7223a988e7b853b97eceb",
+          "original": "732c04caec616524bbd1e6efe8fce54548015307f22b1c3dfd72fa609fa54790"
+        },
+        "src/handshake.rs": {
+          "adapted": "21cbd226a6fb0b777d1ca76b9d7c255955d9fc09f836b63aa7aaea13769ea5ce",
+          "original": "2d3c5b403a4875f9828bd0f9f63a3d10d3f6d847486a4cccf4ab5bb3e14f9c7e"
+        },
+        "src/listener.rs": {
+          "adapted": "805fe0ee7f85b4ea6e5437242894abaedd6b9e2a825c3a91cca69ae4e7f0d76a",
+          "original": "4910b400ebdd6c6c4f310b3944ed5c7905a045b22051301fba00cd9904f29ed3"
+        },
+        "src/state.rs": {
+          "adapted": "ff6a7614b445dfc951409d77894eaf9298aa1ab4345d5042d3e80eacd6775ab1",
+          "original": "d64d12920df47e73f68747633efa60a4050388ae31af7b8e4f3ddb4dba4dfae1"
+        }
+      },
+      "license": "ISC (registry manifest)",
+      "original_archive_sha256": "94906b85976ced9a49897216522bc7b475285fb6c4359ef38aecfd9b6a5b31fa",
+      "unchanged": [
+        "src/dedup.rs",
+        "src/lib.rs"
+      ]
+    }
+  }
+}
