@@ -28,53 +28,85 @@ class CiScopeTests(unittest.TestCase):
 
     def test_sqlite_repair_bootstrap_requires_complete_exact_delivery_and_pr(self):
         paths, delta, bindings = self.sqlite_repair_fixture()
-        with patch.object(ci_scope, "sqlite_repair_bindings", return_value=bindings):
-            scope = ci_scope.classify_paths(paths, event_name="pull_request", sqlite_repair_delta=delta)
+        with patch.object(ci_scope, "repair_bindings", return_value=bindings):
+            scope = ci_scope.classify_paths(paths, event_name="pull_request", repair_delta=delta)
             self.assertTrue(scope.geph_bootstrap)
             self.assertTrue(scope.product)
-            self.assertFalse(ci_scope.classify_paths(paths, event_name="push", sqlite_repair_delta=delta).geph_bootstrap)
+            self.assertFalse(ci_scope.classify_paths(paths, event_name="push", repair_delta=delta).geph_bootstrap)
             self.assertFalse(ci_scope.classify_paths(paths, event_name="pull_request").geph_bootstrap)
             for missing in paths:
                 with self.subTest(missing=missing):
                     self.assertFalse(ci_scope.classify_paths([p for p in paths if p != missing],
-                        event_name="pull_request", sqlite_repair_delta=delta).geph_bootstrap)
+                        event_name="pull_request", repair_delta=delta).geph_bootstrap)
             for extra in ("spike/tproxy.py", "app-tauri/src-tauri/Cargo.lock", ".github/workflows/ci.yml"):
                 with self.subTest(extra=extra):
                     self.assertFalse(ci_scope.classify_paths(paths + [extra],
-                        event_name="pull_request", sqlite_repair_delta=delta).geph_bootstrap)
+                        event_name="pull_request", repair_delta=delta).geph_bootstrap)
 
     def test_sqlite_repair_refuses_altered_base_head_and_missing_new_file(self):
         paths, delta, bindings = self.sqlite_repair_fixture()
-        with patch.object(ci_scope, "sqlite_repair_bindings", return_value=bindings):
+        with patch.object(ci_scope, "repair_bindings", return_value=bindings):
             for name, pair in delta.items():
                 for side in (0, 1):
                     changed = dict(delta)
                     changed[name] = tuple(b"unreviewed" if i == side else v for i, v in enumerate(pair))
                     with self.subTest(path=name, side=side):
                         self.assertFalse(ci_scope.classify_paths(paths, event_name="pull_request",
-                            sqlite_repair_delta=changed).geph_bootstrap)
+                            repair_delta=changed).geph_bootstrap)
                 changed = dict(delta)
                 del changed[name]
                 self.assertFalse(ci_scope.classify_paths(paths, event_name="pull_request",
-                    sqlite_repair_delta=changed).geph_bootstrap)
-            self.assertFalse(ci_scope.reviewed_sqlite_repair_delta({}, {}))
-            self.assertFalse(ci_scope.reviewed_sqlite_repair_delta(None, bindings))
+                    repair_delta=changed).geph_bootstrap)
+            self.assertFalse(ci_scope.reviewed_repair_delta({}, {}))
+            self.assertFalse(ci_scope.reviewed_repair_delta(None, bindings))
 
     def test_sqlite_repair_inventory_is_hash_pinned_and_closed(self):
         _, _, bindings = self.sqlite_repair_fixture()
         payload = json.dumps(bindings).encode()
         with patch.object(Path, "read_bytes", return_value=payload), \
-                patch.object(ci_scope, "SQLITE_REPAIR_BINDINGS_SHA256", hashlib.sha256(payload).hexdigest()):
-            self.assertEqual(ci_scope.sqlite_repair_bindings(), bindings)
+                patch.dict(ci_scope.REPAIR_MANIFEST_DIGESTS, {ci_scope.SQLITE_REPAIR_BINDINGS_PATH: hashlib.sha256(payload).hexdigest()}):
+            self.assertEqual(ci_scope.repair_bindings(ci_scope.SQLITE_REPAIR_BINDINGS_PATH), bindings)
         with patch.object(Path, "read_bytes", return_value=payload + b" "), \
-                patch.object(ci_scope, "SQLITE_REPAIR_BINDINGS_SHA256", hashlib.sha256(payload).hexdigest()):
-            self.assertEqual(ci_scope.sqlite_repair_bindings(), {})
+                patch.dict(ci_scope.REPAIR_MANIFEST_DIGESTS, {ci_scope.SQLITE_REPAIR_BINDINGS_PATH: hashlib.sha256(payload).hexdigest()}):
+            self.assertEqual(ci_scope.repair_bindings(ci_scope.SQLITE_REPAIR_BINDINGS_PATH), {})
         for malformed in ({}, {"../escape": [None, "a" * 64]},
                           {**bindings, "scripts/ci_scope.py": [None, "a" * 64]}):
             content = json.dumps(malformed).encode()
             with self.subTest(malformed=malformed), patch.object(Path, "read_bytes", return_value=content), \
-                    patch.object(ci_scope, "SQLITE_REPAIR_BINDINGS_SHA256", hashlib.sha256(content).hexdigest()):
-                self.assertEqual(ci_scope.sqlite_repair_bindings(), {})
+                    patch.dict(ci_scope.REPAIR_MANIFEST_DIGESTS, {ci_scope.SQLITE_REPAIR_BINDINGS_PATH: hashlib.sha256(content).hexdigest()}):
+                self.assertEqual(ci_scope.repair_bindings(ci_scope.SQLITE_REPAIR_BINDINGS_PATH), {})
+
+    def test_dalek_delivery_keeps_product_and_windows_required(self):
+        fixture = ci_scope.DALEK_REPAIR_BINDINGS_PATH
+        actual = ci_scope.repair_bindings(fixture)
+        for required in (
+            "vendor/geph/SOURCE.json", "vendor/geph/Cargo.lock",
+            "security/geph-dependency-audit-policy.json", "security/geph-source-owned-review/review.json",
+            "app-tauri/src-tauri/Cargo.lock", "crates/slipstream-core/src/route_policy_bundle/v1.rs",
+            "crates/slipstream-windows-adapter/src/service_scm/v1.rs",
+            "security/geph-source-owned-review/dalek-20261202/wire/receipt.json",
+        ):
+            self.assertIn(required, actual)
+        delta = {p: (b"before", b"after") for p in actual}
+        bindings = {p: tuple(hashlib.sha256(v).hexdigest() for v in pair) for p, pair in delta.items()}
+        support = [fixture, "scripts/ci_scope.py", "scripts/test_ci_scope.py"]
+        paths = [*bindings, *support]
+        with patch.object(ci_scope, "repair_bindings", return_value=bindings):
+            def classify(changed=paths, observed=delta, event="pull_request"):
+                return ci_scope.classify_paths(changed, event_name=event, repair_delta=observed)
+
+            self.assertEqual(classify(), ci_scope.CiScope(True, True, True))
+            self.assertFalse(classify(event="push").geph_bootstrap)
+            for path in paths:
+                with self.subTest(missing=path):
+                    self.assertFalse(classify([p for p in paths if p != path]).geph_bootstrap)
+            for extra in (ci_scope.SQLITE_REPAIR_BINDINGS_PATH, "app-tauri/src-tauri/src/lib.rs",
+                          ".github/workflows/dependency-audit.yml"):
+                self.assertFalse(classify([*paths, extra]).geph_bootstrap)
+            for path in bindings:
+                for altered in ((None, b"after"), (b"before", b"different")):
+                    with self.subTest(path=path, altered=altered):
+                        self.assertFalse(classify(observed={**delta, path: altered}).geph_bootstrap)
 
     def physical_root_fixture(self):
         files = {

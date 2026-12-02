@@ -14,10 +14,20 @@
       "archive_evidence": "sqlite-ancestor-sqlx-sqlite",
       "name": "sqlx-sqlite",
       "version": "0.8.6"
+    },
+    {
+      "archive_evidence": "dalek-archive-geph5-misc-rpc",
+      "name": "geph5-misc-rpc",
+      "version": "0.4.3"
+    },
+    {
+      "archive_evidence": "dalek-archive-sillad-sosistab3",
+      "name": "sillad-sosistab3",
+      "version": "0.3.2"
     }
   ],
   "binding": {
-    "lock_sha256": "2d017b845167e97d0a2178acc589851aeffa2269809fca8c63de0d0c925d4143",
+    "lock_sha256": "f86d5bb7e361369a69cc25e6ae8de17fa342140bece5ce1a3c75eb66b707b83b",
     "packages": [
       {
         "descriptor_sha256": "ca128627b932eb5cb5f80e7de0524d70c9068aff31689b94db8b871c63bc3592",
@@ -30,9 +40,9 @@
         "path": "slipstream-vendor/aws-lc-backend"
       },
       {
-        "descriptor_sha256": "5c2d8819035ca6f55da1d8cceca30fba28f274457b00c2375a1ef05abf713cde",
+        "descriptor_sha256": "116eed9b55092e4c3b5789d78c489d00c9f59b20700f17b07bf991c1d73740f1",
         "files": {
-          "Cargo.toml": "12f142680e648c4295f01a4ee0077cabc5ee1fcca3f96848e06a798cd2228733",
+          "Cargo.toml": "152bb6dd81a497dc4ff82e96808ca7a5b705de3b72c3057afd64abec128aed78",
           "LICENSE-ISC.txt": "242238da85b3c2178895de4294e0a43a5394e479b318762f5b2575f0af551eee",
           "SOURCE-NOTICE.md": "e6ca1999ce226e4210c925ad53a8be414d4ed097fe496bdcb5d92c71296125e6",
           "provenance/Cargo.toml": "5ac09cf49ffc9fc1d61a1783149c26de9c31ed81c73ef46bc0167f3889ffad0e",
@@ -42,9 +52,26 @@
           "src/mac.rs": "85d60b9865609b98756efa62ab909d81b2b99e9d94515e8e9d00f02af4fbcaf8",
           "src/puzzle.rs": "705c63b6458096795c935fcda28eacd9fbf2aa87351b48577ae093fcb985f92a",
           "src/route.rs": "0fdeb37560789eb5418a23ac4ae2e149992e614702fbac1fee7082f5a47d5c08",
-          "src/signed.rs": "1de66fced75c78c5ce71372b2dc5200ff169cfcc6dc932559abb61ac480d27a2"
+          "src/signed.rs": "b96a8906dfb20256c4a1a61de069e755760b5ce0ed7b75dc7b33327d0f7cd44c"
         },
         "path": "slipstream-vendor/geph5-broker-protocol"
+      },
+      {
+        "descriptor_sha256": "9a82b607b17c232e0de21b091c42134d080bf61b06f84480a58fa9f230a19331",
+        "files": {
+          "Cargo.toml": "a6981061e41a1965fc618f3762aa10992f0284040e6decc4062345131dfb04d2",
+          "LICENSE-ISC.txt": "242238da85b3c2178895de4294e0a43a5394e479b318762f5b2575f0af551eee",
+          "SOURCE-NOTICE.md": "d4626c7f0b8748ed5966760bf6165b9f0c6465479a95fe8c824d0d72ba69faa5",
+          "provenance/Cargo.toml": "6ccd915cb3a0b7b013d6bb691c6553cf2a8ca0f94c11f61143c2c1f135c78430",
+          "src/bridge.rs": "6f19cfdb70f0dc715fe213f24f9bec2447b71ca91b7937fab16f2de4c37b1a3b",
+          "src/client_config.rs": "2e8cab4fcf4721eddfd1f69fbc2787f63242f92b4c7ed02c933728b999167ad6",
+          "src/client_control.rs": "db996443c9b89aecc213b0f2eee595e4f6ffb83cd3758e50c5680aec4719513b",
+          "src/exit.rs": "9350cdb30885e42560041cdc3ac5545b44761480a847ebca343ac30c33e7573e",
+          "src/lib.rs": "318b73b9aeecfe10ff208a04af5a49382e7ead139f391472d540d5e39813c78c",
+          "src/manager_control.rs": "bf2d0812ed2e0276b325361ecb45571c8f128495c826ddd761cce0068dc24fe8",
+          "src/tunnel_command.rs": "4914a3cd32197cfb1321c709bb15f38420f422cc0f41e80698ac0ed351b6b764"
+        },
+        "path": "slipstream-vendor/geph5-misc-rpc"
       },
       {
         "descriptor_sha256": "b51d00b9d21979f21d5ae806f4e06b90bf87b3ce16ee9b5a802cfdb4b1b4b18a",
@@ -56,6 +83,22 @@
           "src/lib.rs": "3aab2e8c9c1f4dce6a02ca5f716020f560c6b4e281a59c238051b90991e64bf8"
         },
         "path": "slipstream-vendor/mizaru-client"
+      },
+      {
+        "descriptor_sha256": "a53b338471d7b62799169c7a95686f37ffc9d679b84458918d1b728d51387b5d",
+        "files": {
+          "Cargo.toml": "53cb55f5bfe98772d5152b4df749486d076a6afdbcd5596ea62248c24d3e63e4",
+          "LICENSE-ISC.txt": "242238da85b3c2178895de4294e0a43a5394e479b318762f5b2575f0af551eee",
+          "SOURCE-NOTICE.md": "e270adb127fbe950e083e0fb2f9017df4ef6a205b697ee69e169b6dbaf9d7df6",
+          "provenance/Cargo.toml": "a2010cf37387f90ffece33d6a55b7fbecd012b8ca5046ba83c3acfd582555fd9",
+          "src/dedup.rs": "80d92b873248e198dd0ec06a4619b8a8ac61b8c3b64fdf3b0491a95ecaca2f6b",
+          "src/dialer.rs": "10834a6887c0b4567ea4244be072fe51419a57df33d7223a988e7b853b97eceb",
+          "src/handshake.rs": "21cbd226a6fb0b777d1ca76b9d7c255955d9fc09f836b63aa7aaea13769ea5ce",
+          "src/lib.rs": "17a63b795c25743ccd27c6bab1c33619585e79a5389f2d6ff18e11b084b43a3d",
+          "src/listener.rs": "805fe0ee7f85b4ea6e5437242894abaedd6b9e2a825c3a91cca69ae4e7f0d76a",
+          "src/state.rs": "ff6a7614b445dfc951409d77894eaf9298aa1ab4345d5042d3e80eacd6775ab1"
+        },
+        "path": "slipstream-vendor/sillad-sosistab3"
       },
       {
         "descriptor_sha256": "4960c176be9c485192b893d03841a747ce9e522e0086e49d889149dd11e63164",
@@ -120,7 +163,7 @@
         "path": "slipstream-vendor/sqlx-sqlite"
       }
     ],
-    "source_sha256": "1fdd3e49418c7a47e06e092dbac411cb8c41022e6688b7115a071bd89c81f9c8"
+    "source_sha256": "c1b665dad8b8cd7c3c569598a05a1f829cac7b16d851a7b74f5fe33728a2a0e5"
   },
   "evidence": [
     {
@@ -859,13 +902,6 @@
       "size": 652
     },
     {
-      "id": "sqlite-three-ancestor-osv",
-      "kind": "osv",
-      "path": "sqlite-20261110/ancestors.json",
-      "sha256": "637587678aa07da3d4549a2ee6d2bc9d2d69e763cb099e212ab12ba6577bf42a",
-      "size": 728
-    },
-    {
       "id": "sqlite-source-review-json",
       "kind": "review",
       "path": "sqlite-20261110/source-review.json",
@@ -885,9 +921,128 @@
       "path": "sqlite-20261110/transformations.json",
       "sha256": "58e61054504f4219d3e94d254da6edaecb3f899d63e41f9b106152f9ed8deb65",
       "size": 15714
+    },
+    {
+      "id": "dalek-archive-geph5-misc-rpc",
+      "kind": "archive",
+      "path": "dalek-20261202/geph5-misc-rpc-0.4.3.crate",
+      "sha256": "da2f2ff154323d481ca20e4ed9bbb919407a1dbc6a4ee910ce89cf107404b51a",
+      "size": 29847
+    },
+    {
+      "id": "dalek-osv-request-geph5-misc-rpc",
+      "kind": "review",
+      "path": "dalek-20261202/geph5-misc-rpc-request.json",
+      "sha256": "58b0c1be950dc8fa493a2ae758a8c975abbf80384b5a6156904a3d25f33dd374",
+      "size": 104
+    },
+    {
+      "id": "dalek-osv-response-geph5-misc-rpc",
+      "kind": "review",
+      "path": "dalek-20261202/geph5-misc-rpc-response.json",
+      "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "size": 2
+    },
+    {
+      "id": "dalek-archive-sillad-sosistab3",
+      "kind": "archive",
+      "path": "dalek-20261202/sillad-sosistab3-0.3.2.crate",
+      "sha256": "94906b85976ced9a49897216522bc7b475285fb6c4359ef38aecfd9b6a5b31fa",
+      "size": 21320
+    },
+    {
+      "id": "dalek-osv-request-sillad-sosistab3",
+      "kind": "review",
+      "path": "dalek-20261202/sillad-sosistab3-request.json",
+      "sha256": "3269028ed7ba9c354c890a34195ed11549619037e789c96374c51c41b33b00bb",
+      "size": 106
+    },
+    {
+      "id": "dalek-osv-response-sillad-sosistab3",
+      "kind": "review",
+      "path": "dalek-20261202/sillad-sosistab3-response.json",
+      "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "size": 2
+    },
+    {
+      "id": "dalek-five-ancestors",
+      "kind": "osv",
+      "path": "dalek-20261202/ancestors.json",
+      "sha256": "f7e917d27fd9a69ac95e08849d097eaec2e25d558bba386a4767810dc5ec98d4",
+      "size": 1202
+    },
+    {
+      "id": "dalek-osv-receipt",
+      "kind": "review",
+      "path": "dalek-20261202/osv-receipt.json",
+      "sha256": "9439be121fdf097d6ff1e6bf82e44b7d13d3886d9bdfece91d3e48dd59421417",
+      "size": 1496
+    },
+    {
+      "id": "dalek-wire-0",
+      "kind": "review",
+      "path": "dalek-20261202/wire/Cargo.lock",
+      "sha256": "79056c67a1d20b5bcd38e5711b3e8216ecf59ec26b75bc9dbc2862f1339dbf69",
+      "size": 35128
+    },
+    {
+      "id": "dalek-wire-1",
+      "kind": "review",
+      "path": "dalek-20261202/wire/Cargo.toml",
+      "sha256": "577b5e2408d6d33e3da36f5bdf874081624ea87519afcb2a81afc8cbf80ceba7",
+      "size": 1050
+    },
+    {
+      "id": "dalek-wire-2",
+      "kind": "review",
+      "path": "dalek-20261202/wire/receipt.json",
+      "sha256": "55be549b49d21d43ff14621fa76be844424ffb05788d41ac2ac8c6eb948bdbc0",
+      "size": 3010
+    },
+    {
+      "id": "dalek-wire-3",
+      "kind": "review",
+      "path": "dalek-20261202/wire/src/lib.rs",
+      "sha256": "839f9e2a35f63ade5f751d1b352bd85e19adef6c3ac97c8c9c6f97b818a33a58",
+      "size": 9624
+    },
+    {
+      "id": "dalek-wire-4",
+      "kind": "review",
+      "path": "dalek-20261202/wire/src/new/rpc.rs",
+      "sha256": "7217b22b973cac8fa96a4778ea0693d6fa7eed4c17235ac71d0d42130bc24338",
+      "size": 1887
+    },
+    {
+      "id": "dalek-wire-5",
+      "kind": "review",
+      "path": "dalek-20261202/wire/src/new/signed.rs",
+      "sha256": "b96a8906dfb20256c4a1a61de069e755760b5ce0ed7b75dc7b33327d0f7cd44c",
+      "size": 4789
+    },
+    {
+      "id": "dalek-wire-6",
+      "kind": "review",
+      "path": "dalek-20261202/wire/src/old/rpc.rs",
+      "sha256": "1fcb91748ade0963c95b6549e7385bc2dcab4c1f2d5ebf3e7720f4273775107b",
+      "size": 1826
+    },
+    {
+      "id": "dalek-wire-7",
+      "kind": "review",
+      "path": "dalek-20261202/wire/src/old/signed.rs",
+      "sha256": "1de66fced75c78c5ce71372b2dc5200ff169cfcc6dc932559abb61ac480d27a2",
+      "size": 4095
+    },
+    {
+      "id": "dalek-source-review",
+      "kind": "review",
+      "path": "dalek-20261202/source-review.json",
+      "sha256": "1f2178930bed6170ee6afcfb4fd1559bd921b641133d09c25de0f5da401c5c5b",
+      "size": 3465
     }
   ],
-  "osv_evidence": "sqlite-three-ancestor-osv",
+  "osv_evidence": "dalek-five-ancestors",
   "osv_queries": [
     {
       "name": "mizaru2",
@@ -909,6 +1064,20 @@
       "request_evidence": "sqlite-sqlx-sqlite-0-8-6-request-json",
       "response_evidence": "sqlite-sqlx-sqlite-0-8-6-json",
       "version": "0.8.6"
+    },
+    {
+      "name": "geph5-misc-rpc",
+      "receipt_evidence": "dalek-osv-receipt",
+      "request_evidence": "dalek-osv-request-geph5-misc-rpc",
+      "response_evidence": "dalek-osv-response-geph5-misc-rpc",
+      "version": "0.4.3"
+    },
+    {
+      "name": "sillad-sosistab3",
+      "receipt_evidence": "dalek-osv-receipt",
+      "request_evidence": "dalek-osv-request-sillad-sosistab3",
+      "response_evidence": "dalek-osv-response-sillad-sosistab3",
+      "version": "0.3.2"
     }
   ],
   "packages": [
@@ -1176,7 +1345,16 @@
           "source-review-20261110-md",
           "ancestor-osv",
           "sqlite-source-review-json",
-          "sqlite-source-review-md"
+          "sqlite-source-review-md",
+          "dalek-source-review",
+          "dalek-wire-0",
+          "dalek-wire-1",
+          "dalek-wire-2",
+          "dalek-wire-3",
+          "dalek-wire-4",
+          "dalek-wire-5",
+          "dalek-wire-6",
+          "dalek-wire-7"
         ],
         "files": [
           "Cargo.toml",
@@ -1290,6 +1468,53 @@
           "src/types/uint.rs",
           "src/types/uuid.rs",
           "src/value.rs"
+        ]
+      }
+    },
+    {
+      "inherited_findings": [],
+      "manual_findings": [],
+      "path": "slipstream-vendor/geph5-misc-rpc",
+      "source_review": {
+        "disposition": "reviewed",
+        "evidence": [
+          "dalek-source-review"
+        ],
+        "files": [
+          "Cargo.toml",
+          "LICENSE-ISC.txt",
+          "SOURCE-NOTICE.md",
+          "provenance/Cargo.toml",
+          "src/bridge.rs",
+          "src/client_config.rs",
+          "src/client_control.rs",
+          "src/exit.rs",
+          "src/lib.rs",
+          "src/manager_control.rs",
+          "src/tunnel_command.rs"
+        ]
+      }
+    },
+    {
+      "inherited_findings": [],
+      "manual_findings": [],
+      "path": "slipstream-vendor/sillad-sosistab3",
+      "source_review": {
+        "disposition": "reviewed",
+        "evidence": [
+          "dalek-source-review"
+        ],
+        "files": [
+          "Cargo.toml",
+          "LICENSE-ISC.txt",
+          "SOURCE-NOTICE.md",
+          "provenance/Cargo.toml",
+          "src/dedup.rs",
+          "src/dialer.rs",
+          "src/handshake.rs",
+          "src/lib.rs",
+          "src/listener.rs",
+          "src/state.rs"
         ]
       }
     }

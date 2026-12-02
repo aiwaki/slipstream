@@ -1,0 +1,7 @@
+{
+  "package": {
+    "ecosystem": "crates.io",
+    "name": "geph5-misc-rpc"
+  },
+  "version": "0.4.3"
+}

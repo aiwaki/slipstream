@@ -1,0 +1,7 @@
+{
+  "package": {
+    "ecosystem": "crates.io",
+    "name": "sillad-sosistab3"
+  },
+  "version": "0.3.2"
+}

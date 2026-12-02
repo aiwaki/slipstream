@@ -3,13 +3,15 @@ name = "slipstream-core"
 version = "0.1.0"
 description = "Pure routing contracts and state machines for Slipstream"
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.85"
 license = "MIT"
 publish = false
 
 [dependencies]
 base64 = "0.22"
-ed25519-dalek = { version = "=2.1.1", default-features = false, features = ["std"] }
+ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["alloc", "zeroize"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+# Later 0.11.x releases require Rust 1.88; share the MSRV-compatible
+# version with ed25519-dalek for hashing signed policy bundles.
+sha2 = "=0.11.0"
