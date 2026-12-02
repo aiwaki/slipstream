@@ -36,12 +36,17 @@ class DelayedStartTests(unittest.TestCase):
             patch(ui, 'INSTALL_DIR', new=root / 'unused-install')
             patch(ui, 'ROOT_PLIST', new=root / 'unused-plist')
             patch(ui, 'STATUS', new=status)
-            patch(smoke, 'require_fresh_start_state')
+            preflight = patch(smoke, 'require_fresh_start_state')
             patch(ui, 'applescript', return_value='true')
             patch(geph, '_listener_pids', return_value=(81,))
             patch(ui, 'fixture_admin', return_value=nullcontext(('login', 'password')))
             tray = patch(ui, 'Tray').return_value
-            tray.start.return_value = 72
+
+            def start_tray(_mode):
+                preflight.assert_called_once_with()
+                return 72
+
+            tray.start.side_effect = start_tray
             tray.alive.return_value = True
             def wait_once(predicate, message, timeout):
                 if not predicate():
@@ -159,6 +164,9 @@ class FreshStateTests(unittest.TestCase):
         self.check()
         by_label = dict(self.commands)
         self.assertNotIn("pf root anchor inventory", by_label)
+        anchor_query = ("/usr/bin/sudo", "-n", "/sbin/pfctl", "-a", "com.apple/slipstream")
+        self.assertEqual(by_label["pf NAT rules"], (*anchor_query, "-sn"))
+        self.assertEqual(by_label["pf filter rules"], (*anchor_query, "-sr"))
         self.assertEqual(by_label["launchd job"][:4], ("/usr/bin/sudo", "-n", "/bin/launchctl", "print"))
         self.assertIn("-iTCP@127.0.0.1:9955", by_label["listener 9955"])
 
