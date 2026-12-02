@@ -16,7 +16,9 @@ can trigger the one automatic check. A temporary Keychain error preserves the
 configured client and prevents startup from being marked successful. Full
 Stop still works, and crash recovery retains the saved intent.
 
-All 256 tray library tests passed on Apple Silicon. The protected Geph diagnostic
+All 256 tray library tests passed on Apple Silicon, including on the combined
+source with PR #492 head 4ac111534. The tray suite used the same placeholder
+sidecars as product CI. The protected Geph diagnostic
 now includes an optional native-menu test (`diagnostic_only=true`,
 `delayed_start=true`). Its controller was tested locally. A packaged candidate
 on main is still needed to exercise the real delayed connection. A later read-only check on December 2 found the standalone
