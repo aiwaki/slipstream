@@ -82,6 +82,12 @@ jobs:
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.13.14"
+          cache: pip
+          cache-dependency-path: spike/requirements.txt
+
       - name: Resolve successful main release candidate
         id: candidate-run
         env:
@@ -118,18 +124,42 @@ jobs:
           if not isinstance(run.get("run_attempt"), int) or run["run_attempt"] <= 0:
               raise SystemExit("candidate run attempt is invalid")
           ' "$GITHUB_SHA" "${{ github.repository }}" <<< "$metadata"
-          run_attempt="$(python3 -c \
+          qualification_attempt="$(python3 -c \
             'import json,sys; print(json.load(sys.stdin)["run_attempt"])' \
             <<< "$metadata")"
+          artifact_id="$(python3 scripts/release_candidate_producer.py select \
+            --repository "$GITHUB_REPOSITORY" --source-commit "$GITHUB_SHA" \
+            --run-id "$run_id" --qualification-attempt "$qualification_attempt")"
+          [[ "$artifact_id" =~ ^[1-9][0-9]*$ ]] || {
+            echo "expected one numeric release candidate artifact ID" >&2
+            exit 1
+          }
           echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
-          echo "run_attempt=$run_attempt" >> "$GITHUB_OUTPUT"
+          echo "qualification_attempt=$qualification_attempt" >> "$GITHUB_OUTPUT"
+          echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: release-candidate-${{ github.sha }}
+          artifact-ids: ${{ steps.candidate-run.outputs.artifact_id }}
+          digest-mismatch: error
           path: dist-candidate
           run-id: ${{ steps.candidate-run.outputs.run_id }}
           github-token: ${{ github.token }}
+
+      - name: Authenticate candidate producer attempt
+        id: candidate-producer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN_ID: ${{ steps.candidate-run.outputs.run_id }}
+          QUALIFICATION_ATTEMPT: ${{ steps.candidate-run.outputs.qualification_attempt }}
+          ARTIFACT_ID: ${{ steps.candidate-run.outputs.artifact_id }}
+        run: |
+          set -euo pipefail
+          builder_attempt="$(python3 scripts/release_candidate_producer.py verify \
+            --candidate-dir dist-candidate --repository "$GITHUB_REPOSITORY" \
+            --source-commit "$GITHUB_SHA" --run-id "$CI_RUN_ID" \
+            --qualification-attempt "$QUALIFICATION_ATTEMPT" --artifact-id "$ARTIFACT_ID")"
+          echo "run_attempt=$builder_attempt" >> "$GITHUB_OUTPUT"
 
       - name: Install qualified Chrome for Testing
         id: chrome-for-testing
@@ -140,12 +170,6 @@ jobs:
           # bundle that qualifies the packaged extensionless worker path.
           chrome-version: 151.0.7922.77
           install-chromedriver: false
-
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
-        with:
-          python-version: "3.13.14"
-          cache: pip
-          cache-dependency-path: spike/requirements.txt
 
       - name: Require protected main and production architecture
         run: |
@@ -165,7 +189,7 @@ jobs:
             --source-date-epoch "$(git show -s --format=%ct "$GITHUB_SHA")" \
             --target "$SLIPSTREAM_TAURI_TARGET" \
             --expected-workflow-run-id "${{ steps.candidate-run.outputs.run_id }}" \
-            --expected-workflow-run-attempt "${{ steps.candidate-run.outputs.run_attempt }}"
+            --expected-workflow-run-attempt "${{ steps.candidate-producer.outputs.run_attempt }}"
 
       - name: Unpack and verify exact candidate app
         run: |
@@ -210,6 +234,7 @@ jobs:
             --source-date-epoch "$(git show -s --format=%ct "$GITHUB_SHA")" \
             --target "$SLIPSTREAM_TAURI_TARGET" \
             --expected-workflow-run-id "${{ steps.candidate-run.outputs.run_id }}" \
+            --expected-workflow-run-attempt "${{ steps.candidate-producer.outputs.run_attempt }}" \
             --app-tree "$app"
 
       - name: Establish a daemon-free qualification boundary

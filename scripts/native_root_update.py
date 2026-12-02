@@ -252,10 +252,35 @@ class Native:
                   "--signer-workflow", self.args.repository + "/.github/workflows/ci.yml",
                   "--source-digest", source["commit"], "--source-ref", "refs/heads/main",
                   "--deny-self-hosted-runners"], github=True, timeout=60)
-        metadata = json.loads(self.run([self.args.gh, "api", f"repos/{self.args.repository}/actions/runs/{pinned['run_id']}/attempts/{pinned['run_attempt']}"], github=True).stdout)
-        require(metadata.get("head_sha") == source["commit"] and metadata.get("head_branch") == "main"
-                and metadata.get("event") == "push" and metadata.get("conclusion") == "success"
-                and metadata.get("path") == ".github/workflows/ci.yml", "candidate build was not successful exact main CI")
+
+        def completed_main_run(run):
+            return (type(run.get("id")) is int and run["id"] == pinned["run_id"]
+                    and run.get("head_sha") == source["commit"] and type(run.get("run_attempt")) is int
+                    and run.get("head_branch") == "main" and run.get("event") == "push"
+                    and run.get("path") == ".github/workflows/ci.yml" and run.get("status") == "completed"
+                    and (run.get("repository") or {}).get("full_name") == self.args.repository
+                    and (run.get("head_repository") or {}).get("full_name") == self.args.repository)
+
+        run_endpoint = f"repos/{self.args.repository}/actions/runs/{pinned['run_id']}"
+        builder_attempt = pinned["run_attempt"]
+        metadata = json.loads(self.run([self.args.gh, "api", f"{run_endpoint}/attempts/{builder_attempt}"],
+                                       github=True).stdout)
+        require(completed_main_run(metadata) and metadata.get("run_attempt") == builder_attempt
+                and metadata.get("conclusion"), "candidate build was not successful exact main CI")
+        if metadata["conclusion"] != "success":
+            def fetch(endpoint, timeout):
+                return self.run([self.args.gh, "api", "-H", "Cache-Control: no-cache", endpoint],
+                                github=True, timeout=timeout).stdout
+
+            latest = json.loads(fetch(run_endpoint, 30))
+            qualification_attempt = latest.get("run_attempt")
+            require(completed_main_run(latest) and latest.get("conclusion") == "success"
+                    and qualification_attempt > builder_attempt,
+                    "candidate build was not successful exact main CI")
+            from release_candidate_producer import verified_producer
+            producer = verified_producer(directory, self.args.repository, source["commit"], pinned["run_id"],
+                                         qualification_attempt, fetch=fetch)
+            require(type(producer) is int and producer == builder_attempt, "retained candidate producer mismatch")
         # OLD and NEW may have different audit policies. Authenticate the
         # historical report against its attested source, never mutable HEAD.
         # Keep policy bytes outside the exact candidate artifact set and local

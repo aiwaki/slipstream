@@ -2,19 +2,34 @@
 
 ## Preview .37 preparation — delayed Geph startup
 
+The .37 version change [merged](https://github.com/aiwaki/slipstream/pull/493)
+as `cbf6503f4f3ea34e434d3d76e73fef46c170f02f`. Its tree matches the tested PR.
+The packaged browser, Stop/Quit lifecycle and dependency audit passed.
+[Main CI 46970416412](https://github.com/aiwaki/slipstream/actions/runs/46970416412)
+assembled and attested artifact `15656801545` on attempt 1.
+[The Chromium job](https://github.com/aiwaki/slipstream/actions/runs/46970416412/job/143783304886)
+received no hosted arm64 runner and was cancelled before its first step.
+[The dependency audit passed](https://github.com/aiwaki/slipstream/actions/runs/46970416552).
+
+A selective CI retry can carry the successful assembly forward. The original
+release consumers then passed the retry number to the manifest verifier and
+rejected the retained build. The producer fix checks the successful CI attempt
+and binds its assembly job to the same artifact as the manifest's original job.
+On real CI `46958408348/2` it selected artifact `15652430323` and verified
+builder attempt 1. The pending .37 gates need a green exact-main candidate
+with the corrected consumers. The delayed-start Geph test is still open.
+
 PR #491 merged into main as `7a596421b`. Preview .37 includes its tray startup
 recovery. The publisher requires sequence 37. The packaged updater gate requires .36 → .37 for both
 the normal commit and the crash before acknowledgement. The packaged pair,
 source-binding and native-root tests passed locally (199 tests). The historical
 public-pair and reset-wait tests passed (368 tests, 15 skipped).
 
-The published .35 → .36 Cancel and Install path passed in
-[46932093180](https://github.com/aiwaki/slipstream/actions/runs/46932093180).
-The first pre-ACK rollback job in [46953801118](https://github.com/aiwaki/slipstream/actions/runs/46953801118)
-was cancelled before a runner executed any steps. The fresh
-[rollback run 46958155211](https://github.com/aiwaki/slipstream/actions/runs/46958155211)
-started on the same observer source `405e02d05` and authenticated both published
-candidates. Its rollback outcome remains open.
+Both published .35 → .36 menu cases passed offline verification on observer
+`405e02d05`. [Cancel and Install](https://github.com/aiwaki/slipstream/actions/runs/46932093180)
+committed .36. [Terminating .36 before acknowledgement](https://github.com/aiwaki/slipstream/actions/runs/46958155211)
+restored .35 and recorded an aborted update. Both reports had zero cleanup
+errors (artifacts `15635046722` and `15648526111`, respectively).
 
 The published OLD .36 is `a598fe8e7`, CI `44633339140/1`. Its candidate
 artifact `14583416096` expires on December 3 at 23:07:28 UTC. The native-root
@@ -53,8 +68,8 @@ was absent. [PR CI](https://github.com/aiwaki/slipstream/actions/runs/4690746014
 
 PR #490 merged as `405e02d05`. Head `6fabc1025` passed all 52 reset-wait
 tests locally. Removing the deadline guard made the new assertion fail on the
-first probe. The published .35 → .36 update and pre-ACK rollback still await
-native evidence. [PR #490](https://github.com/aiwaki/slipstream/pull/490)
+first probe. The published .35 → .36 update and pre-ACK rollback subsequently
+passed as recorded above. [PR #490](https://github.com/aiwaki/slipstream/pull/490)
 
 In the GitHub Chrome contract on 0d97539f7 the browser PID and full command
 matched after launch, but the process group changed. The observer now checks
