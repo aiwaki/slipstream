@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from types import SimpleNamespace
+from unittest.mock import Mock
 import urllib.error
 
 import pytest
@@ -196,10 +197,12 @@ def test_long_feed_wait_preserves_remaining_native_transaction_budget(clock, mon
 
 
 def test_expired_native_budget_does_not_start_a_new_probe(clock):
-    backend = SimpleNamespace(deadline=clock.monotonic() - 1, record=lambda *_: None)
+    deadline = clock.monotonic() - 1
+    backend = SimpleNamespace(deadline=deadline, env={}, record=lambda *_: None, run=Mock())
     with pytest.raises(native.Refused, match="admission refused"):
         menu.require_public_feed(backend)
-    assert backend.deadline < clock.monotonic()
+    backend.run.assert_not_called()
+    assert backend.deadline == deadline
 
 
 def test_already_ready_uses_one_probe_and_no_date_requirement(clock):
