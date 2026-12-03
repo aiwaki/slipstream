@@ -1,6 +1,6 @@
 # Current Project State
 
-## Preview .37 — signed build passed Safari, soak and .36 update/rollback
+## Preview .37 — published for macOS on Apple Silicon
 
 On December 3 UTC the fifth authorized Geph run passed for main
 `7a14891e3043ef0864cdcd9df2cf6cebe17b22ec`. Signed candidate `15717145747`
@@ -22,9 +22,16 @@ passed 87 checks. The [packaged updater](https://github.com/aiwaki/slipstream/ac
 passed 13 checks for the same pair. It installed .37 after acknowledgement
 and restored both the .36 app and daemon when interrupted before acknowledgement.
 
-As of this checkpoint, the public app preview is .36. The next step is
-publication of the qualified .37 and an update through the public feed.
-Keep the publisher pinned to the CI, audit and readiness runs above.
+[Preview .37](https://github.com/aiwaki/slipstream/releases/tag/v0.1.9-preview.37)
+was published on December 3 at 13:48 UTC. The [publisher](https://github.com/aiwaki/slipstream/actions/runs/47118868257)
+promoted the qualified archive. The public release ID is `467810931`. It lists 12 files, including the 151,141,824-byte Apple Silicon installer.
+In the [public .36 → .37 menu update](https://github.com/aiwaki/slipstream/actions/runs/47123819582),
+the user cancelled the first offer, discovered the update again and confirmed
+it. The new app acknowledged the installation and the watchdog exited successfully.
+In the [public rollback check](https://github.com/aiwaki/slipstream/actions/runs/47126354905),
+stopping .37 before acknowledgement restored .36. Both public runs passed
+verification against their published release files and observer
+`b7b7513fff001fca70928404f0c3ae39f3559bd3`.
 
 ## Preview .37 — earlier candidates
 
