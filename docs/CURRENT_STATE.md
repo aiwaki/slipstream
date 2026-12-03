@@ -1,11 +1,17 @@
 # Current Project State
 
-## After preview .37 — portable update menu
+## Preview .38 — portable update menu
 
-The tray now offers in-app updates only when running from an eligible
-`/Applications/Slipstream.app`. A copy opened from a disk image or Downloads
-shows its version and skips update checks and update notifications. This
-change is pending the next build.
+Preview .38 includes [the portable menu fix](https://github.com/aiwaki/slipstream/pull/505).
+The macOS packaged test opened the portable tray, found the expected version
+and confirmed that no update action was present. Only an eligible copy in
+`/Applications/Slipstream.app` checks for updates and offers to install them.
+
+The published starting version for the updater check is
+[preview .37](https://github.com/aiwaki/slipstream/releases/tag/v0.1.9-preview.37).
+The next step is to qualify the signed .38 main build and promote those same
+bytes. The owner reserved the sixth December 3 UTC release-readiness dispatch
+for this candidate. Verify the downloadable .38 on the user's Mac after publication.
 
 ## Preview .37 — published for macOS on Apple Silicon
 

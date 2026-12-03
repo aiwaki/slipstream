@@ -1,6 +1,19 @@
 # Release Policy
 
-## Preview .37 in preparation
+## Preview .38 in preparation
+
+The portable copy displays its version and skips update checks. In-menu
+updates remain available when running an eligible app from Applications.
+[Portable menu verification](https://github.com/aiwaki/slipstream/actions/runs/47138732489/job/144379752985)
+
+For the installed-app transition, start with the published .37 candidate
+from CI `47101109848/1`, source `7a14891e3043ef0864cdcd9df2cf6cebe17b22ec`,
+manifest SHA-256 `badfaad5cb20f1b1f23c8c55efc183443f1270ab2b8e96c1d010db11381c4868`.
+Use the successful .38 main build for the other side of the native-root and
+packaged updater checks and for release readiness. After promotion, verify
+the published assets and the normal public update from .37.
+
+## Preview .37
 
 Preview .37 includes the tray startup recovery from PR #491. A late owned Geph
 connection can clear the pending start on the original daemon. The updater
@@ -1368,7 +1381,8 @@ Public Cancel, commit and pre-ACK rollback are now verified for `.33 → .34`. T
   diagnostic-only owned-Geph workflow to three fresh `main` dispatches combined
   per UTC day by default. On 2026-11-06 UTC the owner granted three additional
   shared positions. On 2026-12-03 UTC the owner reserved positions four and
-  five for `release-readiness.yml` to investigate Safari and verify the fix.
+  five for `release-readiness.yml` to investigate Safari and verify the fix,
+  and position six for preview .38.
   The diagnostic workflow retains its limit of three. Both workflows count
   every previous dispatch, including refusals, toward the daily order. The
   ordinary combined limit of three resumes on 2026-12-04 UTC. Preflight counts
