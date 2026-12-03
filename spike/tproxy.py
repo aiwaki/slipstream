@@ -276,6 +276,9 @@ GEPH_PORTS = [int(_env_geph_port)] if _env_geph_port else [GEPH_OWNED_PORT]
 GEPH_OWNERSHIP_FILE = "geph-owned.json"
 _geph_route_intent = (None, False)  # last confirmed console home and opt-in
 _geph_route_intent_lock = threading.Lock()
+# Preference reads serialize under the same lock as the monitor. Keep their wait
+# off the relay loop and out of the default DNS / network executor.
+_geph_route_intent_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="geph-prefs")
 GEPH_LAUNCHD_LABEL = "dev.slipstream.geph"
 _geph_up = False               # set by network_monitor's periodic probe
 _geph_port = None              # the live SOCKS port (set by probe_geph)
@@ -554,6 +557,7 @@ LOCAL_BYPASS_RESWEEP_COOLDOWN = 60.0
 LOCAL_BYPASS_RESWEEP_STALE_AFTER = 120.0
 GEO_PAYLOAD_CANARY_TIMEOUT = 6.0
 GEPH_RUNTIME_FIRST_PAYLOAD_TIMEOUT = 4.0
+GEPH_SOCKS_SETUP_TIMEOUT = 14.0  # Local connect (3s), greeting (3s), CONNECT reply (8s).
 QUIC_CANARY_TIMEOUT = 1.5
 QUIC_UNSUPPORTED_VERSION = b"\x0a\x0a\x0a\x0a"
 QUIC_MIN_INITIAL_SIZE = 1200
@@ -3976,6 +3980,23 @@ def _set_socket_deadline_timeout(sock, deadline):
     sock.settimeout(remaining)
 
 
+def _socks5_bound_address_size(reply):
+    if reply[:3] != b"\x05\x00\x00" or reply[3] not in (1, 3, 4):
+        raise OSError("invalid or refused SOCKS5 CONNECT reply")
+    return {1: 4, 3: None, 4: 16}[reply[3]]
+
+
+def _recv_socks5_exact(sock, size, deadline):
+    data = bytearray()
+    while len(data) < size:
+        _set_socket_deadline_timeout(sock, deadline)
+        chunk = sock.recv(size - len(data))
+        if not chunk:
+            raise EOFError("incomplete SOCKS5 reply")
+        data.extend(chunk)
+    return data
+
+
 def _socks5_connect_blocking(host, port, timeout=3.0):
     socks_port = _geph_port
     if not socks_port:
@@ -3989,8 +4010,7 @@ def _socks5_connect_blocking(host, port, timeout=3.0):
         )
         _set_socket_deadline_timeout(sock, deadline)
         sock.sendall(b"\x05\x01\x00")
-        _set_socket_deadline_timeout(sock, deadline)
-        if sock.recv(2)[:2] != b"\x05\x00":
+        if _recv_socks5_exact(sock, 2, deadline) != b"\x05\x00":
             raise IOError("socks5 no-auth refused")
         hb = host.encode("ascii", "ignore")[:255]
         _set_socket_deadline_timeout(sock, deadline)
@@ -4000,26 +4020,12 @@ def _socks5_connect_blocking(host, port, timeout=3.0):
             + hb
             + struct.pack("!H", port)
         )
-        _set_socket_deadline_timeout(sock, deadline)
-        rep = sock.recv(4)
-        if len(rep) < 4 or rep[1] != 0x00:
-            raise IOError(f"socks5 connect rep={rep[1] if len(rep) >= 2 else 'short'}")
-        atyp = rep[3]
-        if atyp == 0x01:
-            _set_socket_deadline_timeout(sock, deadline)
-            sock.recv(4)
-        elif atyp == 0x03:
-            _set_socket_deadline_timeout(sock, deadline)
-            ln = sock.recv(1)
-            if not ln:
-                raise IOError("short socks5 domain reply")
-            _set_socket_deadline_timeout(sock, deadline)
-            sock.recv(ln[0])
-        elif atyp == 0x04:
-            _set_socket_deadline_timeout(sock, deadline)
-            sock.recv(16)
-        _set_socket_deadline_timeout(sock, deadline)
-        sock.recv(2)
+        address_size = _socks5_bound_address_size(_recv_socks5_exact(sock, 4, deadline))
+        if address_size is None:
+            address_size = _recv_socks5_exact(sock, 1, deadline)[0]
+            if not address_size:
+                raise OSError("empty SOCKS5 bound domain")
+        _recv_socks5_exact(sock, address_size + 2, deadline)
         return sock
     except Exception:
         if sock is not None:
@@ -14129,6 +14135,15 @@ def owned_geph_route_required():
         return previous_enabled if home == previous_home else False
 
 
+async def _read_owned_geph_route_intent():
+    """Each flow reads the current console user's selection before admission."""
+    if not GEPH_ENABLED or GEPH_PORTS != [GEPH_OWNED_PORT]:
+        return False
+    return await asyncio.get_running_loop().run_in_executor(
+        _geph_route_intent_pool, owned_geph_route_required,
+    )
+
+
 def geph_ownership_path(home=None):
     home = _console_user_home() if home is None else home
     return geph_backend.ownership_path(home, GEPH_OWNERSHIP_FILE)
@@ -14293,43 +14308,35 @@ async def dial_via_geph(host, port, first_flight):
     port_socks = _geph_port
     if not port_socks:
         return None
-    try:
-        gr, gw = await asyncio.wait_for(
-            asyncio.open_connection("127.0.0.1", port_socks), timeout=3)
-    except Exception:
-        return None
+    gw = None
     connected = False
     try:
-        gw.write(b"\x05\x01\x00")                      # VER5, 1 method, no-auth
-        await gw.drain()
-        greet = await asyncio.wait_for(gr.readexactly(2), 3)
-        if greet[0] != 0x05 or greet[1] != 0x00:
-            raise IOError("socks5 no-auth refused")
-        hb = host.encode("ascii", "ignore")[:255]
-        gw.write(b"\x05\x01\x00\x03" + bytes([len(hb)]) + hb + struct.pack("!H", port))
-        await gw.drain()
-        rep = await asyncio.wait_for(gr.readexactly(4), 8)   # VER REP RSV ATYP
-        if rep[1] != 0x00:
-            raise IOError(f"socks5 connect rep={rep[1]}")
-        atyp = rep[3]
-        if atyp == 0x01:
-            await gr.readexactly(4)
-        elif atyp == 0x03:
-            ln = await gr.readexactly(1)
-            await gr.readexactly(ln[0])
-        elif atyp == 0x04:
-            await gr.readexactly(16)
-        await gr.readexactly(2)                        # bound port
-        gw.write(first_flight)                         # original ClientHello, plain
-        await gw.drain()
-        connected = True
-        return gr, gw
+        async with asyncio.timeout(GEPH_SOCKS_SETUP_TIMEOUT):
+            gr, gw = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port_socks), 3)
+            gw.write(b"\x05\x01\x00")  # SOCKS5, no authentication.
+            await gw.drain()
+            if await asyncio.wait_for(gr.readexactly(2), 3) != b"\x05\x00":
+                raise OSError("socks5 no-auth refused")
+            hb = host.encode("ascii", "ignore")[:255]
+            gw.write(b"\x05\x01\x00\x03" + bytes([len(hb)]) + hb + struct.pack("!H", port))
+            async with asyncio.timeout(8):
+                await gw.drain()
+                address_size = _socks5_bound_address_size(await gr.readexactly(4))
+                if address_size is None:
+                    address_size = (await gr.readexactly(1))[0]
+                    if not address_size:
+                        raise OSError("empty SOCKS5 bound domain")
+                await gr.readexactly(address_size + 2)  # BND.ADDR and BND.PORT.
+            gw.write(first_flight)
+            await gw.drain()
+            connected = True
+            return gr, gw
     except asyncio.CancelledError:
         raise
     except Exception:
         return None
     finally:
-        if not connected:
+        if gw is not None and not connected:
             await _close_stream_writer(gw)
 
 
@@ -15227,10 +15234,9 @@ async def _handle_impl(reader, writer):
                     "smart dns runtime probe failed",
                     policy["service_group"],
                 )
-        # Smart DNS awaits may span a monitor transition. Sample owned intent
-        # and live identity after those awaits, immediately before admission.
+        owned_route_required = await _read_owned_geph_route_intent()
+        # The monitor may change ownership while the preference read is pending.
         geph_owned = bool(_geph_owned)
-        owned_route_required = owned_geph_route_required()
         geph_runtime_eligible = bool(
             not (learned_owned_only or owned_route_required)
             or (geph_owned and _geph_port == GEPH_OWNED_PORT)

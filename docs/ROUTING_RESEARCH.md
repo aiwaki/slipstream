@@ -1,5 +1,33 @@
 # Routing Research Notes
 
+## 2026-12-03 — a blocked Geph preference read stalled unrelated Safari resources
+
+The relay used to read the current console user's Geph preference synchronously
+before admitting each reviewed connection. A slow read or a wait for the
+monitor's preference lock stopped the asyncio loop that forwards bytes for
+other connections.
+
+A loopback page in Safari 27.0 loaded a script through an established relay.
+The script supplied the main text. The page reported success only after the
+text appeared and its style matched. A concurrent reviewed connection started
+a preference read held until the browser reported success, with a 2.5 s
+safety timeout. On the old source, the timeout fired first. With the preference
+read on its own worker, Safari reported both the text and style before that
+read returned. Each arriving connection gets a fresh read of its console
+user's choice. The handler samples live ownership after the await.
+
+A second loopback peer paused in the middle of its SOCKS CONNECT reply.
+An exact-host request was still occupying a Geph session after 14.2 s on the
+old source. With the fix, the request released the session after 8.0 s and a
+restart could acquire the drain. The blocking probe and the async client
+also consume fragmented address and port fields fully before sending any
+application bytes.
+
+The protected Safari run on December 3 recorded a complete HTML response but
+no usable main content by its deadline. Its per-flow observer was unavailable.
+These local experiments establish defects in the relay and setup paths. The
+request responsible for that particular navigation remains unidentified.
+
 ## 2026-12-03 — Safari received the page and stalled during rendering
 
 In [readiness 47070510201/1](https://github.com/aiwaki/slipstream/actions/runs/47070510201)

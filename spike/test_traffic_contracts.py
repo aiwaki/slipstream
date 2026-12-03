@@ -3692,3 +3692,111 @@ def test_owned_route_intent_never_transfers_to_another_console_user(monkeypatch,
     assert not tproxy.owned_geph_route_required()
     monkeypatch.setattr(tproxy, "_console_user_home", lambda: None)
     assert not tproxy.owned_geph_route_required()
+
+
+def test_slow_owned_preference_read_keeps_existing_relay_moving(monkeypatch, tmp_path):
+    isolate_runtime_state(monkeypatch)
+    config = configured_geph_home(monkeypatch, tmp_path)
+    monkeypatch.setattr(tproxy, "orig_dst", lambda sock: ("203.0.113.19", 443))
+    monkeypatch.setattr(tproxy, "smart_dns_route_enabled", lambda host: False)
+    monkeypatch.setattr(tproxy, "_geph_up", True)
+    monkeypatch.setattr(tproxy, "_geph_owned", True)
+    monkeypatch.setattr(tproxy, "_geph_port", tproxy.GEPH_OWNED_PORT)
+
+    async def unexpected_dial(*args):
+        pytest.fail("the selected owner disappeared while reading the preference")
+
+    monkeypatch.setattr(tproxy, "dial_via_geph", unexpected_dial)
+    monkeypatch.setattr(tproxy, "dial_plain", unexpected_dial)
+    read_enabled = tproxy.geph_backend.read_enabled
+    read_results = []
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        reading = asyncio.Event()
+        release = threading.Event()
+
+        def slow_read(path, uid):
+            loop.call_soon_threadsafe(reading.set)
+            released = release.wait(3.0)
+            result = read_enabled(path, uid)
+            read_results.append((released, result))
+            return result
+
+        monkeypatch.setattr(tproxy.geph_backend, "read_enabled", slow_read)
+        # A relay already open for another page must still deliver its next bytes.
+        source = asyncio.StreamReader()
+        sink = CaptureWriter()
+        relay = asyncio.create_task(tproxy.splice(source, sink))
+
+        def new_connection():
+            client, _ = tls_client("xpersonatoy.com", block_after_hello=False)
+            return asyncio.create_task(tproxy.handle(client, CaptureWriter()))
+
+        connections = [new_connection() for _ in range(3)]
+        try:
+            await asyncio.wait_for(reading.wait(), 5.0)
+            # One client leaving must not cancel the other two connections.
+            connections[0].cancel()
+            tproxy._geph_owned = False
+            source.feed_data(b"next response chunk")
+            source.feed_eof()
+            await relay
+            assert bytes(sink.payload) == b"next response chunk"
+        finally:
+            release.set()
+            source.feed_eof()
+            await asyncio.gather(relay, return_exceptions=True)
+            outcomes = await asyncio.gather(*connections, return_exceptions=True)
+        assert read_results == [(True, True)] * 3
+        assert isinstance(outcomes[0], asyncio.CancelledError)
+        assert outcomes[1:] == [None, None]
+
+        # A subsequent connection must consult the new choice after opt-out.
+        config.write_text('{"enabled":"0"}', encoding="utf-8")
+        monkeypatch.setattr(tproxy, "_geph_up", False)
+        monkeypatch.setattr(tproxy, "_geph_port", None)
+
+        async def ordinary_system_connection(*args):
+            return streaming_upstream_response(b"system")
+
+        monkeypatch.setattr(tproxy, "dial_plain", ordinary_system_connection)
+        await new_connection()
+        assert read_results == [(True, True)] * 3 + [(True, False)]
+
+    asyncio.run(run())
+
+
+def test_arriving_connection_reads_its_own_console_users_choice(monkeypatch, tmp_path):
+    isolate_runtime_state(monkeypatch)
+    first, second = tmp_path / "first", tmp_path / "second"
+    configured_geph_home(monkeypatch, first, enabled="0")
+    configured_geph_home(monkeypatch, second, enabled="1")
+    home = first
+    monkeypatch.setattr(tproxy, "_console_user_home", lambda: str(home))
+    read_enabled = tproxy.geph_backend.read_enabled
+
+    async def run():
+        nonlocal home
+        loop = asyncio.get_running_loop()
+        reading_first = asyncio.Event()
+        release = threading.Event()
+
+        def read(path, uid):
+            if Path(path).is_relative_to(first):
+                loop.call_soon_threadsafe(reading_first.set)
+                assert release.wait(5)
+            return read_enabled(path, uid)
+
+        monkeypatch.setattr(tproxy.geph_backend, "read_enabled", read)
+        first_choice = asyncio.create_task(tproxy._read_owned_geph_route_intent())
+        try:
+            await asyncio.wait_for(reading_first.wait(), 3)
+            home = second
+            second_choice = asyncio.create_task(tproxy._read_owned_geph_route_intent())
+            await asyncio.sleep(0)  # Submit the second lookup before the first can return.
+        finally:
+            release.set()
+        assert await asyncio.gather(first_choice, second_choice) == [False, True]
+
+    asyncio.run(run())
