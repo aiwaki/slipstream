@@ -1359,6 +1359,10 @@ impl ChromeSession {
             &json!({"id": 1, "method": "Network.enable"}),
         )?;
         websocket_send_json(&mut websocket, &json!({"id": 2, "method": "Page.enable"}))?;
+        require_not_terminated(termination_requested)?;
+        if Instant::now() >= classification_deadline {
+            return Err(error("classification_deadline_exceeded"));
+        }
         websocket_send_json(
             &mut websocket,
             &json!({
