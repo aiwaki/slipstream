@@ -1,13 +1,13 @@
 # Decisions
 
-### 2026-12-03 — one additional readiness dispatch for the Safari TLS failure
+### 2026-12-03 — two readiness runs to investigate and verify the Safari fix
 
-The owner approved the fourth combined position on December 3 UTC exclusively
-for a fresh `release-readiness.yml` run on `main` to observe the failing Safari
-navigation. Both workflows retain all earlier dispatches in their shared daily
-order. Preflight refuses `owned-geph-qualification.yml` at position four and
-either workflow at position five or later, before protected credentials are
-available. The ordinary three-position limit resumes at 2026-12-04T00:00:00Z.
+The owner reserved the fourth combined dispatch for the initial Safari
+investigation. After the transport fix in PR #500, the owner approved the
+fifth dispatch for release readiness on the newly signed preview. Both
+positions are exclusive to `release-readiness.yml`. The two workflows share
+the full dispatch history. The sixth dispatch is rejected before credentials
+are available. The three-dispatch limit resumes on December 4 UTC.
 
 ### 2026-12-01: wait for one GitHub quota reset on the same macOS runner
 

@@ -1,5 +1,21 @@
 # Current Project State
 
+## Preview .37 — verify the Safari fix on December 3 UTC
+
+The owner approved a fifth combined dispatch for a protected readiness run on
+the rebuilt candidate containing PR #500. Four December 3 dispatches already
+count, including readiness run 47070510201. Freeze the signed archive from
+the new main CI, verify its dependency audit, and run readiness once for that
+archive. Check the first Safari navigation, the browser matrix, soak and cleanup.
+Verify the native and packaged .36 → .37 update and rollback on the same pair.
+
+For the previous candidate `c46c7501`, the [packaged browser check](https://github.com/aiwaki/slipstream/actions/runs/47080744286/attempts/2)
+passed on the original signed archive. The packaged Chromium fixture observed
+one navigation in 9.957 s including cleanup. The
+[native update and rollback](https://github.com/aiwaki/slipstream/actions/runs/47087301261)
+passed 87 verifier checks. The [packaged update run](https://github.com/aiwaki/slipstream/actions/runs/47088334467)
+also targets that earlier archive. Public preview remains .36.
+
 ## Preview .37 — Safari relay and Geph connection setup
 
 An unrelated Geph preference read could pause every relay on the daemon's event
@@ -44,7 +60,7 @@ not identify which request delayed the page. See [routing research](ROUTING_RESE
 passed commit. GitHub cancelled the pre-ACK rollback before its first step
 because a macOS arm64 runner was unavailable. The packaged update was not
 started. Public preview remains [.36](https://github.com/aiwaki/slipstream/releases/tag/v0.1.9-preview.36).
-All four account-backed positions for December 3 UTC have been consumed.
+This run consumed the fourth December 3 position. The fifth is reserved for the subsequent signed candidate.
 
 The follow-up prepares the passive observer before installing Slipstream. The
 next protected run should record whether the worker was ready before the
@@ -68,8 +84,8 @@ The [public preview](https://github.com/aiwaki/slipstream/releases/tag/v0.1.9-pr
 
 The owner approved position four on December 3 UTC for one fresh
 `release-readiness.yml` run observing Safari. The shared count already includes
-`47005758739`, `47007043970` and `47018651720`, in that order. Position five
-is refused. The usual three combined positions resume December 4 UTC.
+`47005758739`, `47007043970` and `47018651720`, in that order. At that stage only position four
+was authorized. The usual three combined positions resume December 4 UTC.
 
 After the budget change merges, verify the new main SHA's CI and dependency
 audit and freeze its signed candidate's artifact ID, builder attempt and manifest
