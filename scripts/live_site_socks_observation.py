@@ -19,6 +19,7 @@ import time
 
 PORT = 9954
 GREET = b"\x05\x01\x00"
+CURL_GREET = b"\x05\x02\x00\x01"  # Apple curl can also offer GSSAPI.
 HOST = b"xpersonatoy.com"
 CONNECT = b"\x05\x01\x00\x03" + bytes([len(HOST)]) + HOST + b"\x01\xbb"
 MAX_FLOWS = 32
@@ -53,7 +54,7 @@ def _permitted():
 def _empty(state, reason):
     return {"schema_version": 1, "state": state, "reason": reason, "safari_attributed": False,
             "absence_proves_no_dial": False,
-            "elapsed_ms": None, "coverage_limits": [], "flows": []}
+            "elapsed_ms": None, "counts": None, "coverage_limits": [], "flows": []}
 
 
 class _FirstRecord:
@@ -103,7 +104,10 @@ class _FirstRecord:
 
 
 class _Flow:
-    def __init__(self, syn):
+    def __init__(self, syn, greetings):
+        self.greetings = greetings
+        self.greeting_prefix = bytearray()
+        self.greeting_complete = False
         self.syn = syn
         self.seq = [(syn + 1) & MASK, None]
         self.server_syn = None
@@ -120,18 +124,29 @@ class _Flow:
         self.problem = None
 
     def client(self, data, ms):
-        while data and not self.target:
-            token = GREET + CONNECT
-            n = min(len(data), len(token) - self.client_offset)
-            if self.client_offset + n > len(GREET) and not self.methods_ok:
+        # Match only the fixed greetings for this window. A different byte
+        # marks an unrelated protocol; retain neither it nor its destination.
+        while data and not self.greeting_complete:
+            self.greeting_prefix.append(data[0])
+            data = data[1:]
+            if not any(g.startswith(self.greeting_prefix) for g in self.greetings):
+                self.greeting_prefix.clear()
+                self.excluded = True
+                return
+            if self.greeting_prefix in self.greetings:
+                self.greeting_prefix.clear()
+                self.greeting_complete = True
+        if data and not self.target:
+            if not self.methods_ok:
                 self.problem = "handshake_order"
                 return
-            if data[:n] != token[self.client_offset:self.client_offset + n]:
+            n = min(len(data), len(CONNECT) - self.client_offset)
+            if data[:n] != CONNECT[self.client_offset:self.client_offset + n]:
                 self.excluded = True
                 return
             self.client_offset += n
             data = data[n:]
-            if self.client_offset == len(token):
+            if self.client_offset == len(CONNECT):
                 self.target, self.target_ms = True, ms
         if data and self.reply_state != "accepted":
             self.client_data_before_reply = True
@@ -139,7 +154,7 @@ class _Flow:
 
     def server(self, data, ms):
         if not self.methods_ok:
-            if self.client_offset < len(GREET):
+            if not self.greeting_complete:
                 self.problem = "handshake_order"
                 return
             method = b"\x05\x00"
@@ -224,10 +239,13 @@ class _Flow:
 
 
 class _Tracker:
-    def __init__(self):
+    def __init__(self, curl_control=False):
+        self.greetings = (GREET, CURL_GREET) if curl_control else (GREET,)
         self.flows = {}
-        self.finished = []
-        self.started = self.packets = 0
+        # A local port may be reused. Keep each bounded connection once so
+        # the report includes earlier partial and unrelated handshakes too.
+        self.connections = []
+        self.captured_packets = self.packets = 0
         self.limits = set()
 
     def segment(self, port, side, seq, ack, flags, data, ms):
@@ -244,14 +262,12 @@ class _Tracker:
                 return
             if side == 0 and not (flags & 16):
                 if flow is None or seq != flow.syn:
-                    if flow is not None and flow.target:
-                        self.finished.append(flow.report())
                     self.flows.pop(port, None)
-                    if self.started >= MAX_FLOWS:
+                    if len(self.connections) >= MAX_FLOWS:
                         self.limits.add("flow_limit")
                         return
-                    self.flows[port] = _Flow(seq)
-                    self.started += 1
+                    self.flows[port] = _Flow(seq, self.greetings)
+                    self.connections.append(self.flows[port])
             elif side == 1 and flow is not None and flags & 16 and ack == (flow.syn + 1) & MASK:
                 if flow.server_syn is None:
                     flow.server_syn, flow.seq[1] = seq, (seq + 1) & MASK
@@ -270,6 +286,10 @@ class _Tracker:
                 self.limits.add(flow.problem)
 
     def packet(self, packet, ip_type, tcp_type, ms):
+        if self.captured_packets >= MAX_PACKETS:
+            self.limits.add("packet_limit")
+            return
+        self.captured_packets += 1
         ip, tcp = packet.getlayer(ip_type), packet.getlayer(tcp_type)
         if ip is None or tcp is None or ip.src != "127.0.0.1" or ip.dst != "127.0.0.1":
             return
@@ -291,9 +311,20 @@ class _Tracker:
                      wire[header_size:header_size + size], ms)
 
     def report(self, elapsed_ms=None):
-        flows = self.finished + [f.report() for f in self.flows.values() if f.target]
+        flows = [f.report() for f in self.connections if f.target]
+        excluded = sum(f.excluded for f in self.connections)
+        counts = {
+            "captured_packets": self.captured_packets,
+            "parsed_segments": self.packets,
+            "accepted_client_syns": len(self.connections),
+            "complete_greetings": sum(f.greeting_complete for f in self.connections),
+            "no_auth_selections": sum(f.methods_ok for f in self.connections),
+            "exact_connects": len(flows),
+            "excluded_before_connect": excluded,
+            "unclassified_before_connect": len(self.connections) - len(flows) - excluded,
+        }
         result = _empty("partial" if self.limits else "observed", "window_ended")
-        result.update(flows=flows, coverage_limits=sorted(self.limits),
+        result.update(flows=flows, counts=counts, coverage_limits=sorted(self.limits),
                       elapsed_ms=elapsed_ms)
         return result
 
@@ -342,7 +373,7 @@ def _startup_failure(marker):
     return 1
 
 
-def _worker():
+def _worker(curl_control=False):
     if not _permitted():
         return 1
     try:
@@ -352,19 +383,16 @@ def _worker():
         return _startup_failure(b"I")
 
     ready = threading.Event()
-    tracker = _Tracker()
+    tracker = _Tracker(curl_control)
     try:
         window = _Window(sys.stdin.fileno())
     except (OSError, ValueError):
         return _startup_failure(b"C")
-    samples = 0
 
     def sample(packet):
-        nonlocal samples
         try:
             ms = window.elapsed_ms(float(packet.time))
             if ms is not None:
-                samples += 1
                 tracker.packet(packet, IP, TCP, ms)
         except (AttributeError, IndexError, TypeError, ValueError):
             if window.begin is not None:
@@ -375,7 +403,7 @@ def _worker():
         sniffer = AsyncSniffer(L2socket=L2bpfListenSocket, iface="lo0",
                                filter="ip and src host 127.0.0.1 and dst host 127.0.0.1 and tcp port 9954",
                                promisc=False, store=False, prn=sample, started_callback=ready.set,
-                               stop_filter=lambda _: samples >= MAX_PACKETS)
+                               stop_filter=lambda _: tracker.captured_packets >= MAX_PACKETS)
         sniffer.start()
     except Exception:
         return _startup_failure(b"F")
@@ -390,7 +418,7 @@ def _worker():
         if window.closed or window.end is not None:
             break
         if not sniffer.running:
-            tracker.limits.add("packet_limit" if samples >= MAX_PACKETS else "capture_ended_early")
+            tracker.limits.add("packet_limit" if tracker.captured_packets >= MAX_PACKETS else "capture_ended_early")
             break
         if window.armed_monotonic is not None and time.monotonic() >= window.armed_monotonic + MAX_SECONDS:
             tracker.limits.add("time_limit")
@@ -398,7 +426,7 @@ def _worker():
         if window.begin is None and time.monotonic() >= setup_deadline:
             break
         select.select([window.fd], [], [], 0.2)
-    if not sniffer.running and samples < MAX_PACKETS:
+    if not sniffer.running and tracker.captured_packets < MAX_PACKETS:
         tracker.limits.add("capture_ended_early")
     if sniffer.running:
         sniffer.stop(join=False)
@@ -407,7 +435,7 @@ def _worker():
         return 1
     if window.begin is None:
         return 1
-    if samples >= MAX_PACKETS:
+    if tracker.captured_packets >= MAX_PACKETS:
         tracker.limits.add("packet_limit")
     end = window.end if window.end is not None else time.time()
     elapsed_ms = max(0, min(MAX_SECONDS * 1000, round((end - window.begin) * 1000)))
@@ -416,7 +444,8 @@ def _worker():
 
 
 class _Observation:
-    def __init__(self):
+    def __init__(self, curl_control=False):
+        self.curl_control = curl_control
         self.child = None
         self.result = _empty("unavailable", "not_protected_ci")
         self.ready = self.armed = self.attempted = False
@@ -427,7 +456,8 @@ class _Observation:
         self.result = _empty("unavailable", "navigation_not_armed")
         try:
             self.child = subprocess.Popen(
-                [sys.executable, "-I", "-B", os.path.abspath(__file__), "--child"],
+                [sys.executable, "-I", "-B", os.path.abspath(__file__),
+                 "--curl-control-child" if self.curl_control else "--child"],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 env={**{key:os.environ[key] for key in GUARD}, "PATH":os.defpath + ":/usr/sbin:/sbin"},
                 start_new_session=True,
@@ -517,8 +547,8 @@ class _Observation:
 
 
 @contextlib.contextmanager
-def observe_owned_socks():
-    observation = _Observation()
+def observe_owned_socks(*, curl_control=False):
+    observation = _Observation(curl_control)
     try:
         try:
             observation.start()
@@ -532,5 +562,5 @@ def observe_owned_socks():
             observation.result = _empty("unavailable", "capture_cleanup")
 
 
-if __name__ == "__main__" and sys.argv[1:] == ["--child"]:
-    raise SystemExit(_worker())
+if __name__ == "__main__" and sys.argv[1:] in (["--child"], ["--curl-control-child"]):
+    raise SystemExit(_worker(curl_control=sys.argv[1] == "--curl-control-child"))

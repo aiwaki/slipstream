@@ -22,8 +22,8 @@ ALERT = b"\x15\x03\x03\x00\x02\x02\x28"
 
 
 class Wire:
-    def __init__(self, client_seq=100):
-        self.tracker = obs._Tracker()
+    def __init__(self, client_seq=100, *, curl_control=False):
+        self.tracker = obs._Tracker(curl_control)
         self.port = 40000
         self.seq = [client_seq + 1, 201]
         self.ms = 0
@@ -136,6 +136,51 @@ def test_missing_syn_and_bounded_concurrent_flows():
         t.segment(42000+i, 0, 100, 0, SYN, b"", 1)
     assert len(t.flows) == obs.MAX_FLOWS and t.report()["flows"] == []
     assert "flow_limit" in t.report()["coverage_limits"]
+
+
+
+def test_empty_window_and_unavailable_capture_are_distinct():
+    report = obs._Tracker().report()
+    assert report["state"] == "observed" and report["flows"] == []
+    assert set(report["counts"].values()) == {0}
+    assert report["absence_proves_no_dial"] is False
+    assert obs._empty("unavailable", "capture_start")["counts"] is None
+
+
+def test_partial_and_excluded_flows_are_counted_after_port_reuse():
+    wire = Wire()
+    wire.send(0, obs.GREET[:2])
+    tracker = wire.tracker
+    tracker.segment(wire.port, 0, 100, 0, SYN, b"", 3)  # retransmission
+    tracker.segment(wire.port, 0, 800, 0, SYN, b"", 4)
+    tracker.segment(wire.port, 1, 900, 801, SYN | ACK, b"", 5)
+    tracker.segment(wire.port, 0, 801, 901, ACK, obs.GREET, 6)
+    tracker.segment(wire.port, 1, 901, 804, ACK, b"\x05\x00", 7)
+    tracker.segment(wire.port, 0, 804, 903, ACK, obs.CONNECT.replace(obs.HOST, b"private.invalid"), 8)
+    report = tracker.report()
+    assert report["flows"] == [] and report["absence_proves_no_dial"] is False
+    assert report["counts"]["accepted_client_syns"] == 2
+    assert report["counts"]["complete_greetings"] == report["counts"]["no_auth_selections"] == 1
+    assert report["counts"]["exact_connects"] == 0
+    assert report["counts"]["excluded_before_connect"] == report["counts"]["unclassified_before_connect"] == 1
+    assert "private" not in json.dumps(report)
+
+
+@pytest.mark.parametrize(("greeting", "control", "matches"), [
+    (obs.GREET, False, True), (obs.GREET, True, True),
+    (obs.CURL_GREET, True, True), (obs.CURL_GREET, False, False),
+    (b"\x05\x02\x00\x02", True, False),
+])
+def test_control_greeting_is_scoped_and_exact(greeting, control, matches):
+    wire = Wire(curl_control=control)
+    for byte in greeting:
+        wire.send(0, bytes([byte]))
+    wire.send(1, b"\x05\x00")
+    wire.send(0, obs.CONNECT)
+    counts = wire.tracker.report()["counts"]
+    assert counts["complete_greetings"] == counts["no_auth_selections"] == counts["exact_connects"] == int(matches)
+    assert counts["excluded_before_connect"] == int(not matches)
+    assert wire.tracker.report()["safari_attributed"] is False
 
 
 def test_missing_hosted_marker_never_opens_capture(monkeypatch):
@@ -296,7 +341,14 @@ def test_parser_on_inert_scapy_ipv4_bytes_and_preexisting_stream():
         (0, 104, 203, ACK, obs.CONNECT), (1, 203, 104+len(obs.CONNECT), ACK, OK+ALERT),
     ):
         capture(tracker, side, seq, ack, flags, data)
-    rows = tracker.report()["flows"]
+    report = tracker.report()
+    assert report["counts"] == {
+        "captured_packets": 7, "parsed_segments": 7, "accepted_client_syns": 1,
+        "complete_greetings": 1, "no_auth_selections": 1, "exact_connects": 1,
+        "excluded_before_connect": 0, "unclassified_before_connect": 0,
+    }
+    assert report["coverage_limits"] == ["midstream_data"]
+    rows = report["flows"]
     assert len(rows) == 1 and rows[0]["server_first"]["alert_description"] == 40
 
 

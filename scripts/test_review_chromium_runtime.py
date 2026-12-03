@@ -35,12 +35,12 @@ class ChromiumRuntimeReviewTests(unittest.TestCase):
 
     def catalogs(self) -> tuple[dict, dict, dict]:
         # Independent identities from the reviewed official metadata snapshot.
-        archive = "158.0.8127.36/mac-arm64/chrome-headless-shell-mac-arm64.zip"
-        version = {"version": "158.0.8127.36", "revision": "1727472",
+        archive = "158.0.8127.107/mac-arm64/chrome-headless-shell-mac-arm64.zip"
+        version = {"version": "158.0.8127.107", "revision": "1727472",
                    "downloads": {"chrome-headless-shell": [{"platform": "mac-arm64",
                        "url": "https://storage.googleapis.com/chrome-for-testing-public/" + archive}]}}
-        metadata = {"name": archive, "size": "105057133",
-                    "generation": "1794441107973562", "md5Hash": "2DIogA0Ml0ZJYGyvmRyJbw=="}
+        metadata = {"name": archive, "size": "105065585",
+                    "generation": "1796089578532280", "md5Hash": "ExT2tJrSEuHbzNpm0/ET2Q=="}
         return {"channels": {"Stable": copy.deepcopy(version)}}, version, metadata
 
     def test_official_catalogs_agree(self) -> None:

@@ -2,12 +2,12 @@
   "exceptions": [],
   "integrity_only": [
     {
-      "expires": "2026-12-03",
+      "expires": "2026-12-17",
       "name": "chromium-headless-shell",
-      "purl": "pkg:generic/chromium-headless-shell@158.0.8127.36",
-      "reason": "Reviewed 2026-11-19: exact official Chrome for Testing Stable 158.0.8127.36 mac-arm64 artifact, revision 1727472. Disposable CI44481148015/1 verified catalog/object identity, full archive SHA-256, extracted arm64 executable, license/ABOUT, sandbox-enabled local DOM execution and owned-process/profile cleanup. Fresh checksum-verified OSV Scanner 2.3.8 retained the exact generic package with empty ecosystem, no reported findings and explicitly unsupported mapping; this accepts artifact identity only, not vulnerability coverage or absence of Chromium vulnerabilities. Reports retain the separate integrity-only count, and any scanner finding or identity mismatch rejects. Review current Stable and mapping again by 2026-12-03; see docs/ROUTING_RESEARCH.md, Chromium runtime review 2026-11-19.",
-      "sha256": "c24d40a3786322ff3a5e3ac6eed162226cbaf07ebe468715407827226b0f8897",
-      "version": "158.0.8127.36"
+      "purl": "pkg:generic/chromium-headless-shell@158.0.8127.107",
+      "reason": "Reviewed 2026-12-03. GitHub Actions 47174786518/1 verified the official Stable 158.0.8127.107 mac-arm64 archive against the Chrome for Testing catalogs and object metadata, revision 1727472. The hosted runner verified the executable, license and ABOUT, sandboxed local DOM execution and cleanup. OSV Scanner 2.3.8 reports an empty ecosystem for this generic package and provides no vulnerability coverage. This entry admits only the exact archive identity. Any reported finding or identity mismatch blocks admission. Review Stable and the scanner mapping again by 2026-12-17. See the Chromium runtime review dated 2026-12-03 in docs/ROUTING_RESEARCH.md.",
+      "sha256": "9ab7c86e4bee7ad5d0d6ae4eb7f23ebf82392cb404ed1e92664095bd152265e7",
+      "version": "158.0.8127.107"
     }
   ],
   "rules": {

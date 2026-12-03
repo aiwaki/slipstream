@@ -33,6 +33,25 @@ class RuntimeObservationTests(unittest.TestCase):
             self.assertNotIn("private", json.dumps(value))
             self.assertEqual(value["geph_state"], "down")
 
+    def test_pre_navigation_file_snapshot_contains_only_phase_ownership_and_freshness(self):
+        with tempfile.TemporaryDirectory() as temp, (
+            mock.patch.object(runtime.time, "time", return_value=100)
+        ), mock.patch.object(runtime, "_command", side_effect=AssertionError("unexpected command")):
+            path = Path(temp) / "status"
+            self.assertEqual(runtime.pre_navigation_status(path), {"state": "unavailable"})
+            path.write_text(json.dumps({
+                "schema_version": 2, "daemon": {"pid": 42, "state": "starting",
+                    "updated_at": 99, "heartbeat_at": 99.5, "health_updated_at": 85},
+                "backends": {"geph": {"state": "down", "owned": True, "account": "private"}},
+                "recovery": {"state": "idle"}, "extra": "private",
+            }))
+            self.assertEqual(runtime.pre_navigation_status(path), {
+                "state": "sampled", "daemon_state": "starting", "geph_state": "down", "geph_owned": True,
+                "status_age_ms": 1000, "heartbeat_age_ms": 500, "health_age_ms": 15000,
+            })
+            path.write_text("[" * 1200 + "]" * 1200)
+            self.assertEqual(runtime.pre_navigation_status(path), {"state": "unavailable"})
+
     def test_invalid_status_does_not_publish_untrusted_values(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "status"

@@ -54,9 +54,9 @@ const ROUTE_PREFLIGHT_MIN_START_BUDGET_MS: u64 = 2_000;
 const OWNED_GEPH_ROUTE: &str = "owned_geph";
 const OWNED_GEPH_PORT_ENV: &str = "SLIPSTREAM_BROWSER_PROBE_OWNED_GEPH_PORT";
 const DOM_CLASSIFICATION_COMMAND_ID: u64 = 4;
-const PINNED_HEADLESS_RUNTIME_VERSION: &str = "158.0.8127.36";
+const PINNED_HEADLESS_RUNTIME_VERSION: &str = "158.0.8127.107";
 const PINNED_HEADLESS_RUNTIME_ARCHIVE_SHA256: &str =
-    "c24d40a3786322ff3a5e3ac6eed162226cbaf07ebe468715407827226b0f8897";
+    "9ab7c86e4bee7ad5d0d6ae4eb7f23ebf82392cb404ed1e92664095bd152265e7";
 const PINNED_HEADLESS_RUNTIME_MANIFEST: &str = "manifest.json";
 const DOM_CLASSIFIER: &str = concat!(
     include_str!("../../../browser-companion/chromium/detector.js"),
@@ -2883,7 +2883,7 @@ mod tests {
             runtime.parent().unwrap().file_name(),
             Some(OsStr::new("chromium-headless-shell"))
         );
-        assert_eq!(PINNED_HEADLESS_RUNTIME_VERSION, "158.0.8127.36");
+        assert_eq!(PINNED_HEADLESS_RUNTIME_VERSION, "158.0.8127.107");
     }
 
     #[test]

@@ -1129,17 +1129,19 @@ def _record_safari_observation(
     progress["final"] = snapshot
 
 
-class _SafariOwnedTransport:
-    """Prepare before install, then close and record at the end of the selected navigation."""
+class _OwnedSocksWindow:
+    """Store one independent passive window in the observation that owns it."""
 
     def __init__(self, details: dict[str, object]) -> None:
         self.details = details
         self.stack = ExitStack()
         self.observer = None
 
-    def prepare(self) -> None:
+    def prepare(self, *, curl_control: bool = False) -> None:
         try:
-            self.observer = self.stack.enter_context(live_site_socks_observation.observe_owned_socks())
+            self.observer = self.stack.enter_context(
+                live_site_socks_observation.observe_owned_socks(curl_control=curl_control)
+            )
         except Exception:
             self.details["owned_socks"] = {"state": "unavailable"}
             return
@@ -1176,7 +1178,7 @@ def _run_safari(
     startup_diagnostics: list[dict[str, object]] | None = None,
     failure_observation: dict[str, object] | None = None,
     runtime_observer: Callable[[], dict] | None = None,
-    owned_transport: _SafariOwnedTransport | None = None,
+    owned_transport: _OwnedSocksWindow | None = None,
 ) -> dict[str, object]:
     session_id = None
     safari_pid = None
@@ -1235,6 +1237,10 @@ def _run_safari(
         if failure_observation is not None:
             failure_observation["navigation"] = {"stage": "request_started"}
         if owned_transport is not None:
+            if failure_observation is not None:
+                failure_observation["pre_navigation_status"] = live_site_runtime_observation.pre_navigation_status(
+                    lifecycle.STATUS_PATH
+                )
             owned_transport.begin_navigation()
         observation_started = time.monotonic()
         absolute_deadline = observation_started + deadline / 1000
@@ -1415,6 +1421,7 @@ def _run_safari(
 
 def _control_route(
     host: str, route: str, *,
+    observe_socks: bool = False,
     failure_observation: dict[str, object] | None = None,
     runtime_observer: Callable[[], dict] | None = None,
 ) -> str:
@@ -1438,7 +1445,15 @@ def _control_route(
     if route == "owned_geph":
         command.extend(("--socks5-hostname", "127.0.0.1:9954"))
     command.append(f"https://{host}/")
-    result = subprocess.run(command, capture_output=True, check=False)
+    with ExitStack() as cleanup:
+        if observe_socks and host == "xpersonatoy.com" and route == "owned_geph" and failure_observation is not None:
+            # The Safari window is already closed. Observe only this existing
+            # control request, with its original curl flags and deadline.
+            window = _OwnedSocksWindow(failure_observation)
+            cleanup.callback(window.close)
+            window.prepare(curl_control=True)
+            window.begin_navigation()
+        result = subprocess.run(command, capture_output=True, check=False)
     _observe_runtime(failure_observation, runtime_observer)
     status_marker = b"\n__SLIPSTREAM_STATUS__:"
     marker_present = status_marker in result.stdout
@@ -1703,7 +1718,7 @@ def run_gate(
             )
             # Prepare the passive reader before the app or its routes are installed.
             failure_stage = "prepare_owned_socks"
-            owned_transport = _SafariOwnedTransport(baseline_observation["safari"])
+            owned_transport = _OwnedSocksWindow(baseline_observation["safari"])
             owned_transport.prepare()
         failure_stage = "install"
         system.run(target.install_command)
@@ -1753,6 +1768,8 @@ def run_gate(
                         control_kwargs["failure_observation"] = observation["controls"][route]
                         if route == "owned_geph":
                             control_kwargs["runtime_observer"] = runtime_observer
+                            if host == "xpersonatoy.com" and safari["outcome"] != "usable":
+                                control_kwargs["observe_socks"] = True
                     controls[route] = _control_route(host, route, **control_kwargs)
                 if set(controls.values()) == {"unavailable"}:
                     result = "inconclusive"

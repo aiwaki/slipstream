@@ -2788,6 +2788,39 @@ class LiveSiteReleaseSmokeTests(unittest.TestCase):
                 self.assertIn("--socks5-hostname", run.call_args.args[0])
                 self.assertNotIn("private", smoke.json.dumps(observation))
 
+    def test_existing_owned_curl_control_has_a_separate_observation_window(self) -> None:
+        for host, route, enabled in (
+            ("xpersonatoy.com", "owned_geph", True), ("xpersonatoy.com", "direct", False),
+            ("app.aikido.dev", "owned_geph", False),
+        ):
+            with self.subTest(host=host, route=route):
+                events, details = [], {}
+                observer = mock.MagicMock()
+                observer.__enter__.side_effect = lambda *_: events.append("prepare") or observer
+                observer.begin_navigation.side_effect = lambda: events.append("arm")
+                observer.__exit__.side_effect = lambda *_: events.append("stop")
+                report = {"state": "unavailable", "reason": "capture_start"}
+                observer.report.return_value = report
+                def curl(args, **kwargs):
+                    events.append("curl")
+                    self.assertEqual(args[-1], f"https://{host}/")
+                    self.assertEqual(args.count("--max-time"), 1)
+                    self.assertEqual(args[args.index("--max-time") + 1], "20")
+                    return SimpleNamespace(returncode=0, stdout=b"x" * 800 + b"\n__SLIPSTREAM_STATUS__:200", stderr=b"")
+                with (
+                    mock.patch.object(smoke.live_site_socks_observation, "observe_owned_socks", return_value=observer) as prepare,
+                    mock.patch.object(smoke.subprocess, "run", side_effect=curl) as run,
+                ):
+                    result = smoke._control_route(host, route, observe_socks=True, failure_observation=details)
+                run.assert_called_once()
+                self.assertEqual(result, "usable")
+                self.assertEqual(events, ["prepare", "arm", "curl", "stop"] if enabled else ["curl"])
+                if enabled:
+                    prepare.assert_called_once_with(curl_control=True)
+                    self.assertEqual(details["owned_socks"], report)
+                else:
+                    self.assertNotIn("owned_socks", details)
+
     def test_control_http2_size_limit_is_not_a_receive_failure(self) -> None:
         # Actual macOS curl 8.7.1 h2 diagnostic at the requested 128-KiB cap.
         body = b"x" * 131072
@@ -3079,13 +3112,15 @@ class LiveSiteReleaseSmokeTests(unittest.TestCase):
                 with (
                     mock.patch.object(smoke.live_site_socks_observation, "observe_owned_socks", return_value=observer),
                     mock.patch.object(smoke, "_wait_for_safaridriver_ready"),
+                    mock.patch.object(smoke.live_site_runtime_observation, "pre_navigation_status",
+                                      side_effect=lambda _: events.append("status") or {"state": "unavailable"}),
                     mock.patch.object(smoke.lifecycle, "_assert_no_safari_process"),
                     mock.patch.object(smoke.lifecycle, "_wait_for_safari_process", return_value=4321),
                     mock.patch.object(smoke.lifecycle, "_webdriver_request", side_effect=webdriver),
                     mock.patch.object(smoke.lifecycle, "_stop_owned_safari_process"),
                 ):
                     def navigate():
-                        transport = smoke._SafariOwnedTransport(details)
+                        transport = smoke._OwnedSocksWindow(details)
                         transport.prepare()
                         return smoke._run_safari("xpersonatoy.com", "http://127.0.0.1:1", 501,
                                                  failure_observation=details, owned_transport=transport)
@@ -3094,8 +3129,9 @@ class LiveSiteReleaseSmokeTests(unittest.TestCase):
                             navigate()
                     else:
                         self.assertEqual(navigate()["reason"], "navigation_rejected")
-                self.assertEqual(events, ["session", "armed", "navigate", "stopped", "cleanup"])
+                self.assertEqual(events, ["session", "status", "armed", "navigate", "stopped", "cleanup"])
                 self.assertEqual(details["owned_socks"], expected)
+                self.assertEqual(details["pre_navigation_status"], {"state": "unavailable"})
 
     def test_socks_observer_prepares_between_system_control_and_install(self) -> None:
         host = "xpersonatoy.com"
@@ -3135,6 +3171,7 @@ class LiveSiteReleaseSmokeTests(unittest.TestCase):
                     mock.patch.object(smoke.pf, "PfctlRunner"),
                     mock.patch.object(smoke, "_system_without_slipstream_snapshot", return_value=({"state": "verified"}, "proxy")),
                     mock.patch.object(smoke, "_wait_for_safaridriver_ready"),
+                    mock.patch.object(smoke.live_site_runtime_observation, "pre_navigation_status", return_value={"state":"sampled"}),
                     mock.patch.multiple(
                         smoke.lifecycle,
                         _preflight=mock.Mock(return_value=("before", 501, 20)),
@@ -3167,7 +3204,7 @@ class LiveSiteReleaseSmokeTests(unittest.TestCase):
                     expected += ["arm", "installed navigate", "stop", "snapshot", "installed teardown",
                                  "chrome", "direct", "owned_geph", "uninstall"]
                 self.assertEqual(events, expected)
-                prepare.assert_called_once_with()
+                prepare.assert_called_once_with(curl_control=False)
                 self.assertEqual(details[0]["safari"]["owned_socks"], observer.report.return_value)
 
     def test_startup_cleanup_guard_precedes_install_and_retains_observer_for_final_cleanup(self) -> None:
@@ -3412,6 +3449,7 @@ class LiveSiteReleaseSmokeTests(unittest.TestCase):
                     return browser_result(host, "chrome", failure_observation)
                 with (
                     mock.patch.object(smoke, "_require_protected_ci"),
+                    mock.patch.object(smoke.live_site_socks_observation, "_permitted", return_value=False),
                     mock.patch.object(smoke.pf, "PfctlRunner"),
                     mock.patch.object(smoke.lifecycle, "_preflight", return_value=("before", 501, 20)),
                     mock.patch.object(smoke.lifecycle, "packaged_app_target", return_value=SimpleNamespace(install_command=("install",))),
@@ -3438,7 +3476,9 @@ class LiveSiteReleaseSmokeTests(unittest.TestCase):
                 self.assertEqual(observations[0]["controls"], {
                     route: {"curl_exit_code": 35, "http_status": 0,
                             "status_marker_present": True, "category": "tls_handshake",
-                            **({"runtime": {"state": "sampled"}} if route == "owned_geph" else {})}
+                            **({"runtime": {"state": "sampled"}, "owned_socks": smoke.live_site_socks_observation._empty(
+                                "unavailable", "not_protected_ci",
+                            )} if route == "owned_geph" else {})}
                     for route in ("direct", "owned_geph")
                 } if inconclusive else {})
                 self.assertLess(len(smoke.json.dumps(observations)), 4096)

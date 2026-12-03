@@ -7,11 +7,38 @@ The macOS packaged test opened the portable tray, found the expected version
 and confirmed that no update action was present. Only an eligible copy in
 `/Applications/Slipstream.app` checks for updates and offers to install them.
 
-The published starting version for the updater check is
+The [signed main candidate](https://github.com/aiwaki/slipstream/actions/runs/47153080362)
+for `b9bafcb9f2befb93fbb5514cf8b76fa7a4ec3175` is artifact
+`15755944335`, built in attempt 4. CI passed in attempt 5 and the
+[dependency audit](https://github.com/aiwaki/slipstream/actions/runs/47153079760)
+passed. The [December 3 readiness run](https://github.com/aiwaki/slipstream/actions/runs/47172759709)
+used the sixth authorized slot. Safari showed its own TLS error on
+`xpersonatoy.com`; the other seven browser visits succeeded. Both controls
+returned content, cleanup passed, and the long soak did not start. No .38 was published.
+
+The failed Safari visit took 20.130 s. Safari reached the same page directly
+before installation in 8.705 s, and Chrome with Slipstream in 5.144 s. The
+SOCKS capture recorded no matching connection. It cannot determine whether
+Safari used IPv6 or HTTP/3. An offline test independently reproduced a
+Darwin packet-filter bug that missed IPv6 QUIC Initial packets. The follow-up
+repairs that filter and records the backend status at navigation start plus
+SOCKS handshake counts for comparison with the existing control request.
+
+The [Chromium artifact review](https://github.com/aiwaki/slipstream/actions/runs/47174786518)
+verified the current arm64 headless runtime for the next candidate. The next
+regular account-backed slot opens December 4 at 00:00 UTC. The public starting release is
 [preview .37](https://github.com/aiwaki/slipstream/releases/tag/v0.1.9-preview.37).
-The next step is to qualify the signed .38 main build and promote those same
-bytes. The owner reserved the sixth December 3 UTC release-readiness dispatch
-for this candidate. Verify the downloadable .38 on the user's Mac after publication.
+
+On [PR #507](https://github.com/aiwaki/slipstream/pull/507), the first CI
+attempt could not acquire hosted macOS runners. Attempt 2 built the package
+and passed the packaged browser check. The [lifecycle test](https://github.com/aiwaki/slipstream/actions/runs/47176305136/job/144520451298)
+recorded the original Chrome request and the worker request. The daemon then
+rejected the worker result with `relay_retry_unavailable`, and the original
+tab never retried. The two other macOS jobs did not acquire a runner.
+The daemon now records which check refused the retry (for example, fresh
+downstream data or an unavailable relay). The next packaged lifecycle run
+will exercise the same recovery and deadline. This test exercises Chrome;
+the live Safari result above is a separate observation.
 
 ## Preview .37 — published for macOS on Apple Silicon
 

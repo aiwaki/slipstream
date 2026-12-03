@@ -24,11 +24,11 @@ from pathlib import Path, PurePosixPath
 import materialize_chromium_headless_shell as materializer
 import dependency_audit
 
-VERSION = "158.0.8127.36"
+VERSION = "158.0.8127.107"
 REVISION = "1727472"
-LENGTH = 105_057_133
-GENERATION = "1794441107973562"
-MD5_BASE64 = "2DIogA0Ml0ZJYGyvmRyJbw=="
+LENGTH = 105_065_585
+GENERATION = "1796089578532280"
+MD5_BASE64 = "ExT2tJrSEuHbzNpm0/ET2Q=="
 OBJECT = f"{VERSION}/mac-arm64/chrome-headless-shell-mac-arm64.zip"
 ARCHIVE_URL = f"https://storage.googleapis.com/chrome-for-testing-public/{OBJECT}"
 CATALOG_URL = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json"
