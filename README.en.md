@@ -62,7 +62,8 @@ You need a Mac with **Apple silicon (M1 or later)** and **macOS 13 or later**.
 3. Launch it from Applications and approve installation of the background service.
 4. Open the website or app you need. Connection status and settings are available from the Slipstream menu bar icon.
 
-The same release includes a ZIP archive if you prefer that format.
+The same release also includes a ZIP archive. To update from the menu, run Slipstream from **Applications**. If you run it from Downloads or directly from the DMG, download the next version manually.
+
 The [releases page](https://github.com/aiwaki/slipstream/releases) also includes internal
 Geph builds: choose **Slipstream**, not **Internal dependency**, to install the app.
 

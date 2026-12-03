@@ -558,21 +558,15 @@ fn derive_target(current_exe: &Path) -> Result<PathBuf, String> {
     let canonical = current_exe
         .canonicalize()
         .map_err(|error| format!("cannot resolve current executable: {error}"))?;
-    if canonical.file_name().and_then(|value| value.to_str()) != Some("slipstream")
-        || canonical
-            .parent()
-            .and_then(Path::file_name)
-            .and_then(|value| value.to_str())
-            != Some("MacOS")
-    {
-        return Err("current executable is outside the packaged Slipstream layout".into());
-    }
     let target = canonical
         .parent()
         .and_then(Path::parent)
         .and_then(Path::parent)
         .ok_or_else(|| "current application bundle is missing".to_string())?
         .to_path_buf();
+    if canonical != bundle_executable(&target) {
+        return Err("current executable is outside the packaged Slipstream layout".into());
+    }
     if target.file_name().and_then(|value| value.to_str()) != Some("Slipstream.app") {
         return Err("current application bundle name is invalid".into());
     }
@@ -589,6 +583,20 @@ fn derive_target(current_exe: &Path) -> Result<PathBuf, String> {
     }
     if metadata.permissions().mode() & 0o200 == 0 {
         return Err("installed application is not owner-writable; use the DMG".into());
+    }
+    Ok(target)
+}
+
+pub fn installed_update_target(current_exe: &Path) -> Result<PathBuf, String> {
+    update_target_at(current_exe, Path::new(daemon_update::TARGET))
+}
+
+fn update_target_at(current_exe: &Path, installed_app: &Path) -> Result<PathBuf, String> {
+    let target = derive_target(current_exe)?;
+    if target != installed_app {
+        return Err(
+            "coordinated updates require /Applications/Slipstream.app; use the signed DMG".into(),
+        );
     }
     Ok(target)
 }
@@ -1549,12 +1557,7 @@ pub fn prepare_transaction_outcome(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("cannot inspect update transaction state: {error}")),
     }
-    let target = derive_target(current_exe)?;
-    if target != Path::new(daemon_update::TARGET) {
-        return Err(
-            "coordinated updates require /Applications/Slipstream.app; use the signed DMG".into(),
-        );
-    }
+    let target = installed_update_target(current_exe)?;
     if bundle_version(&target)? != current_version {
         return Err("installed bundle version differs from the running version".into());
     }
@@ -2957,6 +2960,37 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, contents).unwrap();
         sha256_file(&path).unwrap()
+    }
+
+    #[test]
+    fn only_the_running_installed_bundle_can_offer_an_update() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let installed = root.join("Applications/Slipstream.app");
+        executable(&installed, b"example executable");
+        assert_eq!(
+            update_target_at(&bundle_executable(&installed), &installed).unwrap(),
+            installed
+        );
+
+        let portable = root.join("Downloads/Slipstream.app");
+        executable(&portable, b"example executable");
+        let alias = temp.path().join("Slipstream.app");
+        symlink(&portable, &alias).unwrap();
+
+        for bundle in [&portable, &alias] {
+            let exe = bundle_executable(bundle);
+            assert_eq!(
+                derive_target(&exe).unwrap(),
+                portable.canonicalize().unwrap()
+            );
+            assert!(update_target_at(&exe, &installed).is_err());
+        }
+
+        let unexpected = portable.join("Other/MacOS/slipstream");
+        fs::create_dir_all(unexpected.parent().unwrap()).unwrap();
+        fs::write(&unexpected, b"another executable").unwrap();
+        assert!(derive_target(&unexpected).is_err());
     }
 
     fn successor_context(path: &Path, journal: &UpdateJournalV1) -> PendingSuccessorAck {

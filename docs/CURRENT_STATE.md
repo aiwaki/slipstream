@@ -1,5 +1,12 @@
 # Current Project State
 
+## After preview .37 — portable update menu
+
+The tray now offers in-app updates only when running from an eligible
+`/Applications/Slipstream.app`. A copy opened from a disk image or Downloads
+shows its version and skips update checks and update notifications. This
+change is pending the next build.
+
 ## Preview .37 — published for macOS on Apple Silicon
 
 On December 3 UTC the fifth authorized Geph run passed for main
