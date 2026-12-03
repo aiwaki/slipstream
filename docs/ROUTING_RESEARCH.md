@@ -1,5 +1,22 @@
 # Routing Research Notes
 
+## 2026-12-03 — Chromium startup shortened the pending-document observation
+
+The [packaged browser fixture](https://github.com/aiwaki/slipstream/actions/runs/47093895920/job/144219075430)
+recorded three HTTPS requests. The original browser requested the page at
+17.561 s, the probe at 29.421 s and the original browser again at 36.770 s.
+The 7.349 s between the last two requests missed the fixture's 7.5 s lower
+bound. The same source tree had passed in PR #501 with a 9.186 s interval.
+
+The worker set a deadline on entry and spent some of that time verifying
+and starting Chromium and opening DevTools. A pending result requires eight
+seconds with an outstanding main-document request. Measure those seconds from
+the first matching DevTools `Network.requestWillBeSent` event. If the
+capability expires too early, discard the inconclusive observation. A matching
+`Network.loadingFinished` ends the outstanding document request even when
+a subresource delays the frame. Wait for the completed frame to classify the
+page or discard the inconclusive result at the deadline. Route preflight has a separate eight-second end-to-end deadline from worker entry.
+
 ## 2026-12-03 — a blocked Geph preference read stalled unrelated Safari resources
 
 The relay used to read the current console user's Geph preference synchronously

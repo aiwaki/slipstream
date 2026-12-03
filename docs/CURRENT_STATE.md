@@ -2,19 +2,27 @@
 
 ## Preview .37 — verify the Safari fix on December 3 UTC
 
-The owner approved a fifth combined dispatch for a protected readiness run on
-the rebuilt candidate containing PR #500. Four December 3 dispatches already
-count, including readiness run 47070510201. Freeze the signed archive from
-the new main CI, verify its dependency audit, and run readiness once for that
-archive. Check the first Safari navigation, the browser matrix, soak and cleanup.
-Verify the native and packaged .36 → .37 update and rollback on the same pair.
+Four Geph dispatches have counted on December 3 UTC. The owner authorized
+one further readiness run on the rebuilt .37. That slot is still available.
+Public preview remains .36.
 
-For the previous candidate `c46c7501`, the [packaged browser check](https://github.com/aiwaki/slipstream/actions/runs/47080744286/attempts/2)
-passed on the original signed archive. The packaged Chromium fixture observed
-one navigation in 9.957 s including cleanup. The
+The [packaged lifecycle on main `7e3e7794`](https://github.com/aiwaki/slipstream/actions/runs/47093895920/job/144219075430)
+received the worker's request and the original browser's retry 7.349 s apart.
+The fixture requires at least 7.5 s. The worker had counted Chromium startup
+toward its eight seconds of pending-document observation. Signing and the
+[dependency audit](https://github.com/aiwaki/slipstream/actions/runs/47093895880)
+succeeded. No protected readiness run used that archive.
+
+Verify the corrected worker against a delayed Document request and in the
+packaged browser fixture. Once main CI and audit pass, freeze the resulting
+signed archive. Check the first Safari navigation, browser matrix, soak,
+cleanup and .36 → .37 native and packaged update/rollback on that pair.
+
+On the earlier `c46c7501` archive, the [packaged Chromium check](https://github.com/aiwaki/slipstream/actions/runs/47080744286/attempts/2)
+passed with one navigation in 9.957 s including cleanup. The
 [native update and rollback](https://github.com/aiwaki/slipstream/actions/runs/47087301261)
-passed 87 verifier checks. The [packaged update run](https://github.com/aiwaki/slipstream/actions/runs/47088334467)
-also targets that earlier archive. Public preview remains .36.
+passed 87 verifier checks and the [packaged update and rollback](https://github.com/aiwaki/slipstream/actions/runs/47088334467)
+passed 13.
 
 ## Preview .37 — Safari relay and Geph connection setup
 
