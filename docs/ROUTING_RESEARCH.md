@@ -1,5 +1,26 @@
 # Routing Research Notes
 
+## 2026-12-03 — Safari TLS error during the first navigation after install
+
+In both .37 runs Safari opened `https://xpersonatoy.com/` before installation.
+With Slipstream running, the same browser reached its internal TLS error page.
+Chrome opened the site later in each run. Geph finished restarting within each
+Safari navigation, roughly 11 seconds after it began. The first run used the
+same proxy logic as public .36, which had passed this check in 8.857 seconds.
+The second included the ClientHello fix below. The saved observations cannot
+identify which socket triggered the restart or whether the site sent a TLS alert.
+[First run](https://github.com/aiwaki/slipstream/actions/runs/47007043970) ·
+[Second run](https://github.com/aiwaki/slipstream/actions/runs/47018651720)
+
+The diagnostic for this navigation reads the requested page host and the server
+host named on Safari’s own TLS error page. Each value is classified as apex,
+`www`, other or unknown. A passive observer on the disposable runner also
+records the result of a SOCKS CONNECT to this exact site and the first visible
+TLS record type in each direction. It starts alongside Safari setup, takes a
+time boundary at navigation and closes before Chrome and the control downloads.
+An incomplete capture or an unseen CONNECT leaves the route unresolved. A
+matching CONNECT during the window does not identify the originating process.
+
 ## 2026-12-03 — a fragmented TLS handshake stalled before ServerHello
 
 On `42dec562`, a loopback TLS 1.3 client reached ServerHello when its

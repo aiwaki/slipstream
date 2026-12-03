@@ -122,7 +122,10 @@ class LiveSiteTransportDiagnosticsTests(unittest.TestCase):
             before = smoke._classify_browser_evidence("xpersonatoy.com", evidence)
             for diagnostic in (None, "private", {"navigation": {"decoded_bytes": 838287}}):
                 signals["transport_diagnostics"] = diagnostic
-                signals["browser_error_hint"] = {"state": "observed", "reason": "connection_lost"}
+                signals["browser_error_hint"] = {
+                    "state": "observed", "scheme": "safari_resource", "reason": "tls_handshake",
+                    "requested_page_host": "apex", "server_host": "apex", "text_truncated": False,
+                }
                 self.assertEqual(smoke._classify_browser_evidence("xpersonatoy.com", evidence), before)
 
     def test_browser_error_hint_only_retains_fixed_scalars(self):
@@ -150,6 +153,23 @@ class LiveSiteTransportDiagnosticsTests(unittest.TestCase):
             })
             self.assertEqual(set(value.values()), {None})
 
+    def test_native_safari_failure_hosts_require_tls_template_enums(self):
+        hint = {
+            "state": "observed", "scheme": "safari_resource", "reason": "tls_handshake",
+            "text_truncated": False, "requested_page_host": "apex", "server_host": "www",
+        }
+        self.assertEqual(smoke._bounded_browser_error_hint(hint), hint)
+        redacted = smoke._bounded_browser_error_hint({
+            **hint, "requested_page_host": {"private": "token"},
+            "server_host": "private.invalid", "message": "private",
+        })
+        self.assertEqual(redacted, {**hint, "requested_page_host": "unknown", "server_host": "unknown"})
+        for overrides in ({"state": "unavailable"}, {"reason": "unknown"},
+                          {"scheme": "https"}, {"text_truncated": True}):
+            bounded = smoke._bounded_browser_error_hint({**hint, **overrides})
+            self.assertNotIn("requested_page_host", bounded)
+            self.assertNotIn("server_host", bounded)
+
     def test_javascript_collection_is_bounded_read_only_and_exception_isolated(self):
         node = shutil.which("node")
         self.assertIsNotNone(node, "Node.js is required for browser-observer contract tests")
@@ -165,7 +185,7 @@ class LiveSiteTransportDiagnosticsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
         self.assertEqual(report["cases_passed"], 14)
-        self.assertEqual(report["error_hint_cases_passed"], 17)
+        self.assertEqual(report["error_hint_cases_passed"], 30)
         for evidence in report["browser_evidence"]:
             self.assertEqual(smoke._classify_browser_evidence("xpersonatoy.com", evidence),
                              ("usable", ""))

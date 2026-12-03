@@ -223,11 +223,11 @@ for (const clockUnavailable of [false, true]) {
   passed++;
 }
 let errorHintCases = 0;
-const errorHint = (protocol, body, extra = {}) => {
+const errorHint = (protocol, body, extra = {}, observeSafariTLSHosts = true) => {
   const document = Object.defineProperties({title: 'Safari', body: {innerText: body}},
     Object.getOwnPropertyDescriptors(extra));
-  return JSON.parse(JSON.stringify(vm.runInNewContext(error_hint_expression, {
-    location: {protocol}, document,
+  return JSON.parse(JSON.stringify(vm.runInNewContext(`(${error_hint_expression})(observeSafariTLSHosts)`, {
+    location: {protocol}, document, observeSafariTLSHosts,
   }, {timeout: 1000})));
 };
 for (const [body, reason] of [
@@ -276,6 +276,45 @@ for (const protocol of ['http:', 'https:', 'about:', 'file:', 'data:', 'blob:'])
   const hint = errorHint('safari-resource:', {private: 'secret'});
   assert.deepEqual(hint, {state: 'unavailable', scheme: 'safari_resource'});
   errorHintCases++;
+}
+const nativeMessage = (page, server) =>
+  `Safari can’t open the page “${page}” because Safari can’t establish a secure connection to the server “${server}”.`;
+const nativeDocument = message => ({
+  querySelector: selector => selector === '.error-container .text-container > p.error-message'
+    ? {innerText: message} : null,
+});
+for (const [page, server, requestedClass, serverClass] of [
+  ['https://xpersonatoy.com/', 'xpersonatoy.com', 'apex', 'apex'],
+  ['WWW.XPERSONATOY.COM', 'xpersonatoy.com', 'www', 'apex'],
+  ['https://xpersonatoy.com:443/private-token', 'www.xpersonatoy.com', 'apex', 'www'],
+  ['https://other.invalid/?xpersonatoy.com', 'xpersonatoy.com.other.invalid', 'other', 'other'],
+  ['https://xpersonatoy.com@other.invalid/private-token', 'bad/user', 'unknown', 'unknown'],
+  ['http://xpersonatoy.com', 'www.xpersonatoy.com', 'unknown', 'www'],
+]) {
+  const message = nativeMessage(page, server);
+  assert.deepEqual(errorHint('safari-resource:', message, nativeDocument(message)), {
+    state: 'observed', scheme: 'safari_resource', reason: 'tls_handshake', text_truncated: false,
+    requested_page_host: requestedClass, server_host: serverClass,
+  });
+  errorHintCases++;
+}
+{
+  const message = nativeMessage('https://xpersonatoy.com/', 'www.xpersonatoy.com');
+  for (const [protocol, body, doc, enabled] of [
+    ['https:', message, nativeDocument(message), true],
+    ['webkit-error:', message, nativeDocument(message), true],
+    ['safari-resource:', message, nativeDocument(message), false],
+    ['safari-resource:', message, nativeDocument('unrelated'), true],
+    ['safari-resource:', message, nativeDocument(message + ' trailing'), true],
+    ['safari-resource:', message + 'x'.repeat(4096), nativeDocument(message), true],
+    ['safari-resource:', message, {querySelector() { throw new Error('private'); }}, true],
+  ]) {
+    const hint = errorHint(protocol, body, doc, enabled);
+    assert.equal(Object.hasOwn(hint, 'requested_page_host'), false);
+    assert.equal(Object.hasOwn(hint, 'server_host'), false);
+    if (protocol === 'safari-resource:') assert.equal(hint.reason, 'tls_handshake');
+    errorHintCases++;
+  }
 }
 console.log(JSON.stringify({cases_passed: passed, error_hint_cases_passed: errorHintCases,
   browser_evidence: browserEvidence}));

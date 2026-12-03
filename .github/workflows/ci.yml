@@ -114,6 +114,9 @@ jobs:
       - name: Test release metadata scripts
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
 
+      - name: Test passive SOCKS observations with synthetic packets
+        run: python3 -m pytest -q scripts/test_live_site_socks_observation.py
+
       - name: Browser companion contract
         run: |
           node --check browser-companion/chromium/content.js
