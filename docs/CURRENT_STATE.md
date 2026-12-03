@@ -1,22 +1,46 @@
 # Current Project State
 
-## Preview .37 — verify the Safari fix on December 3 UTC
+## Preview .37 — published for macOS on Apple Silicon
 
-Four Geph dispatches have counted on December 3 UTC. The owner authorized
-one further readiness run on the rebuilt .37. That slot is still available.
-Public preview remains .36.
+On December 3 UTC the fifth authorized Geph run passed for main
+`7a14891e3043ef0864cdcd9df2cf6cebe17b22ec`. Signed candidate `15717145747`
+came from [main CI 47101109848/1](https://github.com/aiwaki/slipstream/actions/runs/47101109848).
+The manifest SHA-256 is `badfaad5cb20f1b1f23c8c55efc183443f1270ab2b8e96c1d010db11381c4868`.
+The notification was delivered and removed in attempt 1; the runner still
+listed its removed app in LaunchServices after five seconds. The targeted
+notification and cleanup check passed on the same archive in attempt 2.
+The [dependency audit](https://github.com/aiwaki/slipstream/actions/runs/47101109310) passed.
+
+Safari and Chrome each rendered all four sites. On the first navigation to
+`xpersonatoy.com`, Safari showed usable content in 7.539 s and Chrome in
+7.073 s. The daemon kept its PID and its heartbeat advanced over 1,800.115 s
+of background observation. Cleanup passed. Both hosted attestations and the
+reports were verified against the signed candidate. [Readiness run](https://github.com/aiwaki/slipstream/actions/runs/47107636049)
+
+The [native update and rollback](https://github.com/aiwaki/slipstream/actions/runs/47107629956)
+passed 87 checks. The [packaged updater](https://github.com/aiwaki/slipstream/actions/runs/47108866762)
+passed 13 checks for the same pair. It installed .37 after acknowledgement
+and restored both the .36 app and daemon when interrupted before acknowledgement.
+
+[Preview .37](https://github.com/aiwaki/slipstream/releases/tag/v0.1.9-preview.37)
+was published on December 3 at 13:48 UTC. The [publisher](https://github.com/aiwaki/slipstream/actions/runs/47118868257)
+promoted the qualified archive. The public release ID is `467810931`. It lists 12 files, including the 151,141,824-byte Apple Silicon installer.
+In the [public .36 → .37 menu update](https://github.com/aiwaki/slipstream/actions/runs/47123819582),
+the user cancelled the first offer, discovered the update again and confirmed
+it. The new app acknowledged the installation and the watchdog exited successfully.
+In the [public rollback check](https://github.com/aiwaki/slipstream/actions/runs/47126354905),
+stopping .37 before acknowledgement restored .36. Both public runs passed
+verification against their published release files and observer
+`b7b7513fff001fca70928404f0c3ae39f3559bd3`.
+
+## Preview .37 — earlier candidates
 
 The [packaged lifecycle on main `7e3e7794`](https://github.com/aiwaki/slipstream/actions/runs/47093895920/job/144219075430)
 received the worker's request and the original browser's retry 7.349 s apart.
-The fixture requires at least 7.5 s. The worker had counted Chromium startup
-toward its eight seconds of pending-document observation. Signing and the
-[dependency audit](https://github.com/aiwaki/slipstream/actions/runs/47093895880)
-succeeded. No protected readiness run used that archive.
-
-Verify the corrected worker against a delayed Document request and in the
-packaged browser fixture. Once main CI and audit pass, freeze the resulting
-signed archive. Check the first Safari navigation, browser matrix, soak,
-cleanup and .36 → .37 native and packaged update/rollback on that pair.
+The fixture requires at least 7.5 s. [PR #502](https://github.com/aiwaki/slipstream/pull/502)
+started the eight-second observation at the first matching document request.
+It also suppressed a recovery signal when a finished document was waiting
+for a subresource. No Geph dispatch used the earlier archive.
 
 On the earlier `c46c7501` archive, the [packaged Chromium check](https://github.com/aiwaki/slipstream/actions/runs/47080744286/attempts/2)
 passed with one navigation in 9.957 s including cleanup. The
