@@ -13,6 +13,7 @@ from cryptography.x509.oid import NameOID
 import pytest
 
 import tproxy
+from test_traffic_contracts import static_tls_fixture_record
 
 
 HOST = "xpersonatoy.com"
@@ -278,8 +279,12 @@ def test_fragmented_hello_enforces_retained_wire_bound(monkeypatch, bound):
     asyncio.run(read())
 
 
-def test_quic_observes_complete_sni_before_later_extensions(monkeypatch):
-    hello = client_hello_wire("single")[5:]
+@pytest.mark.parametrize("tail_in_name_list", [False, True])
+def test_quic_observes_complete_sni_before_later_extensions(monkeypatch, tail_in_name_list):
+    if tail_in_name_list:
+        hello = static_tls_fixture_record(HOST, additional_server_names=b"\x01\x00\x01x")[5:]
+    else:
+        hello = client_hello_wire("single")[5:]
     name_end = hello.index(HOST.encode()) + len(HOST)
     assert name_end < len(hello)
     fragments = {

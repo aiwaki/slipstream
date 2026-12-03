@@ -10673,13 +10673,16 @@ def parse_sni(body: bytes):
             if p + elen > ext_end:
                 return None
             if etype == 0:
-                if elen < 5 or p + elen > len(body) or body[p + 2] != 0:
+                if elen < 5 or body[p + 2] != 0:
                     return None
                 list_size = struct.unpack_from("!H", body, p)[0]
                 nlen = struct.unpack_from("!H", body, p + 3)[0]
                 if list_size != elen - 2 or not 0 < nlen <= list_size - 3:
                     return None
-                return body[p + 5:p + 5 + nlen].decode("ascii")
+                name_end = p + 5 + nlen
+                if name_end > len(body):
+                    return None
+                return body[p + 5:name_end].decode("ascii")
             p += elen
     except (IndexError, struct.error, UnicodeDecodeError):
         pass

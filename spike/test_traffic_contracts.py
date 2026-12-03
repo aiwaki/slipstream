@@ -161,11 +161,12 @@ class CaptureWriter:
         self.closed = True
 
 
-def static_tls_fixture_record(host):
+def static_tls_fixture_record(host, *, additional_server_names=b""):
     """Build a fixed TLS first flight with SNI for handler-only contract tests."""
     name = host.encode("ascii")
     server_name = b"\x00" + struct.pack("!H", len(name)) + name
-    sni_list = struct.pack("!H", len(server_name)) + server_name
+    entries = server_name + additional_server_names
+    sni_list = struct.pack("!H", len(entries)) + entries
     sni_extension = b"\x00\x00" + struct.pack("!H", len(sni_list)) + sni_list
     extensions = struct.pack("!H", len(sni_extension)) + sni_extension
     ciphers = b"\x00\x2f"
