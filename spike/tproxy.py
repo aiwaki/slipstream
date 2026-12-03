@@ -2215,6 +2215,9 @@ TRANSPORT_IDLE_EVIDENCE_CONFIRMING = "confirming"
 TRANSPORT_IDLE_EVIDENCE_HOLD = "hold"
 PARTIAL_TLS_RECORD_IDLE = 6.0
 TLS_RECORD_HEADER_SIZE = 5
+CLIENT_HELLO_READ_TIMEOUT = 15
+# Includes the original TLS record headers when a ClientHello spans records.
+CLIENT_HELLO_MAX_WIRE_BYTES = 256 * 1024
 TLS_RECORD_MAX_CIPHERTEXT = (1 << 14) + 2048
 TLS_RECORD_CONTENT_TYPES = frozenset((20, 21, 22, 23, 24))
 CLEAN_EOF_STALL_WINDOW = 5 * 60.0
@@ -10619,23 +10622,66 @@ def _recursive_proxy_destination(address, port):
 
 
 # ------------------------------------------------------------- TLS / desync
+def _tls_handshake_size(data):
+    # Until the handshake header is complete we need at least four bytes.
+    return 4 + int.from_bytes(data[1:4], "big") if len(data) >= 4 else 4
+
+
+async def _read_tls_first_flight(reader, head):
+    first = await reader.readexactly(int.from_bytes(head[3:5], "big"))
+    expected = _tls_handshake_size(first)
+    if first[:1] != b"\x01" or len(first) >= expected:
+        return first, parse_sni(first)
+
+    # Read through the end of ClientHello before a server-first probe. Parse
+    # contiguous handshake bytes, but keep the original records for forwarding.
+    wire_body = bytearray(first)
+    hello = bytearray(first)
+    while len(hello) < expected:
+        if expected > CLIENT_HELLO_MAX_WIRE_BYTES:
+            raise ValueError("ClientHello exceeds first-flight limit")
+        header = await reader.readexactly(TLS_RECORD_HEADER_SIZE)
+        length = int.from_bytes(header[3:5], "big")
+        if header[0] != 0x16 or not 0 < length <= (1 << 14):
+            raise ValueError("invalid ClientHello continuation record")
+        if len(head) + len(wire_body) + len(header) + length > CLIENT_HELLO_MAX_WIRE_BYTES:
+            raise ValueError("ClientHello exceeds first-flight limit")
+        payload = await reader.readexactly(length)
+        wire_body.extend(header)
+        wire_body.extend(payload)
+        hello.extend(payload)
+        expected = _tls_handshake_size(hello)
+    return bytes(wire_body), parse_sni(hello)
+
+
 def parse_sni(body: bytes):
+    if len(body) < 4 or body[0] != 1:
+        return None
+    hello_end = _tls_handshake_size(body)
     try:
         p = 4 + 2 + 32
         p += 1 + body[p]
         p += 2 + struct.unpack_from("!H", body, p)[0]
         p += 1 + body[p]
         ext_end = p + 2 + struct.unpack_from("!H", body, p)[0]
+        if ext_end > hello_end:
+            return None
         p += 2
         while p + 4 <= ext_end:
             etype, elen = struct.unpack_from("!HH", body, p)
             p += 4
+            if p + elen > ext_end:
+                return None
             if etype == 0:
-                np = p + 2 + 1
-                nlen = struct.unpack_from("!H", body, np)[0]
-                return body[np + 2:np + 2 + nlen].decode("ascii", "replace")
+                if elen < 5 or p + elen > len(body) or body[p + 2] != 0:
+                    return None
+                list_size = struct.unpack_from("!H", body, p)[0]
+                nlen = struct.unpack_from("!H", body, p + 3)[0]
+                if list_size != elen - 2 or not 0 < nlen <= list_size - 3:
+                    return None
+                return body[p + 5:p + 5 + nlen].decode("ascii")
             p += elen
-    except Exception:
+    except (IndexError, struct.error, UnicodeDecodeError):
         pass
     return None
 
@@ -10649,6 +10695,9 @@ def make_blob(head: bytes, body: bytes, host, cap):
     if cap is None:
         return head + body
     typ, ver = head[0:1], head[1:3]
+    # Only the first record is transformed. Later records retain their headers.
+    first_length = int.from_bytes(head[3:5], "big")
+    body, following_records = body[:first_length], body[first_length:]
     n = len(body)
     i = body.find(host.encode()) if host else -1
     if i < 0:
@@ -10663,7 +10712,7 @@ def make_blob(head: bytes, body: bytes, host, cap):
             prev = c
     parts.append(body[prev:])
     mk = lambda p: typ + ver + struct.pack("!H", len(p)) + p
-    return b"".join(mk(p) for p in parts)
+    return b"".join(mk(p) for p in parts) + following_records
 
 
 # --------------------------------------------------- adaptive strategy ladder
@@ -15085,15 +15134,21 @@ async def _handle_impl(reader, writer):
     host = None
     is_tls = False
     head = body = b""
+    telegram_dc = _ip_in_nets(dst_ip, TELEGRAM_NETS)
+    deadline = asyncio.get_running_loop().time() + CLIENT_HELLO_READ_TIMEOUT
     try:
-        head = await asyncio.wait_for(reader.readexactly(5), timeout=15)
-        if head[0] == 0x16:
-            is_tls = True
-            body = await reader.readexactly(struct.unpack("!H", head[3:5])[0])
-            host = parse_sni(body)
+        async with asyncio.timeout_at(deadline):
+            head = await reader.readexactly(TLS_RECORD_HEADER_SIZE)
+        is_tls = head[0] == 0x16
+        if is_tls and not telegram_dc:
+            async with asyncio.timeout_at(deadline):
+                body, host = await _read_tls_first_flight(reader, head)
+        elif is_tls:
+            # Raw Telegram DC traffic can look like TLS. Keep its direct path.
+            body = await reader.readexactly(int.from_bytes(head[3:5], "big"))
         else:
             body = await reader.read(65536)
-    except (asyncio.IncompleteReadError, asyncio.TimeoutError, OSError):
+    except (asyncio.IncompleteReadError, asyncio.TimeoutError, OSError, ValueError):
         writer.close()
         return
 
@@ -15102,7 +15157,7 @@ async def _handle_impl(reader, writer):
     # worse than baseline. The DPI-bypass for Telegram is the bundled tg-ws-proxy
     # (local MTProto proxy on :1443); once Telegram points at it, these direct DC
     # connections stop happening at all.
-    if _ip_in_nets(dst_ip, TELEGRAM_NETS):
+    if telegram_dc:
         up = await dial_plain(dst_ip, dst_port, head + body)
         if up is None:
             note_telegram_direct_failure("connect failed")
