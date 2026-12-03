@@ -32,6 +32,7 @@ const MIN_START_BUDGET_MS: u64 = 6_000;
 const WORKER_START_ATTESTATION_GRACE: Duration = Duration::from_millis(200);
 const WORKER_EMPTY_QUEUE_GRACE: Duration = Duration::from_millis(500);
 const CLASSIFICATION_BUDGET: Duration = Duration::from_secs(8);
+const PENDING_DOCUMENT_WINDOW: Duration = Duration::from_secs(8);
 const EMPTY_QUEUE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const CDP_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const CHROME_STOP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -283,6 +284,75 @@ enum NavigationObservation {
     TerminalError,
 }
 
+// Pre-routing has one absolute deadline. For an existing connection, startup
+// and the first matching document each get a window within the same capability.
+struct NavigationWindow {
+    startup_deadline: Instant,
+    pending_capability_deadline: Option<Instant>,
+    first_document: Option<(String, Instant)>,
+}
+
+impl NavigationWindow {
+    fn for_job(job: &ClaimedProbeJob, startup_deadline: Instant, claim_deadline: Instant) -> Self {
+        Self {
+            startup_deadline: startup_deadline.min(claim_deadline),
+            pending_capability_deadline: match job {
+                ClaimedProbeJob::PendingNavigation(_) => Some(claim_deadline),
+                ClaimedProbeJob::RoutePreflight(_) => None,
+            },
+            first_document: None,
+        }
+    }
+
+    fn record_document(&mut self, request_id: &str, now: Instant) -> ProbeResult<()> {
+        if let Some((id, _)) = &mut self.first_document {
+            if self.pending_capability_deadline.is_some() && id != request_id {
+                return Err(error("devtools_target_ambiguous"));
+            }
+            if self.pending_capability_deadline.is_none() {
+                request_id.clone_into(id);
+            }
+        } else if now < self.startup_deadline {
+            self.first_document = Some((request_id.to_owned(), now));
+        } else {
+            return Err(error("classification_deadline_exceeded"));
+        }
+        Ok(())
+    }
+
+    fn deadline(&self) -> Instant {
+        match (&self.first_document, self.pending_capability_deadline) {
+            (Some((_, started)), Some(expiry)) => (*started + PENDING_DOCUMENT_WINDOW).min(expiry),
+            _ => self.startup_deadline,
+        }
+    }
+
+    fn timeout_outcome(
+        &self,
+        now: Instant,
+        document_finished: bool,
+    ) -> ProbeResult<NavigationObservation> {
+        if let Some(expiry) = self.pending_capability_deadline {
+            // A finished transfer still needs matching frame-stop and DOM evidence.
+            if !document_finished
+                && now < expiry
+                && self
+                    .first_document
+                    .as_ref()
+                    .is_some_and(|(_, started)| now >= *started + PENDING_DOCUMENT_WINDOW)
+            {
+                return Ok(NavigationObservation::Pending);
+            }
+            return Err(error("classification_deadline_exceeded"));
+        }
+        Ok(if self.first_document.is_some() {
+            NavigationObservation::Pending
+        } else {
+            NavigationObservation::TerminalError
+        })
+    }
+}
+
 fn failed_navigation_observation(request_elapsed: Option<Duration>) -> NavigationObservation {
     let _ = request_elapsed;
     NavigationObservation::TerminalError
@@ -373,6 +443,9 @@ fn classify_loaded_document(
         let Some(event) = websocket_read_json(websocket, deadline)? else {
             continue;
         };
+        if Instant::now() >= deadline {
+            break;
+        }
         if event.get("id").and_then(Value::as_u64) == Some(DOM_CLASSIFICATION_COMMAND_ID) {
             return classified_dom_observation(&event);
         }
@@ -458,24 +531,29 @@ fn run_claimed_probe(
 
     let remaining_ms = claimed_job_remaining_budget_ms(&job, now);
     let claimed_deadline = Instant::now() + Duration::from_millis(remaining_ms);
-    let classification_deadline = classification_deadline.min(claimed_deadline);
+    let window = NavigationWindow::for_job(&job, classification_deadline, claimed_deadline);
 
-    let config = ChromeConfig::discover(&job, uid, classification_deadline)?;
-    let mut chrome = ChromeSession::launch(uid, config, classification_deadline)?;
-    let observation =
-        match chrome.observe_navigation(termination_requested, classification_deadline) {
-            Ok(observation) => observation,
-            Err(failure) => {
-                chrome.cleanup()?;
-                return Err(failure);
-            }
-        };
+    let config = ChromeConfig::discover(&job, uid, window.startup_deadline)?;
+    let mut chrome = ChromeSession::launch(uid, config, window.startup_deadline)?;
+    let observation = match chrome.observe_navigation(termination_requested, window) {
+        Ok(observation) => observation,
+        Err(failure) => {
+            chrome.cleanup()?;
+            return Err(failure);
+        }
+    };
     let outcome = observation_outcome(observation);
     let response = submit_before_cleanup(
         || {
+            require_not_terminated(termination_requested)?;
             let observed_at_unix_ms = unix_now_ms()?;
             let payload = match &job {
                 ClaimedProbeJob::PendingNavigation(job) => {
+                    if observed_at_unix_ms >= job.expires_at_unix_ms
+                        || Instant::now() >= claimed_deadline
+                    {
+                        return Err(error("classification_deadline_exceeded"));
+                    }
                     serde_json::to_value(ProbeResultPayload {
                         schema_version: SCHEMA_VERSION,
                         capability: &job.capability,
@@ -1262,8 +1340,9 @@ impl ChromeSession {
     fn observe_navigation(
         &mut self,
         termination_requested: &AtomicBool,
-        classification_deadline: Instant,
+        mut window: NavigationWindow,
     ) -> ProbeResult<NavigationObservation> {
+        let classification_deadline = window.startup_deadline;
         let port = read_devtools_port(&self.profile, self.uid)?
             .ok_or_else(|| error("devtools_unavailable"))?;
         let target = wait_for_page_target(port, classification_deadline)?;
@@ -1280,7 +1359,10 @@ impl ChromeSession {
             &json!({"id": 1, "method": "Network.enable"}),
         )?;
         websocket_send_json(&mut websocket, &json!({"id": 2, "method": "Page.enable"}))?;
-        let navigation_started = Instant::now();
+        require_not_terminated(termination_requested)?;
+        if Instant::now() >= classification_deadline {
+            return Err(error("classification_deadline_exceeded"));
+        }
         websocket_send_json(
             &mut websocket,
             &json!({
@@ -1290,21 +1372,25 @@ impl ChromeSession {
             }),
         )?;
 
-        let overall_deadline = classification_deadline;
-        let mut request_id = None;
-        let mut request_started = None;
         let mut main_frame_id = None;
         let mut document_finished = false;
         let mut stopped_frame_id = None;
-        while Instant::now() < overall_deadline {
+        while Instant::now() < window.deadline() {
             require_not_terminated(termination_requested)?;
-            let event = match websocket_read_json(&mut websocket, overall_deadline)? {
-                Some(event) => event,
-                None => {
-                    require_not_terminated(termination_requested)?;
-                    continue;
-                }
+            let deadline = window.deadline();
+            let Some(event) = websocket_read_json(&mut websocket, deadline)? else {
+                continue;
             };
+            require_not_terminated(termination_requested)?;
+            let observed_at = Instant::now();
+            if observed_at >= deadline {
+                // This reply may contain completion or failure. Its timing is
+                // ambiguous, so it cannot establish a full pending observation.
+                if window.pending_capability_deadline.is_some() {
+                    return Err(error("classification_deadline_exceeded"));
+                }
+                break;
+            }
             if event.get("id").and_then(Value::as_u64) == Some(3)
                 && (event.get("error").is_some()
                     || event
@@ -1316,9 +1402,7 @@ impl ChromeSession {
                     &mut websocket,
                     &json!({"id": 99, "method": "Browser.close"}),
                 );
-                return Ok(failed_navigation_observation(Some(
-                    Instant::now().duration_since(request_started.unwrap_or(navigation_started)),
-                )));
+                return Ok(NavigationObservation::TerminalError);
             }
             if event.get("id").and_then(Value::as_u64) == Some(3) {
                 main_frame_id = event
@@ -1329,7 +1413,10 @@ impl ChromeSession {
             let Some(method) = event.get("method").and_then(Value::as_str) else {
                 continue;
             };
-            if is_correlated_document_redirect(&event, request_id.as_deref()) {
+            if is_correlated_document_redirect(
+                &event,
+                window.first_document.as_ref().map(|(id, _)| id.as_str()),
+            ) {
                 let _ = websocket_send_json(
                     &mut websocket,
                     &json!({"id": 99, "method": "Browser.close"}),
@@ -1344,8 +1431,7 @@ impl ChromeSession {
                 if let Some(observed_id) =
                     event.pointer("/params/requestId").and_then(Value::as_str)
                 {
-                    request_id = Some(observed_id.to_string());
-                    request_started.get_or_insert_with(Instant::now);
+                    window.record_document(observed_id, observed_at)?;
                 }
             }
             if method == "Page.frameStoppedLoading" {
@@ -1354,15 +1440,13 @@ impl ChromeSession {
                     .and_then(Value::as_str)
                     .map(str::to_string);
             }
-            if let Some(expected) = request_id.as_deref() {
+            if let Some((expected, request_started)) = &window.first_document {
                 let event_request_id = event.pointer("/params/requestId").and_then(Value::as_str);
                 if let Some(observation) = document_event_observation(
                     method,
                     event_request_id,
                     expected,
-                    request_started
-                        .map(|started| Instant::now().duration_since(started))
-                        .unwrap_or_default(),
+                    request_started.elapsed(),
                 ) {
                     if observation == NavigationObservation::Usable {
                         document_finished = true;
@@ -1380,24 +1464,24 @@ impl ChromeSession {
                 stopped_frame_id.as_deref(),
                 main_frame_id.as_deref(),
             ) {
-                let observation = classify_loaded_document(&mut websocket, overall_deadline)
-                    .unwrap_or(NavigationObservation::TerminalError);
+                let result = classify_loaded_document(&mut websocket, window.deadline());
                 let _ = websocket_send_json(
                     &mut websocket,
                     &json!({"id": 99, "method": "Browser.close"}),
                 );
-                return Ok(observation);
+                return if window.pending_capability_deadline.is_some() {
+                    result
+                } else {
+                    Ok(result.unwrap_or(NavigationObservation::TerminalError))
+                };
             }
         }
         let _ = websocket_send_json(
             &mut websocket,
             &json!({"id": 99, "method": "Browser.close"}),
         );
-        Ok(if request_started.is_some() {
-            NavigationObservation::Pending
-        } else {
-            NavigationObservation::TerminalError
-        })
+        require_not_terminated(termination_requested)?;
+        window.timeout_outcome(Instant::now(), document_finished)
     }
 
     fn cleanup(&mut self) -> ProbeResult<()> {
@@ -2220,14 +2304,101 @@ mod tests {
     }
 
     #[test]
-    fn one_headless_worker_has_one_hard_classification_budget() {
+    fn worker_startup_and_pending_document_windows_are_bounded() {
         assert_eq!(WORKER_EMPTY_QUEUE_GRACE, Duration::from_millis(500));
         assert_eq!(CLASSIFICATION_BUDGET, Duration::from_secs(8));
+        assert_eq!(PENDING_DOCUMENT_WINDOW, Duration::from_secs(8));
         assert_eq!(EMPTY_QUEUE_POLL_INTERVAL, Duration::from_millis(250));
         assert_eq!(MAX_CLAIM_AGE_MS, 14_000);
         assert_eq!(MIN_START_BUDGET_MS, 6_000);
         assert_eq!(WORKER_START_ATTESTATION_GRACE, Duration::from_millis(200));
         assert!(WORKER_EMPTY_QUEUE_GRACE < CLASSIFICATION_BUDGET);
+    }
+
+    #[test]
+    fn post_connect_pending_starts_at_the_first_matching_document() {
+        let start = Instant::now();
+        let startup_end = start + Duration::from_secs(8);
+        let first = start + Duration::from_millis(651);
+        let job = ClaimedProbeJob::PendingNavigation(job(1_000_000));
+        let mut window =
+            NavigationWindow::for_job(&job, startup_end, start + Duration::from_secs(30));
+        assert_eq!(window.deadline(), startup_end);
+        assert!(window.timeout_outcome(startup_end, false).is_err());
+        window.record_document("main", first).unwrap();
+        window
+            .record_document("main", first + Duration::from_secs(1))
+            .unwrap();
+        // The old worker had only 7349 ms left for the document in this case.
+        assert!(window.timeout_outcome(startup_end, false).is_err());
+        let observed = first + Duration::from_secs(8);
+        assert_eq!(window.deadline(), observed);
+        assert!(window
+            .timeout_outcome(observed - Duration::from_millis(1), false)
+            .is_err());
+        assert_eq!(
+            window.timeout_outcome(observed, false).unwrap(),
+            NavigationObservation::Pending
+        );
+        assert!(window.record_document("replacement", observed).is_err());
+    }
+
+    #[test]
+    fn expired_startup_and_short_capability_cannot_supply_pending_evidence() {
+        let start = Instant::now();
+        let second = Duration::from_secs(1);
+        let job = ClaimedProbeJob::PendingNavigation(job(1_000_000));
+        let mut window = NavigationWindow::for_job(&job, start + 8 * second, start + 10 * second);
+        assert!(window.record_document("late", start + 8 * second).is_err());
+        window
+            .record_document("on-time", start + 3 * second)
+            .unwrap();
+        assert_eq!(window.deadline(), start + 10 * second);
+        assert!(window.timeout_outcome(start + 10 * second, false).is_err());
+        assert!(window.timeout_outcome(start + 11 * second, false).is_err());
+    }
+
+    #[test]
+    fn finished_document_without_frame_stop_cannot_supply_pending_evidence() {
+        let start = Instant::now();
+        let job = ClaimedProbeJob::PendingNavigation(job(1_000_000));
+        let mut window = NavigationWindow::for_job(
+            &job,
+            start + CLASSIFICATION_BUDGET,
+            start + Duration::from_secs(30),
+        );
+        window.record_document("main", start).unwrap();
+        assert!(!full_navigation_completed(true, None, Some("main-frame")));
+        assert!(window.timeout_outcome(window.deadline(), true).is_err());
+        // Response headers do not complete the matching document transfer.
+        assert_eq!(
+            document_event_observation(
+                "Network.responseReceived",
+                Some("main"),
+                "main",
+                PENDING_DOCUMENT_WINDOW
+            ),
+            None
+        );
+        assert_eq!(
+            window.timeout_outcome(window.deadline(), false).unwrap(),
+            NavigationObservation::Pending
+        );
+    }
+
+    #[test]
+    fn owned_geph_preflight_keeps_its_one_absolute_deadline() {
+        let start = Instant::now();
+        let job = ClaimedProbeJob::RoutePreflight(route_preflight_job(1_000_000));
+        let mut window = NavigationWindow::for_job(
+            &job,
+            start + Duration::from_secs(8),
+            start + Duration::from_secs(6),
+        );
+        window
+            .record_document("main", start + Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(window.deadline(), start + Duration::from_secs(6));
     }
 
     #[test]
