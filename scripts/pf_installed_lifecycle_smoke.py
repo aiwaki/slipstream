@@ -2818,7 +2818,7 @@ def run_lifecycle(
             stage = "tray-start"
             baseline = _daemon_updated_at(_read_status())
             tray = PackagedTrayProcess(target.tray_executable, uid, gid)
-            tray.start()
+            tray_pid = tray.start()
             _wait_for_same_daemon(
                 "active",
                 expected_pid=int(restarted["pid"]),
@@ -2830,6 +2830,14 @@ def run_lifecycle(
                 raise LifecycleError("tray start changed the sentinel anchor")
             sentinel.check("tray-start")
             _assert_sentinel_state(runner, sentinel_states)
+            if tray.executable != Path("/Applications/Slipstream.app/Contents/MacOS/slipstream"):
+                stage = "portable-update-menu"
+                environment, home = _user_environment(uid)
+                subprocess.run(
+                    [sys.executable, ROOT / "scripts/portable_update_menu_smoke.py", tray.executable, str(tray_pid)],
+                    cwd=home, env=environment, user=uid, group=gid, extra_groups=(), check=True, timeout=40,
+                )
+                tray_events.append("portable-update-hidden")
             record_client_probes("tray-running")
 
             stage = "tray-crash"

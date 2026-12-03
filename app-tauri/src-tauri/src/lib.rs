@@ -786,6 +786,7 @@ fn tr(en: &str) -> String {
             "Встроенный Geph отключён в настройках, но может ещё работать. При следующем запуске Slipstream снова попробует его остановить."
         }
         "Check for Updates…" => "Проверить обновления…",
+        "Resume Update…" => "Продолжить обновление…",
         "Uninstall Slipstream…" => "Удалить Slipstream…",
         "Stop Slipstream and Quit" => "Остановить Slipstream и выйти",
         "Start Slipstream" => "Запустить Slipstream",
@@ -4422,22 +4423,34 @@ pub fn run() {
                 if ui_ru() { "Версия" } else { "Version" },
                 app.package_info().version
             );
-            let update_item = MenuItemBuilder::with_id(ID_UPDATE,
-                if retained_preparation { if ui_ru() { "Продолжить обновление…".into() } else { "Resume Update…".into() } }
-                else { tr("Check for Updates…") })
-                .enabled(daemon_actions_enabled || retained_preparation)
-                .build(app)?;
+            // Portable launches share the installed copy's notification history.
+            // Only the bundle the installer can replace participates in discovery.
+            let can_update = std::env::current_exe()
+                .ok()
+                .is_some_and(|exe| updater_transaction::installed_update_target(&exe).is_ok());
+            let updater = if can_update {
+                let label = if retained_preparation {
+                    tr("Resume Update…")
+                } else {
+                    tr("Check for Updates…")
+                };
+                let item = MenuItemBuilder::with_id(ID_UPDATE, label)
+                    .enabled(daemon_actions_enabled || retained_preparation)
+                    .build(app)?;
+                let state = load_app_update_state(
+                    app.path().app_config_dir()?.join(UPDATE_STATE_FILE),
+                    &app.package_info().version,
+                );
+                Some((item, Arc::new(Mutex::new(state))))
+            } else {
+                None
+            };
             let restart_item = MenuItemBuilder::with_id(ID_RESTART, tr("Restart Proxy"))
                 .enabled(daemon_actions_enabled)
                 .build(app)?;
             let uninstall_item = MenuItemBuilder::with_id(ID_UNINSTALL, tr("Uninstall Slipstream…"))
                 .enabled(daemon_actions_enabled)
                 .build(app)?;
-            let update_state_path = app.path().app_config_dir()?.join(UPDATE_STATE_FILE);
-            let update_state = Arc::new(Mutex::new(load_app_update_state(
-                update_state_path,
-                &app.package_info().version,
-            )));
 
             let start_item = MenuItemBuilder::with_id(ID_START, tr("Start Slipstream"))
                 .enabled(lifecycle.start_action(pending_daemon_actions.load(Ordering::Acquire)).is_some())
@@ -4455,8 +4468,12 @@ pub fn run() {
                 .item(&restart_item)
                 .item(&MenuItemBuilder::with_id(ID_LOG, tr("Open Status")).build(app)?)
                 .item(&MenuItemBuilder::with_id(ID_DIAGNOSTICS, tr("Copy Diagnostics")).build(app)?)
-                .separator()
-                .item(&update_item)
+                .separator();
+            let menu = match &updater {
+                Some((item, _)) => menu.item(item),
+                None => menu,
+            };
+            let menu = menu
                 .item(
                     &MenuItemBuilder::with_id("version", version_label)
                         .enabled(false)
@@ -4487,8 +4504,7 @@ pub fn run() {
             let exits_cache_menu = exits_cache.clone();
             let geph_menu_events = geph_menu.clone();
             let exit_refreshing_menu = exit_refreshing.clone();
-            let update_item_menu = update_item.clone();
-            let update_state_menu = update_state.clone();
+            let updater_menu = updater.clone();
             let pending_daemon_menu = pending_daemon_actions.clone();
             let _tray = TrayIconBuilder::with_id("main")
                 .icon(icon)
@@ -4643,9 +4659,8 @@ pub fn run() {
                             }
                         }
                         ID_UPDATE => {
+                            let Some((item, state)) = updater_menu.clone() else { return };
                             let app = app.clone();
-                            let item = update_item_menu.clone();
-                            let state = update_state_menu.clone();
                             tauri::async_runtime::spawn(async move {
                                 install_or_discover_app_update(app, item, state).await
                             });
@@ -4709,30 +4724,30 @@ pub fn run() {
             // cadence, and never downloads or installs on its own. A native
             // notification plus the changed tray item gives the user the
             // explicit signed-install action without opening a window.
-            let update_app = app.handle().clone();
-            let update_item_watch = update_item.clone();
-            let update_state_watch = update_state.clone();
-            let pending_daemon_discovery = pending_daemon_actions.clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(UPDATE_INITIAL_DELAY_SECS)).await;
-                while pending_daemon_discovery.load(Ordering::Acquire) || update_app.state::<ServiceLifecycle>().0.blocked() {
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                }
-                loop {
-                    if update_app.state::<ServiceLifecycle>().0.blocked() {
+            if let Some((update_item_watch, update_state_watch)) = updater.clone() {
+                let update_app = app.handle().clone();
+                let pending_daemon_discovery = pending_daemon_actions.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(UPDATE_INITIAL_DELAY_SECS)).await;
+                    while pending_daemon_discovery.load(Ordering::Acquire) || update_app.state::<ServiceLifecycle>().0.blocked() {
                         tokio::time::sleep(Duration::from_secs(2)).await;
-                        continue;
                     }
-                    refresh_app_update(
-                        update_app.clone(),
-                        update_item_watch.clone(),
-                        update_state_watch.clone(),
-                        false,
-                    )
-                    .await;
-                    tokio::time::sleep(Duration::from_secs(UPDATE_CHECK_INTERVAL_SECS)).await;
-                }
-            });
+                    loop {
+                        if update_app.state::<ServiceLifecycle>().0.blocked() {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            continue;
+                        }
+                        refresh_app_update(
+                            update_app.clone(),
+                            update_item_watch.clone(),
+                            update_state_watch.clone(),
+                            false,
+                        )
+                        .await;
+                        tokio::time::sleep(Duration::from_secs(UPDATE_CHECK_INTERVAL_SECS)).await;
+                    }
+                });
+            }
 
             // ---- status poll every 2s ---------------------------------------
             let app_handle = app.handle().clone();
@@ -4786,7 +4801,6 @@ pub fn run() {
                             ensure_daemon_installed(&app_handle);
                             let _ = restart_item.set_enabled(true);
                             let _ = uninstall_item.set_enabled(true);
-                            let _ = update_item.set_enabled(true);
                         }
                         Ok(false) => {}
                         Err(error) => eprintln!("update successor daemon gate: {error}"),
@@ -4794,7 +4808,9 @@ pub fn run() {
                     let service_actions_enabled = !pending_daemon_actions.load(Ordering::Acquire) && !lifecycle.blocked();
                     let _ = restart_item.set_enabled(service_actions_enabled);
                     let _ = uninstall_item.set_enabled(service_actions_enabled);
-                    let _ = update_item.set_enabled(service_actions_enabled || retained_preparation);
+                    if let Some((item, _)) = &updater {
+                        let _ = item.set_enabled(service_actions_enabled || retained_preparation);
+                    }
                     let _ = quit_item.set_enabled(!pending_daemon_actions.load(Ordering::Acquire));
                     let updater_pending = pending_daemon_actions.load(Ordering::Acquire);
                     if !updater_pending {

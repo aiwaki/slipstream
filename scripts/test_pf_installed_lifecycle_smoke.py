@@ -19,9 +19,25 @@ from types import SimpleNamespace
 from unittest import mock
 
 import pf_installed_lifecycle_smoke as lifecycle
+import portable_update_menu_smoke as portable_menu
 
 
 class PfInstalledLifecycleSmokeTests(unittest.TestCase):
+    def test_portable_update_menu_requires_ordinary_visible_menu_without_update_items(self):
+        version = "0.1.9-preview.37"
+        for stop, version_title, actions in (
+            ("Stop Slipstream and Quit", "Version", ("Check for Updates…", "Updating…", "Install Slipstream 1.0…", "Resume Update…")),
+            ("Остановить Slipstream и выйти", "Версия", ("Проверить обновления…", "Обновление…", "Установить Slipstream 1.0…", "Продолжить обновление…")),
+        ):
+            menu = f"{version_title} {version}, {stop}"
+            portable_menu.verify_menu(menu, version)
+            for action in actions:
+                with self.subTest(action=action), self.assertRaisesRegex(portable_menu.QualificationError, "exposes an update"):
+                    portable_menu.verify_menu(f"{action}, {menu}", version)
+            for partial in (stop, f"{version_title} {version}", f"{version_title} 0.1.9, {stop}"):
+                with self.subTest(partial=partial), self.assertRaisesRegex(portable_menu.QualificationError, "exact Version"):
+                    portable_menu.verify_menu(partial, version)
+
     def test_install_attestation_schema_matches_daemon_contract(self) -> None:
         tree = ast.parse(lifecycle.SOURCE_DAEMON.read_text(encoding="utf-8"))
         daemon_schema_versions = [
