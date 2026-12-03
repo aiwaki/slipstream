@@ -16,10 +16,17 @@ used the sixth authorized slot. Safari showed its own TLS error on
 `xpersonatoy.com`; the other seven browser visits succeeded. Both controls
 returned content, cleanup passed, and the long soak did not start. No .38 was published.
 
-Investigate the first Safari connection and qualify the next candidate with
-the regularly available December 4 UTC budget. The browser dependency review
-expires December 3 UTC. Its replacement requires an official artifact check
-before adoption. The public starting release is
+The failed Safari visit took 20.130 s. Safari reached the same page directly
+before installation in 8.705 s, and Chrome with Slipstream in 5.144 s. The
+SOCKS capture recorded no matching connection. It cannot determine whether
+Safari used IPv6 or HTTP/3. An offline test independently reproduced a
+Darwin packet-filter bug that missed IPv6 QUIC Initial packets. The follow-up
+repairs that filter and records the backend status at navigation start plus
+SOCKS handshake counts for comparison with the existing control request.
+
+The [Chromium artifact review](https://github.com/aiwaki/slipstream/actions/runs/47174786518)
+verified the current arm64 headless runtime for the next candidate. The next
+regular account-backed slot opens December 4 at 00:00 UTC. The public starting release is
 [preview .37](https://github.com/aiwaki/slipstream/releases/tag/v0.1.9-preview.37).
 
 ## Preview .37 — published for macOS on Apple Silicon

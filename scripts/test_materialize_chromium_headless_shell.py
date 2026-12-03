@@ -28,12 +28,12 @@ class ChromiumHeadlessShellMaterializationTests(unittest.TestCase):
     def test_repository_source_contract_is_exact_and_canonical(self) -> None:
         source = materialize.load_source()
 
-        self.assertEqual(source["version"], "158.0.8127.36")
+        self.assertEqual(source["version"], "158.0.8127.107")
         self.assertEqual(source["platform"], "mac-arm64")
-        self.assertEqual(source["archive"]["length"], 105_057_133)
+        self.assertEqual(source["archive"]["length"], 105_065_585)
         self.assertEqual(
             source["archive"]["sha256"],
-            "c24d40a3786322ff3a5e3ac6eed162226cbaf07ebe468715407827226b0f8897",
+            "9ab7c86e4bee7ad5d0d6ae4eb7f23ebf82392cb404ed1e92664095bd152265e7",
         )
 
     def test_macos_download_context_uses_system_ca_without_disabling_tls(self) -> None:

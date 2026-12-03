@@ -11206,9 +11206,19 @@ def _quic_initial_bpf(localip):
 
 
 def _quic_initial_ipv6_bpf():
-    # Destination port makes this outbound-only.  No packet is changed unless
-    # the publicly decryptable Initial binds it to one exact reviewed host.
-    return "ip6 and udp and dst port 443 and (udp[8] & 0xc0 = 0xc0)"
+    # libpcap's udp[] accessor only matches IPv4. With UDP directly after the
+    # 40-byte IPv6 header, byte 48 is the first byte of the QUIC payload.
+    return (
+        "ip6 and udp and dst port 443 and ip6[6] = 17 "
+        "and (ip6[48] & 0xc0 = 0xc0)"
+    )
+
+
+def _packet_observer_bpf(localip, voice):
+    filters = [_quic_initial_bpf(localip), _quic_initial_ipv6_bpf(), _syn_bpf(localip)]
+    if voice:
+        filters.insert(0, _voice_bpf(localip))
+    return " or ".join(f"({item})" for item in filters)
 
 
 def _parse_system_wake_marker(value):
@@ -11609,14 +11619,7 @@ def network_monitor(
                     sniffer = None
                 try:
                     localip = get_if_addr(iface)
-                    filters = [
-                        _quic_initial_bpf(localip),
-                        _quic_initial_ipv6_bpf(),
-                        _syn_bpf(localip),
-                    ]
-                    if voice:
-                        filters.insert(0, _voice_bpf(localip))
-                    bpf = " or ".join(f"({item})" for item in filters)
+                    bpf = _packet_observer_bpf(localip, voice)
                     sniffer = AsyncSniffer(iface=iface, filter=bpf,
                                            prn=on_pkt, store=0)
                     sniffer.start()

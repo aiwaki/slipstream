@@ -123,6 +123,17 @@ def _status(path: Path, now: float) -> dict:
         return {"state": "unavailable"}
 
 
+def pre_navigation_status(path: Path) -> dict:
+    """One bounded status-file read. Never probe or wait for the backend here."""
+    try:
+        status = _status(path, time.time())
+    except (RecursionError, OverflowError):
+        return {"state": "unavailable"}
+    fields = ("state", "daemon_state", "geph_state", "geph_owned",
+              "status_age_ms", "heartbeat_age_ms", "health_age_ms")
+    return {key: status[key] for key in fields if key in status}
+
+
 def _log_tail(path: Path, deadline: float, seen: set[tuple[int, int]]) -> tuple[dict, bytes]:
     evidence = {"state": "unavailable", "bytes_read": 0,
                 "truncated": False, "partial_line_discarded": False}

@@ -1,11 +1,11 @@
 {
   "archive": {
-    "length": 105057133,
-    "sha256": "c24d40a3786322ff3a5e3ac6eed162226cbaf07ebe468715407827226b0f8897",
-    "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.36/mac-arm64/chrome-headless-shell-mac-arm64.zip"
+    "length": 105065585,
+    "sha256": "9ab7c86e4bee7ad5d0d6ae4eb7f23ebf82392cb404ed1e92664095bd152265e7",
+    "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/mac-arm64/chrome-headless-shell-mac-arm64.zip"
   },
   "component": "Chrome for Testing chrome-headless-shell",
   "license_path": "LICENSE.headless_shell",
   "platform": "mac-arm64",
-  "version": "158.0.8127.36"
+  "version": "158.0.8127.107"
 }

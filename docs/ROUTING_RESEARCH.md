@@ -1,5 +1,31 @@
 # Routing Research Notes
 
+## Chromium runtime review 2026-12-03
+
+The official Chrome for Testing Stable and version catalogs selected
+`158.0.8127.107`, revision `1727472`. Both catalogs and the Google Storage
+object metadata matched the independent snapshots. The mac-arm64 archive is
+105,065,585 bytes, generation `1796089578532280`, SHA-256
+`9ab7c86e4bee7ad5d0d6ae4eb7f23ebf82392cb404ed1e92664095bd152265e7`.
+The extracted executable has SHA-256
+`6eb299c93fa56dadeb201176422b8acd3c48e26e68a42e123cec2ba8bf320285`.
+[Official version catalog](https://googlechromelabs.github.io/chrome-for-testing/158.0.8127.107.json)
+
+The disposable macOS runner tested merge `bbe7cc2ca34aee9d1c057332558a691faed215fe`,
+whose tree matched PR #507 head `79ba126f7ea9c29fb72393af14d1d816bfa938f1`.
+The binary reported the expected version and rendered the scripted local DOM
+with its sandbox enabled. The runner verified the license and ABOUT files,
+owned process exit and removal of the temporary profile, runtime and archive.
+The DOM command emitted three CVDisplayLink warnings and exited successfully.
+Artifact `15760695812` contains 11 JSON reports in a 9,165-byte ZIP with
+SHA-256 `d1b6f43b43cc837a2c8f44bc4f4f40b2e3a48b17252bba0810e6278f69493825`.
+[Hosted review and artifact](https://github.com/aiwaki/slipstream/actions/runs/47174786518/attempts/1)
+
+OSV Scanner 2.3.8 retained the exact generic package with an empty ecosystem
+and reported no findings. Vulnerability coverage remains unavailable for that
+mapping. The integrity-only entry binds this archive through 2026-12-17.
+An identity mismatch, expired review or scanner finding blocks admission.
+
 ## 2026-12-03 — Chromium startup shortened the pending-document observation
 
 The [packaged browser fixture](https://github.com/aiwaki/slipstream/actions/runs/47093895920/job/144219075430)
