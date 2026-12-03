@@ -1,6 +1,34 @@
 # Current Project State
 
-## Preview .37 — complete fragmented TLS ClientHello before route selection
+## Preview .37 — one additional Safari readiness run on December 3 UTC
+
+[PR #497](https://github.com/aiwaki/slipstream/pull/497) merged as
+`25ec968916aa67b50395cee4dc4649da1b7568c0`. It adds passive observation of
+the owned SOCKS connection during the first Safari navigation.
+[Main CI 47028771274/1](https://github.com/aiwaki/slipstream/actions/runs/47028771274)
+and [dependency audit 47028771327/1](https://github.com/aiwaki/slipstream/actions/runs/47028771327)
+passed. The signed .37 candidate is artifact `15683821461`, manifest SHA-256
+`9026f840c06636998d566022bae8ba22184e01ee6748a252df656ef9fd2e275d`.
+The .36 → .37 [native update 47032088377/1](https://github.com/aiwaki/slipstream/actions/runs/47032088377)
+and [packaged update 47033589170/1](https://github.com/aiwaki/slipstream/actions/runs/47033589170)
+passed commit, rollback and cleanup on this pair. Readiness is still pending.
+The [public preview](https://github.com/aiwaki/slipstream/releases/tag/v0.1.9-preview.36) is .36.
+
+The owner approved position four on December 3 UTC for one fresh
+`release-readiness.yml` run observing Safari. The shared count already includes
+`47005758739`, `47007043970` and `47018651720`, in that order. Position five
+is refused. The usual three combined positions resume December 4 UTC.
+
+After the budget change merges, verify the new main SHA's CI and dependency
+audit and freeze its signed candidate's artifact ID, builder attempt and manifest
+SHA-256. Run readiness with that CI run ID. For promotion, verify the native
+commit and rollback reports against published .36 and that new candidate, then
+the packaged reports against that same pair and native attempt. Require signed
+readiness for the same bytes, including the browser matrix and 30-minute soak.
+Both update workflows download OLD from CI `44633339140/1`. Its candidate
+artifact `14583416096` expires at 2026-12-03T23:07:28Z.
+
+## Previous .37 candidate a38dae80a — complete fragmented TLS ClientHello before route selection
 
 [PR #496](https://github.com/aiwaki/slipstream/pull/496) merged as `a38dae80a`.
 Its final PR checks passed, including the packaged browser, native lifecycle
@@ -20,9 +48,8 @@ after install (9.044 s). The other six browser/site combinations passed. Both
 control downloads returned HTTP 200 up to their 128 KiB cap. A Geph restart
 fell within the Safari navigation in both runs. The new host-specific failure
 was logged 19.7 s after Safari finished. Neither event identifies its socket.
-There is no signed readiness report and the public app remains .36. The next
-protected run can start on December 4 UTC. Observe the first Safari navigation
-without warming the connection or changing its deadline.
+This run produced no signed readiness report. It used the third shared
+position on December 3 UTC.
 
 On `42dec562`, a real TLS 1.3 server responded to a one-record ClientHello.
 Splitting the same message before, within or after the server name reproduced

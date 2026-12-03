@@ -10,9 +10,6 @@ from pathlib import Path
 
 
 MAX_ACCOUNT_BACKED_DISPATCHES_PER_UTC_DAY = 3
-# The owner explicitly renewed the budget on 2026-11-06. Keep all earlier runs
-# in the rank, grant three more slots for that UTC day, and expire automatically.
-ADDITIONAL_DISPATCHES_BY_UTC_DAY = {date(2026, 11, 6): 3}
 RELEASE_READINESS_WORKFLOW = ".github/workflows/release-readiness.yml"
 OWNED_GEPH_DIAGNOSTIC_WORKFLOW = (
     ".github/workflows/owned-geph-qualification.yml"
@@ -22,12 +19,17 @@ ACCOUNT_BACKED_WORKFLOWS = (
     OWNED_GEPH_DIAGNOSTIC_WORKFLOW,
 )
 
+# Extra positions are ranked across both workflows, including declined runs.
+ADDITIONAL_DISPATCHES_BY_UTC_DAY = {
+    date(2026, 11, 6): dict.fromkeys(ACCOUNT_BACKED_WORKFLOWS, 3),
+    date(2026, 12, 3): {RELEASE_READINESS_WORKFLOW: 1},
+}
 
-def daily_dispatch_limit(utc_day: date) -> int:
-    return (
-        MAX_ACCOUNT_BACKED_DISPATCHES_PER_UTC_DAY
-        + ADDITIONAL_DISPATCHES_BY_UTC_DAY.get(utc_day, 0)
-    )
+
+def daily_dispatch_limit(utc_day: date, workflow: str | None = None) -> int:
+    extras = ADDITIONAL_DISPATCHES_BY_UTC_DAY.get(utc_day, {})
+    extra = max(extras.values(), default=0) if workflow is None else extras.get(workflow, 0)
+    return MAX_ACCOUNT_BACKED_DISPATCHES_PER_UTC_DAY + extra
 
 
 def _positive_integer(value: object, label: str) -> int:
@@ -151,7 +153,7 @@ def verify_daily_budget(
         raise ValueError("current workflow run attempt does not match GitHub metadata")
 
     position = observed.index(matching[0]) + 1
-    limit = daily_dispatch_limit(utc_day)
+    limit = daily_dispatch_limit(utc_day, matching[0][2])
     if position > limit:
         raise ValueError(
             "daily account-backed workflow budget exhausted: "
