@@ -399,7 +399,7 @@ def helper_environment(backend):
     return {**backend.env, **{key: os.environ[key] for key in allowed if key in os.environ}}
 
 
-def validate_ax(report, original, executable, old_hash, *, pressed=False, checked=False):
+def validate_ax(report, original, executable, old_hash, *, pressed=False, checked=False, version=VERSION):
     identity = report.get("identity", {})
     require(identity == {"pid": original["pid"], "uid": original["uid"], "started": original["started"],
                         "executable": str(executable), "executable_sha256": old_hash},
@@ -413,7 +413,7 @@ def validate_ax(report, original, executable, old_hash, *, pressed=False, checke
     if pressed:
         require(len(actions) == 1 and actions[0].get("kind") == "press_update"
                 and actions[0].get("attempted") is True and actions[0].get("ax_error") == 0
-                and actions[0].get("title") in {f"Install Slipstream {VERSION}…", f"Установить Slipstream {VERSION}…"}
+                and actions[0].get("title") in {f"Install Slipstream {version}…", f"Установить Slipstream {version}…"}
                 and report.get("installation_attempted") is True, "one exact public update action required")
     elif checked:
         require(len(actions) == 1 and actions[0].get("kind") == "press_check"
@@ -431,8 +431,8 @@ def validate_ax(report, original, executable, old_hash, *, pressed=False, checke
                 and proof.get("post_read") is True and proof.get("visible") is True
                 and isinstance(proof.get("visibility_method"), str) and isinstance(proof.get("title"), str)
                 and proof.get("visibility_method") in {"visible_children", "global_hit_test"}
-                and proof.get("expected_version") == VERSION
-                and proof.get("title") in {f"Install Slipstream {VERSION}…", f"Установить Slipstream {VERSION}…"}
+                and proof.get("expected_version") == version
+                and proof.get("title") in {f"Install Slipstream {version}…", f"Установить Slipstream {version}…"}
                 and all(isinstance(proof.get(key), str) for key in ("tray_path", "menu_path", "item_path")),
                 "positive fresh menu visibility proof required")
         require(proof["tray_path"] == actions[0].get("path")
@@ -445,7 +445,7 @@ def validate_ax(report, original, executable, old_hash, *, pressed=False, checke
             found = [node for node in nodes if isinstance(node, dict) and node.get("path") == proof[key]]
             require(len(found) == 1 and found[0].get("role") == role, "fresh menu ancestry is ambiguous")
         offered = [item for item in items if isinstance(item, dict) and item.get("title") in
-                   {f"Install Slipstream {VERSION}…", f"Установить Slipstream {VERSION}…"} and item.get("enabled") is True]
+                   {f"Install Slipstream {version}…", f"Установить Slipstream {version}…"} and item.get("enabled") is True]
         require(len(offered) == 1 and offered[0].get("path") == proof["item_path"]
                 and offered[0].get("title") == proof["title"] and offered[0] == found[0],
                 "fresh enabled exact-version menu offer missing")
@@ -455,17 +455,19 @@ def validate_ax(report, original, executable, old_hash, *, pressed=False, checke
                 "discovery must not install")
 
 
-def offer_visible(report):
+def offer_visible(report, *, version=VERSION):
     items = report.get("update_items", [])
     require(isinstance(items, list), "AX update items missing")
     matches = [item for item in items if item.get("title") in
-               {f"Install Slipstream {VERSION}…", f"Установить Slipstream {VERSION}…"} and item.get("enabled") is True]
+               {f"Install Slipstream {version}…", f"Установить Slipstream {version}…"} and item.get("enabled") is True]
     require(len(matches) <= 1, "ambiguous public update offer")
     return len(matches) == 1
 
 
 class PublicMenu:
     def __init__(self, backend):
+        profile = getattr(getattr(backend, "args", None), "public_pair", None)
+        self.version = profile.version if profile else VERSION
         self.backend = backend
         self.sequence = 0
         self.click_process = self.click_report = None
@@ -496,7 +498,7 @@ class PublicMenu:
                    "--pid", str(backend.initiator["pid"]), "--uid", str(backend.uid),
                    "--executable", str(backend.target / "Contents/MacOS/slipstream"),
                    "--exe-sha256", backend.expected["old"]["app_executable_sha256"],
-                   "--expected-version", VERSION, "--output", str(output)]
+                   "--expected-version", self.version, "--output", str(output)]
         if open_menu:
             command.append("--open-menu")
         if press:
@@ -508,7 +510,7 @@ class PublicMenu:
     def validate(self, report, *, pressed=False, checked=False):
         backend = self.backend
         validate_ax(report, backend.initiator, backend.target / "Contents/MacOS/slipstream",
-                    backend.expected["old"]["app_executable_sha256"], pressed=pressed, checked=checked)
+                    backend.expected["old"]["app_executable_sha256"], pressed=pressed, checked=checked, version=self.version)
 
     def refuse_logged_discovery_failure(self):
         backend = self.backend
@@ -560,7 +562,7 @@ class PublicMenu:
                 if saved is None or saved.get("highest_seen_version") is None:
                     sleep(1)
                     continue
-                require(saved.get("highest_seen_version") == VERSION, "background discovery selected another version")
+                require(saved.get("highest_seen_version") == self.version, "background discovery selected another version")
                 # Opening the status menu is an explicit interaction. The earlier
                 # read-only interval observes real background discovery/startup.
                 backend.visibility.set_phase("interaction")
@@ -573,7 +575,7 @@ class PublicMenu:
                 self.validate(observed)
                 backend.record("public_menu", observed)
                 require(clock() < until, "normal OLD menu readiness exceeded the discovery bound")
-                if not (offer_visible(observed) or self.retry_discovery and check_enabled(observed)):
+                if not (offer_visible(observed, version=self.version) or self.retry_discovery and check_enabled(observed)):
                     sleep(3)
                     continue
             command, output = self.command(open_menu=first)
@@ -584,7 +586,7 @@ class PublicMenu:
             backend.record("public_menu", report)
             if rediscovery:
                 require(clock() < until, "normal OLD menu observation exceeded the discovery bound")
-            if self.retry_discovery and not offer_visible(report) and check_enabled(report):
+            if self.retry_discovery and not offer_visible(report, version=self.version) and check_enabled(report):
                 command, output = self.command(check=True)
                 backend.run(command, timeout=35, check=False, env=helper_environment(backend))
                 checked = document(output)
@@ -596,13 +598,13 @@ class PublicMenu:
                 readonly_before_open = True
                 sleep(3)
                 continue
-            if offer_visible(report):
+            if offer_visible(report, version=self.version):
                 saved = private_json(backend.state / "app-update-state-v1.json", backend.uid)
                 require(saved is not None and set(saved) == {"version", "channel", "last_notified_version", "highest_seen_version"}
                         and saved["version"] == 1 and saved["channel"] == "preview"
-                        and saved["highest_seen_version"] == VERSION, "normal app did not persist the public offer")
+                        and saved["highest_seen_version"] == self.version, "normal app did not persist the public offer")
                 self.retry_discovery = False
-                backend.record("public_discovery", {"version": VERSION, "menu_report": output.name,
+                backend.record("public_discovery", {"version": self.version, "menu_report": output.name,
                     "persisted_state": saved, "notification_delivery_qualified": False,
                     "method": ("unmodified_normal_app_manual_rediscovery_after_cancel" if manual_check else
                                "unmodified_normal_app_automatic_rediscovery_after_cancel" if rediscovery else
@@ -622,7 +624,7 @@ class PublicMenu:
         backend.click_attempted = True  # A lost spawn reply is an uncertain action.
         self.click_process = start(command, env=helper_environment(backend), stdout=log, stderr=subprocess.STDOUT)
         backend.record("public_click_started", {"actor_pid": self.click_process.pid,
-                                               "original_pid": backend.initiator["pid"], "version": VERSION})
+                                               "original_pid": backend.initiator["pid"], "version": self.version})
 
     def check_click(self):
         if self.click_process is None or self.click_verified:
