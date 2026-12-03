@@ -12702,35 +12702,46 @@ def _revoke_pending_navigation_probe_capability(
                     )
 
 
-def _pending_navigation_activity_eligible_locked(activity, now):
+def _pending_navigation_activity_rejection_locked(activity, now):
+    """Return a static reason at the original eligibility check, under its lock."""
     h = normalize_host(activity.pending_navigation_host)
-    return bool(
-        h
-        and route_policy(h)["route_class"] == ROUTE_UNKNOWN
-        and _auto_geph_base_host_allowed(h)
-        and (
-            not _PENDING_NAVIGATION_FIXTURE_ENVIRONMENT
-            or _disposable_pending_navigation_fixture_endpoint(
-                h,
-                activity.pending_navigation_ip,
-                443,
-            )
-            is not None
-        )
-        and _active_pending_navigation_relays.get(h, {}).get(id(activity))
-        is activity
-        and activity.pending_navigation_eligible
-        and not activity.retry_closed
-        and activity.pending_navigation_started_at_unix_ms > 0
-        and now - activity.last_downstream_at >= UNKNOWN_PRE_RESPONSE_IDLE
-        and 0
-        < activity.downstream_bytes
-        <= PENDING_NAVIGATION_PROBE_MAX_BYTES
-        and activity.track_tls_records
-        and activity.tls_framing_valid
-        and activity.tls_complete_records > 0
-        and not _incomplete_tls_record_visible(activity)
-    )
+    if (
+        not h or route_policy(h)["route_class"] != ROUTE_UNKNOWN
+        or not _auto_geph_base_host_allowed(h)
+    ):
+        return "host_policy"
+    if (
+        _PENDING_NAVIGATION_FIXTURE_ENVIRONMENT
+        and _disposable_pending_navigation_fixture_endpoint(
+            h, activity.pending_navigation_ip, 443,
+        ) is None
+    ):
+        return "fixture_scope"
+    if _active_pending_navigation_relays.get(h, {}).get(id(activity)) is not activity:
+        return "relay_unregistered"
+    if (
+        not activity.pending_navigation_eligible
+        or activity.retry_closed
+        or activity.pending_navigation_started_at_unix_ms <= 0
+    ):
+        return "relay_inactive"
+    if not (now - activity.last_downstream_at >= UNKNOWN_PRE_RESPONSE_IDLE):
+        return "downstream_not_idle"
+    if not 0 < activity.downstream_bytes <= PENDING_NAVIGATION_PROBE_MAX_BYTES:
+        return "downstream_byte_limit"
+    if (
+        not activity.track_tls_records
+        or not activity.tls_framing_valid
+        or activity.tls_complete_records <= 0
+    ):
+        return "tls_framing"
+    if _incomplete_tls_record_visible(activity):
+        return "incomplete_tls_record"
+    return None
+
+
+def _pending_navigation_activity_eligible_locked(activity, now):
+    return _pending_navigation_activity_rejection_locked(activity, now) is None
 
 
 def _pending_navigation_probe_static_class(activity):
@@ -12893,12 +12904,14 @@ def _unregister_pending_navigation_relay(activity):
             _active_pending_navigation_relays.pop(h, None)
 
 
-def _request_pending_navigation_retry_for_activity(activity, *, now=None):
-    """Advance only the exact still-live relay already bound by the caller."""
-    now = time.monotonic() if now is None else now
+def _pending_navigation_retry_rejection(activity, *, same_route, now):
+    """Apply the exact relay's requested effect, returning its first refusal."""
     with _auto_geph_lock:
-        if not _pending_navigation_activity_eligible_locked(activity, now):
-            return False
+        reason = _pending_navigation_activity_rejection_locked(activity, now)
+        if reason is not None:
+            return reason
+        if same_route:
+            return None if _request_transport_idle_retry(activity) else "relay_signal_unavailable"
         h = normalize_host(activity.pending_navigation_host)
 
     def confirmation_completed(_host, succeeded):
@@ -12919,18 +12932,19 @@ def _request_pending_navigation_retry_for_activity(activity, *, now=None):
             activity.pending_navigation_stage,
             now=now,
         ):
-            return False
-        return _request_transport_idle_retry(activity)
-    return evidence == TRANSPORT_IDLE_EVIDENCE_CONFIRMING
+            return "stage_policy_or_network_guard"
+        return None if _request_transport_idle_retry(activity) else "relay_signal_unavailable"
+    if evidence == TRANSPORT_IDLE_EVIDENCE_CONFIRMING:
+        return None
+    if evidence == TRANSPORT_IDLE_EVIDENCE_HOLD:
+        return "stage_evidence_held"
+    return "stage_evidence_rejected"
 
 
-def _request_same_route_pending_navigation_retry(activity, *, now=None):
-    """Reset only an exact relay that is still idle when its probe completes."""
+def _request_pending_navigation_retry_for_activity(activity, *, now=None):
+    """Advance only the exact still-live relay already bound by the caller."""
     now = time.monotonic() if now is None else now
-    with _auto_geph_lock:
-        if not _pending_navigation_activity_eligible_locked(activity, now):
-            return False
-        return _request_transport_idle_retry(activity)
+    return _pending_navigation_retry_rejection(activity, same_route=False, now=now) is None
 
 
 def _submit_route_preflight_browser_result(
@@ -13115,20 +13129,12 @@ def _submit_pending_navigation_probe_result(
             f"binding_invalid:{binding_rejection}"
         )
     same_route = outcome in PENDING_NAVIGATION_PROBE_SAME_ROUTE_OUTCOMES
-    accepted = (
-        _request_same_route_pending_navigation_retry(
-            capability.activity,
-            now=now,
-        )
-        if same_route
-        else _request_pending_navigation_retry_for_activity(
-            capability.activity,
-            now=now,
-        )
+    rejection = _pending_navigation_retry_rejection(
+        capability.activity, same_route=same_route, now=now,
     )
-    if not accepted:
+    if rejection is not None:
         return _reject_pending_navigation_probe_result(
-            "relay_retry_unavailable"
+            f"relay_retry_unavailable:{rejection}"
         )
     print(
         ">> pending-navigation probe accepted: "

@@ -29,6 +29,17 @@ verified the current arm64 headless runtime for the next candidate. The next
 regular account-backed slot opens December 4 at 00:00 UTC. The public starting release is
 [preview .37](https://github.com/aiwaki/slipstream/releases/tag/v0.1.9-preview.37).
 
+On [PR #507](https://github.com/aiwaki/slipstream/pull/507), the first CI
+attempt could not acquire hosted macOS runners. Attempt 2 built the package
+and passed the packaged browser check. The [lifecycle test](https://github.com/aiwaki/slipstream/actions/runs/47176305136/job/144520451298)
+recorded the original Chrome request and the worker request. The daemon then
+rejected the worker result with `relay_retry_unavailable`, and the original
+tab never retried. The two other macOS jobs did not acquire a runner.
+The daemon now records which check refused the retry (for example, fresh
+downstream data or an unavailable relay). The next packaged lifecycle run
+will exercise the same recovery and deadline. This test exercises Chrome;
+the live Safari result above is a separate observation.
+
 ## Preview .37 — published for macOS on Apple Silicon
 
 On December 3 UTC the fifth authorized Geph run passed for main

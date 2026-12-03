@@ -14495,16 +14495,12 @@ def test_pending_navigation_bridge_maps_fixed_preflight_outcomes_safely(
         token_factory=lambda: (outcome[0] if outcome[0] in "abcdef" else "a") * 32,
     )
     effects = []
-    monkeypatch.setattr(
-        tproxy,
-        "_request_pending_navigation_retry_for_activity",
-        lambda *_args, **_kwargs: effects.append("advance") or True,
-    )
-    monkeypatch.setattr(
-        tproxy,
-        "_request_same_route_pending_navigation_retry",
-        lambda *_args, **_kwargs: effects.append("same_route") or True,
-    )
+
+    def observe_effect(_activity, *, same_route, now):
+        assert _activity is activity and now == 108.001
+        effects.append("same_route" if same_route else "advance")
+
+    monkeypatch.setattr(tproxy, "_pending_navigation_retry_rejection", observe_effect)
     observed_at = (
         job["issued_at_unix_ms"] + 8_001
         if outcome == "navigation_pending"
@@ -14520,6 +14516,53 @@ def test_pending_navigation_bridge_maps_fixed_preflight_outcomes_safely(
         now=108.001,
     )
     assert effects == [effect]
+
+
+@pytest.mark.parametrize(("cause", "outcome", "reason"), [
+    ("unregistered", "usable", "relay_unregistered"),
+    ("progress", "navigation_pending", "downstream_not_idle"),
+    ("framing", "usable", "tls_framing"),
+    ("partial", "navigation_pending", "incomplete_tls_record"),
+    ("guard", "navigation_pending", "stage_policy_or_network_guard"),
+    ("signal", "usable", "relay_signal_unavailable"),
+])
+def test_pending_navigation_retry_refusal_logs_only_its_static_cause(
+    monkeypatch, capsys, cause, outcome, reason,
+):
+    activity = _eligible_pending_navigation_activity()
+    host = "private-relay.example"
+    assert tproxy._register_pending_navigation_relay(
+        activity, host, "1.1.1.1", tproxy.ROUTE_UNKNOWN, tproxy.AUTO_GEPH_STAGE_SYSTEM,
+    )
+    job = tproxy._issue_pending_navigation_probe(activity, now=100.0, now_unix_ms=1_010_000)
+    if cause == "unregistered":
+        del tproxy._active_pending_navigation_relays[host][id(activity)]
+    elif cause == "progress":
+        activity.last_downstream_at = 107.0
+    elif cause == "framing":
+        activity.tls_framing_valid = False
+    elif cause == "partial":
+        tproxy._track_tls_records(activity, b"\x17\x03\x03\x00\x10\x00")
+    elif cause == "guard":
+        calls = []
+        monkeypatch.setattr(tproxy, "_network_wide_unknown_failure_visible", lambda now: calls.append(now) or True)
+    elif cause == "signal":
+        def closed_loop(_callback):
+            raise RuntimeError("private loop diagnostics")
+        activity.retry_loop = SimpleNamespace(call_soon_threadsafe=closed_loop)
+        activity.retry_event = object()
+
+    assert not tproxy._submit_pending_navigation_probe_result(
+        _pending_navigation_probe_result(job, outcome=outcome, observed_at_unix_ms=1_018_001),
+        now=108.001,
+    )
+    assert capsys.readouterr().err.splitlines() == [
+        f">> pending-navigation probe result rejected: relay_retry_unavailable:{reason}"
+    ]
+    assert not activity.downstream_idle_retry
+    assert job["capability"] not in tproxy._pending_navigation_probe_capabilities
+    if cause == "guard":
+        assert calls == [108.001]
 
 
 def test_pending_navigation_probe_disposable_fixture_rejects_noise_jobs(
