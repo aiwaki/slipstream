@@ -1,0 +1,88 @@
+{
+  "new_assets": {
+    "Slipstream-macos-arm64.zip": [
+      827394422,
+      150557561,
+      "8a8fb03037811caf593e5aa546aa09ff905e3eea3dca969870a5f7c19fafdbf8"
+    ],
+    "Slipstream.app.tar.gz": [
+      827394425,
+      154523444,
+      "a4084677028aa0d8af1c1cf0d08ecf128c695862eedcbc5bed4be6c72355117a"
+    ],
+    "Slipstream.app.tar.gz.sig": [
+      827394424,
+      408,
+      "39592743291404792188c30e5f686f091c37dc4b23d964e294a83fb4f2b143b2"
+    ],
+    "Slipstream.spdx.json": [
+      827394430,
+      355245,
+      "a6262765afd9ecb6714270265b114b8b571dce80fb911d480ac48831f806fa83"
+    ],
+    "Slipstream_0.1.9-preview.37_aarch64.dmg": [
+      827394423,
+      151141824,
+      "a59df958b08c052211f823a698a5f5c137d99382ee2091f945e11d0f74c872cd"
+    ],
+    "artifact-manifest.json": [
+      827394427,
+      3107,
+      "6c2f6a466a31f1373dd7c9251698a5beffe1645da93756e7d890ff3bf6bba29f"
+    ],
+    "dependency-audit.json": [
+      827394419,
+      40956,
+      "d51910e92090c6f223400d72f6951a0cd769a25cf2327b715206cd31a74b5587"
+    ],
+    "latest.json": [
+      827394416,
+      704,
+      "3f15e1385836e573080b9d1b3b9d8a9883166584f984a9a1dfaace71357ad832"
+    ],
+    "release-candidate-manifest.json": [
+      827394426,
+      1988,
+      "badfaad5cb20f1b1f23c8c55efc183443f1270ab2b8e96c1d010db11381c4868"
+    ],
+    "release-qualification.json": [
+      827394420,
+      563,
+      "71647c29c2eb25123ca20512e41aba831c35780a99ffb0bd9b84cc1bd616a569"
+    ],
+    "release-readiness.json": [
+      827394417,
+      1233,
+      "b352558aaa1b93201141be02c67b634888f791270c71cfc9f247449891d50b9a"
+    ],
+    "transport-mechanics.json": [
+      827394418,
+      2944,
+      "d372214e7b7b186ecfc40b359cd2b42c24e246c467a6381bcb1ec6c0238a2270"
+    ]
+  },
+  "new_candidate": {
+    "candidate_manifest_sha256": "badfaad5cb20f1b1f23c8c55efc183443f1270ab2b8e96c1d010db11381c4868",
+    "run_attempt": 1,
+    "run_id": 47101109848,
+    "source_commit": "7a14891e3043ef0864cdcd9df2cf6cebe17b22ec"
+  },
+  "new_ci_artifact": {
+    "artifact_id": 15717145747,
+    "artifact_sha256": "73aa3320fd59bf8de34a0289f5a4e1fea199d398655af289c250491d3d09d645",
+    "artifact_size": 455212251,
+    "attestation_invocation": "https://github.com/aiwaki/slipstream/actions/runs/47101109848/attempts/1",
+    "producer_job_id": 144241441391,
+    "qualification_attempt": 2,
+    "workflow": ".github/workflows/ci.yml"
+  },
+  "new_release_id": 467810931,
+  "new_release_name": "Slipstream 0.1.9-preview.37",
+  "new_source_tree": "fdba9cae3cfe2e608eb968c03a86ef1f7bf96bc6",
+  "new_tauri_config_sha256": "c5b23024c4589f14b7da728754ffb8cad9acf0345f0cbfa0ca01d131b304cea6",
+  "old_release_name": "Slipstream 0.1.9-preview.36 (архивная)",
+  "root_gate": [
+    47107629956,
+    1
+  ]
+}

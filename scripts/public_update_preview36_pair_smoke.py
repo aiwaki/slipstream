@@ -9,6 +9,7 @@ Unknown outcomes are retained for runner disposal.
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -123,12 +124,28 @@ REUSED = ("native_root_update.py", "packaged_update_observer.py", "packaged_upda
 # Every shared helper must equal its exact qualified NEW source blob.
 
 
-def require_public_pins():
+@dataclass(frozen=True)
+class PublicPair:
+    pair: dict
+    releases: dict
+    root_gate: tuple
+    version: str
+    harness_files: tuple = ()
+    qualified_helpers: tuple = ()
+
+
+def public_pair(backend):
+    return getattr(backend.args, "public_pair", None) or PublicPair(PAIR, PUBLIC_RELEASES, ROOT_GATE, VERSION)
+
+
+def require_public_pins(profile=None):
     """Require complete release pins before any CLI, filesystem or network work."""
-    require(type(ROOT_GATE[0]) is int and ROOT_GATE[0] > 0 and ROOT_GATE[1] == 1,
+    gate = profile.root_gate if profile else ROOT_GATE
+    require(type(gate[0]) is int and gate[0] > 0 and type(gate[1]) is int and gate[1] > 0
+            and (profile is not None or gate[1] == 1),
             "PENDING accepted root gate")
     for side in ("old", "new"):
-        spec = PUBLIC_RELEASES[side]
+        spec = (profile.releases if profile else PUBLIC_RELEASES)[side]
         require(type(spec["release_id"]) is int and spec["release_id"] > 0,
                 "PENDING published release ID: " + side)
         require(type(spec["release_name"]) is str and spec["release_name"].startswith("Slipstream ")
@@ -142,38 +159,40 @@ def require_public_pins():
 
 def source_binding(backend):
     qualified = backend.args.repo
-    require(VERSION == PUBLIC_RELEASES["new"]["version"], "menu target differs from pinned public release")
+    profile = public_pair(backend)
+    source = profile.pair["new"]["source_commit"]
+    require(profile.version == profile.releases["new"]["version"], "menu target differs from pinned public release")
     require(os.environ.get("GITHUB_REPOSITORY") == "aiwaki/slipstream"
             and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
             and os.environ.get("GITHUB_REF") == "refs/heads/main", "main workflow dispatch required")
     harness = Path(__file__).resolve().parents[1]
     def git(root, *args):
         return backend.run(["/usr/bin/git", "-C", root, *args]).stdout
-    require(git(qualified, "rev-parse", "HEAD").decode().strip() == NEW_SOURCE
+    require(git(qualified, "rev-parse", "HEAD").decode().strip() == source
             and not git(qualified, "status", "--porcelain", "--untracked-files=no"), "qualified product source changed")
     harness_sha = git(harness, "rev-parse", "HEAD").decode().strip()
     require(re.fullmatch(r"[a-f0-9]{40}", harness_sha) and harness_sha == os.environ.get("GITHUB_SHA")
             and not git(harness, "status", "--porcelain", "--untracked-files=no"), "harness source changed")
     hashes = {}
-    for name in REUSED:
+    for name in REUSED + profile.qualified_helpers:
         relative = "scripts/" + name
-        expected = hashlib.sha256(git(qualified, "show", NEW_SOURCE + ":" + relative)).hexdigest()
+        expected = hashlib.sha256(git(qualified, "show", source + ":" + relative)).hexdigest()
         require(digest(qualified / relative) == expected and digest(harness / relative) == expected,
                 "shared qualification helper differs from qualified source: " + name)
         hashes[relative] = expected
     public = ("public_update_ax.py", "public_update_ui_preflight.py", "public_update_preview36_menu_smoke.py",
               "public_update_observer.py", "public_update_preview36_pair_smoke.py", "public_update_visibility.py")
-    for name in public:
+    for name in public + profile.harness_files:
         relative = "scripts/" + name
         expected = hashlib.sha256(git(harness, "show", harness_sha + ":" + relative)).hexdigest()
         require(digest(harness / relative) == expected, "public harness bytes changed")
         hashes[relative] = expected
-    return {"harness_source": harness_sha, "qualified_product_source": NEW_SOURCE, "sha256": hashes}
+    return {"harness_source": harness_sha, "qualified_product_source": source, "sha256": hashes}
 
 
-def validate_public_inventory(metadata, side, directory):
+def validate_public_inventory(metadata, side, directory, *, releases=None):
     """Freeze the reviewed public release inventory, including API artifact identity."""
-    spec = PUBLIC_RELEASES[side]
+    spec = (PUBLIC_RELEASES if releases is None else releases)[side]
     rows = metadata.get("assets")
     require(isinstance(rows, list) and len(rows) == len(spec["assets"]), "public asset count changed")
     by_name = {}
@@ -217,18 +236,19 @@ def run_public_validator(backend, command, *, public, kind, final=False, timeout
 
 
 def verify_public_side(backend, side, *, final=False):
-    args, spec = backend.args, PUBLIC_RELEASES[side]
+    profile = public_pair(backend)
+    args, spec = backend.args, profile.releases[side]
     require(args.repository == "aiwaki/slipstream", "fixed public repository required")
     public = args.public_root / side
     assets = public / "assets"
     metadata = public / ("release.final.json" if final else "release.json")
     tag = public / ("tag.final.json" if final else "tag.json")
-    validate_public_inventory(document(metadata), side, assets)
+    validate_public_inventory(document(metadata), side, assets, releases=profile.releases)
     command = [sys.executable, args.repo / "scripts/verify_published_release.py",
         "--release-metadata", metadata, "--tag-ref", tag, "--release-dir", assets,
         "--repository", args.repository, "--version", spec["version"], "--tag", "v" + spec["version"],
         "--channel", "preview", "--release-name", spec["release_name"],
-        "--source-commit", PAIR[side]["source_commit"], "--target", "aarch64-apple-darwin",
+        "--source-commit", profile.pair[side]["source_commit"], "--target", "aarch64-apple-darwin",
         "--release-id", str(spec["release_id"]), "--state", "published"]
     verified = run_public_validator(backend, command, public=public, kind="publication", final=final)
     config = public / "tauri.conf.json"
@@ -275,7 +295,7 @@ def public_binding(backend):
 def refresh_public_metadata(backend):
     """Retain a fresh public identity snapshot after the real UI transaction."""
     results = {}
-    for side, spec in PUBLIC_RELEASES.items():
+    for side, spec in public_pair(backend).releases.items():
         public = backend.args.public_root / side
         for filename, endpoint in (("release.final.json", "releases/tags/v" + spec["version"]),
                                    ("tag.final.json", "git/ref/tags/v" + spec["version"])):
@@ -294,8 +314,8 @@ def prepare_public(backend, pair_root):
     """
     args = backend.args
     require(args.repository == "aiwaki/slipstream", "fixed public repository required")
-    for side in ("old", "new"):
-        spec = PUBLIC_RELEASES[side]
+    profile = public_pair(backend)
+    for side, spec in profile.releases.items():
         public = args.public_root / side
         public.mkdir(mode=0o700)
         for filename, endpoint in (("release.json", "releases/tags/v" + spec["version"]),
@@ -304,7 +324,7 @@ def prepare_public(backend, pair_root):
             with (public / filename).open("xb") as stream:
                 stream.write(data)
         config = backend.run([args.gh, "api", "-H", "Accept: application/vnd.github.raw+json",
-            f"repos/{args.repository}/contents/app-tauri/src-tauri/tauri.conf.json?ref={PAIR[side]['source_commit']}"],
+            f"repos/{args.repository}/contents/app-tauri/src-tauri/tauri.conf.json?ref={profile.pair[side]['source_commit']}"],
             github=True).stdout
         with (public / "tauri.conf.json").open("xb") as stream:
             stream.write(config)
@@ -327,13 +347,14 @@ def prepare_public(backend, pair_root):
             shutil.copyfile(public / "assets" / name, candidate / name)
 
 
-def prepare_main(argv):
-    require_public_pins()
+def prepare_main(argv, *, profile=None):
+    require_public_pins(profile)
     parser = argparse.ArgumentParser(description="Verify both immutable published releases before native extraction")
     for name in ("repo", "root", "public-root"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--gh", required=True)
     args = parser.parse_args(argv)
+    args.public_pair = profile
     uid = guard()
     os.umask(0o077)
     args.repository = "aiwaki/slipstream"
@@ -424,12 +445,13 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
-def main(argv=None):
-    require_public_pins()
+def main(argv=None, *, profile=None):
+    require_public_pins(profile)
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "prepare-public":
-        return prepare_main(argv[1:])
+        return prepare_main(argv[1:], profile=profile)
     args = parse_args(argv)
+    args.public_pair = profile
     uid = guard()
     os.umask(0o077)
     temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
@@ -438,7 +460,7 @@ def main(argv=None):
         setattr(args, name, getattr(args, name).resolve(strict=True))
     args.output_dir = args.output_dir.absolute()
     require(args.output_dir.parent == temp and not os.path.lexists(args.output_dir), "new direct RUNNER_TEMP output required")
-    require((args.root_gate_run_id, args.root_gate_attempt) == ROOT_GATE, "fixed root prerequisite required")
+    require((args.root_gate_run_id, args.root_gate_attempt) == (profile.root_gate if profile else ROOT_GATE), "fixed root prerequisite required")
     args.output_dir.mkdir(mode=0o700)
     args.output = args.output_dir / "public-update-result.json"
     tproxy, candidate = modules(args.repo)
@@ -453,7 +475,7 @@ def main(argv=None):
     with args.output.open("x") as stream:
         try:
             pair = pins(document(args.pair_manifest))
-            require(exact_equal(pair, PAIR), "public qualification pair differs from pinned .35 -> .36")
+            require(exact_equal(pair, profile.pair if profile else PAIR), "public qualification pair differs from pins")
             result["source_binding"] = source_binding(backend)
             for side in ("old", "new"):
                 backend.expected[side] = backend.artifact(side, pair[side], getattr(args, side + "_app"),
