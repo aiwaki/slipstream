@@ -7,11 +7,20 @@ The macOS packaged test opened the portable tray, found the expected version
 and confirmed that no update action was present. Only an eligible copy in
 `/Applications/Slipstream.app` checks for updates and offers to install them.
 
-The published starting version for the updater check is
+The [signed main candidate](https://github.com/aiwaki/slipstream/actions/runs/47153080362)
+for `b9bafcb9f2befb93fbb5514cf8b76fa7a4ec3175` is artifact
+`15755944335`, built in attempt 4. CI passed in attempt 5 and the
+[dependency audit](https://github.com/aiwaki/slipstream/actions/runs/47153079760)
+passed. The [December 3 readiness run](https://github.com/aiwaki/slipstream/actions/runs/47172759709)
+used the sixth authorized slot. Safari showed its own TLS error on
+`xpersonatoy.com`; the other seven browser visits succeeded. Both controls
+returned content, cleanup passed, and the long soak did not start. No .38 was published.
+
+Investigate the first Safari connection and qualify the next candidate with
+the regularly available December 4 UTC budget. The browser dependency review
+expires December 3 UTC. Its replacement requires an official artifact check
+before adoption. The public starting release is
 [preview .37](https://github.com/aiwaki/slipstream/releases/tag/v0.1.9-preview.37).
-The next step is to qualify the signed .38 main build and promote those same
-bytes. The owner reserved the sixth December 3 UTC release-readiness dispatch
-for this candidate. Verify the downloadable .38 on the user's Mac after publication.
 
 ## Preview .37 — published for macOS on Apple Silicon
 
