@@ -24,10 +24,17 @@ CONNECT = b"\x05\x01\x00\x03" + bytes([len(HOST)]) + HOST + b"\x01\xbb"
 MAX_FLOWS = 32
 MAX_PACKETS = 8192
 MAX_SECONDS = 35
-MAX_SETUP_SECONDS = 75
-START_TIMEOUT = 3.0
+# The listener is ready before the existing install, active and Safari setup
+# phases. Their time is excluded from the packet window until the parent sends B.
+MAX_SETUP_SECONDS = 180 + 90 + 75
+START_TIMEOUT = 12.0
+BPF_SETUP_TIMEOUT = 3.0
 STOP_TIMEOUT = 1.0
 CONTROL = struct.Struct("!cd")
+STARTUP_ERRORS = {
+    b"I": "worker_import_failed", b"F": "bpf_setup_failed",
+    b"T": "bpf_setup_timeout", b"C": "control_setup_failed",
+}
 MASK = (1 << 32) - 1
 GUARD = {
     "CI": "true", "GITHUB_ACTIONS": "true", "SLIPSTREAM_DISPOSABLE_CI": "1",
@@ -329,15 +336,27 @@ class _Window:
         return round((stamp - self.begin) * 1000)
 
 
+def _startup_failure(marker):
+    sys.stdout.buffer.write(marker)
+    sys.stdout.buffer.flush()
+    return 1
+
+
 def _worker():
     if not _permitted():
         return 1
-    from scapy.all import AsyncSniffer, IP, TCP
-    from scapy.arch.bpf.supersocket import L2bpfListenSocket
+    try:
+        from scapy.all import AsyncSniffer, IP, TCP
+        from scapy.arch.bpf.supersocket import L2bpfListenSocket
+    except Exception:
+        return _startup_failure(b"I")
 
     ready = threading.Event()
     tracker = _Tracker()
-    window = _Window(sys.stdin.fileno())
+    try:
+        window = _Window(sys.stdin.fileno())
+    except (OSError, ValueError):
+        return _startup_failure(b"C")
     samples = 0
 
     def sample(packet):
@@ -352,13 +371,17 @@ def _worker():
                 tracker.limits.add("invalid_packet")
 
     # This macOS listen backend raises if its kernel filter cannot be attached.
-    sniffer = AsyncSniffer(L2socket=L2bpfListenSocket, iface="lo0",
-                           filter="ip and src host 127.0.0.1 and dst host 127.0.0.1 and tcp port 9954",
-                           promisc=False, store=False, prn=sample, started_callback=ready.set,
-                           stop_filter=lambda _: samples >= MAX_PACKETS)
-    sniffer.start()
-    if not ready.wait(START_TIMEOUT):
-        return 1
+    try:
+        sniffer = AsyncSniffer(L2socket=L2bpfListenSocket, iface="lo0",
+                               filter="ip and src host 127.0.0.1 and dst host 127.0.0.1 and tcp port 9954",
+                               promisc=False, store=False, prn=sample, started_callback=ready.set,
+                               stop_filter=lambda _: samples >= MAX_PACKETS)
+        sniffer.start()
+    except Exception:
+        return _startup_failure(b"F")
+    if not ready.wait(BPF_SETUP_TIMEOUT):
+        setup_failed = sniffer.exception is not None or not sniffer.thread.is_alive()
+        return _startup_failure(b"F" if setup_failed else b"T")
     sys.stdout.buffer.write(b"R")
     sys.stdout.buffer.flush()
     setup_deadline = time.monotonic() + MAX_SETUP_SECONDS
@@ -396,42 +419,56 @@ class _Observation:
     def __init__(self):
         self.child = None
         self.result = _empty("unavailable", "not_protected_ci")
-        self.armed = self.attempted = False
+        self.ready = self.armed = self.attempted = False
 
     def start(self):
         if not _permitted():
             return
         self.result = _empty("unavailable", "navigation_not_armed")
-        self.child = subprocess.Popen(
-            [sys.executable, "-I", "-B", os.path.abspath(__file__), "--child"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            env={**{key:os.environ[key] for key in GUARD}, "PATH":os.defpath + ":/usr/sbin:/sbin"},
-            start_new_session=True,
-        )
-        os.set_blocking(self.child.stdin.fileno(), False)
+        try:
+            self.child = subprocess.Popen(
+                [sys.executable, "-I", "-B", os.path.abspath(__file__), "--child"],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                env={**{key:os.environ[key] for key in GUARD}, "PATH":os.defpath + ":/usr/sbin:/sbin"},
+                start_new_session=True,
+            )
+        except (OSError, ValueError, subprocess.SubprocessError):
+            self.result = _empty("unavailable", "worker_spawn_failed")
+            return
+        try:
+            os.set_blocking(self.child.stdin.fileno(), False)
+            if select.select([self.child.stdout], [], [], START_TIMEOUT)[0]:
+                marker = os.read(self.child.stdout.fileno(), 1)
+                if marker == b"R" and self.child.poll() is None:
+                    self.ready = True
+                    return
+                reason = ("worker_exited" if marker in (b"", b"R")
+                          else STARTUP_ERRORS.get(marker, "control_protocol_error"))
+            else:
+                reason = "worker_ready_timeout"
+        except (OSError, ValueError):
+            reason = "control_setup_failed"
+        self.result = _empty("unavailable", reason)
+        self.stop()
 
     def begin_navigation(self):
         """Immediately arm an already listening worker; never wait for it here."""
         child = self.child
-        if child is None or self.attempted:
+        if child is None or not self.ready or self.attempted:
             return False
         self.attempted = True
-        self.result = _empty("unavailable", "not_ready_at_navigation")
         if child.poll() is not None:
+            self.result = _empty("unavailable", "worker_exited_before_navigation")
             return False
         try:
-            if (not select.select([child.stdout], [], [], 0)[0]
-                    or os.read(child.stdout.fileno(), 1) != b"R"):
-                return False
             self.armed = os.write(child.stdin.fileno(), CONTROL.pack(b"B", time.time())) == CONTROL.size
         except (OSError, ValueError):
-            return False
-        finally:
-            if not self.armed:
-                # Do not keep a late importer or its BPF reader competing with Safari.
-                # Reap after navigation; arming must never wait for the worker.
-                with contextlib.suppress(OSError):
-                    os.killpg(child.pid, signal.SIGTERM)
+            self.armed = False
+        if not self.armed:
+            self.result = _empty("unavailable", "control_write_failed")
+            # Reap after navigation. A failed control write cannot delay Safari.
+            with contextlib.suppress(OSError):
+                os.killpg(child.pid, signal.SIGTERM)
         return self.armed
 
     def stop(self):
@@ -454,7 +491,8 @@ class _Observation:
                             and isinstance(result.get("flows"), list) and len(result["flows"]) <= MAX_FLOWS):
                         self.result = result
         except (OSError, ValueError, subprocess.TimeoutExpired):
-            self.result = _empty("unavailable", "capture_cleanup" if self.armed else "capture_start")
+            if self.armed:
+                self.result = _empty("unavailable", "capture_cleanup")
         finally:
             if child.poll() is None:
                 for sig in (signal.SIGTERM, signal.SIGKILL):
@@ -465,7 +503,8 @@ class _Observation:
                         break
                     except subprocess.TimeoutExpired:
                         pass
-                self.result = _empty("unavailable", "capture_cleanup")
+                if self.armed:
+                    self.result = _empty("unavailable", "capture_cleanup")
                 if child.poll() is None:
                     self.result = _empty("unavailable", "cleanup_unconfirmed")
                     self.child = child

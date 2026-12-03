@@ -1,6 +1,58 @@
 # Current Project State
 
-## Preview .37 — one additional Safari readiness run on December 3 UTC
+## Preview .37 — Safari relay and Geph connection setup
+
+An unrelated Geph preference read could pause every relay on the daemon's event
+loop. In a Safari 27.0 loopback test, the corrected relay delivered the
+render-blocking script and Safari applied the expected style while another
+connection was still waiting for its preference read. A new connection reads
+the current console user's settings even when a previous client disconnects.
+
+A stalled SOCKS CONNECT response used to keep an exact-host session open and
+prevent recovery from draining. The corrected client released the session
+after 8.0 s in the same loopback experiment. Regression tests cover fragmented
+replies, invalid replies, cancellation and changes of console user.
+See [Routing Research](ROUTING_RESEARCH.md#2026-12-03--a-blocked-geph-preference-read-stalled-unrelated-safari-resources).
+
+The monitor also used to treat a listening control port as proof that a new
+Geph process had established a session. The first failed connection could
+then place the backend in a 30 s cooldown. The regression now serves the next
+request when the owned process reports its first session. A late observation
+of the previous process cannot overwrite that result.
+
+The public site still needs a Safari measurement through the signed candidate.
+The December 3 run below used the fourth authorized account-backed attempt.
+
+## Preview .37 — December 3 Safari result
+
+[Main CI](https://github.com/aiwaki/slipstream/actions/runs/47065770470)
+and [dependency audit](https://github.com/aiwaki/slipstream/actions/runs/47065770489)
+passed on `e2b5bc975c5c88842c19d83dcebcaab4801e608b`. Signed candidate
+`15700886615` came from builder `47065770470/1`, manifest SHA-256
+`ae1b09ce3dcdcede7151a3c8d1eb8e0e0d5c1d5d822ce3a52b1991a2c069cae1`.
+
+[Readiness 47070510201/1](https://github.com/aiwaki/slipstream/actions/runs/47070510201)
+used the authorized fourth position. Seven of eight site/browser measurements
+passed. For `xpersonatoy.com` Safari finished the HTTPS document transfer in
+2.052 s and still showed no main content at the 20 s deadline. Safari without
+Slipstream took 6.604 s. Chrome with Slipstream took 10.698 s. Both cleanup
+steps passed, the long soak was skipped and no readiness attestation was issued.
+The local SOCKS observer reported `not_ready_at_navigation`. The report does
+not identify which request delayed the page. See [routing research](ROUTING_RESEARCH.md).
+
+[Native update 47070530048/1](https://github.com/aiwaki/slipstream/actions/runs/47070530048)
+passed commit. GitHub cancelled the pre-ACK rollback before its first step
+because a macOS arm64 runner was unavailable. The packaged update was not
+started. Public preview remains [.36](https://github.com/aiwaki/slipstream/releases/tag/v0.1.9-preview.36).
+All four account-backed positions for December 3 UTC have been consumed.
+
+The follow-up prepares the passive observer before installing Slipstream. The
+next protected run should record whether the worker was ready before the
+single Safari navigation and compare browser resource timing with the local
+flow observations. Its end-to-end behavior is unverified. Keep the 20 s
+deadline and the existing content and cleanup checks.
+
+## Earlier .37 candidate 25ec968 — preparation for the December 3 Safari run
 
 [PR #497](https://github.com/aiwaki/slipstream/pull/497) merged as
 `25ec968916aa67b50395cee4dc4649da1b7568c0`. It adds passive observation of

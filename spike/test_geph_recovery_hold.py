@@ -9,6 +9,8 @@ import subprocess
 import threading
 from types import SimpleNamespace
 
+from unittest.mock import AsyncMock
+
 import pytest
 import tproxy
 from test_traffic_contracts import (
@@ -19,6 +21,10 @@ from test_traffic_contracts import (
 @pytest.fixture
 def owned_recovery(monkeypatch):
     isolate_runtime_state(monkeypatch)
+    # This fixture forbids threads and uses an in-memory preference.
+    monkeypatch.setattr(
+        tproxy, "_read_owned_geph_route_intent", AsyncMock(side_effect=tproxy.owned_geph_route_required),
+    )
     state = SimpleNamespace(
         pid=100, owned=True, monotonic=100.0, outcome="ready",
         commands=[], payload_probes=[], release_holds=[], forbidden=[],

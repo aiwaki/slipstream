@@ -276,10 +276,16 @@ GEPH_PORTS = [int(_env_geph_port)] if _env_geph_port else [GEPH_OWNED_PORT]
 GEPH_OWNERSHIP_FILE = "geph-owned.json"
 _geph_route_intent = (None, False)  # last confirmed console home and opt-in
 _geph_route_intent_lock = threading.Lock()
+# Preference reads serialize under the same lock as the monitor. Keep their wait
+# off the relay loop and out of the default DNS / network executor.
+_geph_route_intent_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="geph-prefs")
 GEPH_LAUNCHD_LABEL = "dev.slipstream.geph"
 _geph_up = False               # set by network_monitor's periodic probe
 _geph_port = None              # the live SOCKS port (set by probe_geph)
 _geph_owned = False
+_geph_confirmed_pid = None  # owner of the last established-session proof
+_geph_probe_ticket = None
+_geph_probe_strikes = 0
 _geph_port_conflict = False
 _external_geph_detected = False
 _geph_active_sessions = 0
@@ -554,6 +560,7 @@ LOCAL_BYPASS_RESWEEP_COOLDOWN = 60.0
 LOCAL_BYPASS_RESWEEP_STALE_AFTER = 120.0
 GEO_PAYLOAD_CANARY_TIMEOUT = 6.0
 GEPH_RUNTIME_FIRST_PAYLOAD_TIMEOUT = 4.0
+GEPH_SOCKS_SETUP_TIMEOUT = 14.0  # Local connect (3s), greeting (3s), CONNECT reply (8s).
 QUIC_CANARY_TIMEOUT = 1.5
 QUIC_UNSUPPORTED_VERSION = b"\x0a\x0a\x0a\x0a"
 QUIC_MIN_INITIAL_SIZE = 1200
@@ -3336,6 +3343,22 @@ def _owned_geph_restart_command_outcome(result):
     return "rejected"
 
 
+def _publish_owned_geph_recovery(ticket, pid):
+    """Commit a verified PID, or a confirmed conflict, to the sampled generation."""
+    global _geph_probe_ticket, _geph_confirmed_pid, _geph_port_conflict
+    global _geph_up, _geph_owned, _geph_port, _geph_probe_strikes
+    with _geph_backend_hold_lock:
+        if _geph_probe_ticket is not ticket or _shutdown_started.is_set():
+            return False
+        _geph_probe_ticket = object()
+        _geph_confirmed_pid = pid
+        _geph_probe_strikes = 0
+        _geph_port_conflict = pid is None
+        _geph_up = _geph_owned = pid is not None
+        _geph_port = GEPH_OWNED_PORT if pid is not None else None
+        return True
+
+
 def _wait_for_owned_geph_successor(
     previous_pid,
     *,
@@ -3346,7 +3369,6 @@ def _wait_for_owned_geph_successor(
     sleeper=None,
 ):
     """Wait for a different, exact-owned listener after one launchd mutation."""
-    global _geph_port, _geph_owned, _geph_port_conflict, _geph_up
     if (
         not isinstance(previous_pid, int)
         or isinstance(previous_pid, bool)
@@ -3364,6 +3386,7 @@ def _wait_for_owned_geph_successor(
     sleeper = time.sleep if sleeper is None else sleeper
     deadline = monotonic() + timeout
     while not _shutdown_started.is_set():
+        ticket = _geph_probe_ticket
         successor_pid = listener_pid(GEPH_OWNED_PORT)
         if (
             not isinstance(successor_pid, int)
@@ -3373,21 +3396,13 @@ def _wait_for_owned_geph_successor(
             recovery_state = "down"
         else:
             recovery_state = recovery_probe(successor_pid)
-        if recovery_state == "conflict":
-            _geph_port_conflict = True
-            _geph_port = None
-            _geph_owned = False
-            _geph_up = False
+        if recovery_state == "conflict" and _publish_owned_geph_recovery(ticket, None):
             return "conflict"
         if (
             recovery_state == "ready"
-            and successor_pid
-            and successor_pid != previous_pid
+            and successor_pid and successor_pid != previous_pid
+            and _publish_owned_geph_recovery(ticket, successor_pid)
         ):
-            _geph_port_conflict = False
-            _geph_port = GEPH_OWNED_PORT
-            _geph_owned = True
-            _geph_up = True
             return "ready"
         remaining = deadline - monotonic()
         if remaining <= 0:
@@ -3695,19 +3710,32 @@ def _probe_owned_geph_recovery_state(expected_pid=None, listener_pid_reader=None
         return "down"
     if not geph_listener_owned(GEPH_OWNED_PORT, listener_pid=expected_pid):
         return "conflict"
-    if not _geph_live(
-        GEPH_OWNED_PORT,
-        timeout=AUTO_GEPH_RECOVERY_PROBE_TIMEOUT,
-    ):
+    sample = _geph_live(GEPH_OWNED_PORT, timeout=AUTO_GEPH_RECOVERY_PROBE_TIMEOUT)
+    if sample is None:
+        sample = (
+            _geph_up and _geph_owned and _geph_port == GEPH_OWNED_PORT
+            and _geph_confirmed_pid == expected_pid
+        )
+    if not sample:
         return "down"
     if listener_pid_reader(GEPH_OWNED_PORT) != expected_pid:
         return "down"
+    if not geph_listener_owned(GEPH_OWNED_PORT, listener_pid=expected_pid):
+        return "conflict"
     return "ready"
+
+
+def _sample_owned_geph_candidate():
+    if not GEPH_ENABLED:
+        return "down", None
+    pid = _geph_listener_pid(GEPH_OWNED_PORT)
+    if not pid:
+        return "down", None
+    return _probe_owned_geph_recovery_state(pid), pid
 
 
 async def _wait_for_owned_geph_candidate(host, *, one_shot_authorized=False):
     """Let one exact-host authorization survive a brief backend transition."""
-    global _geph_port, _geph_owned, _geph_port_conflict, _geph_up
     h = normalize_host(host)
     if not _auto_geph_learning_candidate_proven(h) and not one_shot_authorized:
         return False
@@ -3740,25 +3768,18 @@ async def _wait_for_owned_geph_candidate(host, *, one_shot_authorized=False):
             return False
         remaining = deadline - now
         try:
-            recovery_state = await asyncio.wait_for(
-                asyncio.to_thread(_probe_owned_geph_recovery_state),
+            ticket = _geph_probe_ticket
+            recovery_state, pid = await asyncio.wait_for(
+                asyncio.to_thread(_sample_owned_geph_candidate),
                 timeout=remaining,
             )
         except (asyncio.TimeoutError, TimeoutError):
             return False
         if _geph_port_conflict or _geph_port not in (None, GEPH_OWNED_PORT):
             return False
-        if recovery_state == "conflict":
-            _geph_port_conflict = True
-            _geph_port = None
-            _geph_owned = False
-            _geph_up = False
+        if recovery_state == "conflict" and _publish_owned_geph_recovery(ticket, None):
             return False
-        if recovery_state == "ready":
-            _geph_port_conflict = False
-            _geph_port = GEPH_OWNED_PORT
-            _geph_owned = True
-            _geph_up = True
+        if recovery_state == "ready" and pid and _publish_owned_geph_recovery(ticket, pid):
             continue
         now = time.monotonic()
         if now >= deadline:
@@ -3976,6 +3997,23 @@ def _set_socket_deadline_timeout(sock, deadline):
     sock.settimeout(remaining)
 
 
+def _socks5_bound_address_size(reply):
+    if reply[:3] != b"\x05\x00\x00" or reply[3] not in (1, 3, 4):
+        raise OSError("invalid or refused SOCKS5 CONNECT reply")
+    return {1: 4, 3: None, 4: 16}[reply[3]]
+
+
+def _recv_socks5_exact(sock, size, deadline):
+    data = bytearray()
+    while len(data) < size:
+        _set_socket_deadline_timeout(sock, deadline)
+        chunk = sock.recv(size - len(data))
+        if not chunk:
+            raise EOFError("incomplete SOCKS5 reply")
+        data.extend(chunk)
+    return data
+
+
 def _socks5_connect_blocking(host, port, timeout=3.0):
     socks_port = _geph_port
     if not socks_port:
@@ -3989,8 +4027,7 @@ def _socks5_connect_blocking(host, port, timeout=3.0):
         )
         _set_socket_deadline_timeout(sock, deadline)
         sock.sendall(b"\x05\x01\x00")
-        _set_socket_deadline_timeout(sock, deadline)
-        if sock.recv(2)[:2] != b"\x05\x00":
+        if _recv_socks5_exact(sock, 2, deadline) != b"\x05\x00":
             raise IOError("socks5 no-auth refused")
         hb = host.encode("ascii", "ignore")[:255]
         _set_socket_deadline_timeout(sock, deadline)
@@ -4000,26 +4037,12 @@ def _socks5_connect_blocking(host, port, timeout=3.0):
             + hb
             + struct.pack("!H", port)
         )
-        _set_socket_deadline_timeout(sock, deadline)
-        rep = sock.recv(4)
-        if len(rep) < 4 or rep[1] != 0x00:
-            raise IOError(f"socks5 connect rep={rep[1] if len(rep) >= 2 else 'short'}")
-        atyp = rep[3]
-        if atyp == 0x01:
-            _set_socket_deadline_timeout(sock, deadline)
-            sock.recv(4)
-        elif atyp == 0x03:
-            _set_socket_deadline_timeout(sock, deadline)
-            ln = sock.recv(1)
-            if not ln:
-                raise IOError("short socks5 domain reply")
-            _set_socket_deadline_timeout(sock, deadline)
-            sock.recv(ln[0])
-        elif atyp == 0x04:
-            _set_socket_deadline_timeout(sock, deadline)
-            sock.recv(16)
-        _set_socket_deadline_timeout(sock, deadline)
-        sock.recv(2)
+        address_size = _socks5_bound_address_size(_recv_socks5_exact(sock, 4, deadline))
+        if address_size is None:
+            address_size = _recv_socks5_exact(sock, 1, deadline)[0]
+            if not address_size:
+                raise OSError("empty SOCKS5 bound domain")
+        _recv_socks5_exact(sock, address_size + 2, deadline)
         return sock
     except Exception:
         if sock is not None:
@@ -10111,9 +10134,10 @@ def arm_private_pf_if_ready(port):
 def suspend_geo_exit_backend(reason, now=None):
     """Cool down only Geph while local routing remains available."""
     global _geph_up, _geph_backend_hold_until, _geph_backend_hold_reason
-    global _geph_backend_hold_generation
+    global _geph_backend_hold_generation, _geph_probe_ticket
     now = time.time() if now is None else now
     with _geph_backend_hold_lock:
+        _geph_probe_ticket = object()
         _geph_up = False
         _geph_backend_hold_generation += 1
         _geph_backend_hold_until = max(
@@ -11329,7 +11353,7 @@ def network_monitor(
     Initial flows to the existing TCP route, and optionally primes Discord voice
     UDP without changing the real flow.
     """
-    global _pf_applied, _geph_up, _pf_interceptor_conflicts
+    global _pf_applied, _geph_up, _pf_interceptor_conflicts, _geph_probe_ticket, _geph_probe_strikes
     # Scheduler delay is not evidence of sleep.  A real wake is derived only
     # from the macOS power marker; monotonic time is used for loop cadence.
     del started_at  # retained as a source-compatible test/runtime argument
@@ -11418,7 +11442,6 @@ def network_monitor(
         if VERBOSE and n == 0:
             print(f"  voice: priming {ip.dst}:{udp.dport}", file=sys.stderr)
 
-    geph_strikes = 0
     last_iface = None
     first_tick = True
     last_conflict_check = time.time()
@@ -11459,23 +11482,17 @@ def network_monitor(
             break
         restart_state = execute_owned_geph_restart(now=now)
         if restart_state == "restarted":
-            _geph_up = False
-            geph_strikes = 0
+            with _geph_backend_hold_lock:
+                _geph_probe_ticket = object()
+                _geph_up = False
+                _geph_probe_strikes = 0
             _finish_geph_restart_drain()
         # Hysteresis: a few missed probes (Geph busy under load, or briefly
         # re-establishing its tunnel) must not flap the route-health state.
         # Only geo-exit selection changes; local routing remains available.
-        probe_ok = probe_geph()
+        was_geph, _ = _refresh_geph_monitor()
         if _shutdown_started.is_set():
             break
-        was_geph = _geph_up
-        _geph_up, geph_strikes = reduce_geph_probe_state(
-            previous_up=was_geph,
-            strikes=geph_strikes,
-            probe_ok=probe_ok,
-            port=_geph_port,
-            conflict=_geph_port_conflict,
-        )
         if _geph_up != was_geph:
             geo_route_state = (
                 "tunnelled" if _geph_up else
@@ -14129,6 +14146,15 @@ def owned_geph_route_required():
         return previous_enabled if home == previous_home else False
 
 
+async def _read_owned_geph_route_intent():
+    """Each flow reads the current console user's selection before admission."""
+    if not GEPH_ENABLED or GEPH_PORTS != [GEPH_OWNED_PORT]:
+        return False
+    return await asyncio.get_running_loop().run_in_executor(
+        _geph_route_intent_pool, owned_geph_route_required,
+    )
+
+
 def geph_ownership_path(home=None):
     home = _console_user_home() if home is None else home
     return geph_backend.ownership_path(home, GEPH_OWNERSHIP_FILE)
@@ -14170,7 +14196,34 @@ def _tcp_listener_present(port, timeout=0.25):
         return False
 
 
-def probe_geph():
+def _start_geph_probe(*, cold_start=False):
+    global _geph_probe_ticket, _geph_up, _geph_owned
+    global _geph_confirmed_pid, _geph_port, _geph_probe_strikes
+    with _geph_backend_hold_lock:
+        _geph_probe_ticket = object()
+        if cold_start:
+            _geph_up = _geph_owned = False
+            _geph_confirmed_pid = _geph_port = None
+            _geph_probe_strikes = 0
+        return _geph_probe_ticket
+
+
+def _refresh_geph_monitor(*, cold_start=False):
+    """Apply the reducer only to the selection published by this exact probe."""
+    global _geph_up, _geph_probe_strikes
+    ticket = _start_geph_probe(cold_start=cold_start)
+    probe_ok = probe_geph(ticket=ticket)
+    with _geph_backend_hold_lock:
+        was_up = _geph_up
+        if _geph_probe_ticket is not ticket or _shutdown_started.is_set():
+            return was_up, None
+        _geph_up, _geph_probe_strikes = reduce_geph_probe_state(
+            was_up, _geph_probe_strikes, probe_ok, _geph_port, _geph_port_conflict,
+        )
+        return was_up, probe_ok
+
+
+def probe_geph(*, ticket=None):
     """Is a geph tunnel actually carrying sessions right now? (monitor, every 5s).
     Liveness comes from the control RPC (conn_info reports ESTABLISHED sessions
     without opening a new stream), NOT a fresh SOCKS5-CONNECT — that stream probe
@@ -14178,71 +14231,84 @@ def probe_geph():
     which fired fail-closed and dropped live app connections (the Claude/Codex
     reconnects). geph's own process was stable throughout; only our probe flapped."""
     global _geph_port, _geph_owned, _geph_port_conflict, _external_geph_detected
-    if not GEPH_ENABLED:
-        _geph_port = None
-        _geph_owned = False
-        _geph_port_conflict = False
-        _external_geph_detected = False
-        return False
-    _external_geph_detected = _tcp_listener_present(GEPH_EXTERNAL_PORT)
-    _geph_port_conflict = False
-    # Sticky re-check is retained only for an explicit port override. The default
-    # path has one owned port and can never drift to the user's external Geph.
-    order = GEPH_PORTS
-    if _geph_port in GEPH_PORTS and _geph_port != GEPH_PORTS[0]:
-        order = [_geph_port] + [p for p in GEPH_PORTS if p != _geph_port]
-    retained_owned_port = None
-    for p in order:
-        owned_pid = (
-            _owned_geph_confirmation_pid() if p == GEPH_OWNED_PORT else None
-        )
-        owned = owned_pid is not None
-        if _env_geph_port is None and not owned:
-            if _tcp_listener_present(p):
-                _geph_port_conflict = True
-                _geph_port = None
+    global _geph_confirmed_pid
+    if ticket is None:
+        ticket = _start_geph_probe()
+    with _geph_backend_hold_lock:
+        if _geph_probe_ticket is not ticket or _shutdown_started.is_set():
+            return None
+        if not GEPH_ENABLED:
+            _geph_port = _geph_confirmed_pid = None
+            _geph_owned = _geph_port_conflict = _external_geph_detected = False
+            return False
+    external = _tcp_listener_present(GEPH_EXTERNAL_PORT)
+    # Configuration selects one explicit port, or the app-owned port by default.
+    port = GEPH_PORTS[0]
+    owned_pid = _owned_geph_confirmation_pid() if port == GEPH_OWNED_PORT else None
+    with _geph_backend_hold_lock:
+        if _geph_probe_ticket is not ticket or _shutdown_started.is_set():
+            return None
+        if _geph_owned and _geph_confirmed_pid != owned_pid:
+            # Close admission before a possibly slow RPC to a different process.
             _geph_owned = False
-            continue
-        probe_ok = _geph_live(p)
-        # The control RPC can block while the listener disappears or changes.
-        # Neither its success nor hysteresis may publish the old owner's proof
-        # for a replacement process, even if that successor is also ours.
-        if owned and not _owned_geph_confirmation_pid_matches(owned_pid):
-            if _geph_port == p:
-                _geph_port = None
-            _geph_owned = False
-            continue
-        if probe_ok:
-            _geph_port = p
-            _geph_owned = owned
+            _geph_port = _geph_confirmed_pid = None
+
+    conflict = False
+    if owned_pid is None and _env_geph_port is None:
+        conflict = _tcp_listener_present(port)
+        sample = False
+    else:
+        sample = _geph_live(port)
+        if owned_pid is not None and not _owned_geph_confirmation_pid_matches(owned_pid):
+            # Neither a positive sample nor a live TCP listener belongs to the successor.
+            owned_pid, sample = None, False
+
+    with _geph_backend_hold_lock:
+        if _geph_probe_ticket is not ticket or _shutdown_started.is_set():
+            return None
+        _external_geph_detected = external
+        _geph_port_conflict = conflict
+        same_owner = owned_pid is not None and _geph_confirmed_pid == owned_pid
+        # A bound control port with no reply can preserve a healthy exact owner,
+        # or the explicit external override. It cannot establish a cold owner.
+        if sample is None:
+            explicit_external = _env_geph_port is not None and port != GEPH_OWNED_PORT
+            sample = explicit_external or (
+                same_owner and _geph_up and _geph_owned and _geph_port == port
+            )
+        if sample:
+            _geph_port, _geph_owned, _geph_confirmed_pid = port, owned_pid is not None, owned_pid
             return True
-        if owned and _geph_port == p:
-            retained_owned_port = p
-    # A transient liveness miss is not loss of independently verified ownership.
-    # Preserve only the already selected port; the existing reducer still owns
-    # cold-start readiness and the three-miss threshold. No new dial or wait.
-    _geph_owned = bool(retained_owned_port and _geph_port == retained_owned_port)
-    if _geph_port_conflict:
-        _geph_port = None
-    return False    # transient miss -> keep last good _geph_port; hysteresis decides
+        _geph_owned = same_owner and _geph_port == port
+        if conflict or (port == GEPH_OWNED_PORT and not _geph_owned):
+            _geph_port = _geph_confirmed_pid = None
+        return False
 
 
 def _geph_conn_info_sessions(control_port, timeout=3):
-    """Active-session count from geph's control RPC conn_info, or None if the
-    control listener is unreachable."""
+    """Return zero for an explicit down state and None for an unobserved one."""
     try:
-        s = socket.create_connection(("127.0.0.1", control_port), timeout=timeout)
-        s.settimeout(timeout)
-        s.sendall(b'{"jsonrpc":"2.0","id":1,"method":"conn_info","params":[]}\n')
-        buf = b""
-        while b"\n" not in buf:
-            d = s.recv(65536)
-            if not d:
-                break
-            buf += d
-        s.close()
-        return len(json.loads(buf.decode()).get("result", {}).get("sessions", []))
-    except Exception:
+        sock = socket.create_connection(("127.0.0.1", control_port), timeout=timeout)
+        try:
+            sock.settimeout(timeout)
+            sock.sendall(b'{"jsonrpc":"2.0","id":1,"method":"conn_info","params":[]}\n')
+            buf = bytearray()
+            while b"\n" not in buf:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+        finally:
+            sock.close()
+        result = json.loads(buf)["result"]
+        state = result.get("state")
+        if state in ("Disconnected", "Connecting"):
+            return 0
+        if state not in (None, "Connected"):
+            return None
+        sessions = result.get("sessions")
+        return len(sessions) if isinstance(sessions, list) else None
+    except (OSError, KeyError, TypeError, AttributeError, ValueError, RecursionError):
         return None
 
 
@@ -14251,8 +14317,8 @@ def _geph_live(socks_port, timeout=3):
     false-down under load. If conn_info doesn't answer in time we do NOT fall back
     to the SOCKS-CONNECT probe: that fresh-stream open false-fails under load and
     was the whole reason for moving off it (it caused the residual flap). Instead,
-    if the control port still accepts a TCP connection geph is alive and merely
-    busy -> up; only a refused control port is a real "down"."""
+    a reachable control port with an unanswered RPC returns None. Only a
+    previously healthy instance may retain its readiness on that evidence."""
     ctl = GEPH_CONTROL.get(socks_port)
     if ctl is None:
         return _geph_socks_works(socks_port, timeout)  # env port override, no control mapping
@@ -14261,7 +14327,7 @@ def _geph_live(socks_port, timeout=3):
         return n > 0
     try:
         socket.create_connection(("127.0.0.1", ctl), timeout=1).close()
-        return True   # control bound + reachable, conn_info just slow -> alive
+        return None  # Control reachable; no established-session evidence.
     except OSError:
         return False  # control refused -> geph really down
 
@@ -14293,43 +14359,35 @@ async def dial_via_geph(host, port, first_flight):
     port_socks = _geph_port
     if not port_socks:
         return None
-    try:
-        gr, gw = await asyncio.wait_for(
-            asyncio.open_connection("127.0.0.1", port_socks), timeout=3)
-    except Exception:
-        return None
+    gw = None
     connected = False
     try:
-        gw.write(b"\x05\x01\x00")                      # VER5, 1 method, no-auth
-        await gw.drain()
-        greet = await asyncio.wait_for(gr.readexactly(2), 3)
-        if greet[0] != 0x05 or greet[1] != 0x00:
-            raise IOError("socks5 no-auth refused")
-        hb = host.encode("ascii", "ignore")[:255]
-        gw.write(b"\x05\x01\x00\x03" + bytes([len(hb)]) + hb + struct.pack("!H", port))
-        await gw.drain()
-        rep = await asyncio.wait_for(gr.readexactly(4), 8)   # VER REP RSV ATYP
-        if rep[1] != 0x00:
-            raise IOError(f"socks5 connect rep={rep[1]}")
-        atyp = rep[3]
-        if atyp == 0x01:
-            await gr.readexactly(4)
-        elif atyp == 0x03:
-            ln = await gr.readexactly(1)
-            await gr.readexactly(ln[0])
-        elif atyp == 0x04:
-            await gr.readexactly(16)
-        await gr.readexactly(2)                        # bound port
-        gw.write(first_flight)                         # original ClientHello, plain
-        await gw.drain()
-        connected = True
-        return gr, gw
+        async with asyncio.timeout(GEPH_SOCKS_SETUP_TIMEOUT):
+            gr, gw = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port_socks), 3)
+            gw.write(b"\x05\x01\x00")  # SOCKS5, no authentication.
+            await gw.drain()
+            if await asyncio.wait_for(gr.readexactly(2), 3) != b"\x05\x00":
+                raise OSError("socks5 no-auth refused")
+            hb = host.encode("ascii", "ignore")[:255]
+            gw.write(b"\x05\x01\x00\x03" + bytes([len(hb)]) + hb + struct.pack("!H", port))
+            async with asyncio.timeout(8):
+                await gw.drain()
+                address_size = _socks5_bound_address_size(await gr.readexactly(4))
+                if address_size is None:
+                    address_size = (await gr.readexactly(1))[0]
+                    if not address_size:
+                        raise OSError("empty SOCKS5 bound domain")
+                await gr.readexactly(address_size + 2)  # BND.ADDR and BND.PORT.
+            gw.write(first_flight)
+            await gw.drain()
+            connected = True
+            return gr, gw
     except asyncio.CancelledError:
         raise
     except Exception:
         return None
     finally:
-        if not connected:
+        if gw is not None and not connected:
             await _close_stream_writer(gw)
 
 
@@ -15227,10 +15285,9 @@ async def _handle_impl(reader, writer):
                     "smart dns runtime probe failed",
                     policy["service_group"],
                 )
-        # Smart DNS awaits may span a monitor transition. Sample owned intent
-        # and live identity after those awaits, immediately before admission.
+        owned_route_required = await _read_owned_geph_route_intent()
+        # The monitor may change ownership while the preference read is pending.
         geph_owned = bool(_geph_owned)
-        owned_route_required = owned_geph_route_required()
         geph_runtime_eligible = bool(
             not (learned_owned_only or owned_route_required)
             or (geph_owned and _geph_port == GEPH_OWNED_PORT)
@@ -18630,14 +18687,7 @@ async def amain(port, voice=True):
     await asyncio.to_thread(_status_first_publish.wait, 1.0)
     # Local routing is independent of the optional Geph backend. A clean install
     # must activate Discord/YouTube bypass even before Geph is configured.
-    probe_ok = probe_geph()
-    _geph_up, _ = reduce_geph_probe_state(
-        previous_up=False,
-        strikes=0,
-        probe_ok=probe_ok,
-        port=_geph_port,
-        conflict=_geph_port_conflict,
-    )
+    _refresh_geph_monitor(cold_start=True)
     startup_iface = default_iface()
     # A user full-tunnel VPN already owns the route. Do not arm even briefly:
     # the monitor will qualify Slipstream only after that default route leaves.
