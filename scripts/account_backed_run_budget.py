@@ -22,7 +22,7 @@ ACCOUNT_BACKED_WORKFLOWS = (
 # Extra positions are ranked across both workflows, including declined runs.
 ADDITIONAL_DISPATCHES_BY_UTC_DAY = {
     date(2026, 11, 6): dict.fromkeys(ACCOUNT_BACKED_WORKFLOWS, 3),
-    date(2026, 12, 3): {RELEASE_READINESS_WORKFLOW: 2},
+    date(2026, 12, 3): {RELEASE_READINESS_WORKFLOW: 3},
 }
 
 

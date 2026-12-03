@@ -27,9 +27,9 @@ ALLOWED = frozenset({
 # delta may be reused. Future changes need an explicit reviewed pin update.
 PINNED_SHA256 = {
     "scripts/qualify_packaged_update_commit.py":
-        "97918108ad4ca2dd064218574c43b67bde29e66cc26e5d460222a3cece705b97",
+        "0569d5757888c71cc897929efb9b4c173a654820c65313cbffddad48e03b4533",
     ".github/workflows/packaged-update-commit-qualification.yml":
-        "3ac982a968fcb6716c9d302f01e23cbe826eed88cf44e29483aa792ab84dee61",
+        "88256f388e735ac99b9333652ba2f56b9223b9121f5009f79b2b844cd08286ca",
 }
 
 

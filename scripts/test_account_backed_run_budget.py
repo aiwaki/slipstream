@@ -95,31 +95,31 @@ class AccountBackedRunBudgetTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "position 4, limit is 3"):
                     self.verify(104, runs, utc_day=utc_day)
 
-    def test_december_3_readiness_can_use_positions_four_and_five_only(self) -> None:
+    def test_december_3_readiness_can_use_positions_four_through_six_only(self) -> None:
         day = date(2026, 12, 3)
         readiness = budget.RELEASE_READINESS_WORKFLOW
         diagnostic = budget.OWNED_GEPH_DIAGNOSTIC_WORKFLOW
-        self.assertEqual(budget.daily_dispatch_limit(day), 5)
+        self.assertEqual(budget.daily_dispatch_limit(day), 6)
         for fourth, fifth, sixth in (
             (readiness, readiness, readiness),
             (diagnostic, diagnostic, diagnostic),
             (diagnostic, readiness, diagnostic),
         ):
-            sequence = [diagnostic, readiness, readiness, fourth, fifth, sixth]
+            sequence = [diagnostic, readiness, readiness, fourth, fifth, sixth, readiness]
             runs = payloads(*[
                 workflow_run(100 + index, workflow, f"{day}T0{index}:00:00Z")
                 for index, workflow in enumerate(sequence, 1)
             ])
-            for position in (4, 5, 6):
+            for position in (4, 5, 6, 7):
                 workflow = sequence[position - 1]
                 with self.subTest(sequence=sequence, position=position):
-                    if workflow == readiness and position <= 5:
+                    if workflow == readiness and position <= 6:
                         result = self.verify(100 + position, runs, utc_day=day)
                         self.assertEqual(result["current_position"], position)
-                        self.assertEqual(result["observed_dispatches"], 6)
-                        self.assertEqual(result["limit"], 5)
+                        self.assertEqual(result["observed_dispatches"], 7)
+                        self.assertEqual(result["limit"], 6)
                     else:
-                        limit = 5 if workflow == readiness else 3
+                        limit = 6 if workflow == readiness else 3
                         with self.assertRaisesRegex(ValueError, f"position {position}, limit is {limit}"):
                             self.verify(100 + position, runs, utc_day=day)
 

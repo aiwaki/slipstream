@@ -1,13 +1,13 @@
 # Decisions
 
-### 2026-12-03 — two readiness runs to investigate and verify the Safari fix
+### 2026-12-03 — protected release-readiness runs
 
-The owner reserved the fourth combined dispatch for the initial Safari
-investigation. After the transport fix in PR #500, the owner approved the
-fifth dispatch for release readiness on the newly signed preview. Both
-positions are exclusive to `release-readiness.yml`. The two workflows share
-the full dispatch history. The sixth dispatch is rejected before credentials
-are available. The three-dispatch limit resumes on December 4 UTC.
+The owner reserved positions four and five for the Safari investigation and
+its fix in .37, then authorized one additional release-readiness run at
+position six for the signed .38 candidate. Only the release-readiness workflow
+can use these positions. The diagnostic workflow has three positions, and
+both workflows count the full dispatch history. The ordinary combined limit
+of three resumes on December 4 UTC.
 
 ### 2026-12-01: wait for one GitHub quota reset on the same macOS runner
 
