@@ -13,12 +13,14 @@ import sys
 import tempfile
 import time
 import urllib.parse
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Callable
 
 import chromium_semantic_packaged_smoke as chromium
 import live_site_contract
 import live_site_runtime_observation
+import live_site_socks_observation
 import pf_anchor_smoke as pf
 import pf_installed_lifecycle_smoke as lifecycle
 
@@ -450,7 +452,7 @@ def _readiness_expression(host: str) -> str:
 
 
 BROWSER_ERROR_HINT_EXPRESSION = r"""
-(() => {
+(observeSafariTLSHosts => {
   // Diagnostic hints from non-web documents only, never readiness authority.
   // English phrases are deliberately incomplete; unknown/localized pages stay
   // unknown. Return no title, body, URL, exception text or arbitrary scheme.
@@ -479,11 +481,37 @@ BROWSER_ERROR_HINT_EXPRESSION = r"""
     };
     for (const [reason, phrases] of Object.entries(hints))
       if (phrases.some(phrase => text.includes(phrase))) matches.push(reason);
-    return {state: 'observed', scheme,
-      reason: matches.length === 1 ? matches[0] : matches.length > 1 ? 'ambiguous' : 'unknown',
+    const reason = matches.length === 1 ? matches[0] : matches.length > 1 ? 'ambiguous' : 'unknown';
+    const hint = {state: 'observed', scheme, reason,
       text_truncated: rawTitle.length > 256 || rawBody.length > 4096};
+    if (observeSafariTLSHosts && scheme === 'safari_resource' && reason === 'tls_handshake' && !hint.text_truncated) {
+      // Safari's English StandardErrorPage renders the failing page and server
+      // separately. Parse only its complete message inside the native document.
+      try {
+        const message = document.querySelector('.error-container .text-container > p.error-message')?.innerText;
+        if (typeof message !== 'string' || message.length > 3072) return hint;
+        const fields = /^Safari can’t open the page “([^“”\s]{1,2048})” because Safari can’t establish a secure connection to the server “([^“”\s]{1,253})”\.$/.exec(message.trim());
+        if (!fields) return hint;
+        const classify = host => {
+          if (!host || host.length > 253 || !host.split('.').every(
+            label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label)
+          )) return 'unknown';
+          switch (host.toLowerCase()) {
+          case 'xpersonatoy.com': return 'apex';
+          case 'www.xpersonatoy.com': return 'www';
+          default: return 'other';
+          }
+        };
+        // Safari may display the page address without its scheme. Read only a
+        // literal hostname; reject credentials, escapes and other schemes.
+        const page = /^(?:https:\/\/)?([a-z0-9.-]+)(?::443)?(?:[/?#][^\\\s]*)?$/i.exec(fields[1]);
+        hint.requested_page_host = classify(page?.[1]);
+        hint.server_host = classify(fields[2]);
+      } catch (_) { /* A missing template cannot erase the original hint. */ }
+    }
+    return hint;
   } catch (_) { return {state: 'unavailable'}; }
-})()
+})
 """
 
 
@@ -637,7 +665,7 @@ def _browser_evidence_expression(host: str) -> str:
   const documentSource = root ? root.outerHTML : '';
   const lowered = documentSource.toLowerCase();
   const signals = ({_readiness_expression(host)});
-  signals.browser_error_hint = ({BROWSER_ERROR_HINT_EXPRESSION});
+  signals.browser_error_hint = ({BROWSER_ERROR_HINT_EXPRESSION})({json.dumps(host == "xpersonatoy.com")});
   signals.document_diagnostics = ({DOCUMENT_DIAGNOSTICS_EXPRESSION});
   signals.transport_diagnostics = ({TRANSPORT_DIAGNOSTICS_EXPRESSION});
   const challengeDetected = {challenges}.some((marker) => lowered.includes(marker)) || signals.visible_challenge_marker === true;
@@ -1025,12 +1053,19 @@ def _bounded_browser_error_hint(value: object) -> dict | None:
         "reason": {"host_dns", "tls_handshake", "connection_lost", "timeout",
                    "offline", "https_only", "ambiguous", "unknown"},
     }
-    return {
+    hint = {
         **{key: value.get(key) if isinstance(value.get(key), str)
            and value[key] in choices else None for key, choices in allowed.items()},
         "text_truncated": value.get("text_truncated")
             if type(value.get("text_truncated")) is bool else None,
     }
+    if (hint["state"] == "observed" and hint["scheme"] == "safari_resource"
+            and hint["reason"] == "tls_handshake" and hint["text_truncated"] is False
+            and "requested_page_host" in value and "server_host" in value):
+        for key in ("requested_page_host", "server_host"):
+            host = value[key]
+            hint[key] = host if host in ("apex", "www", "other", "unknown") else "unknown"
+    return hint
 
 
 def _record_safari_observation(
@@ -1099,7 +1134,10 @@ def _run_safari(
     startup_diagnostics: list[dict[str, object]] | None = None,
     failure_observation: dict[str, object] | None = None,
     runtime_observer: Callable[[], dict] | None = None,
+    observe_owned_transport: bool = False,
 ) -> dict[str, object]:
+    observers = ExitStack()
+    owned_transport = None
     session_id = None
     safari_pid = None
     outcome = "terminal_error"
@@ -1111,6 +1149,13 @@ def _run_safari(
     failure: BaseException | None = None
     creation_attempted = False
     try:
+        if observe_owned_transport and host == "xpersonatoy.com" and failure_observation is not None:
+            try:
+                # Prepare alongside SafariDriver; a cold route must not get an
+                # extra warm-up while the observer opens its capture socket.
+                owned_transport = observers.enter_context(live_site_socks_observation.observe_owned_socks())
+            except Exception:
+                failure_observation["owned_socks"] = {"state": "unavailable"}
         _wait_for_safaridriver_ready(driver_url)
         failure_reason = "browser_process_conflict"
         lifecycle._assert_no_safari_process(uid, host)
@@ -1154,6 +1199,12 @@ def _run_safari(
         # cookies while Safari is still on about:blank has no origin and makes
         # SafariDriver reject or stall an otherwise valid clean session.
         failure_reason = "navigation_rejected"
+        if owned_transport is not None:
+            try:
+                owned_transport.begin_navigation()
+            except Exception:
+                owned_transport = None
+                failure_observation["owned_socks"] = {"state": "unavailable"}
         observation_started = time.monotonic()
         absolute_deadline = observation_started + deadline / 1000
         if failure_observation is not None:
@@ -1269,9 +1320,19 @@ def _run_safari(
         failure = exc
         finished = time.monotonic()
     finally:
+        cleanup: list[BaseException] = []
+        try:
+            observers.close()
+            if owned_transport is not None:
+                transport_report = owned_transport.report()
+                failure_observation["owned_socks"] = transport_report
+                if transport_report.get("reason") == "cleanup_unconfirmed":
+                    cleanup.append(LiveSiteError("Could not confirm termination of the owned diagnostic process"))
+        except Exception:
+            if failure_observation is not None:
+                failure_observation["owned_socks"] = {"state": "unavailable"}
         if failure is not None or outcome != "usable":
             _observe_runtime(failure_observation, runtime_observer)
-        cleanup: list[BaseException] = []
         if session_id:
             try:
                 encoded = urllib.parse.quote(session_id, safe="")
@@ -1635,6 +1696,8 @@ def run_gate(
             if observation is not None:
                 safari_kwargs["failure_observation"] = observation["safari"]
                 chrome_kwargs["failure_observation"] = observation["chrome"]
+                if host == "xpersonatoy.com":
+                    safari_kwargs["observe_owned_transport"] = True
                 # Sample only after a failed browser operation, before its
                 # cleanup can erase a disappearing owned listener. Never wait
                 # for readiness or change this one-navigation result.

@@ -2,6 +2,28 @@
 
 ## Preview .37 — complete fragmented TLS ClientHello before route selection
 
+[PR #496](https://github.com/aiwaki/slipstream/pull/496) merged as `a38dae80a`.
+Its final PR checks passed, including the packaged browser, native lifecycle
+and dependency audit. [Main CI](https://github.com/aiwaki/slipstream/actions/runs/47015759972)
+and [main dependency audit](https://github.com/aiwaki/slipstream/actions/runs/47015759918)
+both passed for that commit. The signed candidate is artifact `15677997741`,
+manifest `0dcdcf9db9c4f792d04ea5baad3bc3bab34c3e3c733eecf8c3c1edaf59b32fe8`.
+The [native update](https://github.com/aiwaki/slipstream/actions/runs/47018606074)
+and [packaged update](https://github.com/aiwaki/slipstream/actions/runs/47019871283)
+both passed. The normal update committed .37. Killing it before acknowledgement
+restored the .36 application and daemon. Both cleanup checks passed.
+
+[Release readiness](https://github.com/aiwaki/slipstream/actions/runs/47018651720)
+again stopped at the Safari TLS error on `xpersonatoy.com` (20.116 s). The
+same Mac loaded the site in Safari before install (16.500 s), and in Chrome
+after install (9.044 s). The other six browser/site combinations passed. Both
+control downloads returned HTTP 200 up to their 128 KiB cap. A Geph restart
+fell within the Safari navigation in both runs. The new host-specific failure
+was logged 19.7 s after Safari finished. Neither event identifies its socket.
+There is no signed readiness report and the public app remains .36. The next
+protected run can start on December 4 UTC. Observe the first Safari navigation
+without warming the connection or changing its deadline.
+
 On `42dec562`, a real TLS 1.3 server responded to a one-record ClientHello.
 Splitting the same message before, within or after the server name reproduced
 a wrong name or a first-payload timeout. The source change assembles the

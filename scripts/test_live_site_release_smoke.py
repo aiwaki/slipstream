@@ -3048,6 +3048,53 @@ class LiveSiteReleaseSmokeTests(unittest.TestCase):
             self.assertIn(marker, expression)
         self.assertNotIn("fetch(", expression)
 
+    def test_selected_safari_stops_socket_observation_before_error_cleanup(self) -> None:
+        for observer_result in ("observed", "unavailable", "cleanup_unconfirmed"):
+            with self.subTest(observer_result=observer_result):
+                events = []
+                def webdriver(_base, method, path, *_args, **_kwargs):
+                    if path == "/session":
+                        events.append("session")
+                        return {"value": {"sessionId": "session-id"}}
+                    if path.endswith("/url"):
+                        events.append("navigate")
+                        raise TimeoutError("navigation")
+                    if method == "DELETE":
+                        events.append("cleanup")
+                    return {}
+
+                observer = mock.MagicMock()
+                observer.__enter__.side_effect = lambda *_args: observer
+                observer.begin_navigation.side_effect = lambda: events.append("armed")
+                def close(*_exc):
+                    events.append("stopped")
+                    if observer_result == "unavailable":
+                        raise OSError("private diagnostic text")
+                observer.__exit__.side_effect = close
+                expected = {"state": observer_result}
+                if observer_result == "cleanup_unconfirmed":
+                    expected = {"state": "unavailable", "reason": observer_result}
+                observer.report.return_value = expected
+                details = {}
+                with (
+                    mock.patch.object(smoke.live_site_socks_observation, "observe_owned_socks", return_value=observer),
+                    mock.patch.object(smoke, "_wait_for_safaridriver_ready"),
+                    mock.patch.object(smoke.lifecycle, "_assert_no_safari_process"),
+                    mock.patch.object(smoke.lifecycle, "_wait_for_safari_process", return_value=4321),
+                    mock.patch.object(smoke.lifecycle, "_webdriver_request", side_effect=webdriver),
+                    mock.patch.object(smoke.lifecycle, "_stop_owned_safari_process"),
+                ):
+                    def navigate():
+                        return smoke._run_safari("xpersonatoy.com", "http://127.0.0.1:1", 501,
+                                                 failure_observation=details, observe_owned_transport=True)
+                    if observer_result == "cleanup_unconfirmed":
+                        with self.assertRaisesRegex(smoke.LiveSiteError, "cleanup failed"):
+                            navigate()
+                    else:
+                        self.assertEqual(navigate()["reason"], "navigation_rejected")
+                self.assertEqual(events, ["session", "armed", "navigate", "stopped", "cleanup"])
+                self.assertEqual(details["owned_socks"], expected)
+
     def test_safari_failure_observation_keeps_only_existing_context_booleans(self) -> None:
         observation = {}
         signals = self._signals(https=False, secure_context=False, host_matches=True,
@@ -3237,7 +3284,10 @@ class LiveSiteReleaseSmokeTests(unittest.TestCase):
                         "elapsed_ms": 100, "outcome": "terminal_error" if failed else "usable",
                         "reason": reason if failed else "", "route": "slipstream_selected",
                     }
-                def safari(host, driver, uid, *, failure_observation=None, runtime_observer=None):
+                def safari(host, driver, uid, *, failure_observation=None, runtime_observer=None,
+                           observe_owned_transport=False):
+                    self.assertEqual(observe_owned_transport,
+                                     host == "xpersonatoy.com" and runtime_observer is not None)
                     return browser_result(host, "safari", failure_observation)
                 def chrome(host, executable, uid, gid, *, failure_observation=None, runtime_observer=None):
                     return browser_result(host, "chrome", failure_observation)
