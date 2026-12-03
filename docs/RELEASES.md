@@ -1367,10 +1367,10 @@ Public Cancel, commit and pre-ACK rollback are now verified for `.33 → .34`. T
   protected account/broker secret limits `release-readiness` and the standalone
   diagnostic-only owned-Geph workflow to three fresh `main` dispatches combined
   per UTC day by default. On 2026-11-06 UTC the owner granted three additional
-  shared positions. On 2026-12-03 UTC the owner reserved position four solely
-  for `release-readiness.yml` to observe Safari. The diagnostic workflow is
-  refused at position four that day, and both are refused at position five
-  or later. Each exception retains the day's full dispatch history. The
+  shared positions. On 2026-12-03 UTC the owner reserved positions four and
+  five for `release-readiness.yml` to investigate Safari and verify the fix.
+  The diagnostic workflow retains its limit of three. Both workflows count
+  every previous dispatch, including refusals, toward the daily order. The
   ordinary combined limit of three resumes on 2026-12-04 UTC. Preflight counts
   every outcome, rejects reruns, and fails closed on incomplete API evidence. A
   dispatch exceeding the effective daily limit stops before the protected

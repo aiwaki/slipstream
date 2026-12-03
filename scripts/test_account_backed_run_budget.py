@@ -95,26 +95,33 @@ class AccountBackedRunBudgetTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "position 4, limit is 3"):
                     self.verify(104, runs, utc_day=utc_day)
 
-    def test_december_3_fourth_position_is_reserved_for_readiness(self) -> None:
+    def test_december_3_readiness_can_use_positions_four_and_five_only(self) -> None:
         day = date(2026, 12, 3)
-        runs = self.mixed_daily_runs(day, 4)
-        result = self.verify(104, runs, utc_day=day)
-        self.assertEqual(result["current_position"], 4)
-        self.assertEqual(result["observed_dispatches"], 4)
-        self.assertEqual(result["limit"], 4)
-        self.assertEqual(budget.daily_dispatch_limit(day), 4)
-
-        # A diagnostic in fourth position still consumes its place in history.
-        sequence = [budget.RELEASE_READINESS_WORKFLOW] * 5
-        sequence[3] = budget.OWNED_GEPH_DIAGNOSTIC_WORKFLOW
-        runs = payloads(*[
-            workflow_run(100 + i, workflow, f"{day}T0{i}:00:00Z")
-            for i, workflow in enumerate(sequence, 1)
-        ])
-        with self.assertRaisesRegex(ValueError, "position 4, limit is 3"):
-            self.verify(104, runs, utc_day=day)
-        with self.assertRaisesRegex(ValueError, "position 5, limit is 4"):
-            self.verify(105, runs, utc_day=day)
+        readiness = budget.RELEASE_READINESS_WORKFLOW
+        diagnostic = budget.OWNED_GEPH_DIAGNOSTIC_WORKFLOW
+        self.assertEqual(budget.daily_dispatch_limit(day), 5)
+        for fourth, fifth, sixth in (
+            (readiness, readiness, readiness),
+            (diagnostic, diagnostic, diagnostic),
+            (diagnostic, readiness, diagnostic),
+        ):
+            sequence = [diagnostic, readiness, readiness, fourth, fifth, sixth]
+            runs = payloads(*[
+                workflow_run(100 + index, workflow, f"{day}T0{index}:00:00Z")
+                for index, workflow in enumerate(sequence, 1)
+            ])
+            for position in (4, 5, 6):
+                workflow = sequence[position - 1]
+                with self.subTest(sequence=sequence, position=position):
+                    if workflow == readiness and position <= 5:
+                        result = self.verify(100 + position, runs, utc_day=day)
+                        self.assertEqual(result["current_position"], position)
+                        self.assertEqual(result["observed_dispatches"], 6)
+                        self.assertEqual(result["limit"], 5)
+                    else:
+                        limit = 5 if workflow == readiness else 3
+                        with self.assertRaisesRegex(ValueError, f"position {position}, limit is {limit}"):
+                            self.verify(100 + position, runs, utc_day=day)
 
     def test_december_readiness_slot_is_limited_to_one_utc_date(self) -> None:
         for day in (date(2026, 12, 2), date(2026, 12, 4), date(2027, 12, 3)):
