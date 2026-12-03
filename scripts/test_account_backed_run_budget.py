@@ -95,6 +95,33 @@ class AccountBackedRunBudgetTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "position 4, limit is 3"):
                     self.verify(104, runs, utc_day=utc_day)
 
+    def test_december_3_fourth_position_is_reserved_for_readiness(self) -> None:
+        day = date(2026, 12, 3)
+        runs = self.mixed_daily_runs(day, 4)
+        result = self.verify(104, runs, utc_day=day)
+        self.assertEqual(result["current_position"], 4)
+        self.assertEqual(result["observed_dispatches"], 4)
+        self.assertEqual(result["limit"], 4)
+        self.assertEqual(budget.daily_dispatch_limit(day), 4)
+
+        # A diagnostic in fourth position still consumes its place in history.
+        sequence = [budget.RELEASE_READINESS_WORKFLOW] * 5
+        sequence[3] = budget.OWNED_GEPH_DIAGNOSTIC_WORKFLOW
+        runs = payloads(*[
+            workflow_run(100 + i, workflow, f"{day}T0{i}:00:00Z")
+            for i, workflow in enumerate(sequence, 1)
+        ])
+        with self.assertRaisesRegex(ValueError, "position 4, limit is 3"):
+            self.verify(104, runs, utc_day=day)
+        with self.assertRaisesRegex(ValueError, "position 5, limit is 4"):
+            self.verify(105, runs, utc_day=day)
+
+    def test_december_readiness_slot_is_limited_to_one_utc_date(self) -> None:
+        for day in (date(2026, 12, 2), date(2026, 12, 4), date(2027, 12, 3)):
+            with self.subTest(day=day):
+                with self.assertRaisesRegex(ValueError, "position 4, limit is 3"):
+                    self.verify(104, self.mixed_daily_runs(day, 4), utc_day=day)
+
     def test_authorized_reset_still_rejects_rerun_and_incomplete_evidence(self) -> None:
         utc_day = date(2026, 11, 6)
         runs = self.mixed_daily_runs(utc_day, 4)

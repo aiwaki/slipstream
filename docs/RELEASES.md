@@ -1366,10 +1366,13 @@ Public Cancel, commit and pre-ACK rollback are now verified for `.33 → .34`. T
 - A Linux preflight with only the read-scoped ephemeral GitHub token and no
   protected account/broker secret limits `release-readiness` and the standalone
   diagnostic-only owned-Geph workflow to three fresh `main` dispatches combined
-  per UTC day by default. The owner's one-time renewal grants three additional
-  slots on UTC 2026-11-06 only, without removing earlier runs from the count;
-  the normal limit resumes automatically the next day. It counts every outcome,
-  rejects workflow reruns, and fails closed on incomplete API evidence. A
+  per UTC day by default. On 2026-11-06 UTC the owner granted three additional
+  shared positions. On 2026-12-03 UTC the owner reserved position four solely
+  for `release-readiness.yml` to observe Safari. The diagnostic workflow is
+  refused at position four that day, and both are refused at position five
+  or later. Each exception retains the day's full dispatch history. The
+  ordinary combined limit of three resumes on 2026-12-04 UTC. Preflight counts
+  every outcome, rejects reruns, and fails closed on incomplete API evidence. A
   dispatch exceeding the effective daily limit stops before the protected
   environment, candidate download, broker authentication, or the measured soak.
   This budget does not justify retrying unchanged failures or omitting any

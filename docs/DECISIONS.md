@@ -1,5 +1,14 @@
 # Decisions
 
+### 2026-12-03 — one additional readiness dispatch for the Safari TLS failure
+
+The owner approved the fourth combined position on December 3 UTC exclusively
+for a fresh `release-readiness.yml` run on `main` to observe the failing Safari
+navigation. Both workflows retain all earlier dispatches in their shared daily
+order. Preflight refuses `owned-geph-qualification.yml` at position four and
+either workflow at position five or later, before protected credentials are
+available. The ordinary three-position limit resumes at 2026-12-04T00:00:00Z.
+
 ### 2026-12-01: wait for one GitHub quota reset on the same macOS runner
 
 The public `.35 → .36` test uses the same macOS runner for release discovery
@@ -68,9 +77,8 @@ source repair alone.
 The owner explicitly requested a forced budget renewal after today's three
 account-backed runs. For UTC 2026-11-06 only, the shared limit is six dispatches:
 the usual three plus three additional slots. Existing run history and positions
-are retained. The exception expires at 2026-11-07T00:00:00Z; all other UTC days
-keep the normal limit of three. This dated exception supersedes the fixed-three
-portion of the August 24 contract below only for its authorized date.
+are retained. The exception expired at 2026-11-07T00:00:00Z. It superseded the
+three-position limit in the August 24 contract only for its authorized date.
 
 Both exact workflows still share one ordered inventory. Reruns, incomplete API
 evidence, non-main execution and an exceeded effective daily limit still refuse
