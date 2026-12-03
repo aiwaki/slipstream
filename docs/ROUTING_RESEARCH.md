@@ -1,5 +1,28 @@
 # Routing Research Notes
 
+## 2026-12-03 — a fragmented TLS handshake stalled before ServerHello
+
+On `42dec562`, a loopback TLS 1.3 client reached ServerHello when its
+ClientHello occupied one record. When the same handshake spanned two records,
+the proxy could select a route using a partial server name. If the first
+record contained the full name, the owned tunnel received only that record
+and waited for the server to respond. The server needed the rest of the
+handshake. Replaying the same prefix also timed out.
+
+TLS permits handshake messages to span records ([RFC 8446 §5.1](https://www.rfc-editor.org/rfc/rfc8446#section-5.1)).
+The input reader now assembles the handshake for name lookup and forwards
+the original TLS records. The same 15-second deadline covers the TLS read,
+and a fragmented first flight can retain up to 256 KiB of wire data. A
+subsequent application-data record stays in the client stream for normal
+relay. Local strategies can still reframe the first record and preserve the
+following records.
+
+[Readiness run 47007043970](https://github.com/aiwaki/slipstream/actions/runs/47007043970)
+captured a Safari TLS error, but its report has no ClientHello record lengths
+or connection-specific route decision. Geph restarted during the navigation.
+The loopback reproduction establishes an independent transport defect. The
+release still needs a successful native browser run on the corrected build.
+
 ## 2026-11-10: disposable Chromium startup sampled before final identity
 
 PR476 head0b13edf passed all product checks and its authenticated dependency

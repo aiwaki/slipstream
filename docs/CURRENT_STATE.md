@@ -1,36 +1,66 @@
 # Current Project State
 
-## Preview .37 — delayed Geph startup on clean macOS
+## Preview .37 — complete fragmented TLS ClientHello before route selection
 
-[The account-backed test](https://github.com/aiwaki/slipstream/actions/runs/46988780241)
-stopped before the native Start action. Candidate authentication and final cleanup passed.
-On a [fresh hosted Mac](https://github.com/aiwaki/slipstream/actions/runs/46991439492),
-both PF queries for the absent `com.apple/slipstream` anchor returned exit 0,
-empty output and `DIOCGETRULES: Invalid argument` on stderr. The parent
-inventory showed the anchor was absent. The service, listener, process and
-file checks were clean. The previous post-Stop check treated this state as
-unknown. On a [second hosted Mac](https://github.com/aiwaki/slipstream/actions/runs/46991997844),
-the old check refused and the corrected startup check accepted the same state.
-The real delayed connection and native auto-recovery still need to run.
+On `42dec562`, a real TLS 1.3 server responded to a one-record ClientHello.
+Splitting the same message before, within or after the server name reproduced
+a wrong name or a first-payload timeout. The source change assembles the
+handshake and forwards the original records before waiting for a response.
+A certificate-verified loopback HTTPS client received all 33,600 body bytes
+through the real handler with one upstream connection.
+See [Routing Research](ROUTING_RESEARCH.md#2026-12-03--a-fragmented-tls-handshake-stalled-before-serverhello).
+The Safari report from the previous candidate has no record-level evidence
+to attribute that navigation to this defect. Qualify the changed source
+before publishing .37.
 
-[PR #491](https://github.com/aiwaki/slipstream/pull/491) fixed the native menu
-after the root daemon starts before owned Geph is ready. [PR #493](https://github.com/aiwaki/slipstream/pull/493)
-selected preview .37. [PR #494](https://github.com/aiwaki/slipstream/pull/494)
-preserved the identity of the signed candidate when CI retries a different job.
-At its merge `ab5f9a816`, [main CI](https://github.com/aiwaki/slipstream/actions/runs/46978820940/attempts/3)
-and [dependency audit](https://github.com/aiwaki/slipstream/actions/runs/46978821015)
-passed. CI attempt 2 signed artifact `15662295272` with manifest SHA-256
-`1e224fa0f49502f32617c5f312887231b698799d3cabd38034ec6ab267450fdf`.
-Attempt 3 completed the packaged browser check and verified the retained build.
-In [native update run 46988724756](https://github.com/aiwaki/slipstream/actions/runs/46988724756)
-the normal commit from .36 passed, including the new daemon heartbeat and cleanup.
-GitHub allocated no runner to the crash case. The combined gate is outstanding.
+## Previous .37 candidate 42dec562 — native startup and update results
 
-For the corrected test, qualify the exact merged commit and signed candidate.
-The published OLD .36 source is `a598fe8e7`, CI `44633339140/1`.
-Its candidate artifact `14583416096` expires December 3 at 23:07:28 UTC.
-Both native and packaged updater jobs consume the OLD artifact. Continue
-through delayed Geph startup, both .36 → .37 update cases and release readiness.
+[PR #495](https://github.com/aiwaki/slipstream/pull/495) merged as `42dec56244`.
+Its product checks, native packaged browser and lifecycle tests, and dependency
+audit passed. [Main CI 47002061329](https://github.com/aiwaki/slipstream/actions/runs/47002061329)
+passed on attempt 1, including the native lifecycle and packaged browser.
+Its signed artifact `15671247810` has manifest SHA-256
+`9098d8e12526b1beb93bdefe0e141ef2dde17f67afb690d11d0068064d496784`.
+The [source audit](https://github.com/aiwaki/slipstream/actions/runs/47002061425)
+passed. [Delayed native Geph startup](https://github.com/aiwaki/slipstream/actions/runs/47005758739)
+passed. Releasing the held port restored Restart without another menu click.
+The original daemon stayed up (PID 2188, heartbeat 35 → 47), and the owned
+client received 68,103 bytes over TLS 1.3. Cleanup passed. Both cases in the
+[native .36 → .37 pair](https://github.com/aiwaki/slipstream/actions/runs/47005832453)
+passed. [Packaged update and pre-ACK rollback](https://github.com/aiwaki/slipstream/actions/runs/47006683355)
+also passed. The normal update acknowledged .37 and committed. Killing the
+successor before ACK restored .36 with an advancing heartbeat. Both watchdogs
+exited successfully and released the transaction lock.
+[Release readiness](https://github.com/aiwaki/slipstream/actions/runs/47007043970)
+stopped before the 30-minute soak. Seven of the eight browser/site pairs
+passed. The system Safari control opened `xpersonatoy.com` in 8.517 s.
+On the same hosted Mac with Slipstream active, Safari reached its own TLS
+error page within the 20 s observation window. Chrome opened the same host
+in 6.194 s. Both curl controls received HTTP 200 up to their 128 KiB read
+limit. Neither measured the failed Safari connection. The daemon recorded one
+owned Geph restart, 8.73 s before the post-Safari snapshot. The report cannot
+attribute a route, an admission decision or a first upstream byte to that
+navigation. The lifecycle test deliberately kills Geph only after the browser
+checks finish, so that later action cannot explain the earlier restart. Both
+cleanup checks passed. There is no signed readiness result
+and the latest public app remains .36.
+
+The next diagnostic needs to observe the failing navigation and upstream
+connection together. Preserve the signed candidate and completed update
+checks. The post-failure measurements alone do not justify a route change
+or an unchanged release retry. Diagnostic artifact `15673793668`, archive
+SHA-256 `bc40bd65cce91ef44e5d6952cd289a6fac2720c44a8eb879425989b381398200`.
+
+[PR #491](https://github.com/aiwaki/slipstream/pull/491) fixed late native
+startup. [PR #493](https://github.com/aiwaki/slipstream/pull/493) selected
+.37. [PR #494](https://github.com/aiwaki/slipstream/pull/494) bound reruns
+to the original signed builder. On the previous candidate the delayed startup
+test refused a clean, absent PF anchor before reaching the menu. A
+[fresh hosted Mac](https://github.com/aiwaki/slipstream/actions/runs/46991439492)
+and a [second comparison](https://github.com/aiwaki/slipstream/actions/runs/46991997844)
+confirmed the PF response. PR #495 corrected that fixture. The results above
+are for its exact merged candidate.
+
 Published .35 → .36 already passed [Cancel and Install](https://github.com/aiwaki/slipstream/actions/runs/46932093180)
 and [pre-ACK rollback](https://github.com/aiwaki/slipstream/actions/runs/46958155211).
 
@@ -57,8 +87,7 @@ now includes an optional native-menu test (`diagnostic_only=true`,
 `delayed_start=true`). At head `8f8f01dc8`, all required PR checks passed, including the
 [dependency audit](https://github.com/aiwaki/slipstream/actions/runs/46907460439).
 The packaged app passed the browser and service lifecycle checks on hosted
-macOS. The protected test that delays the owned Geph connection still needs
-a packaged build from main.
+macOS. The hosted test later passed on the signed .37 candidate (see the top entry).
 The standalone Geph client was running on the user's Mac on December 2.
 Neither Applications folder contained Slipstream, and its root launchd service
 was absent. [PR CI](https://github.com/aiwaki/slipstream/actions/runs/46907460143)
