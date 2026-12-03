@@ -1,5 +1,28 @@
 # Current Project State
 
+## Preview .37 — Safari relay and Geph connection setup
+
+An unrelated Geph preference read could pause every relay on the daemon's event
+loop. In a Safari 27.0 loopback test, the corrected relay delivered the
+render-blocking script and Safari applied the expected style while another
+connection was still waiting for its preference read. A new connection reads
+the current console user's settings even when a previous client disconnects.
+
+A stalled SOCKS CONNECT response used to keep an exact-host session open and
+prevent recovery from draining. The corrected client released the session
+after 8.0 s in the same loopback experiment. Regression tests cover fragmented
+replies, invalid replies, cancellation and changes of console user.
+See [Routing Research](ROUTING_RESEARCH.md#2026-12-03--a-blocked-geph-preference-read-stalled-unrelated-safari-resources).
+
+The monitor also used to treat a listening control port as proof that a new
+Geph process had established a session. The first failed connection could
+then place the backend in a 30 s cooldown. The regression now serves the next
+request when the owned process reports its first session. A late observation
+of the previous process cannot overwrite that result.
+
+The public site still needs a Safari measurement through the signed candidate.
+The December 3 run below used the fourth authorized account-backed attempt.
+
 ## Preview .37 — December 3 Safari result
 
 [Main CI](https://github.com/aiwaki/slipstream/actions/runs/47065770470)

@@ -251,6 +251,9 @@ def isolate_runtime_state(monkeypatch):
     )
     monkeypatch.setattr(tproxy, "_geph_active_sessions", 0)
     monkeypatch.setattr(tproxy, "_geph_restart_draining", False)
+    monkeypatch.setattr(tproxy, "_geph_confirmed_pid", None)
+    monkeypatch.setattr(tproxy, "_geph_probe_ticket", None)
+    monkeypatch.setattr(tproxy, "_geph_probe_strikes", 0)
     monkeypatch.setattr(tproxy, "_geph_up", False)
     monkeypatch.setattr(tproxy, "_geph_owned", False)
     monkeypatch.setattr(tproxy, "_geph_port", None)
@@ -1294,8 +1297,8 @@ def test_proven_unknown_waits_for_owned_geph_recovery_during_backend_hold(
     monkeypatch.setattr(tproxy, "dial_via_geph", healthy_owned_geph)
     monkeypatch.setattr(
         tproxy,
-        "_probe_owned_geph_recovery_state",
-        observe_owned_geph_recovery,
+        "_sample_owned_geph_candidate",
+        lambda: (observe_owned_geph_recovery(), 4242),
     )
     monkeypatch.setattr(tproxy, "save_auto_geph", lambda: None)
     monkeypatch.setattr(
@@ -1367,7 +1370,7 @@ def test_spent_candidate_survives_noise_during_owned_geph_recovery(
     monkeypatch.setattr(tproxy, "_geph_up", False)
     monkeypatch.setattr(tproxy, "_geph_owned", True)
     monkeypatch.setattr(tproxy, "_geph_port", tproxy.GEPH_OWNED_PORT)
-    monkeypatch.setattr(tproxy, "_probe_owned_geph_recovery_state", recover_after_noise)
+    monkeypatch.setattr(tproxy, "_sample_owned_geph_candidate", lambda: (recover_after_noise(), 4242))
     monkeypatch.setattr(tproxy, "dial_via_geph", healthy_owned_geph)
     monkeypatch.setattr(
         tproxy,
@@ -1585,7 +1588,7 @@ def test_unproven_unknown_never_waits_for_owned_geph_recovery(monkeypatch):
     monkeypatch.setattr(tproxy, "dial_via_geph", no_geph)
     monkeypatch.setattr(
         tproxy,
-        "_probe_owned_geph_recovery_state",
+        "_sample_owned_geph_candidate",
         lambda: pytest.fail("unproven host must not probe Geph"),
     )
     monkeypatch.setattr(tproxy, "_geph_up", False)
@@ -1624,8 +1627,8 @@ def test_proven_unknown_stops_when_conflict_appears_during_recovery(monkeypatch)
     monkeypatch.setattr(tproxy, "_geph_port", tproxy.GEPH_OWNED_PORT)
     monkeypatch.setattr(
         tproxy,
-        "_probe_owned_geph_recovery_state",
-        observe_conflict,
+        "_sample_owned_geph_candidate",
+        lambda: (observe_conflict(), 4242),
     )
     monkeypatch.setattr(tproxy.asyncio, "sleep", forbidden_sleep)
     tproxy._auto_geph_candidates[host] = time.monotonic() + 10.0

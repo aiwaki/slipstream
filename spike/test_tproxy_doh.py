@@ -3924,7 +3924,7 @@ def test_amain_uses_backend_gate_before_starting_monitor(monkeypatch):
             ("monitor", port, voice, started_at)
         ),
     )
-    monkeypatch.setattr(tproxy, "probe_geph", lambda: False)
+    monkeypatch.setattr(tproxy, "probe_geph", lambda **_kwargs: False)
     monkeypatch.setattr(tproxy, "_geph_port", None)
     monkeypatch.setattr(tproxy, "_geph_port_conflict", False)
     monkeypatch.setattr(tproxy, "_pf_applied", False)
@@ -3977,7 +3977,7 @@ def test_amain_never_arms_pf_while_user_full_tunnel_vpn_is_default(monkeypatch):
         return Server()
 
     monkeypatch.setattr(tproxy, "_start_transparent_loopback_server", start_server)
-    monkeypatch.setattr(tproxy, "probe_geph", lambda: False)
+    monkeypatch.setattr(tproxy, "probe_geph", lambda **_kwargs: False)
     monkeypatch.setattr(tproxy, "_geph_port", None)
     monkeypatch.setattr(tproxy, "_geph_port_conflict", False)
     monkeypatch.setattr(tproxy, "_pf_applied", False)
@@ -4192,7 +4192,7 @@ def test_network_monitor_does_not_invent_wake_from_awake_loop_stall(
     monkeypatch.setattr(tproxy, "_pf_interceptor_conflicts", [])
     monkeypatch.setattr(tproxy, "_geph_backend_hold_until", 0.0)
     monkeypatch.setattr(tproxy, "default_iface", lambda: "en0")
-    monkeypatch.setattr(tproxy, "probe_geph", lambda: False)
+    monkeypatch.setattr(tproxy, "probe_geph", lambda **_kwargs: False)
     monkeypatch.setattr(tproxy, "pause_private_pf", pause)
     monkeypatch.setattr(tproxy, "pf_parent_anchor_loaded", lambda: True)
     monkeypatch.setattr(tproxy, "arm_private_pf_if_ready", arm)
@@ -4244,7 +4244,7 @@ def test_network_monitor_rearms_only_after_explicit_system_marker_change(
     monkeypatch.setattr(tproxy, "_pf_interceptor_conflicts", [])
     monkeypatch.setattr(tproxy, "default_iface", lambda: "en0")
     monkeypatch.setattr(tproxy, "execute_owned_geph_restart", lambda **_kwargs: "idle")
-    monkeypatch.setattr(tproxy, "probe_geph", lambda: False)
+    monkeypatch.setattr(tproxy, "probe_geph", lambda **_kwargs: False)
     monkeypatch.setattr(tproxy, "pf_preceding_https_interceptors", lambda: [])
     monkeypatch.setattr(tproxy, "refresh_fd_pressure", lambda: None)
     monkeypatch.setattr(tproxy, "transparent_routing_ready", lambda: True)
@@ -4299,7 +4299,7 @@ def test_network_monitor_retries_pending_confirmation_on_owned_geph_recovery(
     monkeypatch.setattr(tproxy, "_pf_interceptor_conflicts", [])
     monkeypatch.setattr(tproxy, "default_iface", lambda: "en0")
     monkeypatch.setattr(tproxy, "execute_owned_geph_restart", lambda **_kwargs: "idle")
-    monkeypatch.setattr(tproxy, "probe_geph", lambda: True)
+    monkeypatch.setattr(tproxy, "probe_geph", lambda **_kwargs: True)
     monkeypatch.setattr(
         tproxy,
         "retry_pending_auto_geph_confirmations",
@@ -4350,7 +4350,7 @@ def test_network_monitor_yields_to_user_full_tunnel_vpn_without_geph(monkeypatch
     monkeypatch.setattr(tproxy, "_pf_applied", True)
     monkeypatch.setattr(tproxy, "_pf_interceptor_conflicts", [])
     monkeypatch.setattr(tproxy, "default_iface", lambda: "utun7")
-    monkeypatch.setattr(tproxy, "probe_geph", lambda: False)
+    monkeypatch.setattr(tproxy, "probe_geph", lambda **_kwargs: False)
     monkeypatch.setattr(tproxy, "pause_private_pf", pause)
     monkeypatch.setattr(
         tproxy,
@@ -4399,7 +4399,7 @@ def test_network_monitor_reclaims_reasserted_loopback_skip(monkeypatch):
     monkeypatch.setattr(tproxy, "_pf_applied", True)
     monkeypatch.setattr(tproxy, "_pf_interceptor_conflicts", [])
     monkeypatch.setattr(tproxy, "default_iface", lambda: "en0")
-    monkeypatch.setattr(tproxy, "probe_geph", lambda: False)
+    monkeypatch.setattr(tproxy, "probe_geph", lambda **_kwargs: False)
     monkeypatch.setattr(tproxy, "refresh_fd_pressure", lambda: False)
     monkeypatch.setattr(tproxy, "pf_preceding_https_interceptors", lambda: [])
     monkeypatch.setattr(tproxy, "pf_parent_anchor_loaded", lambda: True)
@@ -5005,6 +5005,8 @@ def test_geo_exit_external_geph_preserves_streaming_relay(monkeypatch):
 def test_geo_exit_cancellation_while_delivering_first_payload_closes_geph(
     monkeypatch,
 ):
+    delivering = asyncio.Event()
+
     class Reader:
         def __init__(self):
             self.parts = [b"\x16\x03\x01\x00\x01", b"x"]
@@ -5020,6 +5022,7 @@ def test_geo_exit_cancellation_while_delivering_first_payload_closes_geph(
             return None
 
         async def drain(self):
+            delivering.set()
             await asyncio.Event().wait()
 
     class GephWriter:
@@ -5039,7 +5042,7 @@ def test_geo_exit_cancellation_while_delivering_first_payload_closes_geph(
 
     async def exercise():
         task = asyncio.create_task(tproxy._handle_impl(Reader(), ClientWriter()))
-        await asyncio.sleep(0)
+        await asyncio.wait_for(delivering.wait(), 2)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
