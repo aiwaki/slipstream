@@ -1,41 +1,38 @@
 # Current Project State
 
-## Preview .37 preparation — delayed Geph startup
+## Preview .37 — delayed Geph startup on clean macOS
 
-The .37 version change [merged](https://github.com/aiwaki/slipstream/pull/493)
-as `cbf6503f4f3ea34e434d3d76e73fef46c170f02f`. Its tree matches the tested PR.
-The packaged browser, Stop/Quit lifecycle and dependency audit passed.
-[Main CI 46970416412](https://github.com/aiwaki/slipstream/actions/runs/46970416412)
-assembled and attested artifact `15656801545` on attempt 1.
-[The Chromium job](https://github.com/aiwaki/slipstream/actions/runs/46970416412/job/143783304886)
-received no hosted arm64 runner and was cancelled before its first step.
-[The dependency audit passed](https://github.com/aiwaki/slipstream/actions/runs/46970416552).
+[The account-backed test](https://github.com/aiwaki/slipstream/actions/runs/46988780241)
+stopped before the native Start action. Candidate authentication and final cleanup passed.
+On a [fresh hosted Mac](https://github.com/aiwaki/slipstream/actions/runs/46991439492),
+both PF queries for the absent `com.apple/slipstream` anchor returned exit 0,
+empty output and `DIOCGETRULES: Invalid argument` on stderr. The parent
+inventory showed the anchor was absent. The service, listener, process and
+file checks were clean. The previous post-Stop check treated this state as
+unknown. On a [second hosted Mac](https://github.com/aiwaki/slipstream/actions/runs/46991997844),
+the old check refused and the corrected startup check accepted the same state.
+The real delayed connection and native auto-recovery still need to run.
 
-A selective CI retry can carry the successful assembly forward. The original
-release consumers then passed the retry number to the manifest verifier and
-rejected the retained build. The producer fix checks the successful CI attempt
-and binds its assembly job to the same artifact as the manifest's original job.
-On real CI `46958408348/2` it selected artifact `15652430323` and verified
-builder attempt 1. The pending .37 gates need a green exact-main candidate
-with the corrected consumers. The delayed-start Geph test is still open.
+[PR #491](https://github.com/aiwaki/slipstream/pull/491) fixed the native menu
+after the root daemon starts before owned Geph is ready. [PR #493](https://github.com/aiwaki/slipstream/pull/493)
+selected preview .37. [PR #494](https://github.com/aiwaki/slipstream/pull/494)
+preserved the identity of the signed candidate when CI retries a different job.
+At its merge `ab5f9a816`, [main CI](https://github.com/aiwaki/slipstream/actions/runs/46978820940/attempts/3)
+and [dependency audit](https://github.com/aiwaki/slipstream/actions/runs/46978821015)
+passed. CI attempt 2 signed artifact `15662295272` with manifest SHA-256
+`1e224fa0f49502f32617c5f312887231b698799d3cabd38034ec6ab267450fdf`.
+Attempt 3 completed the packaged browser check and verified the retained build.
+In [native update run 46988724756](https://github.com/aiwaki/slipstream/actions/runs/46988724756)
+the normal commit from .36 passed, including the new daemon heartbeat and cleanup.
+GitHub allocated no runner to the crash case. The combined gate is outstanding.
 
-PR #491 merged into main as `7a596421b`. Preview .37 includes its tray startup
-recovery. The publisher requires sequence 37. The packaged updater gate requires .36 → .37 for both
-the normal commit and the crash before acknowledgement. The packaged pair,
-source-binding and native-root tests passed locally (199 tests). The historical
-public-pair and reset-wait tests passed (368 tests, 15 skipped).
-
-Both published .35 → .36 menu cases passed offline verification on observer
-`405e02d05`. [Cancel and Install](https://github.com/aiwaki/slipstream/actions/runs/46932093180)
-committed .36. [Terminating .36 before acknowledgement](https://github.com/aiwaki/slipstream/actions/runs/46958155211)
-restored .35 and recorded an aborted update. Both reports had zero cleanup
-errors (artifacts `15635046722` and `15648526111`, respectively).
-
-The published OLD .36 is `a598fe8e7`, CI `44633339140/1`. Its candidate
-artifact `14583416096` expires on December 3 at 23:07:28 UTC. The native-root
-and packaged workflows both download that artifact. NEW's source SHA, CI run
-and manifest digest must come from the merged .37 candidate. The delayed-start
-diagnostic and the .37 qualification results are still outstanding.
+For the corrected test, qualify the exact merged commit and signed candidate.
+The published OLD .36 source is `a598fe8e7`, CI `44633339140/1`.
+Its candidate artifact `14583416096` expires December 3 at 23:07:28 UTC.
+Both native and packaged updater jobs consume the OLD artifact. Continue
+through delayed Geph startup, both .36 → .37 update cases and release readiness.
+Published .35 → .36 already passed [Cancel and Install](https://github.com/aiwaki/slipstream/actions/runs/46932093180)
+and [pre-ACK rollback](https://github.com/aiwaki/slipstream/actions/runs/46958155211).
 
 ## December 2 — delayed Geph readiness after starting .36
 
