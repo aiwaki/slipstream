@@ -1129,15 +1129,55 @@ def _record_safari_observation(
     progress["final"] = snapshot
 
 
+class _SafariOwnedTransport:
+    """Prepare before install, then close and record at the end of the selected navigation."""
+
+    def __init__(self, details: dict[str, object]) -> None:
+        self.details = details
+        self.stack = ExitStack()
+        self.observer = None
+
+    def prepare(self) -> None:
+        try:
+            self.observer = self.stack.enter_context(live_site_socks_observation.observe_owned_socks())
+        except Exception:
+            self.details["owned_socks"] = {"state": "unavailable"}
+            return
+        self._require_confirmed_cleanup(self.observer.report())
+
+    def _require_confirmed_cleanup(self, report: dict) -> None:
+        if report.get("reason") == "cleanup_unconfirmed":
+            self.details["owned_socks"] = report
+            raise LiveSiteError("Could not confirm termination of the owned diagnostic process")
+
+    def begin_navigation(self) -> None:
+        if self.observer is not None:
+            try:
+                self.observer.begin_navigation()
+            except Exception:
+                self.details["owned_socks"] = {"state": "unavailable"}
+
+    def close(self) -> None:
+        observer, self.observer = self.observer, None
+        if observer is None:
+            return
+        try:
+            self.stack.close()
+            report = observer.report()
+        except Exception:
+            report = {"state": "unavailable"}
+        if "owned_socks" not in self.details:
+            self.details["owned_socks"] = report
+        self._require_confirmed_cleanup(report)
+
+
 def _run_safari(
     host: str, driver_url: str, uid: int, *,
     startup_diagnostics: list[dict[str, object]] | None = None,
     failure_observation: dict[str, object] | None = None,
     runtime_observer: Callable[[], dict] | None = None,
-    observe_owned_transport: bool = False,
+    owned_transport: _SafariOwnedTransport | None = None,
 ) -> dict[str, object]:
-    observers = ExitStack()
-    owned_transport = None
     session_id = None
     safari_pid = None
     outcome = "terminal_error"
@@ -1149,13 +1189,6 @@ def _run_safari(
     failure: BaseException | None = None
     creation_attempted = False
     try:
-        if observe_owned_transport and host == "xpersonatoy.com" and failure_observation is not None:
-            try:
-                # Prepare alongside SafariDriver; a cold route must not get an
-                # extra warm-up while the observer opens its capture socket.
-                owned_transport = observers.enter_context(live_site_socks_observation.observe_owned_socks())
-            except Exception:
-                failure_observation["owned_socks"] = {"state": "unavailable"}
         _wait_for_safaridriver_ready(driver_url)
         failure_reason = "browser_process_conflict"
         lifecycle._assert_no_safari_process(uid, host)
@@ -1199,16 +1232,12 @@ def _run_safari(
         # cookies while Safari is still on about:blank has no origin and makes
         # SafariDriver reject or stall an otherwise valid clean session.
         failure_reason = "navigation_rejected"
-        if owned_transport is not None:
-            try:
-                owned_transport.begin_navigation()
-            except Exception:
-                owned_transport = None
-                failure_observation["owned_socks"] = {"state": "unavailable"}
-        observation_started = time.monotonic()
-        absolute_deadline = observation_started + deadline / 1000
         if failure_observation is not None:
             failure_observation["navigation"] = {"stage": "request_started"}
+        if owned_transport is not None:
+            owned_transport.begin_navigation()
+        observation_started = time.monotonic()
+        absolute_deadline = observation_started + deadline / 1000
         try:
             lifecycle._webdriver_request(
                 driver_url,
@@ -1321,16 +1350,11 @@ def _run_safari(
         finished = time.monotonic()
     finally:
         cleanup: list[BaseException] = []
-        try:
-            observers.close()
-            if owned_transport is not None:
-                transport_report = owned_transport.report()
-                failure_observation["owned_socks"] = transport_report
-                if transport_report.get("reason") == "cleanup_unconfirmed":
-                    cleanup.append(LiveSiteError("Could not confirm termination of the owned diagnostic process"))
-        except Exception:
-            if failure_observation is not None:
-                failure_observation["owned_socks"] = {"state": "unavailable"}
+        if owned_transport is not None:
+            try:
+                owned_transport.close()
+            except BaseException as exc:
+                cleanup.append(exc)
         if failure is not None or outcome != "usable":
             _observe_runtime(failure_observation, runtime_observer)
         if session_id:
@@ -1664,6 +1688,7 @@ def run_gate(
     results: list[dict[str, object]] = []
     failure: BaseException | None = None
     baseline_observation = None
+    owned_transport = None
     try:
         if failure_observations is not None and len(failure_observations) < len(SITES):
             baseline_observation = {
@@ -1676,6 +1701,10 @@ def run_gate(
                 runner, system, before, driver_url, uid,
                 baseline_observation["system_without_slipstream"],
             )
+            # Prepare the passive reader before the app or its routes are installed.
+            failure_stage = "prepare_owned_socks"
+            owned_transport = _SafariOwnedTransport(baseline_observation["safari"])
+            owned_transport.prepare()
         failure_stage = "install"
         system.run(target.install_command)
         failure_stage = "wait_for_active"
@@ -1697,7 +1726,7 @@ def run_gate(
                 safari_kwargs["failure_observation"] = observation["safari"]
                 chrome_kwargs["failure_observation"] = observation["chrome"]
                 if host == "xpersonatoy.com":
-                    safari_kwargs["observe_owned_transport"] = True
+                    safari_kwargs["owned_transport"] = owned_transport
                 # Sample only after a failed browser operation, before its
                 # cleanup can erase a disappearing owned listener. Never wait
                 # for readiness or change this one-navigation result.
@@ -1739,8 +1768,14 @@ def run_gate(
         failure = exc
     finally:
         cleanup_failed = False
+        if owned_transport is not None:
+            try:
+                owned_transport.close()
+            except BaseException:
+                cleanup_failed = True
         try:
-            cleanup_failed = bool(lifecycle._fallback_uninstall(system, runner, target))
+            if lifecycle._fallback_uninstall(system, runner, target):
+                cleanup_failed = True
         except BaseException:
             cleanup_failed = True
         try:

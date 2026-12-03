@@ -3074,7 +3074,7 @@ class LiveSiteReleaseSmokeTests(unittest.TestCase):
                 expected = {"state": observer_result}
                 if observer_result == "cleanup_unconfirmed":
                     expected = {"state": "unavailable", "reason": observer_result}
-                observer.report.return_value = expected
+                observer.report.side_effect = [{"state": "unavailable", "reason": "navigation_not_armed"}, expected]
                 details = {}
                 with (
                     mock.patch.object(smoke.live_site_socks_observation, "observe_owned_socks", return_value=observer),
@@ -3085,8 +3085,10 @@ class LiveSiteReleaseSmokeTests(unittest.TestCase):
                     mock.patch.object(smoke.lifecycle, "_stop_owned_safari_process"),
                 ):
                     def navigate():
+                        transport = smoke._SafariOwnedTransport(details)
+                        transport.prepare()
                         return smoke._run_safari("xpersonatoy.com", "http://127.0.0.1:1", 501,
-                                                 failure_observation=details, observe_owned_transport=True)
+                                                 failure_observation=details, owned_transport=transport)
                     if observer_result == "cleanup_unconfirmed":
                         with self.assertRaisesRegex(smoke.LiveSiteError, "cleanup failed"):
                             navigate()
@@ -3094,6 +3096,123 @@ class LiveSiteReleaseSmokeTests(unittest.TestCase):
                         self.assertEqual(navigate()["reason"], "navigation_rejected")
                 self.assertEqual(events, ["session", "armed", "navigate", "stopped", "cleanup"])
                 self.assertEqual(details["owned_socks"], expected)
+
+    def test_socks_observer_prepares_between_system_control_and_install(self) -> None:
+        host = "xpersonatoy.com"
+        for install_fails in (False, True):
+            with self.subTest(install_fails=install_fails):
+                events = []
+                details = []
+                phase = "system"
+                observer = mock.MagicMock()
+                observer.__enter__.side_effect = lambda *_: events.append("ready") or observer
+                observer.begin_navigation.side_effect = lambda: events.append("arm")
+                observer.__exit__.side_effect = lambda *_: events.append("stop")
+                observer.report.return_value = {"state": "unavailable", "reason": "fixture"}
+
+                def install(command):
+                    nonlocal phase
+                    self.assertEqual(command, ("install",))
+                    events.append("install")
+                    if install_fails:
+                        raise RuntimeError("installation failed")
+                    phase = "installed"
+
+                def webdriver(_base, method, path, *args, **kwargs):
+                    if path == "/session":
+                        return {"value": {"sessionId": "id"}}
+                    if path.endswith("/url"):
+                        self.assertEqual(args, ({"url": f"https://{host}/"},))
+                        events.append(f"{phase} navigate")
+                        raise TimeoutError("navigation")
+                    if method == "DELETE":
+                        events.append(f"{phase} teardown")
+                    return {}
+
+                with (
+                    mock.patch.object(smoke, "SITES", {host: smoke.SITES[host]}),
+                    mock.patch.object(smoke, "_require_protected_ci"),
+                    mock.patch.object(smoke.pf, "PfctlRunner"),
+                    mock.patch.object(smoke, "_system_without_slipstream_snapshot", return_value=({"state": "verified"}, "proxy")),
+                    mock.patch.object(smoke, "_wait_for_safaridriver_ready"),
+                    mock.patch.multiple(
+                        smoke.lifecycle,
+                        _preflight=mock.Mock(return_value=("before", 501, 20)),
+                        packaged_app_target=mock.Mock(return_value=SimpleNamespace(install_command=("install",))),
+                        SystemRunner=mock.Mock(return_value=SimpleNamespace(run=install)),
+                        _assert_no_safari_process=mock.DEFAULT,
+                        _wait_for_safari_process=mock.Mock(return_value=4321),
+                        _stop_owned_safari_process=mock.DEFAULT,
+                        _webdriver_request=webdriver,
+                        _wait_for_status=mock.DEFAULT, _assert_anchor_active=mock.DEFAULT,
+                        _fallback_uninstall=mock.Mock(side_effect=lambda *a: events.append("uninstall") or []),
+                        _assert_clean_install_state=mock.DEFAULT,
+                    ),
+                    mock.patch.object(smoke.live_site_socks_observation, "observe_owned_socks", return_value=observer) as prepare,
+                    mock.patch.object(smoke.live_site_runtime_observation, "capture", side_effect=lambda *a, **k: events.append("snapshot") or {}),
+                    mock.patch.object(smoke, "_run_chrome", side_effect=lambda *a, **k: events.append("chrome") or {"outcome": "usable"}),
+                    mock.patch.object(smoke, "_control_route", side_effect=lambda _h, route, **kw: events.append(route) or "usable"),
+                    mock.patch.object(smoke.pf, "_pf_snapshot", return_value="before"),
+                    mock.patch.object(smoke.pf, "_assert_same_snapshot"),
+                ):
+                    if install_fails:
+                        with self.assertRaisesRegex(smoke.LiveSiteError, "at install"):
+                            smoke.run_gate(mock.Mock(), mock.Mock(), "fixture", failure_observations=details)
+                    else:
+                        smoke.run_gate(mock.Mock(), mock.Mock(), "fixture", failure_observations=details)
+                expected = ["system navigate", "system teardown", "ready", "install"]
+                if install_fails:
+                    expected += ["stop", "uninstall"]
+                else:
+                    expected += ["arm", "installed navigate", "stop", "snapshot", "installed teardown",
+                                 "chrome", "direct", "owned_geph", "uninstall"]
+                self.assertEqual(events, expected)
+                prepare.assert_called_once_with()
+                self.assertEqual(details[0]["safari"]["owned_socks"], observer.report.return_value)
+
+    def test_startup_cleanup_guard_precedes_install_and_retains_observer_for_final_cleanup(self) -> None:
+        for before, after, error in (
+            ("worker_ready_timeout", "worker_ready_timeout", "at install"),
+            ("cleanup_unconfirmed", "worker_ready_timeout", "at prepare_owned_socks"),
+            ("cleanup_unconfirmed", "cleanup_unconfirmed", "live-site cleanup failed"),
+        ):
+            with self.subTest(before=before, after=after):
+                initial = {"state": "unavailable", "reason": before}
+                final = {"state": "unavailable", "reason": after}
+                events = []
+                details = []
+                observer = mock.MagicMock()
+                observer.__enter__.side_effect = lambda *_: events.append("prepare") or observer
+                observer.report.side_effect = [initial, final]
+                observer.__exit__.side_effect = lambda *_: events.append("final cleanup")
+
+                def stop_at_install(_command):
+                    events.append("install")
+                    raise RuntimeError("stop after confirming install was reached")
+
+                with (
+                    mock.patch.object(smoke, "_require_protected_ci"),
+                    mock.patch.object(smoke, "_run_system_without_slipstream_control"),
+                    mock.patch.object(smoke.live_site_socks_observation, "observe_owned_socks", return_value=observer),
+                    mock.patch.multiple(
+                        smoke.lifecycle,
+                        _preflight=mock.Mock(return_value=("before", 501, 20)),
+                        packaged_app_target=mock.Mock(return_value=SimpleNamespace(install_command=("install",))),
+                        SystemRunner=mock.Mock(return_value=SimpleNamespace(run=stop_at_install)),
+                        _fallback_uninstall=mock.Mock(side_effect=lambda *_: events.append("uninstall") or []),
+                        _assert_clean_install_state=mock.DEFAULT,
+                    ),
+                    mock.patch.multiple(smoke.pf, PfctlRunner=mock.DEFAULT, _pf_snapshot=mock.DEFAULT,
+                                        _assert_same_snapshot=mock.DEFAULT),
+                    self.assertRaisesRegex(smoke.LiveSiteError, error),
+                ):
+                    smoke.run_gate(mock.Mock(), mock.Mock(), "fixture", failure_observations=details)
+
+                expected = ["prepare"] if before == "cleanup_unconfirmed" else ["prepare", "install"]
+                self.assertEqual(events, expected + ["final cleanup", "uninstall"])
+                self.assertEqual(observer.report.call_count, 2)
+                observer.begin_navigation.assert_not_called()
+                self.assertEqual(details[0]["safari"]["owned_socks"], initial)
 
     def test_safari_failure_observation_keeps_only_existing_context_booleans(self) -> None:
         observation = {}
@@ -3285,8 +3404,8 @@ class LiveSiteReleaseSmokeTests(unittest.TestCase):
                         "reason": reason if failed else "", "route": "slipstream_selected",
                     }
                 def safari(host, driver, uid, *, failure_observation=None, runtime_observer=None,
-                           observe_owned_transport=False):
-                    self.assertEqual(observe_owned_transport,
+                           owned_transport=None):
+                    self.assertEqual(owned_transport is not None,
                                      host == "xpersonatoy.com" and runtime_observer is not None)
                     return browser_result(host, "safari", failure_observation)
                 def chrome(host, executable, uid, gid, *, failure_observation=None, runtime_observer=None):

@@ -159,7 +159,7 @@ def test_cleanup_failure_reaps_worker_and_keeps_navigation_outcome(monkeypatch):
     monkeypatch.setattr(obs.os, "write", lambda _, b:len(b))
     monkeypatch.setattr(obs.os, "set_blocking", lambda *_:None)
     child.communicate.side_effect = subprocess.TimeoutExpired("observer",1)
-    child.poll.side_effect = [None, None, -signal.SIGKILL]
+    child.poll.side_effect = [None, None, None, -signal.SIGKILL]
     child.wait.side_effect = [subprocess.TimeoutExpired("observer",1), -signal.SIGKILL]
     monkeypatch.setattr(obs.select, "select", lambda *args:([child.stdout],[],[]))
     killed = []
@@ -174,30 +174,88 @@ def test_cleanup_failure_reaps_worker_and_keeps_navigation_outcome(monkeypatch):
     assert not observed.report()["flows"]
 
 
-def test_setup_does_not_wait_and_unready_navigation_runs_immediately(monkeypatch):
-    child = Mock(pid=999)
-    child.poll.return_value = None
-    child.communicate.return_value = (b"", None)
+@pytest.fixture
+def pipe_worker(monkeypatch):
+    """Run only the test's unprivileged pipe peer, never the capture worker."""
     for key, value in obs.GUARD.items():
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(obs, "_permitted", lambda: True)
-    monkeypatch.setattr(obs.os, "set_blocking", lambda *_: None)
-    monkeypatch.setattr(obs.subprocess, "Popen", lambda *a, **k: child)
-    terminate = Mock()
-    monkeypatch.setattr(obs.os, "killpg", terminate)
-    polls = []
-    def poll(_readers, _writers, _errors, timeout):
-        polls.append(timeout)
-        return [], [], []
-    monkeypatch.setattr(obs.select, "select", poll)
+    real_popen = subprocess.Popen
+    children = []
+    def install(program):
+        def launch(_argv, **kwargs):
+            child = real_popen([obs.sys.executable, "-I", "-B", "-c", program], **kwargs)
+            children.append(child)
+            return child
+        monkeypatch.setattr(obs.subprocess, "Popen", launch)
+        return children
+    return install
+
+
+def test_preparation_waits_before_yield_and_navigation_only_writes_boundaries(pipe_worker, monkeypatch):
+    children = pipe_worker("""
+import json, os, struct, time
+control = struct.Struct("!cd")
+time.sleep(0.03)
+os.write(1, b"R")
+start, begin = control.unpack(os.read(0, control.size))
+stop, end = control.unpack(os.read(0, control.size))
+assert start == b"B" and stop == b"E" and end >= begin
+os.write(1, json.dumps(dict(state="observed", safari_attributed=False, absence_proves_no_dial=False,
+                            flows=[])).encode("ascii"))
+""")
     with obs.observe_owned_socks() as observed:
-        assert not polls
+        assert observed.ready and not observed.armed
+        with monkeypatch.context() as m:
+            m.setattr(obs.select, "select", Mock(side_effect=AssertionError("wait during navigation")))
+            assert observed.begin_navigation()
+            assert not observed.begin_navigation()
+    assert children[0].returncode == 0 and observed.child is None
+    assert observed.report()["state"] == "observed"
+
+
+@pytest.mark.parametrize(("marker", "reason"), [
+    (b"I", "worker_import_failed"), (b"F", "bpf_setup_failed"), (b"T", "bpf_setup_timeout"),
+    (b"C", "control_setup_failed"), (b"", "worker_exited"), (b"?", "control_protocol_error"),
+])
+def test_startup_error_is_bounded_and_child_reaped_before_yield(pipe_worker, marker, reason):
+    children = pipe_worker(f"import os; os.write(1, {marker!r}); os._exit(1)")
+    with obs.observe_owned_socks() as observed:
+        assert observed.child is None and children[0].returncode == 1
+        assert children[0].stdin.closed and children[0].stdout.closed
         assert not observed.begin_navigation()
-        assert polls == [0]
-        terminate.assert_called_once_with(child.pid, signal.SIGTERM)
-        child.communicate.assert_not_called()
-        child.poll.return_value = 0
-    assert observed.report()["reason"] == "not_ready_at_navigation"
+    assert observed.report() == obs._empty("unavailable", reason)
+
+
+def test_startup_timeout_reaps_silent_child_before_yield(pipe_worker, monkeypatch):
+    children = pipe_worker("import sys; sys.stdin.buffer.read()")
+    monkeypatch.setattr(obs, "START_TIMEOUT", 0.05)
+    with obs.observe_owned_socks() as observed:
+        assert children[0].poll() is not None and observed.child is None
+        assert not observed.begin_navigation()
+    assert observed.report()["reason"] == "worker_ready_timeout"
+
+
+def test_worker_exiting_after_confirmed_ready_cannot_be_armed(pipe_worker):
+    children = pipe_worker('import os; os.write(1, b"R"); os.read(0, 1)')
+    with obs.observe_owned_socks() as observed:
+        assert observed.ready
+        children[0].terminate()
+        children[0].wait(timeout=2)
+        assert not observed.begin_navigation()
+        assert not observed.begin_navigation()
+    assert observed.report()["reason"] == "worker_exited_before_navigation"
+
+
+def test_failed_boundary_write_cannot_retry_or_delay_navigation(pipe_worker, monkeypatch):
+    children = pipe_worker('import os; os.write(1, b"R"); os.read(0, 9)')
+    with obs.observe_owned_socks() as observed:
+        with monkeypatch.context() as m:
+            m.setattr(obs.os, "write", Mock(side_effect=BrokenPipeError("private detail")))
+            assert not observed.begin_navigation()
+            assert not observed.begin_navigation()
+    assert children[0].poll() is not None
+    assert observed.report() == obs._empty("unavailable", "control_write_failed")
 
 
 def test_arming_and_closing_use_packet_timestamp_not_callback_order():
@@ -240,6 +298,90 @@ def test_parser_on_inert_scapy_ipv4_bytes_and_preexisting_stream():
         capture(tracker, side, seq, ack, flags, data)
     rows = tracker.report()["flows"]
     assert len(rows) == 1 and rows[0]["server_first"]["alert_description"] == 40
+
+
+@pytest.mark.parametrize(("stage", "expected"), [
+    ("import", b"I"), ("control", b"C"), ("bpf_error", b"F"), ("bpf_timeout", b"T"),
+])
+def test_worker_exposes_only_fixed_startup_marker(monkeypatch, stage, expected):
+    class UnreadySniffer:
+        def __init__(self, **_):
+            self.thread = SimpleNamespace(is_alive=lambda: stage == "bpf_timeout")
+            self.exception = OSError("private detail") if stage == "bpf_error" else None
+
+        def start(self):
+            pass
+
+    read_fd, write_fd = os.pipe()
+    result = io.BytesIO()
+    try:
+        monkeypatch.setattr(obs, "_permitted", lambda: True)
+        monkeypatch.setattr(obs, "BPF_SETUP_TIMEOUT", 0)
+        monkeypatch.setitem(obs.sys.modules, "scapy.all", None if stage == "import" else
+                            SimpleNamespace(AsyncSniffer=UnreadySniffer, IP=object, TCP=object))
+        monkeypatch.setitem(obs.sys.modules, "scapy.arch.bpf.supersocket",
+                            SimpleNamespace(L2bpfListenSocket=object))
+        monkeypatch.setattr(obs.sys, "stdin", SimpleNamespace(fileno=lambda: read_fd))
+        monkeypatch.setattr(obs.sys, "stdout", SimpleNamespace(buffer=result))
+        if stage == "control":
+            monkeypatch.setattr(obs, "_Window", Mock(side_effect=OSError("private detail")))
+        assert obs._worker() == 1
+    finally:
+        os.close(read_fd)
+        os.close(write_fd)
+    assert result.getvalue() == expected
+
+
+@pytest.mark.parametrize(("preparation_seconds", "can_arm"), [(300, True), (360, False)])
+def test_preinstall_listener_outlives_install_and_active_wait_but_expires(monkeypatch, preparation_seconds, can_arm):
+    class ListeningSniffer:
+        def __init__(self, **options):
+            self.ready = options["started_callback"]
+            self.thread = SimpleNamespace(is_alive=lambda: False)
+            self.running = False
+
+        def start(self):
+            self.running = True
+            self.ready()
+
+        def stop(self, join):
+            assert not join
+            self.running = False
+
+        def join(self, _timeout):
+            pass
+
+    read_fd, write_fd = os.pipe()
+    result = io.BytesIO()
+    now = [0]
+    controls = iter((b"B", b"E"))
+    def wait(*_):
+        if not now[0]:
+            now[0] = preparation_seconds
+        else:
+            os.write(write_fd, obs.CONTROL.pack(next(controls), time.time()))
+        return [], [], []
+
+    try:
+        monkeypatch.setattr(obs, "_permitted", lambda: True)
+        monkeypatch.setattr(obs.time, "monotonic", lambda: now[0])
+        monkeypatch.setattr(obs.select, "select", wait)
+        monkeypatch.setitem(obs.sys.modules, "scapy.all",
+                            SimpleNamespace(AsyncSniffer=ListeningSniffer, IP=object, TCP=object))
+        monkeypatch.setitem(obs.sys.modules, "scapy.arch.bpf.supersocket",
+                            SimpleNamespace(L2bpfListenSocket=object))
+        monkeypatch.setattr(obs.sys, "stdin", SimpleNamespace(fileno=lambda: read_fd))
+        monkeypatch.setattr(obs.sys, "stdout", SimpleNamespace(buffer=result))
+        status = obs._worker()
+    finally:
+        os.close(read_fd)
+        os.close(write_fd)
+    if can_arm:
+        assert status == 0 and result.getvalue().startswith(b"R")
+        report = json.loads(result.getvalue()[1:])
+        assert report["state"] == "observed" and report["flows"] == []
+    else:
+        assert status == 1 and result.getvalue() == b"R"
 
 
 def test_worker_reports_backend_ending_early_without_a_clean_absence_claim(monkeypatch):

@@ -1,5 +1,41 @@
 # Routing Research Notes
 
+## 2026-12-03 — Safari received the page and stalled during rendering
+
+In [readiness 47070510201/1](https://github.com/aiwaki/slipstream/actions/runs/47070510201)
+Safari received the full main response for `xpersonatoy.com` over HTTP/2
+(978,933 decoded bytes, response end 2.052 s). At 19.737 s the document was
+still loading. The body had 45 characters of text and main had zero.
+All 23 observed stylesheets were attached. Two of 31 external scripts had
+no resource timing entry. Both were asynchronous. Several scripts and a
+stylesheet finished at 19.073 s. These observations identify the stage of the
+delay but cannot identify its cause. The preceding system-only Safari control
+had visible content at 6.604 s. Chrome with Slipstream reached it at 10.698 s.
+The earlier TLS error pages are a separate observation.
+
+The passive observer reported `not_ready_at_navigation` with no flows. This
+result covered worker exit, late readiness and control failure. It provides no
+evidence about the route of the affected requests. Geph was up when sampled
+after Safari with a zero recovery count. A subsequent recovery recommendation
+in the control phase cannot establish a restart during the Safari navigation.
+
+A local TLS 1.3/h2 experiment at the same source compared four direct
+connections with four through the production handler and relay. Six concurrent
+resources followed the HTML on each connection. All seven response bodies
+matched in each pair (232,372 bytes per connection). After an intentional
+17-second pause, the last response arrived at 17.105 s through the relay and
+17.154 s directly. This checks concurrent forwarding on loopback. The
+experiment used a controlled upstream and did not exercise Safari or a Geph
+exit.
+
+The follow-up opens the observer after the direct Safari control and verifies
+a bounded startup handshake before installing the app. A timestamp before the
+first selected navigation arms the capture; pre-navigation packets are
+discarded. Import failure, BPF setup failure and failure of the control pipe
+get separate diagnostic codes. The capture ends before Chrome and the control
+downloads. This change concerns the measurement. The user's browsing traffic
+and the browser's content deadline follow the existing path.
+
 ## 2026-12-03 — Safari TLS error during the first navigation after install
 
 In both .37 runs Safari opened `https://xpersonatoy.com/` before installation.
