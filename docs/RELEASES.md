@@ -1,23 +1,26 @@
 # Release Policy
 
-## Preview .38 in preparation
+## Preview .38
 
 The portable copy displays its version and skips update checks. In-menu
 updates remain available when running an eligible app from Applications.
-[Portable menu verification](https://github.com/aiwaki/slipstream/actions/runs/47138732489/job/144379752985)
+[Portable menu verification](https://github.com/aiwaki/slipstream/actions/runs/49032044210/job/150825916480)
 
 Both the app and Geph now pin serde_json 1.0.157 for RUSTSEC-2026-0649
 and RUSTSEC-2026-0650. The [revision 7 inventory](../scripts/fixtures/geph-serde-json-bootstrap.json)
 binds both lockfile changes and the Geph source review to the same PR.
-Dependency checks still run on both graphs. Main must build the app with
-the attested `geph-vendor-0.4.3-r7` release before qualification.
+Both dependency checks passed. The [published preview](https://github.com/aiwaki/slipstream/releases/tag/v0.1.9-preview.38)
+uses the attested `geph-vendor-0.4.3-r7` build.
 
-For the installed-app transition, start with the published .37 candidate
-from CI `47101109848/1`, source `7a14891e3043ef0864cdcd9df2cf6cebe17b22ec`,
-manifest SHA-256 `badfaad5cb20f1b1f23c8c55efc183443f1270ab2b8e96c1d010db11381c4868`.
-Use the successful .38 main build for the other side of the native-root and
-packaged updater checks and for release readiness. After promotion, verify
-the published assets and the normal public update from .37.
+The [public updater workflow](../.github/workflows/public-update-preview38-qualification.yml)
+uses the published .37 and .38 files. The [release pins](../scripts/public_update_preview38_release_pins.json)
+record the .38 build from CI `49032044210/2` and the accepted root check
+`49035310106/1`. Its starting app comes from the previous profile's .37
+release, built by `47101109848/1`. Keep the product checkout at the signed
+commit and use one observer commit on main for both modes. Verify the
+ordinary menu update through the anonymous public feed before running
+`kill-successor-before-ack`. Verify each uploaded report against its actual
+workflow context and both releases.
 
 ## Preview .37
 

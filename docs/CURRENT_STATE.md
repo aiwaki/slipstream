@@ -1,31 +1,33 @@
 # Current Project State
 
-## Preview .38 — portable update menu
+## Preview .38 — published for macOS on Apple Silicon
 
-Preview .38 includes [the portable menu fix](https://github.com/aiwaki/slipstream/pull/505).
-The macOS packaged test opened the portable tray, found the expected version
-and confirmed that no update action was present. Only an eligible copy in
-`/Applications/Slipstream.app` checks for updates and offers to install them.
+[Slipstream .38](https://github.com/aiwaki/slipstream/releases/tag/v0.1.9-preview.38)
+was published on December 12 at 23:16 UTC. The [publisher](https://github.com/aiwaki/slipstream/actions/runs/49038944458)
+promoted the verified main build from `a968949adfb5675a572cb860230008fe38b78ebe`.
+The release ID is `479919979`. All 12 public file identities, the signed
+manifest and the downloaded updater archive and signature were verified.
 
-The [December 3 readiness run](https://github.com/aiwaki/slipstream/actions/runs/47172759709)
-on `b9bafcb9f` stopped after Safari reported a TLS error on `xpersonatoy.com`.
-Seven other visits passed. [PR #507](https://github.com/aiwaki/slipstream/pull/507)
-fixed a separately reproduced IPv6 QUIC filter issue and improved diagnostics.
-[Main CI](https://github.com/aiwaki/slipstream/actions/runs/47189599448) passed
-packaged browser and lifecycle checks for `298f54f37`. The [native updater
-check](https://github.com/aiwaki/slipstream/actions/runs/47203172831/attempts/2)
-passed crash recovery but failed to retrieve .37 job metadata before the
-commit transaction. Neither build is qualified for publication.
+The [packaged test](https://github.com/aiwaki/slipstream/actions/runs/49032044210/job/150825916480)
+opened the portable tray and verified that it displayed the version with no
+update actions. Only an eligible copy in `/Applications/Slipstream.app`
+checks for updates and offers to install them.
 
-The [December 7 audit](https://github.com/aiwaki/slipstream/actions/runs/47852378398)
-flagged both shipped serde_json versions. The previous Geph source review
-expired December 10. The repair pins 1.0.157 in both lockfiles and binds
-the renewed review to Geph 0.4.3 revision 7. Check the dependency PR and
-the internal Geph release, then use one newly signed main archive for the
-native and packaged .37 → .38 updates, rollback, and live browser checks.
-Confirm the public files and the actual Mac update after publication.
-The published .37 starting artifact `15717145747` expires December 17
-at 12:13:58 UTC. See [release inputs](RELEASES.md#preview-38-in-preparation).
+[Main CI](https://github.com/aiwaki/slipstream/actions/runs/49032044210/attempts/2)
+built candidate `16641534861` after Geph revision 7 became available.
+Manifest SHA-256 `b47d517e63e26712f9e973d827dc2641dbb017126de6f17a7359809e3d3475b7`.
+The [dependency audit](https://github.com/aiwaki/slipstream/actions/runs/49032044206)
+passed for both graphs. In the [readiness run](https://github.com/aiwaki/slipstream/actions/runs/49035309844)
+both browsers rendered all four sites, including the earlier Safari failure
+on `xpersonatoy.com` (7.852 s in Safari, 5.209 s in Chrome). The daemon
+kept its PID and its heartbeat advanced over 1,800.001 s. Cleanup passed.
+
+The [native installer](https://github.com/aiwaki/slipstream/actions/runs/49035310106)
+passed 87 checks. The [packaged updater](https://github.com/aiwaki/slipstream/actions/runs/49035772091)
+committed .37 → .38 and restored the old app and daemon when interrupted
+before acknowledgement. Verify the [public menu path](RELEASES.md#preview-38)
+separately, first commit, then rollback. A workstation check remains separate
+from hosted testing.
 
 ## Preview .37 — published for macOS on Apple Silicon
 
