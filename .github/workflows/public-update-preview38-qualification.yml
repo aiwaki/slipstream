@@ -11,6 +11,14 @@ on:
         options:
           - commit
           - kill-successor-before-ack
+      commit_run_id:
+        description: Rollback only. Run ID from the accepted offline commit receipt
+        type: string
+        required: false
+      commit_artifact_sha256:
+        description: Rollback only. Lowercase SHA-256 of report.zip from the same receipt
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -44,6 +52,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 64
+      - name: Verify the prior public commit before rollback
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_RUN_ID: ${{ inputs.commit_run_id }}
+          COMMIT_ARTIFACT_SHA256: ${{ inputs.commit_artifact_sha256 }}
+        run: python3 scripts/verify_public_update_preview38_prerequisite.py
       - name: Observe console and Accessibility capability without prompting
         id: capability
         run: |

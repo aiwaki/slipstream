@@ -12,15 +12,27 @@ binds both lockfile changes and the Geph source review to the same PR.
 Both dependency checks passed. The [published preview](https://github.com/aiwaki/slipstream/releases/tag/v0.1.9-preview.38)
 uses the attested `geph-vendor-0.4.3-r7` build.
 
+In the [readiness run](https://github.com/aiwaki/slipstream/actions/runs/49035309844)
+both browsers rendered all four sites. On `xpersonatoy.com`, the site
+that previously failed in Safari, Safari took 7.852 s and Chrome 5.209 s.
+The daemon kept its PID and its heartbeat advanced over 1,800.001 s.
+Cleanup passed. The [native installer](https://github.com/aiwaki/slipstream/actions/runs/49035310106)
+passed 87 checks. The [packaged updater](https://github.com/aiwaki/slipstream/actions/runs/49035772091)
+committed .37 → .38 and restored the old app and daemon when interrupted
+before acknowledgement.
+
 The [public updater workflow](../.github/workflows/public-update-preview38-qualification.yml)
 uses the published .37 and .38 files. The [release pins](../scripts/public_update_preview38_release_pins.json)
 record the .38 build from CI `49032044210/2` and the accepted root check
 `49035310106/1`. Its starting app comes from the previous profile's .37
 release, built by `47101109848/1`. Keep the product checkout at the signed
 commit and use one observer commit on main for both modes. Verify the
-ordinary menu update through the anonymous public feed before running
-`kill-successor-before-ack`. Verify each uploaded report against its actual
-workflow context and both releases.
+ordinary menu update through the anonymous public feed. After accepting the
+commit report, pass its run ID as `commit_run_id` and its archive SHA-256
+as `commit_artifact_sha256` (64 lowercase hex characters) to
+`kill-successor-before-ack`. The workflow checks the preceding run and
+archive identity before testing rollback. Verify each uploaded report
+against its actual workflow context and both releases.
 
 ## Preview .37
 

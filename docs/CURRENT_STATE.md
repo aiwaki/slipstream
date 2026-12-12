@@ -16,18 +16,12 @@ checks for updates and offers to install them.
 [Main CI](https://github.com/aiwaki/slipstream/actions/runs/49032044210/attempts/2)
 built candidate `16641534861` after Geph revision 7 became available.
 Manifest SHA-256 `b47d517e63e26712f9e973d827dc2641dbb017126de6f17a7359809e3d3475b7`.
-The [dependency audit](https://github.com/aiwaki/slipstream/actions/runs/49032044206)
-passed for both graphs. In the [readiness run](https://github.com/aiwaki/slipstream/actions/runs/49035309844)
-both browsers rendered all four sites, including the earlier Safari failure
-on `xpersonatoy.com` (7.852 s in Safari, 5.209 s in Chrome). The daemon
-kept its PID and its heartbeat advanced over 1,800.001 s. Cleanup passed.
+The [dependency audit](https://github.com/aiwaki/slipstream/actions/runs/49032044206),
+[readiness checks](https://github.com/aiwaki/slipstream/actions/runs/49035309844)
+and [both updater tests](RELEASES.md#preview-38) passed.
 
-The [native installer](https://github.com/aiwaki/slipstream/actions/runs/49035310106)
-passed 87 checks. The [packaged updater](https://github.com/aiwaki/slipstream/actions/runs/49035772091)
-committed .37 → .38 and restored the old app and daemon when interrupted
-before acknowledgement. Verify the [public menu path](RELEASES.md#preview-38)
-separately, first commit, then rollback. A workstation check remains separate
-from hosted testing.
+Next verify the public menu update, then rollback on the same observer
+revision. A workstation check remains separate from hosted testing.
 
 ## Preview .37 — published for macOS on Apple Silicon
 
