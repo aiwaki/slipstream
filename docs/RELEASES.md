@@ -6,6 +6,12 @@ The portable copy displays its version and skips update checks. In-menu
 updates remain available when running an eligible app from Applications.
 [Portable menu verification](https://github.com/aiwaki/slipstream/actions/runs/47138732489/job/144379752985)
 
+Both the app and Geph now pin serde_json 1.0.157 for RUSTSEC-2026-0649
+and RUSTSEC-2026-0650. The [revision 7 inventory](../scripts/fixtures/geph-serde-json-bootstrap.json)
+binds both lockfile changes and the Geph source review to the same PR.
+Dependency checks still run on both graphs. Main must build the app with
+the attested `geph-vendor-0.4.3-r7` release before qualification.
+
 For the installed-app transition, start with the published .37 candidate
 from CI `47101109848/1`, source `7a14891e3043ef0864cdcd9df2cf6cebe17b22ec`,
 manifest SHA-256 `badfaad5cb20f1b1f23c8c55efc183443f1270ab2b8e96c1d010db11381c4868`.

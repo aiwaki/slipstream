@@ -518,15 +518,16 @@ def geph_physical_root_delta_from_git() -> dict | None:
         return None
 
 
-# One reviewed r4 -> r5 SQLite repair. The pinned inventory binds the complete
-# source/tooling/review delivery, including newly added files. It cannot admit
-# unrelated changes or authorize packaged qualification on main.
+# Each inventory binds the complete source/tooling/review delivery, including
+# newly added files. These PR-only transitions never qualify a package on main.
 SQLITE_REPAIR_BINDINGS_PATH = "scripts/fixtures/geph-sqlite-repair-bootstrap.json"
 DALEK_REPAIR_BINDINGS_PATH = "scripts/fixtures/geph-dalek-bootstrap.json"
+SERDE_JSON_REPAIR_BINDINGS_PATH = "scripts/fixtures/geph-serde-json-bootstrap.json"
 # Each public source transition is bound independently. A PR may use only one.
 REPAIR_MANIFEST_DIGESTS = {
     SQLITE_REPAIR_BINDINGS_PATH: "a71cd54bf10dbc250f74fff452f333bb2bb50e4ed51d34f5851aed42e511bc77",
     DALEK_REPAIR_BINDINGS_PATH: "13e69a1ec1659c21609d4ea4900cc513b1fd2b348c9b46ac0bef6aa514ae8bd3",
+    SERDE_JSON_REPAIR_BINDINGS_PATH: "1fd6c231f5aac91efa683ae7376db29c23c92769e1a3caefb78920b8a5c92b06",
 }
 REPAIR_SUPPORT_PATHS = frozenset({
     "scripts/ci_scope.py", "scripts/test_ci_scope.py",

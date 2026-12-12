@@ -87,16 +87,32 @@ class CiScopeTests(unittest.TestCase):
             "security/geph-source-owned-review/dalek-20261202/wire/receipt.json",
         ):
             self.assertIn(required, actual)
-        delta = {p: (b"before", b"after") for p in actual}
-        bindings = {p: tuple(hashlib.sha256(v).hexdigest() for v in pair) for p, pair in delta.items()}
+        self.check_exact_repair(fixture, actual, windows=True)
+
+    def test_serde_json_repair_requires_both_locks_and_the_review(self):
+        fixture = ci_scope.SERDE_JSON_REPAIR_BINDINGS_PATH
+        actual = ci_scope.repair_bindings(fixture)
+        for required in (
+            ci_scope.APP_LOCK, "vendor/geph/Cargo.lock", "vendor/geph/SOURCE.json",
+            "scripts/geph_vendor_source.py", "scripts/test_geph_source_edits.py",
+            "security/geph-dependency-audit-policy.json", "security/geph-source-owned-review/review.json",
+        ):
+            self.assertIn(required, actual)
+        self.check_exact_repair(fixture, actual, windows=False)
+
+    def check_exact_repair(self, fixture, actual, *, windows):
+        delta = {p: (None if before is None else b"before", b"after")
+                 for p, (before, _) in actual.items()}
+        bindings = {p: tuple(hashlib.sha256(v).hexdigest() if v is not None else None for v in pair)
+                    for p, pair in delta.items()}
         support = [fixture, "scripts/ci_scope.py", "scripts/test_ci_scope.py"]
         paths = [*bindings, *support]
         with patch.object(ci_scope, "repair_bindings", return_value=bindings):
             def classify(changed=paths, observed=delta, event="pull_request"):
                 return ci_scope.classify_paths(changed, event_name=event, repair_delta=observed)
 
-            self.assertEqual(classify(), ci_scope.CiScope(True, True, True))
-            self.assertFalse(classify(event="push").geph_bootstrap)
+            self.assertEqual(classify(), ci_scope.CiScope(True, True, windows))
+            self.assertEqual(classify(event="push"), ci_scope.CiScope(False, True, windows))
             for path in paths:
                 with self.subTest(missing=path):
                     self.assertFalse(classify([p for p in paths if p != path]).geph_bootstrap)
@@ -104,7 +120,8 @@ class CiScopeTests(unittest.TestCase):
                           ".github/workflows/dependency-audit.yml"):
                 self.assertFalse(classify([*paths, extra]).geph_bootstrap)
             for path in bindings:
-                for altered in ((None, b"after"), (b"before", b"different")):
+                before, after = delta[path]
+                for altered in ((b"unexpected" if before is None else None, after), (before, b"different")):
                     with self.subTest(path=path, altered=altered):
                         self.assertFalse(classify(observed={**delta, path: altered}).geph_bootstrap)
 

@@ -1,0 +1,66 @@
+{
+  "app-tauri/src-tauri/Cargo.lock": [
+    "7dd5ea029b38687e44202949448b97653c578c5a1a69497dbd0a65394803d6e0",
+    "8b4a800e9c8c74566c24e782fdfafeca3def85d7d2268cdf0c1426ee55336fa7"
+  ],
+  "scripts/fixtures/geph-dalek-synthetic.json": [
+    "faed6ae14ca304b2b0a6fdee998d820208fcb1d591c58ce38df5dba5003d5b46",
+    "93bc390652c46efe6131d00afd235b9af296704ab02434f5eed123b29f1f34bf"
+  ],
+  "scripts/geph_vendor_source.py": [
+    "f9eabce337b9be34398196c23cbf2a95b8088342aa1f75eb1e889bbc85b1a446",
+    "cc3601b971c7b7d38d441698ffea51b23259e88248907b35f58f8f7371fae10c"
+  ],
+  "scripts/test_geph_source_edits.py": [
+    "e79fc1dcec53ada05adc5cf49823eae8403390615adb09e86cfd8f9619e00b0c",
+    "637d064816d392105a3d802663bc7c930caf841f0d809d754c707c56f554907a"
+  ],
+  "security/geph-dependency-audit-policy.json": [
+    "ae3bd4efe8203ff858f1467866fb2041d8a5f4050dd4e28da733fe129292d000",
+    "a5f44849ccd05df42d47c52a857b2fb59b8e77390a7e5874791a85edcef9c3c2"
+  ],
+  "security/geph-source-owned-review/osv/20261212/ancestors.json": [
+    null,
+    "f7e917d27fd9a69ac95e08849d097eaec2e25d558bba386a4767810dc5ec98d4"
+  ],
+  "security/geph-source-owned-review/osv/20261212/geph5-broker-protocol.json": [
+    null,
+    "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  ],
+  "security/geph-source-owned-review/osv/20261212/geph5-misc-rpc.json": [
+    null,
+    "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  ],
+  "security/geph-source-owned-review/osv/20261212/mizaru2.json": [
+    null,
+    "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  ],
+  "security/geph-source-owned-review/osv/20261212/receipt.json": [
+    null,
+    "b110aee9afa47aae889bfc3cd4c524b6034aea40aba58457145ca6d4fe80c271"
+  ],
+  "security/geph-source-owned-review/osv/20261212/sillad-sosistab3.json": [
+    null,
+    "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  ],
+  "security/geph-source-owned-review/osv/20261212/sqlx-sqlite.json": [
+    null,
+    "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  ],
+  "security/geph-source-owned-review/review.json": [
+    "d128c43273028872737c0d04c94b5508e1c1a91e8b8f13f38110263ce6c5e98a",
+    "d0702924ca82b8ab84e54be99527061272ff831ce2ac990665c0c76b0af4c263"
+  ],
+  "security/geph-source-owned-review/reviews/source-review-20261212.json": [
+    null,
+    "34f9d6c2b16f41325b812ffd5a10a36636c39d8dedd5a617a1a55593db5db341"
+  ],
+  "vendor/geph/Cargo.lock": [
+    "f86d5bb7e361369a69cc25e6ae8de17fa342140bece5ce1a3c75eb66b707b83b",
+    "976d22ec6f3c2de0048be78d5197daa91277a9a08431e38c1c51a0af8b6abe06"
+  ],
+  "vendor/geph/SOURCE.json": [
+    "c1b665dad8b8cd7c3c569598a05a1f829cac7b16d851a7b74f5fe33728a2a0e5",
+    "a5ba372179352b795261d800e9dc4ac3cb15764e458bf01de134074b316b5795"
+  ]
+}

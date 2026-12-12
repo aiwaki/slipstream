@@ -1,0 +1,102 @@
+{
+  "projection": {
+    "path": "ancestors.json",
+    "sha256": "f7e917d27fd9a69ac95e08849d097eaec2e25d558bba386a4767810dc5ec98d4",
+    "size_bytes": 1202
+  },
+  "recorded_at_utc": "2026-12-12T21:23:13.669214+00:00",
+  "records": [
+    {
+      "completed_at_utc": "2026-12-12T21:23:12.963013+00:00",
+      "findings": [],
+      "http_status": 200,
+      "method": "POST",
+      "path": "mizaru2.json",
+      "query": {
+        "package": {
+          "ecosystem": "crates.io",
+          "name": "mizaru2"
+        },
+        "version": "0.2.21"
+      },
+      "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "size_bytes": 2,
+      "started_at_utc": "2026-12-12T21:23:12.103942+00:00",
+      "url": "https://api.osv.dev/v1/query"
+    },
+    {
+      "completed_at_utc": "2026-12-12T21:23:12.966921+00:00",
+      "findings": [],
+      "http_status": 200,
+      "method": "POST",
+      "path": "geph5-broker-protocol.json",
+      "query": {
+        "package": {
+          "ecosystem": "crates.io",
+          "name": "geph5-broker-protocol"
+        },
+        "version": "0.4.3"
+      },
+      "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "size_bytes": 2,
+      "started_at_utc": "2026-12-12T21:23:12.105137+00:00",
+      "url": "https://api.osv.dev/v1/query"
+    },
+    {
+      "completed_at_utc": "2026-12-12T21:23:12.962301+00:00",
+      "findings": [],
+      "http_status": 200,
+      "method": "POST",
+      "path": "sqlx-sqlite.json",
+      "query": {
+        "package": {
+          "ecosystem": "crates.io",
+          "name": "sqlx-sqlite"
+        },
+        "version": "0.8.6"
+      },
+      "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "size_bytes": 2,
+      "started_at_utc": "2026-12-12T21:23:12.105354+00:00",
+      "url": "https://api.osv.dev/v1/query"
+    },
+    {
+      "completed_at_utc": "2026-12-12T21:23:13.667523+00:00",
+      "findings": [],
+      "http_status": 200,
+      "method": "POST",
+      "path": "geph5-misc-rpc.json",
+      "query": {
+        "package": {
+          "ecosystem": "crates.io",
+          "name": "geph5-misc-rpc"
+        },
+        "version": "0.4.3"
+      },
+      "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "size_bytes": 2,
+      "started_at_utc": "2026-12-12T21:23:12.962771+00:00",
+      "url": "https://api.osv.dev/v1/query"
+    },
+    {
+      "completed_at_utc": "2026-12-12T21:23:13.628883+00:00",
+      "findings": [],
+      "http_status": 200,
+      "method": "POST",
+      "path": "sillad-sosistab3.json",
+      "query": {
+        "package": {
+          "ecosystem": "crates.io",
+          "name": "sillad-sosistab3"
+        },
+        "version": "0.3.2"
+      },
+      "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "size_bytes": 2,
+      "started_at_utc": "2026-12-12T21:23:12.963097+00:00",
+      "url": "https://api.osv.dev/v1/query"
+    }
+  ],
+  "schema_version": 1,
+  "scope": "Public crates.io coordinates of the five retained Geph ancestors. Direct queries at the timestamps below cover only these coordinates. The separate registry audit and local source review remain required."
+}
