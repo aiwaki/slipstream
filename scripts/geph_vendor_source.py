@@ -103,6 +103,16 @@ DALEK_MIGRATION_REVIEW_POLICY_BINDING = (
     "2d1f4f4e70d4a7a354d5f5d22fc00552e0a61067d1131ea286d30df0e8d4eef0",
     "af66139444c8d3087eacfb4dccbd8d9e5beb4bb8fd15763659534e93cf09d682",
 )
+# r6 -> r7 updates only serde_json in the lock and binds the refreshed review.
+SERDE_JSON_REPAIR_REVIEW_SOURCE_BINDING = (
+    *DALEK_MIGRATION_REVIEW_SOURCE_BINDING[2:],
+    "a5ba372179352b795261d800e9dc4ac3cb15764e458bf01de134074b316b5795",
+    "976d22ec6f3c2de0048be78d5197daa91277a9a08431e38c1c51a0af8b6abe06",
+)
+SERDE_JSON_REPAIR_REVIEW_POLICY_BINDING = (
+    DALEK_MIGRATION_REVIEW_POLICY_BINDING[1],
+    "0dc7407598bcc7d4a19692b30c4044caf74243eeaa9ce6564073d23c40203784",
+)
 MAX_SOURCE_BYTES = 4 * 1024 * 1024
 MAX_EMBEDDED_FILE_BYTES = 256 * 1024
 MAX_EMBEDDED_BYTES = 1024 * 1024
@@ -738,8 +748,6 @@ def _verify_policy_transition(
 
     previous_canonical = canonical(previous_policy)
     current_canonical = canonical(current_policy)
-    if current_canonical == previous_canonical:
-        return "unchanged"
 
     # Only verify_source_transition supplies identities after checking the
     # source contracts and actual lock bytes. Policy-only callers fail closed.
@@ -747,6 +755,13 @@ def _verify_policy_transition(
         hashlib.sha256(previous_canonical.encode("utf-8")).hexdigest(),
         hashlib.sha256(current_canonical.encode("utf-8")).hexdigest(),
     )
+    if verified_source_binding == SERDE_JSON_REPAIR_REVIEW_SOURCE_BINDING:
+        if (previous_h2_present or current_h2_present
+                or policy_binding != SERDE_JSON_REPAIR_REVIEW_POLICY_BINDING):
+            raise ValueError("Geph serde_json repair requires the exact refreshed source review")
+        return "updated-serde-json-and-refreshed-source-review"
+    if current_canonical == previous_canonical:
+        return "unchanged"
     if (
         not previous_h2_present
         and not current_h2_present

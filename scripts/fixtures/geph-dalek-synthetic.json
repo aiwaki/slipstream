@@ -2,10 +2,10 @@
   "fixture_files": {
     "sqlite_wrapper_tests.rs": "83e537b0cc32eb047e751ca2cc19afcbe2bb9a132909f82e9413db260522c860"
   },
-  "lock_sha256": "f86d5bb7e361369a69cc25e6ae8de17fa342140bece5ce1a3c75eb66b707b83b",
+  "lock_sha256": "976d22ec6f3c2de0048be78d5197daa91277a9a08431e38c1c51a0af8b6abe06",
   "production_files": {
     ".cargo_vcs_info.json": "0ab8415c60df10f0e649f14a55590ce9836e7dc00461ad64d477645f6672604f",
-    "Cargo.lock": "f86d5bb7e361369a69cc25e6ae8de17fa342140bece5ce1a3c75eb66b707b83b",
+    "Cargo.lock": "976d22ec6f3c2de0048be78d5197daa91277a9a08431e38c1c51a0af8b6abe06",
     "Cargo.toml": "c25002695a0dbec420e5b983e08189d8b12fe3d5e67938f47e6d1242a7788665",
     "Cargo.toml.orig": "f96aff68bcba697d3af918ae37da03e99e2a8455101ab033788d5d32a96f1c76",
     "README.md": "76733b1f9247e0cc5a303ed3c3909d3f509f9deb475fc1bbd7fbb46bd781bb4e",
@@ -155,5 +155,5 @@
   },
   "rsa_catalog_sha256": "9b19b1d0705236dfb95e85adc29c4117571082d8c85727d5e1c171aa2a167803",
   "schema_version": 1,
-  "source_sha256": "c1b665dad8b8cd7c3c569598a05a1f829cac7b16d851a7b74f5fe33728a2a0e5"
+  "source_sha256": "a5ba372179352b795261d800e9dc4ac3cb15764e458bf01de134074b316b5795"
 }

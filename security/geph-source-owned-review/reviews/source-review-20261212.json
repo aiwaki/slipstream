@@ -1,0 +1,169 @@
+{
+  "ancestor_receipts": {
+    "path": "osv/20261212/receipt.json",
+    "result": "All five previously bound public coordinates returned HTTP 200 and {}. Raw bytes, query bodies, times and the projection are retained together.",
+    "sha256": "b110aee9afa47aae889bfc3cd4c524b6034aea40aba58457145ca6d4fe80c271",
+    "superseded_query_records_in_previous_catalog": [
+      "dalek-osv-request-geph5-misc-rpc",
+      "dalek-osv-response-geph5-misc-rpc",
+      "dalek-osv-request-sillad-sosistab3",
+      "dalek-osv-response-sillad-sosistab3",
+      "dalek-five-ancestors",
+      "dalek-osv-receipt"
+    ]
+  },
+  "comparison_base": {
+    "commit": "298f54f37121042adda01209efbe91750e8d5229",
+    "evidence_files_verified_by_size_and_sha256": 125,
+    "lock_sha256": "f86d5bb7e361369a69cc25e6ae8de17fa342140bece5ce1a3c75eb66b707b83b",
+    "previous_expiry": "2026-12-10",
+    "review_sha256": "d128c43273028872737c0d04c94b5508e1c1a91e8b8f13f38110263ce6c5e98a",
+    "source_sha256": "c1b665dad8b8cd7c3c569598a05a1f829cac7b16d851a7b74f5fe33728a2a0e5"
+  },
+  "expires": "2027-01-11",
+  "limits": [
+    "This comparison carries forward the prior local source dispositions and limitations only for unchanged adapter bytes. Historical crypto, wire and SQLite test records keep their original dates. No fresh runtime, wire compatibility or independent code review is claimed.",
+    "The ancestor receipts cover only the five derivative coordinates. Full Geph and application dependency checks, exact-commit build, current-date admission and runtime qualification remain separate. No package exception was extended."
+  ],
+  "lock_sha256": "976d22ec6f3c2de0048be78d5197daa91277a9a08431e38c1c51a0af8b6abe06",
+  "packages": [
+    {
+      "ancestor_archive_sha256": "db4ea54ffedc62011081b18940996e37453bf029553b40964302f7efc5dcaff7",
+      "declares_serde_json": null,
+      "descriptor_sha256": "b51d00b9d21979f21d5ae806f4e06b90bf87b3ce16ee9b5a802cfdb4b1b4b18a",
+      "differing_or_replaced_originals": [
+        "Cargo.toml",
+        "src/lib.rs"
+      ],
+      "identical_files": 0,
+      "name": "mizaru2-slipstream-client",
+      "path": "slipstream-vendor/mizaru-client",
+      "verified_files": 5,
+      "verified_originals": 2,
+      "version": "0.1.0"
+    },
+    {
+      "declares_serde_json": null,
+      "descriptor_sha256": "ca128627b932eb5cb5f80e7de0524d70c9068aff31689b94db8b871c63bc3592",
+      "matched_retained_files": 4,
+      "name": "slipstream-rsa-client",
+      "path": "slipstream-vendor/aws-lc-backend",
+      "verified_files": 4,
+      "version": "0.1.0"
+    },
+    {
+      "ancestor_archive_sha256": "c0f8b70695d21757da473ffba32eeeba85f9f79708b11b54812cb77b9fc4e0d1",
+      "declares_serde_json": {
+        "version": "1.0.151"
+      },
+      "descriptor_sha256": "116eed9b55092e4c3b5789d78c489d00c9f59b20700f17b07bf991c1d73740f1",
+      "differing_or_replaced_originals": [
+        "Cargo.toml",
+        "src/lib.rs",
+        "src/puzzle.rs",
+        "src/signed.rs"
+      ],
+      "identical_files": 4,
+      "name": "geph5-broker-protocol",
+      "path": "slipstream-vendor/geph5-broker-protocol",
+      "verified_files": 11,
+      "verified_originals": 8,
+      "version": "0.4.3"
+    },
+    {
+      "ancestor_archive_sha256": "c2d12fe70b2c1b4401038055f90f151b78208de1f9f89a7dbfd41587a10c3eea",
+      "declares_serde_json": null,
+      "descriptor_sha256": "4960c176be9c485192b893d03841a747ce9e522e0086e49d889149dd11e63164",
+      "differing_or_replaced_originals": [
+        "Cargo.toml"
+      ],
+      "identical_files": 53,
+      "name": "sqlx-sqlite",
+      "path": "slipstream-vendor/sqlx-sqlite",
+      "verified_files": 56,
+      "verified_originals": 54,
+      "version": "0.8.6"
+    },
+    {
+      "ancestor_archive_sha256": "da2f2ff154323d481ca20e4ed9bbb919407a1dbc6a4ee910ce89cf107404b51a",
+      "declares_serde_json": {
+        "version": "1.0.151"
+      },
+      "descriptor_sha256": "9a82b607b17c232e0de21b091c42134d080bf61b06f84480a58fa9f230a19331",
+      "differing_or_replaced_originals": [
+        "Cargo.toml",
+        "src/exit.rs"
+      ],
+      "identical_files": 6,
+      "name": "geph5-misc-rpc",
+      "path": "slipstream-vendor/geph5-misc-rpc",
+      "verified_files": 11,
+      "verified_originals": 8,
+      "version": "0.4.3"
+    },
+    {
+      "ancestor_archive_sha256": "94906b85976ced9a49897216522bc7b475285fb6c4359ef38aecfd9b6a5b31fa",
+      "declares_serde_json": {
+        "version": "1.0.151"
+      },
+      "descriptor_sha256": "a53b338471d7b62799169c7a95686f37ffc9d679b84458918d1b728d51387b5d",
+      "differing_or_replaced_originals": [
+        "Cargo.toml",
+        "src/dialer.rs",
+        "src/handshake.rs",
+        "src/listener.rs",
+        "src/state.rs"
+      ],
+      "identical_files": 2,
+      "name": "sillad-sosistab3",
+      "path": "slipstream-vendor/sillad-sosistab3",
+      "verified_files": 10,
+      "verified_originals": 7,
+      "version": "0.3.2"
+    }
+  ],
+  "production": {
+    "crate_sha256": "c05ac72fe57922095e4d60254d0b872c7780ed425121efc28485e2805adbae32",
+    "materialized_files_sha256": {
+      "Cargo.toml": "c25002695a0dbec420e5b983e08189d8b12fe3d5e67938f47e6d1242a7788665",
+      "src/auth.rs": "3265feb5847bef9c3dacdde4b0b0b27edfa5c751d15583b160a3d3f86595bbb5",
+      "src/bw_token.rs": "b7e74e8fefa04fb98e689c737d1152417b7eed9a8b957e862d2a3ba6c8fa8af9",
+      "src/database.rs": "5b6be4d78c2a9e18f9292e61198600f776d51252d3daf7835d06e732583f1961",
+      "src/session.rs": "49ecf1e860ab56896b01866d3c88761a78fc973659f3e98f6363ad2987c0ea16"
+    },
+    "replayed_edits": 17,
+    "unchanged_fields": [
+      "crate",
+      "features",
+      "targets",
+      "source_edits",
+      "embedded_packages"
+    ]
+  },
+  "registry_change": {
+    "archive_sha256_checked": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
+    "current": {
+      "checksum": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
+      "version": "1.0.157"
+    },
+    "name": "serde_json",
+    "previous": {
+      "checksum": "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14",
+      "version": "1.0.151"
+    },
+    "records_in_lock": 493,
+    "unchanged_records": 492
+  },
+  "reviewed_at_utc": "2026-12-12T21:50:09.911380+00:00",
+  "schema_version": 1,
+  "scope": "Geph 0.4.3 revision 7. Source and provenance comparison against the revision 6 review with a locked serde_json update.",
+  "source_sha256": "a5ba372179352b795261d800e9dc4ac3cb15764e458bf01de134074b316b5795",
+  "verification": [
+    "Compared all six local descriptors and all 97 file bodies with the previous SOURCE, bound file hashes and the materialized tree. Verified the five derivative archives, their declared originals and retained manifests. The owned RSA adapter matches its retained source files.",
+    "Replayed the 17 edits from the pinned client archive with exact input and output hashes. The five resulting files match the prepared tree. Only lock_sha256 and release_revision changed in SOURCE.",
+    "Checked both macOS cargo metadata graphs with --locked --offline and aws_lambda. The local SPDX check covered 407 registry components, six local packages, the client and 97 local files. This pre-commit check uses the comparison base as a local test identifier and supplies no release SBOM.",
+    "The broker protocol, miscellaneous RPC and transport manifests declare serde_json 1.0.151 and resolve to 1.0.157. The broker still serializes the signed inner literal as JSON. RPC payloads still use Value, and the transport still encodes parameters as JSON. No manifest, feature selection or local serializer changed.",
+    "The SQLite crate retains its upstream Rust sources and existing manifest patch. The local Mizaru, RSA and SQLite manifests have no direct serde_json dependency."
+  ],
+  "window": "A maximum of 30 days for the unchanged local adapters, subject to earlier reassessment if a relevant notice, source or lock changes."
+}

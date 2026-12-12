@@ -77,15 +77,6 @@ retiring an otherwise live shared session. The regression keeps an existing
 stream open, injects each response failure, and requires continued data transfer
 and drained opening accounting. Transport death remains supervised by mux liveness.
 
-The daemon supervises only Slipstream's owned copy. Geph remains limited to
-geo-exit routes; local bypass groups such as Discord and YouTube never use it.
-
-## tg-ws-proxy
-
-`Flowseal/tg-ws-proxy` is Python and is vendored directly into the daemon under
-`vendor/tg-ws-proxy`. It has a separate update and license path.
-
-
 Revision 6 of Geph 0.4.3 updates url, etherparse and curve25519-dalek.
 The client, broker protocol, RPC types and transport use Dalek 3. The signed
 wire fields keep their original serde encoding through the format-only
@@ -95,3 +86,16 @@ The [compatibility tests](../../security/geph-source-owned-review/dalek-20261202
 cover both directions with JSON and stdcode. The test fixture includes the old
 implementation for comparison. The shipped Cargo.lock selects curve25519-dalek
 5.1.0.
+
+Revision 7 changes only serde_json in the Geph dependency graph, from
+1.0.151 to 1.0.157. The client archive, source edits and embedded packages
+are unchanged. The [renewed review](../../security/geph-source-owned-review/review.json)
+binds the updated source contract to the retained evidence.
+
+The daemon supervises only Slipstream's owned copy. Geph remains limited to
+geo-exit routes. Local bypass groups such as Discord and YouTube never use it.
+
+## tg-ws-proxy
+
+`Flowseal/tg-ws-proxy` is Python and is vendored directly into the daemon under
+`vendor/tg-ws-proxy`. It has a separate update and license path.

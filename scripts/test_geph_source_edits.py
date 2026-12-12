@@ -352,6 +352,47 @@ def reviewed_revision3_policy():
     return policy
 
 
+class ReviewedSerdeJsonTransitionTests(unittest.TestCase):
+    def test_only_exact_lock_and_fresh_source_review_can_transition(self):
+        binding = source.SERDE_JSON_REPAIR_REVIEW_SOURCE_BINDING
+        # Preserve this historical transition when a later release ships.
+        base = Path(__file__).parent / "fixtures/geph-sqlite-repair-policy-r5.json"
+        previous = json.loads(base.read_bytes())
+        previous["source_owned_review"].update(
+            source_sha256=binding[0],
+            review_sha256="d128c43273028872737c0d04c94b5508e1c1a91e8b8f13f38110263ce6c5e98a",
+        )
+        current = copy.deepcopy(previous)
+        current["source_owned_review"].update(
+            source_sha256=binding[2],
+            review_sha256="d0702924ca82b8ab84e54be99527061272ff831ce2ac990665c0c76b0af4c263",
+            expires="2027-01-11",
+        )
+
+        def verify(pair, policy):
+            return source._verify_policy_transition(
+                previous_policy=previous, current_policy=policy,
+                previous_h2_present=False, current_h2_present=False,
+                verified_source_binding=pair,
+            )
+
+        self.assertEqual(verify(binding, current), "updated-serde-json-and-refreshed-source-review")
+        for pair in (None, (*binding[:3], "0" * 64), binding[2:] + binding[:2]):
+            with self.subTest(pair=pair), self.assertRaises(ValueError):
+                verify(pair, current)
+        with self.assertRaises(ValueError):
+            verify(binding, previous)
+        for section, field, value in (
+            ("source_owned_review", "expires", "2099-12-31"),
+            ("source_owned_review", "review_sha256", "0" * 64),
+            ("scanner", "version", "0.0.0"),
+        ):
+            changed = copy.deepcopy(current)
+            changed[section][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                verify(binding, changed)
+
+
 class ReviewedRsaPolicyTransitionTests(unittest.TestCase):
     expected_policy_transition = "renewed-reviewed-rsa-public-key-exceptions"
 

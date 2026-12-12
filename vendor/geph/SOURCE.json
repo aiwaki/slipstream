@@ -680,8 +680,8 @@
   "features": [
     "aws_lambda"
   ],
-  "lock_sha256": "f86d5bb7e361369a69cc25e6ae8de17fa342140bece5ce1a3c75eb66b707b83b",
-  "release_revision": 6,
+  "lock_sha256": "976d22ec6f3c2de0048be78d5197daa91277a9a08431e38c1c51a0af8b6abe06",
+  "release_revision": 7,
   "schema_version": 1,
   "source_edits": [
     {
