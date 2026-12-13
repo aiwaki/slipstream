@@ -13,6 +13,8 @@ needed. Use this same command on each network being compared.
 |---|---|
 | No `Preflight passed` line | Check the unpacked files and the Windows IPv4 route table before investigating the CDN. |
 | `Incomplete Discord sticker` | Compare the byte count on the other connection. A partial HTTP 200 can still render the first frame. |
+| `upstream read timed out inside a TLS record` | The relay was waiting for more data from the network. Test the same executable on another connection before changing the timeout. |
+| `upstream closed inside a TLS record` | The upstream socket reached EOF mid-record. This is distinct from a timeout. Record the byte count and whether the same file completes elsewhere. |
 | Verified SHA-256 on all 471,047 bytes | Check the desktop picker during the system trial. The local relay test does not exercise Wintun or the signed-in client. |
 
 For an independent x64 control, manually select `discord_media_only` on

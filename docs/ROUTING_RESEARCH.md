@@ -1,5 +1,51 @@
 # Routing Research Notes
 
+## Windows Discord same uplink comparison, 2026-12-13
+
+The [public APNG](https://cdn.discordapp.com/stickers/781291131828699156.png)
+is 471,047 bytes. On the original bridged connection the staged ARM64
+0.1.8 executable (`61ebe05560580d70113a23ff8bda379693694e2e21aec15fa8d0859ef18402b8`)
+still stopped at 24,474 and 23,590 bytes. Two unrelated HTTP/1.1 GETs
+in the same guest completed (415,386 bytes from GitHub matching the
+checked-in file and 87,533 bytes from cdnjs). Direct Schannel to the
+sticker timed out before HTTP. No Geph, Wintun activation or Mac relay.
+
+A temporary ARM64 harness selected one public IPv4 endpoint in the
+current answer, verified the local source stayed the same and opened a
+fresh connection for each request. The client, certificate verification,
+request, relay and first strategy stayed the same. The interface-bound
+socket delivered 24,472 bytes and the OS-selected socket delivered
+23,601. Windows per-connection extended counters were disabled and left
+alone. Keep interface binding in the product to prevent route recapture.
+
+On the Mac a separate test socket explicitly used Wi-Fi instead of the
+default tunnel. The same Rustls check and relay against the same peer
+also stopped at 23,601 bytes. An independent OpenSSL client without the
+Slipstream relay timed out during an ordinary handshake. With the same
+initial TLS record layout and timing as the Windows test it received
+HTTP 200 and then stalled. Varying how many writes carried the same GET
+changed how much of the file arrived.
+
+| Mac control | TCP packets sent | TCP packets received | Body bytes |
+|---|---:|---:|---:|
+| Rustls through the test relay | 3 | 22 | 23,601 |
+| OpenSSL, one request write | 5 | 20 | 19,505 |
+| OpenSSL, three writes | 8 | 17 | 15,387 |
+| OpenSSL, six writes | 10 | 15 | 13,529 |
+
+These are macOS `TCP_CONNECTION_INFO` counters, not a packet capture
+or a Windows packet count. One separate 60-second OpenSSL observation
+stayed at 5 sent, 20 received and 19,494 body bytes. The consistent sum
+of 25 on this path suggests a connection-level limit. It does not identify
+the party responsible. The [native GitHub run](#windows-discord-independent-x64-comparison-2026-12-13)
+used another network and OS. The remaining control is to keep the same
+Windows VM and binary and change only the Internet connection.
+
+The local diagnostic build reported a timeout reading an unfinished
+upstream TLS record at 24,476 bytes. This explains the client EOF on
+that run. No timeout or policy change restored the missing bytes.
+Do not treat working HTTP ranges in a separate client as a desktop fix.
+
 ## Windows Discord independent x64 comparison, 2026-12-13
 
 [Run 49119310901, attempt 1](https://github.com/aiwaki/slipstream/actions/runs/49119310901/job/151096723272)

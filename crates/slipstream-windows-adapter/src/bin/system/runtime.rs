@@ -324,9 +324,28 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         let result = runtime
             .block_on(async { timeout(Duration::from_secs(18), check_media(&gateway)).await });
         runtime.shutdown_background();
-        return result.map_err(|_| {
+        let transfer = result.map_err(|_| {
             io::Error::new(io::ErrorKind::TimedOut, "Discord media check timed out")
         })?;
+        // This session has exactly one request. A closed duplex stream can
+        // look like EOF to Rustls even when the upstream reader timed out.
+        // Only use a recorded relay outcome, never infer it from body size.
+        return transfer.map_err(|error| {
+            let ends = gateway.session.relay_ends();
+            if ends.record_timeout == 1 {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("{error} (upstream read timed out inside a TLS record)"),
+                )
+            } else if ends.partial_eof == 1 {
+                io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!("{error} (upstream closed inside a TLS record)"),
+                )
+            } else {
+                error
+            }
+        });
     }
     // SAFETY: static handler, installed once for this foreground process.
     if unsafe { SetConsoleCtrlHandler(Some(cancel), 1) } == 0 {

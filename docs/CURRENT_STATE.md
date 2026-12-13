@@ -2,12 +2,26 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 13
 
+**Large stickers still stall on the original connection.**
+[Same uplink comparison](ROUTING_RESEARCH.md#windows-discord-same-uplink-comparison-2026-12-13)
+reproduced the truncation with and without Windows interface binding and
+on the Mac's physical Wi-Fi. The earlier full Mac download used a tunnel.
+Keep the staged binary intact for the second network test below.
+
+Local diagnostics based on 81bf2dcea preserve read error kinds and distinguish
+upstream TLS timeouts from a close. Three focused tests passed on Windows
+ARM64 and macOS, plus formatting and ARM64 Clippy. The temporary ARM64
+ZIP in `media018/uplink-comparison/` reproduced a record timeout at
+24,476 bytes. No install or policy change. See the independent controls
+in `media018/direct-control/control-{count,wait}.log`.
+
 Published [Windows source branch](https://github.com/aiwaki/slipstream/tree/codex/windows-desktop)
-at 555a1b484. No release. Main aa7e63e75 (#512) unchanged. Fixed speculative
-connection EOF and parallel address learning. Added the standalone
+at 555a1b484, then docs only at 81bf2dcea. No release. Main aa7e63e75
+(#512) unchanged. Fixed speculative connection EOF and parallel address
+learning. Added the standalone
 `--check-discord-media` command for a single verified public download.
 
-**Large stickers still fail in Parallels.** [Windows socket measurements](ROUTING_RESEARCH.md#windows-discord-socket-counters-2026-12-13)
+[Windows socket measurements](ROUTING_RESEARCH.md#windows-discord-socket-counters-2026-12-13)
 show an empty receive queue with all inbound bytes read before timeout.
 The installed ARM64 check explicitly failed at 23,623/471,047 bytes.
 The x64 ZIP under emulation failed at 24,479. No new desktop trial.

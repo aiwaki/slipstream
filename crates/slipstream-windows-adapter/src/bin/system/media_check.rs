@@ -86,14 +86,19 @@ async fn verify(mut stream: impl AsyncRead + Unpin, length: usize, sha: &str) ->
     hash.update(&buf[offset..used]);
     let mut received = used - offset;
     while received < length {
-        let n = match stream.read(&mut buf).await {
-            Ok(0) | Err(_) => {
-                return Err(io::Error::other(format!(
-                    "Incomplete Discord sticker: {received}/{length} bytes"
-                )))
-            }
-            Ok(n) => n,
+        let incomplete = |kind| {
+            io::Error::new(
+                kind,
+                format!("Incomplete Discord sticker: {received}/{length} bytes"),
+            )
         };
+        let n = stream
+            .read(&mut buf)
+            .await
+            .map_err(|error| incomplete(error.kind()))?;
+        if n == 0 {
+            return Err(incomplete(io::ErrorKind::UnexpectedEof));
+        }
         hash.update(&buf[..n]);
         received += n;
     }
@@ -124,12 +129,35 @@ mod tests {
         let error = verify(short.as_slice(), payload.len(), &sha)
             .await
             .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
         assert!(error.to_string().contains("24959/471047"));
         let mut changed = [header.as_slice(), &payload].concat();
         *changed.last_mut().unwrap() ^= 1;
         assert!(verify(changed.as_slice(), payload.len(), &sha)
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn media_check_keeps_read_errors_distinct_from_a_short_body() {
+        // The relay can fail while a TLS record is only partially received.
+        // The last HTTP byte count and the reason are both useful.
+        let response = b"HTTP/1.1 200 OK\r\nContent-Length: 471047\r\n\r\nabc";
+        struct Reset;
+        impl AsyncRead for Reset {
+            fn poll_read(
+                self: std::pin::Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+                _: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<io::Result<()>> {
+                std::task::Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()))
+            }
+        }
+        let error = verify(response.as_slice().chain(Reset), 471_047, "")
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+        assert!(error.to_string().contains("3/471047"));
     }
 
     #[tokio::test]
