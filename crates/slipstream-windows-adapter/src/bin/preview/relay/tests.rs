@@ -181,6 +181,28 @@ fn more_uploads_do_not_postpone_first_response_deadline() {
     assert!(p.deadline() > deadline);
 }
 
+// curl can finish (or hit its own deadline) while the remote peer keeps
+// its half of the tunnel open. Keep both outcomes for the failure report.
+async fn observe_transfer<T>(
+    client: impl std::future::Future<Output = T>,
+    relay: impl std::future::Future<Output = ()>,
+    budget: Duration,
+) -> (Option<T>, bool) {
+    let (client, relay) = tokio::join!(timeout(budget, client), timeout(budget, relay));
+    (client.ok(), relay.is_ok())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn stalled_peer_preserves_client_result() {
+    let result = observe_transfer(
+        std::future::ready((28, 17_898)),
+        std::future::pending(),
+        Duration::ZERO,
+    )
+    .await;
+    assert_eq!(result, (Some((28, 17_898)), false));
+}
+
 // Manual public-site check, separate from offline CI. Windows requires the
 // child PID. The host test only accepts a single fixed CONNECT target.
 #[tokio::test(flavor = "current_thread")]
@@ -254,15 +276,18 @@ async fn public_https_pages() {
             }
             session.handle(socket).await
         };
-        let (output, ()) = timeout(Duration::from_secs(30), async {
-            tokio::join!(output, serve)
-        })
-        .await
-        .unwrap();
-        let output = output.unwrap();
+        let (output, drained) = observe_transfer(output, serve, Duration::from_secs(30)).await;
         let stats = session.stats.lock().unwrap();
+        let Some(Ok(output)) = output else {
+            println!(
+                "{url} curl result unavailable relay={} opened={} drained={drained} error={:?}",
+                stats.received, stats.opened, stats.last_error
+            );
+            failures.push(url);
+            continue;
+        };
         println!(
-            "{url} exit={:?} body={} relay={} opened={} error={:?}",
+            "{url} exit={:?} body={} relay={} opened={} drained={drained} error={:?}",
             output.status.code(),
             output.stdout.len(),
             stats.received,
@@ -270,6 +295,7 @@ async fn public_https_pages() {
             stats.last_error
         );
         if !output.status.success()
+            || !drained
             || stats.opened != 1
             || stats.received < output.stdout.len() as u64
             || !String::from_utf8_lossy(&output.stdout).contains(marker)

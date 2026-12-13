@@ -16,16 +16,23 @@ recheck completed through both paths (539763 bytes via the relay, 539999
 via system curl). The reason for the intermittent timeout remains unknown.
 The new Windows workflow passed actionlint. No remote run or release yet.
 
-Build source `935ee64c5`. Local `checks.json` beside the installers records
-the payload and setup hashes and both host observations. Windows 11 ARM64
-reached sign-in after an orphaned VM process was terminated with user
-approval and Parallels completed its automatic disk consistency check.
-No current user session was available. VM confirmed **paused** with no
-files transferred and no install attempted. Resume after an interactive
-Windows sign-in is possible. Use Parallels `--current-user` only. Verify
-native tests, per-user installation, rendered Edge tabs and profile cleanup.
-Keep the preview installed, then pause the VM. Native x64 installation
-and the separate production service gates below remain open.
+Build `935ee64c5` installed per user on Windows 11 ARM64 in Parallels.
+Verified both installed hashes, Start shortcut and uninstall entry.
+16 offline tests passed natively and 16 under x64 emulation. Edge rendered
+Example Domain and GitHub. Entering rust-lang.org on the Russian dashboard
+opened a styled page. TestGlider stayed blank, then showed broken layout
+and a missing image on reload. **Public HTTPS check failed.** Windows curl
+timed out at 17,898 of 241,531 bytes both directly and via the preview.
+The test now preserves curl results when the peer leaves a tunnel open.
+That regression passed on ARM64 and macOS. See local `checks.json` and
+`guest-validation.json` beside the installers.
+
+Closing Edge removed the profile, listener and preview process. Removed
+staged test files and kept the installation. Parallels 27.0.0 aborted
+during pause after cleanup. Windows booted back to sign-in and the VM
+was then confirmed **paused**. Next isolate the incomplete transfers on
+the guest before claiming reliable page loads. Native x64 installation
+and production service qualification remain open.
 
 ## Windows — service diagnostics and sleep/wake, December 13
 
