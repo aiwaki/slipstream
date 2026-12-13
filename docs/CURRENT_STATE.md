@@ -2,7 +2,7 @@
 
 ## Windows — Discord media, Preview 0.1.6 candidate, December 13
 
-Local `codex/windows-desktop` after 4a7f15196, unpublished. Main aa7e63e75
+Local `codex/windows-desktop` tested at 369db2e26, unpublished. Main aa7e63e75
 and #512 unchanged, CI and audit green. [Delayed connections](ROUTING_RESEARCH.md#windows-discord-media-on-delayed-connections-2026-12-13):
 separated idle time from TLS parsing and collected the first short writes
 on the two local asset hosts. Host browser/system tests 45/24, guest
@@ -12,14 +12,17 @@ on the two local asset hosts. Host browser/system tests 45/24, guest
 Edge in three isolated gateway runs loaded all nine images and parsed
 Wave three times. **Open**: identity curl 56 at 24,362/173,015 bytes.
 
-Windows 11 paused. Both installed shortcuts still use 0.1.5. Its old
-trial launcher was stopped while awaiting UAC. No preview routes or
-adapter remained. Dismiss any stale prompt on resume. System 0.1.6
-staged in `%LOCALAPPDATA%\Slipstream System Preview\candidate-016`
+Windows 11 paused. Both installed shortcuts still use 0.1.5. Tested System
+0.1.6 from `%LOCALAPPDATA%\Slipstream System Preview\candidate-016`
 (EXE SHA256 `dc30b53cfd0cbd5d439eea21f65780ff07df9cb409fe63af846b4fdb3d6dfc78`).
-Preflight passed. Next run `scripts/windows-preview/system-smoke.ps1`
-against this directory with `-Trial -DiscordEdge -DiscordMedia` and
-user UAC. Wintun, Discord Desktop media, voice and streams remain open.
+All three Wintun trials restored the baseline. No preview routes or
+adapter remain. **Desktop media failed** despite Edge avatars and Wave.
+[Same-pack comparison](ROUTING_RESEARCH.md#windows-desktop-sticker-picker-2026-12-13)
+in the isolated gateway completed 12/12 small WebPs and 0/12 full PNGs.
+Local receipts in `media016/desktop-20261213/`. The strengthened
+`system-smoke.ps1` rejects a truncated animation offline. Next locate the
+first short read on the public APNG, then retest Wintun and the desktop
+picker. Attachments, two-way voice and streams remain unverified.
 
 ## Windows — Discord media, Preview 0.1.5, December 13
 

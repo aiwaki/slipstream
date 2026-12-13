@@ -20,6 +20,10 @@ if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $ExpectedSha256)
 if ($LASTEXITCODE -ne 0) { throw 'Preflight failed.' }
 if (!$Trial) { return }
 
+# Public Cheerful Choco animation. A small avatar and compressed Wave can
+# both succeed while this 25-frame APNG ends mid-transfer after HTTP 200.
+$packSticker = 'stickers/781291131828699156.png'
+
 function Test-SlipstreamDiscordMedia {
     # Public fixtures only. Do not fetch a private attachment, inherit curl
     # options from the user profile or follow a redirect to another host.
@@ -27,7 +31,7 @@ function Test-SlipstreamDiscordMedia {
     $stickerPath = 'stickers/749054660769218631.json'
     $failures = @()
     $stickerHash = $null
-    foreach ($case in 'embed/avatars/0.png','embed/avatars/1.png','compressed','identity') {
+    foreach ($case in 'embed/avatars/0.png','embed/avatars/1.png','compressed','identity',$packSticker) {
         $asset = if ($case.EndsWith('.png')) { $case } else { $stickerPath }
         # Exercise ordinary content negotiation AND the larger plain response.
         # Parsing the full animation is required in either case.
@@ -49,9 +53,18 @@ function Test-SlipstreamDiscordMedia {
                     [BitConverter]::ToString($bytes, $bytes.Length - 12) -ne '00-00-00-00-49-45-4E-44-AE-42-60-82') {
                     throw "Incomplete PNG for $asset."
                 }
+                $expectedSide = 256
+                if ($asset -eq $packSticker) {
+                    $expectedSide = 320
+                    # GDI+ can decode the first frame even if later frames are missing.
+                    if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne
+                        '3e8aec79eb0b30189b134dda40c227b64eb18cc0663e70dd9057c11885eebf4c') {
+                        throw 'Unexpected animation bytes. Verify the public APNG fixture.'
+                    }
+                }
                 $bitmap = [Drawing.Bitmap]::new($file)
                 try {
-                    if ($bitmap.Width -ne 256 -or $bitmap.Height -ne 256) { throw 'Invalid dimensions.' }
+                    if ($bitmap.Width -ne $expectedSide -or $bitmap.Height -ne $expectedSide) { throw 'Invalid dimensions.' }
                     $null = $bitmap.GetPixel($bitmap.Width - 1, $bitmap.Height - 1)
                     "Decoded $asset via preview ($($bitmap.Width)x$($bitmap.Height))"
                 } finally { $bitmap.Dispose() }
@@ -92,6 +105,7 @@ function Test-SlipstreamDiscordEdge {
         foreach ($n in 0,1,2) {
             $html += "<img src='https://cdn.discordapp.com/embed/avatars/$n.png' onload='this.alt=this.naturalWidth+&quot;x&quot;+this.naturalHeight'>"
         }
+        $html += "<img id='pack' data-src='https://cdn.discordapp.com/$packSticker' onload='this.alt=this.naturalWidth+&quot;x&quot;+this.naturalHeight'>"
         # A synchronous public request keeps dump-dom from completing before
         # the animation has been parsed. The outer process deadline still applies.
         $html += @'
@@ -102,6 +116,22 @@ wave.send();
 const animation = JSON.parse(wave.responseText);
 if (wave.status === 200 && animation.layers.length && animation.op > animation.ip) {
     document.body.id = "wave-" + new TextEncoder().encode(wave.responseText).length;
+}
+</script>
+<script>
+// Edge fires load for a truncated first frame. Check the same bytes we
+// render. Synchronous window XHR needs a one-byte charset for binary data.
+const pack = document.getElementById("pack");
+const png = new XMLHttpRequest();
+png.open("GET", pack.dataset.src, false);
+png.overrideMimeType("text/plain; charset=x-user-defined");
+png.send();
+if (png.status === 200 && png.responseText.length === 471047) {
+    const bytes = Uint8Array.from(png.responseText, c => c.charCodeAt(0));
+    const end = [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130];
+    if (end.every((byte, i) => byte === bytes[bytes.length - end.length + i])) {
+        pack.src = URL.createObjectURL(new Blob([bytes], {type: "image/png"}));
+    }
 }
 </script>
 '@
@@ -125,11 +155,12 @@ if (wave.status === 200 && animation.layers.length && animation.op > animation.i
             }
         }
         $images = [regex]::Matches($dom, 'alt="256x256"').Count
+        $apng = $dom.Contains('alt="320x320"')
         $wave = [regex]::Match($dom, '<body id="wave-([1-9][0-9]*)"')
-        if ($images -ne 3 -or !$wave.Success) {
-            throw "Edge decoded $images/3 images, parsed Wave=$($wave.Success)."
+        if ($images -ne 3 -or !$apng -or !$wave.Success) {
+            throw "Edge decoded $images/3 avatars, APNG=$apng, parsed Wave=$($wave.Success)."
         }
-        "Edge decoded 3/3 images and parsed Wave ($($wave.Groups[1].Value) decoded bytes)."
+        "Edge decoded 3/3 avatars and the 320x320 APNG, and parsed Wave ($($wave.Groups[1].Value) decoded bytes)."
     } finally {
         # Edge can hold the fresh profile open briefly while its helpers exit.
         for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath $root); $i++) {

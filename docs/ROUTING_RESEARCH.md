@@ -24,10 +24,49 @@ prove that Wintun or the signed-in desktop app delivered the bytes.
   even when the browser renders. A separate local stack test drains
   173,015 bytes and FIN after a stalled reader resumes.
 
-Next run the packaged system trial with `-DiscordEdge -DiscordMedia`
-without a test driver. Check the original routes after trial exit and
-confirm desktop rendering separately. The public CDN does not exercise
-signed attachments on media.discordapp.net.
+## Windows desktop sticker picker, 2026-12-13
+
+Ran the packaged 0.1.6 system candidate on Windows 11 ARM64 without Geph.
+With Wintun active, `-Trial -DiscordEdge -DiscordMedia` passed STUN and
+HTTPS. Edge decoded three avatars and parsed compressed Wave. Schannel
+decoded two avatars and parsed the same animation, then failed the
+identity request at 24,354 bytes (curl 56). The media check failed.
+
+In the signed-in desktop client, the channel opened and some images
+appeared. Two previews showed errors while routing was active. Opening
+Discord earlier in another trial produced 31 distinct HTTPS source ports
+on the preview interface. One server sticker appeared, but all 12 visible
+Cheerful Choco tiles showed errors near teardown. Fetch errors started
+before shutdown. The last group overlapped disconnection. Neither the
+socket count nor those errors identify a specific sticker request. Cached
+images are possible. No sticker was sent. All three trials restored the
+original IPv4 routes, DNS, proxy settings and preview adapter count.
+
+For an independent comparison, used the first 12 public sticker IDs in
+that pack from the [public catalog](https://discord.com/api/v10/sticker-packs).
+Each group used concurrent Schannel requests through the delayed loopback
+gateway above, without Wintun or a Discord session. These are controlled
+requests, not a reconstruction of the client's encrypted traffic.
+
+| Response | Complete | Observation |
+|---|---:|---|
+| WebP at size 160 | 12/12 | 3,256–8,488 bytes, RIFF lengths matched |
+| Original PNG | 0/12 | HTTP 200 then curl 56, 11 of 12 stopped between 23,251 and 24,959 bytes, one at 10,763 |
+
+The [first animation](https://cdn.discordapp.com/stickers/781291131828699156.png)
+arrived on the Mac at 471,047 bytes over HTTP/1.1. A direct Windows
+control timed out before HTTP. This reproduces the failure outside
+Discord and Wintun. It does not isolate the upstream cause.
+
+Edge reported 320×320 and fired `load` for the first 23,623 bytes alone.
+The updated smoke test checks length and PNG end marker before rendering
+the same bytes. The Schannel test also pins the SHA-256 of all 25 frames.
+Both offline controls accepted the complete animation and rejected the
+prefix. Schannel also rejected an altered byte. The revised isolated
+Edge run hit its 22-second deadline. The new check still needs a Wintun
+run after the transfer issue is fixed. Next compare bytes and EOF timing
+at the upstream socket and client writer using the public fixture. Do not
+log payloads, private URLs or messages.
 
 ## Windows Discord images and voice setup, 2026-12-13
 
