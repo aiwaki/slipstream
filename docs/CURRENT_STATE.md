@@ -16,11 +16,16 @@ recheck completed through both paths (539763 bytes via the relay, 539999
 via system curl). The reason for the intermittent timeout remains unknown.
 The new Windows workflow passed actionlint. No remote run or release yet.
 
-The Windows 11 ARM64 VM reached sign-in after Parallels released an orphan
-disk lock and completed its consistency check. Next verify native tests,
-per-user installation, the browser window and profile cleanup. Keep the
-preview installed, then pause the VM. Native x64 installation and the
-separate production service gates below remain open.
+Build source `935ee64c5`. Local `checks.json` beside the installers records
+the payload and setup hashes and both host observations. Windows 11 ARM64
+reached sign-in after an orphaned VM process was terminated with user
+approval and Parallels completed its automatic disk consistency check.
+No current user session was available. VM confirmed **paused** with no
+files transferred and no install attempted. Resume after an interactive
+Windows sign-in is possible. Use Parallels `--current-user` only. Verify
+native tests, per-user installation, rendered Edge tabs and profile cleanup.
+Keep the preview installed, then pause the VM. Native x64 installation
+and the separate production service gates below remain open.
 
 ## Windows — service diagnostics and sleep/wake, December 13
 
