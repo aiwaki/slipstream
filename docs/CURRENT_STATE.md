@@ -2,6 +2,15 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 13
 
+**[Failure after progress](ROUTING_RESEARCH.md#windows-discord-write-failures-after-progress-2026-12-13).**
+Fixed upstream write failure feedback on reused connections. A client reset
+preserves the working address. Host relay tests 31 passed, 4 skipped.
+Windows ARM64 10 passed. Format, host and x64 Clippy and offline PowerShell
+checks passed. Edge still decoded 2/12 with an upstream read error. Keep the
+desktop gate open. Compare the same full APNG with the reference service
+confirmed active on the physical PC. Logs under `media018/write/`.
+No install. Zero test processes or adapters, VM suspended.
+
 **[Reused media connections](ROUTING_RESEARCH.md#windows-discord-reused-connections-2026-12-13).**
 Windows kept retransmitting an unacknowledged write after three WebPs.
 Bound retransmission on the two local asset hosts. Sequential HTTP/1.1

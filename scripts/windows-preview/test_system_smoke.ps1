@@ -53,8 +53,10 @@ function Get-ItemPropertyValue {
     if ($null -eq $profileValue) { throw 'unavailable' }
     return $profileValue
 }
-foreach ($profileValue in 'general', 'general (ALT11)', 'general (ALT 2).bat', 'C:\private\general.bat', "general`n", $null) {
-    $expected = if ($profileValue -in 'general', 'general (ALT11)', 'general (ALT 2).bat') {
+$labels = @('general', 'general (ALT11)', 'general (ALT 2).bat', 'General-BF (ALT2).bat', 'General-BF (FAKE TLS AUTO ALT3)')
+$invalid = @('C:\private\general.bat', 'C:\private\General-BF.bat', 'general-other', "general`n", $null)
+foreach ($profileValue in ($labels + $invalid)) {
+    $expected = if ($profileValue -in $labels) {
         $profileValue
     } else { 'unknown' }
     if ((& $reference) -ne "Running profile=$expected") { throw 'Unexpected reference label.' }

@@ -1,5 +1,32 @@
 # Routing Research Notes
 
+## Windows Discord write failures after progress, 2026-12-13
+
+The relay recorded upstream write errors only during the first TLS flight.
+On a loopback TCP pair, two complete records (32,778 bytes) followed by
+a broken upstream write produced `Progress`. The failed peer stayed first.
+The relay now records both the first write timeout and later upstream write
+errors. The same test demoted that peer after 32,778 bytes and withdrew its
+live preference after 262,224 bytes. A client read reset at 262,224 bytes
+left the preference intact. No client data was replayed.
+
+On the same Windows 11 ARM64 uplink, a fresh Edge profile using default
+protocol negotiation still decoded 2/12 public WebPs through the updated
+gateway. Six connections reached the fixture. The last connection delivered
+19,363 encrypted bytes, then ended with an upstream read error. The relay
+counted zero upload errors. This run cannot be explained by the write bug.
+The local fixture did not activate an adapter or change browser settings.
+
+The physical PC had no default IPv6 route. The folder included
+`General-BF` labels and only a February 23 report in the test results
+directory. A filename cannot establish the active service profile. The
+offline comparison tests now accept bounded `General-BF` labels and reject
+paths, newlines and unrelated prefixes. No service state was changed.
+
+Local evidence in `crates/slipstream-windows-adapter/target/dist/system-preview/media018/write/`
+includes `before.log`, `after.log`, `host.log`, `write-native.log`,
+`smoke.log` and `edge/production-default.{txt,log}`.
+
 ## Windows Discord reused connections, 2026-12-13
 
 The loopback relay delivered all seven synthetic records matching the

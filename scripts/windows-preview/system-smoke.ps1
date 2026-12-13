@@ -41,7 +41,7 @@ function Get-SlipstreamReferenceState {
         $name = Get-ItemPropertyValue -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\zapret' `
             -Name 'zapret-discord-youtube' -ErrorAction Stop
     } catch { $name = $null }
-    if ($name -isnot [string] -or $name -notmatch '\Ageneral( \([a-z0-9 _-]{1,40}\))?(\.bat)?\z') {
+    if ($name -isnot [string] -or $name -notmatch '\Ageneral(?:-bf)?( \([a-z0-9 _-]{1,40}\))?(\.bat)?\z') {
         $name = 'unknown'
     }
     return "$($service.Status) profile=$name"

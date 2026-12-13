@@ -1137,6 +1137,76 @@ fn transport_feedback_separates_upload_failure_and_client_cancel() {
     assert_eq!(p.outcome(false), Outcome::Ignore);
 }
 
+struct ReadFault;
+impl AsyncRead for ReadFault {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        _: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::task::Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()))
+    }
+}
+
+#[tokio::test]
+async fn reused_media_write_error_withdraws_only_the_failed_peer() {
+    for (frames, client_reset) in [(2, false), (16, false), (16, true)] {
+        let s = session();
+        let policy = s.classify("cdn.discordapp.com").unwrap();
+        let (mut client, inbound) = tokio::io::duplex(8192);
+        let (reader, writer) = tokio::io::split(inbound);
+        let inbound = tokio::io::join(reader.chain(ReadFault), writer);
+        let (outbound, mut server) = pair().await;
+        let peer = outbound.peer_addr().unwrap();
+        let control = outbound.into_std().unwrap();
+        let outbound = TcpStream::from_std(control.try_clone().unwrap()).unwrap();
+        let mut hello = [0; 105];
+        hello[..9].copy_from_slice(&[22, 3, 1, 0, 100, 1, 0, 0, 96]);
+        let mut record = vec![0; 16389];
+        record[..5].copy_from_slice(&[23, 3, 3, 64, 0]);
+        let reply = record.repeat(frames);
+        let mut received = vec![0; reply.len()];
+        timeout(Duration::from_secs(5), async {
+            tokio::join!(s.relay_tls(inbound, outbound, &policy), async {
+                client.write_all(&hello).await.unwrap();
+                server.read_exact(&mut [0; 115]).await.unwrap();
+                tokio::try_join!(server.write_all(&reply), client.read_exact(&mut received),)
+                    .unwrap();
+                assert_eq!(received, reply);
+                if client_reset {
+                    // Closing this input exposes the chained read error.
+                    client.shutdown().await.unwrap();
+                } else {
+                    // Leave the upstream read half open so no reset or EOF
+                    // can supply the failure signal on that side.
+                    control.shutdown(std::net::Shutdown::Write).unwrap();
+                    client.write_all(b"next").await.unwrap();
+                }
+            });
+        })
+        .await
+        .unwrap();
+        let other = "127.0.0.2:443".parse().unwrap();
+        let mut peers = if client_reset {
+            [other, peer]
+        } else {
+            [peer, other]
+        };
+        s.learning
+            .lock()
+            .unwrap()
+            .rank(&policy, Instant::now(), &mut peers);
+        let expected = if client_reset { peer } else { other };
+        assert_eq!(
+            peers[0], expected,
+            "{frames} records, client reset={client_reset}"
+        );
+        let stats = s.stats.lock().unwrap();
+        assert_eq!(stats.ends.upload_error, 1);
+        assert_eq!((stats.failed, stats.geph), (u64::from(!client_reset), 0));
+    }
+}
+
 #[tokio::test]
 async fn media_batch_preserves_order_cap_and_later_writes() {
     // Each chained reader supplies one short read regardless of packet timing.
@@ -1221,17 +1291,7 @@ async fn media_batch_does_not_wait_for_a_second_chunk_or_eof() {
 
 #[tokio::test]
 async fn media_batch_delivers_buffered_data_before_a_read_error() {
-    struct Fault;
-    impl AsyncRead for Fault {
-        fn poll_read(
-            self: std::pin::Pin<&mut Self>,
-            _: &mut std::task::Context<'_>,
-            _: &mut tokio::io::ReadBuf<'_>,
-        ) -> std::task::Poll<io::Result<()>> {
-            std::task::Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()))
-        }
-    }
-    let input = b"first".as_slice().chain(Fault);
+    let input = b"first".as_slice().chain(ReadFault);
     let mut bytes = vec![];
     let mut closed = false;
     let err = pump(

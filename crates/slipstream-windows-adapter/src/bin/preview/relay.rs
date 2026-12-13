@@ -452,13 +452,14 @@ impl Session {
                     IO_TIMEOUT,
                     records::write_flight(&mut sw, &flight, cap, pace_header(policy, cap)),
                 )
-                .await?;
+                .await
+                .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
                 if result.is_err() {
                     progress.lock().unwrap().upload_failed = true;
                     return result;
                 }
             }
-            pump(
+            let result = pump(
                 cr,
                 sw,
                 PumpStart::upload(discord_asset(policy)),
@@ -468,7 +469,15 @@ impl Session {
                 },
                 |_| progress.lock().unwrap().client_done = true,
             )
-            .await
+            .await;
+            if result.is_err() {
+                // pump signals input_closed before returning a client read
+                // error or shutting down after FIN. A failure with input
+                // still open is an upstream write, even on a reused socket.
+                let mut p = progress.lock().unwrap();
+                p.upload_failed = !p.client_done;
+            }
+            result
         };
         let mut hint_id = None;
         let download = pump(
