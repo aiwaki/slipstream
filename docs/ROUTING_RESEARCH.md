@@ -58,6 +58,30 @@ the relay twice. The updater connected directly and its manifest requests
 reset twice (Windows 10054). This test cannot establish desktop startup
 with System Preview 0.1.3. Neither trial exercised calls or streaming.
 
+### Installed Discord Desktop with System Preview 0.1.3
+
+On Windows 11 ARM64, started the installed system binary (SHA-256 prefix
+`c64fd9684a33`) for one 90-second trial with Geph off. After the preview
+routes appeared, launched the signed Discord client once from its normal
+Start menu shortcut. The updater requested its manifest at 15:31:46.522
+local time and reported up to date at 15:31:47.495. Required modules were
+already installed. The updater window was gone by the 16-second sample.
+
+The client also opened Edge for browser handoff. That tab appeared blank
+when observed. Brought the desktop window forward and verified the login
+fields, button and QR code there. The form remained after closing the
+handoff tab. No refresh, restart, sign-in or handoff completion. This
+confirms one successful desktop launch. It does not isolate the effect of
+address selection from the earlier module installation.
+
+Observed up to six simultaneous Discord TCP connections via Wintun.
+HTTPS returned 200 and two STUN transactions succeeded through the
+adapter. Exit code 0, no adapter left, matching IPv4 route rows, IPv4 DNS
+servers and user proxy settings. Quit Discord via its tray menu and
+verified no Discord or preview processes before pausing the VM. For the
+next test, check actual message delivery, two-way voice and stream
+playback separately. STUN alone does not establish any of these.
+
 ## Windows 11 System Preview and Discord, 2026-12-13
 
 The ARM64 guest ran two separate 90-second Wintun trials. Each had

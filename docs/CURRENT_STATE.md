@@ -2,9 +2,10 @@
 
 ## Windows — Discord cold start in Preview 0.1.3, December 13
 
-Local `codex/windows-desktop` after 3a20a77f8. Remote main aa7e63e75
+Local `codex/windows-desktop` tested at 6e083cf7a71a. Remote main aa7e63e75
 (#512) green, no remote Windows branch or release. Local unsigned ARM64
-and x64 packages, `SHA256SUMS`, `cold-runs.log` and `system-012-trial.log`
+and x64 packages, `SHA256SUMS`, `cold-runs.log`, `system-012-trial.log`
+and `system-013-trial.log`
 under `crates/slipstream-windows-adapter/target/dist/system-preview/discord/`.
 Verified both installed ARM64 previews (browser ae2d55419be6, system
 c64fd9684a33), shortcuts and system preflight. Host 40 browser and
@@ -12,16 +13,16 @@ c64fd9684a33), shortcuts and system preflight. Host 40 browser and
 
 [Discord observations](ROUTING_RESEARCH.md#windows-discord-first-load-and-desktop-startup-2026-12-13):
 fresh browser relay and Edge sign-in form 3/3, plus visible Edge login
-without refresh. Reinstalled Discord downloaded all required modules on
-the 0.1.2 system trial but stayed at the splash. A process-only proxy in
-a separate 0.1.3 test missed the updater (10054 twice). No sign-in.
-After cleanup zero preview routes, adapters, test profiles or client
-processes. Windows 11 paused. Both previews and Discord remain installed.
+without refresh. On the 0.1.3 system trial the installed Discord client
+passed the update check and displayed the sign-in form on one normal
+Start menu launch. Verified the desktop window separately from Edge.
+HTTPS and two UDP STUN checks passed. IPv4 routes, DNS and proxy matched
+the baseline after exit. Zero preview adapters, routes or client processes
+left. Windows 11 paused. Both previews and Discord remain installed.
 
-Next, with approval for a new timed system trial, start the normal Discord
-launcher after 0.1.3 routing becomes active and verify the actual login UI.
-Check cleanup and return VM to pause. Calls, streaming and x64 execution
-remain untested.
+Next, arrange a user-led session to verify signed-in messaging, two-way
+audio and stream playback. No account used in this test. Repeatability
+of desktop startup, browser handoff and native x64 execution remain open.
 
 ## Windows — foreground IPv4 System Preview 0.1.2, December 13
 
