@@ -780,6 +780,9 @@ therefore stays phased and closed to production traffic:
    not claim a physical AMD64 reboot. The next bounded gates are
    production-host sleep/wake recovery and full updater/uninstall
    orchestration, still without production networking composition.
+   The [Windows diagnostics](../crates/slipstream-windows-adapter/README.md#windows-diagnostics)
+   and [sleep/wake test](RESILIENCE.md#windows-sleep-and-wake) cover the first
+   of these. An attended service run on a sleep-capable host remains open.
 8. Compose packet effects into the production SCM host only after every earlier
    gate is green and teardown proves no adapter, route, process, or durable
    ownership residue.

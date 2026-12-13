@@ -192,6 +192,8 @@ fn native_workflow_parses_harness_on_both_windows_architectures() {
             "crates/slipstream-windows-adapter/**",
             "scripts/run_bounded_windows_cargo_test.ps1",
             "scripts/qualify_windows_production_host_reboot.ps1",
+            "scripts/test_windows_production_host_sleep_wake.ps1",
+            "app-tauri/src-tauri/icons/64x64.png",
             "vendor/wintun/**",
         ],
         "main push qualification must remain bounded to Windows packet-adapter inputs"

@@ -18,6 +18,11 @@ test = false
 bench = false
 
 [[bin]]
+name = "slipstream-windows-status"
+path = "src/bin/status/main.rs"
+bench = false
+
+[[bin]]
 name = "slipstream-disposable-service"
 path = "tests/fixtures/windows_service_fixture.rs"
 required-features = ["disposable-windows-service-fixture"]
@@ -54,12 +59,15 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_LibraryLoader",
+  "Win32_System_Power",
   "Win32_System_Rpc",
   "Win32_System_Services",
   "Win32_System_SystemInformation",
   "Win32_System_SystemServices",
   "Win32_System_Threading",
+  "Win32_UI_Controls",
   "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]

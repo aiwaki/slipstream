@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "contract": "slipstream.windows_production_host_sleep_wake",
+  "contract_version": 1,
+  "service_name": "dev.slipstream.service",
+  "harness": {
+    "script": "scripts/qualify_windows_production_host_reboot.ps1",
+    "scenario": "SleepWake",
+    "phases": ["prepare", "resume", "cleanup"],
+    "state_file": "transaction-v1.json",
+    "result_file": "result-v1.json",
+    "automatic_sleep": false
+  },
+  "evidence": {
+    "log": "System",
+    "provider": "Microsoft-Windows-Kernel-Power",
+    "maximum_cycles": 1,
+    "classic": { "entry": 42, "resume": 107, "effective_states": [2, 3, 4] },
+    "modern_standby": { "entry": 506, "resume": 507 },
+    "retain_preparation_watermark": true,
+    "same_boot_and_process_creation_time": true,
+    "same_pid": true,
+    "preserve_sentinel_and_network_settings": true,
+    "exact_uninstall_required": true,
+    "production_networking_composition": false
+  },
+  "runtime_evidence": {
+    "required_result": "slipstream.windows_production_host_sleep_wake_result",
+    "required_outcome": "passed",
+    "physical_sleep_claimed_by_static_contract": false
+  }
+}

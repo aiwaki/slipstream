@@ -323,12 +323,43 @@ runtime result. After every successful `main` push, each native job emits a
 Before upload, the job separately builds the release production host without
 fixture features and runs that exact binary through the harness's real
 `prepare -> cleanup` lifecycle. Upload occurs only after exact uninstall and
-terminal absence are proven. The bundle contains that release executable, the
-harness, the frozen contract, and `artifact-manifest-v1.json` with the source
+terminal absence are proven. The bundle contains the service, the read-only
+status tool, the harness, both contracts, and `artifact-manifest-v1.json` with the source
 commit, workflow run, architecture, size, and SHA-256 of every file. PR jobs
 never build or publish this bundle. A disposable host must verify the manifest
 and use only the bundle matching the intended `main` commit and guest
 architecture.
+
+### Windows sleep and wake
+
+Use the [diagnostic tool](../crates/slipstream-windows-adapter/README.md#windows-diagnostics)
+first. Its sleep capabilities describe the host. A successful test requires a
+real Windows sleep cycle. Suspending the virtual machine is insufficient.
+
+Use an elevated PowerShell session on a disposable Windows machine with a
+verified, architecture-matched main bundle. Keep the bundle in place. The
+test installs the service temporarily and uses a separate state directory
+under `ProgramData\SlipstreamSleepWakeQualificationV1`.
+
+```powershell
+$test = ".\qualify_windows_production_host_reboot.ps1"
+& $test -Scenario SleepWake -Phase prepare -ServiceHost .\slipstream-windows-service.exe
+# Use the Windows power menu to sleep once, wake the machine, then run
+& $test -Scenario SleepWake -Phase resume
+```
+
+The test records the last System log event at preparation. It requires the
+same event followed by one Kernel-Power pair, either 42 and 107 with S1–S3
+or 506 and 507 for Modern Standby. It compares boot time, process creation
+time, PID, installed identity, network settings and the independent sentinel.
+It uninstalls only the exact owned host and checks the network settings again.
+If interrupted, use `& $test -Scenario SleepWake -Phase cleanup`. A failed
+test can already have removed the service. Check the transaction ID and
+`result-v1.json` before acting. Only `passed` with recorded sleep evidence
+and exact uninstall qualifies. CI intentionally exercises the no-sleep
+rollback on both architectures. It cannot certify physical sleep.
+
+### Windows reboot qualification history
 
 PR #283 merged this publication gate as
 `3fad7d49de41eac41d3babb835828ccaed7642f1`. Its first exact-main run

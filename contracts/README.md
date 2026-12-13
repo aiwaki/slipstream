@@ -79,6 +79,8 @@ Slipstream routing decisions and bounded recovery primitives.
 - `windows-service-observer-v1.json` freezes conservative SCM state mapping for
   the read-only native Windows observer. It never infers ownership and exposes a
   process ID only for a stable running state.
+- `windows-production-host-sleep-wake-v1.json` defines the events and process
+  continuity required for an attended [Windows sleep and wake test](../docs/RESILIENCE.md#windows-sleep-and-wake).
 - `windows-service-ownership-v1.json` freezes the proof required before a
   Windows service may be treated as owned. An owner-only record, canonical SCM
   command, exact executable path, SHA-256, positive generation, and stable SCM

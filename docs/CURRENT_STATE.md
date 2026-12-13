@@ -1,5 +1,25 @@
 # Current Project State
 
+## Windows — service diagnostics and sleep/wake, December 13
+
+Work on `codex/windows-desktop` started from `aa7e63e75`. The [diagnostic
+tool](../crates/slipstream-windows-adapter/README.md#windows-diagnostics)
+and service cross-built for MSVC x64 and ARM64. The macOS host passed 243
+Windows adapter tests and the synthetic PowerShell sleep/wake cases.
+
+On Windows 11 ARM64 in Parallels, both diagnostics ran as a standard user
+after SHA-256 verification (x64 under emulation). Both reported an absent
+service and Modern Standby via `--json` and rejected invalid arguments with
+exit code 2. The ARM64 dialog displayed the same state. UI control was lost
+before the refresh and close sequence could be verified. The test process
+and files were removed. The awake System event query returned only the
+watermark. No service was installed and no network configuration was changed.
+
+Next run the native x64 and ARM64 workflow, including dialog refresh/close
+and no-sleep rollback. Then run the [attended sleep/wake test](RESILIENCE.md#windows-sleep-and-wake)
+on a disposable sleep-capable Windows host. VM pause is insufficient.
+Updater and uninstall orchestration remain open before production routing.
+
 ## Preview .38 — published for macOS on Apple Silicon
 
 [Slipstream .38](https://github.com/aiwaki/slipstream/releases/tag/v0.1.9-preview.38)
@@ -23,8 +43,18 @@ and [both updater tests](RELEASES.md#preview-38) passed.
 The [public .37 → .38 menu update](https://github.com/aiwaki/slipstream/actions/runs/49042166676)
 committed. The [interrupted update](https://github.com/aiwaki/slipstream/actions/runs/49042776703)
 restored .37. Both reports passed independent verification against the
-same published files and observer. The remaining field check is an attended
-update on a physical Mac, followed by the installed and portable menu checks.
+same published files and observer.
+
+On December 13 the attended menu update from .37 to .38 passed on a
+physical Mac. All 809 installed files and links matched the published DMG.
+A Swift Accessibility check found one enabled update action in Applications,
+none when running from the read-only DMG, and one after restoring the
+installed menu bar app. The test ejected the DMG. The daemon and embedded
+Geph kept their PIDs across the menu switches and the heartbeat advanced.
+
+Safari and Chrome rendered TestGlider and Example Domain. External Geph
+stayed active while Slipstream reported `dormant` with PF off. These browser
+observations cover the combined setup only.
 
 ## Preview .37 — published for macOS on Apple Silicon
 

@@ -9,7 +9,10 @@ param(
     [ValidateRange(1, [long]::MaxValue)]
     [long]$Generation = 1,
 
-    [string]$StateRoot = (Join-Path $env:ProgramData "SlipstreamPhysicalRebootQualificationV1")
+    [string]$StateRoot = (Join-Path $env:ProgramData "SlipstreamPhysicalRebootQualificationV1"),
+
+    [ValidateSet("Reboot", "SleepWake")]
+    [string]$Scenario = "Reboot"
 )
 
 Set-StrictMode -Version Latest
@@ -18,6 +21,15 @@ $ProgressPreference = "SilentlyContinue"
 
 $ContractName = "slipstream.windows_production_host_physical_reboot"
 $ResultName = "slipstream.windows_production_host_physical_reboot_result"
+$MarkerName = ".slipstream-physical-reboot-v1"
+if ($Scenario -eq "SleepWake") {
+    $ContractName = "slipstream.windows_production_host_sleep_wake"
+    $ResultName = "slipstream.windows_production_host_sleep_wake_result"
+    $MarkerName = ".slipstream-sleep-wake-v1"
+    if (-not $PSBoundParameters.ContainsKey("StateRoot")) {
+        $StateRoot = Join-Path $env:ProgramData "SlipstreamSleepWakeQualificationV1"
+    }
+}
 $ServiceName = "dev.slipstream.service"
 $ProductRoot = Join-Path $env:ProgramData "Slipstream"
 $OwnerRecordPath = Join-Path $ProductRoot "service-owner-v1.json"
@@ -26,7 +38,7 @@ $ActiveInstallRecordPath = Join-Path $ProductRoot "service-active-v1.json"
 $TransactionPath = Join-Path $StateRoot "transaction-v1.json"
 $ResultPath = Join-Path $StateRoot "result-v1.json"
 $SentinelPath = Join-Path $StateRoot "independent-owner.sentinel"
-$StateRootMarkerPath = Join-Path $StateRoot ".slipstream-physical-reboot-v1"
+$StateRootMarkerPath = Join-Path $StateRoot $MarkerName
 $Utf8NoBom = [Text.UTF8Encoding]::new($false)
 $MaximumRecordBytes = 32KB
 $MaximumManagementOutputBytes = 1MB
@@ -36,13 +48,13 @@ $TerminalTimeoutSeconds = 30
 
 function Assert-WindowsAdministrator {
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
-        throw "The physical reboot qualification requires Windows."
+        throw "The $Scenario qualification requires Windows."
     }
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = [Security.Principal.WindowsPrincipal]::new($identity)
     $administrator = [Security.Principal.WindowsBuiltInRole]::Administrator
     if (-not $principal.IsInRole($administrator)) {
-        throw "The physical reboot qualification requires an elevated Administrator shell."
+        throw "The $Scenario qualification requires an elevated Administrator shell."
     }
 }
 
@@ -171,6 +183,76 @@ function Protect-StateRoot {
 function Get-BootIdentity {
     $operatingSystem = Get-CimInstance -ClassName Win32_OperatingSystem
     return $operatingSystem.LastBootUpTime.ToUniversalTime().ToString("o")
+}
+
+function Get-SystemLogWatermark {
+    $latest = Get-WinEvent -LogName System -MaxEvents 1
+    if ($latest.RecordId -le 0 -or $null -eq $latest.TimeCreated) {
+        throw "Missing System log watermark."
+    }
+    return [ordered]@{
+        record_id = $latest.RecordId
+        created_at = $latest.TimeCreated.ToUniversalTime().ToString("o")
+    }
+}
+
+function Get-SleepWakeEvidence {
+    param(
+        [Parameter(Mandatory = $true)]$Transaction,
+        [Parameter(Mandatory = $true)][string]$CurrentBootIdentity,
+        [Parameter(Mandatory = $true)][uint32]$ProcessId,
+        [Parameter(Mandatory = $true)][string]$ProcessCreatedAt
+    )
+
+    # ConvertFrom-Json may already have decoded ISO strings as DateTime.
+    if (([datetime]$Transaction.before_boot_identity).ToUniversalTime() -ne ([datetime]$CurrentBootIdentity).ToUniversalTime() -or
+        $ProcessId -eq 0 -or $ProcessId -ne $Transaction.before_process_id -or
+        ([datetime]$Transaction.before_process_created_at).ToUniversalTime() -ne ([datetime]$ProcessCreatedAt).ToUniversalTime()) {
+        throw "Sleep/wake requires the same boot and service process instance."
+    }
+
+    # Require the retained watermark as well as one complete transition.
+    # A fourth record is enough to reject ambiguous or repeated cycles.
+    $mark = [long]$Transaction.system_log_watermark.record_id
+    if ($mark -le 0) { throw "Invalid System log watermark." }
+    $provider = "Microsoft-Windows-Kernel-Power"
+    $filter = "*[System[EventRecordID=$mark or (EventRecordID > $mark and Provider[@Name='$provider'] and (EventID=42 or EventID=107 or EventID=506 or EventID=507))]]"
+    $records = @(Get-WinEvent -LogName System -FilterXPath $filter -Oldest -MaxEvents 4)
+    if ($records.Count -ne 3 -or $records[0].RecordId -ne $mark -or
+        $records[0].TimeCreated.ToUniversalTime() -ne ([datetime]$Transaction.system_log_watermark.created_at).ToUniversalTime()) {
+        throw "Expected the prepared System log watermark and one sleep/wake pair."
+    }
+    $entry = $records[1]
+    $exitEvent = $records[2]
+    $enteredAt = $entry.TimeCreated.ToUniversalTime()
+    $resumedAt = $exitEvent.TimeCreated.ToUniversalTime()
+    if ($entry.ProviderName -ne $provider -or $exitEvent.ProviderName -ne $provider -or
+        $entry.RecordId -le $mark -or $exitEvent.RecordId -le $entry.RecordId -or
+        $enteredAt -le ([datetime]$Transaction.prepared_at).ToUniversalTime() -or
+        $resumedAt -le $enteredAt -or $resumedAt -gt [datetime]::UtcNow) {
+        throw "Invalid Kernel-Power event source or order."
+    }
+    if ($entry.Id -eq 42 -and $exitEvent.Id -eq 107) {
+        # SYSTEM_POWER_STATE 2..4 means S1..S3. Hibernation also emits 42.
+        $xml = [xml]$entry.ToXml()
+        $state = $xml.SelectNodes("//*[local-name()='Data' and @Name='EffectiveState']")
+        if ($state.Count -ne 1 -or $state[0].InnerText -notin @("2", "3", "4")) {
+            throw "Kernel-Power 42 did not identify S1, S2 or S3 sleep."
+        }
+        $mode = "S$([int]$state[0].InnerText - 1)"
+    } elseif ($entry.Id -eq 506 -and $exitEvent.Id -eq 507) {
+        $mode = "modern_standby"
+    } else {
+        throw "Unmatched Kernel-Power sleep/wake events."
+    }
+    return [ordered]@{
+        mode = $mode
+        provider = $provider
+        watermark = $Transaction.system_log_watermark
+        prepared_at = $Transaction.prepared_at
+        entry = @{ id = $entry.Id; record_id = $entry.RecordId; at = $enteredAt.ToString("o") }
+        resume = @{ id = $exitEvent.Id; record_id = $exitEvent.RecordId; at = $resumedAt.ToString("o") }
+    }
 }
 
 function Get-ExactService {
@@ -423,17 +505,24 @@ function Assert-ExactTerminalAbsence {
     throw "The exact service did not reach terminal product absence: $diagnostic"
 }
 
+function Read-PreparedTransaction {
+    # Neither resume nor cleanup may trigger rollback for another scenario,
+    # including when its owner record was already removed.
+    $Transaction = Read-BoundedJson -Path $TransactionPath
+    Assert-Equal -Actual $Transaction.schema_version -Expected 1 -Label "transaction schema_version"
+    Assert-Equal -Actual $Transaction.contract -Expected $ContractName -Label "transaction contract"
+    Assert-Equal -Actual $Transaction.phase -Expected "prepared" -Label "transaction phase"
+    Assert-Equal -Actual $Transaction.identity.service_name -Expected $ServiceName -Label "transaction service_name"
+    Assert-PathEqual -Actual $Transaction.independent_sentinel.path -Expected $SentinelPath -Label "transaction sentinel"
+    return $Transaction
+}
+
 function Assert-TransactionIdentity {
     param(
         [Parameter(Mandatory = $true)]$Transaction,
         [Parameter(Mandatory = $true)]$Owner
     )
 
-    Assert-Equal -Actual $Transaction.schema_version -Expected 1 -Label "transaction schema_version"
-    Assert-Equal -Actual $Transaction.contract -Expected $ContractName -Label "transaction contract"
-    Assert-Equal -Actual $Transaction.phase -Expected "prepared" -Label "transaction phase"
-    Assert-Equal -Actual $Transaction.identity.service_name -Expected $ServiceName -Label "transaction service_name"
-    Assert-PathEqual -Actual $Transaction.independent_sentinel.path -Expected $SentinelPath -Label "transaction sentinel"
     Assert-Equal -Actual $Owner.service_name -Expected $ServiceName -Label "current owner service_name"
     Assert-Equal -Actual $Owner.executable_sha256 -Expected $Transaction.identity.executable_sha256 -Label "current owner SHA-256"
     Assert-Equal -Actual $Owner.generation -Expected $Transaction.identity.generation -Label "current owner generation"
@@ -490,7 +579,8 @@ function Write-Result {
         [Parameter(Mandatory = $true)][string]$CurrentBootIdentity,
         [uint32]$PostBootProcessId = 0,
         [string]$PostBootProcessCreatedAt = "",
-        [string]$Failure = ""
+        [string]$Failure = "",
+        [System.Collections.IDictionary]$SleepWakeEvidence
     )
 
     $result = [ordered]@{
@@ -510,6 +600,13 @@ function Write-Result {
         failure = $Failure
         completed_at = [DateTime]::UtcNow.ToString("o")
     }
+    if ($Scenario -eq "SleepWake") {
+        if ($Outcome -eq "passed" -and $null -eq $SleepWakeEvidence) {
+            throw "A passing sleep/wake result requires Kernel-Power evidence."
+        }
+        $result.before_process_created_at = $Transaction.before_process_created_at
+        $result.sleep_wake = $SleepWakeEvidence
+    }
     Write-AtomicJson -Path $ResultPath -Value $result
 }
 
@@ -518,7 +615,7 @@ function Invoke-Prepare {
         throw "prepare requires -ServiceHost with the exact production service executable."
     }
     if (Test-Path -LiteralPath $TransactionPath) {
-        throw "A physical reboot qualification transaction is already pending."
+        throw "A $Scenario qualification transaction is already pending."
     }
     if (Test-Path -LiteralPath $ResultPath) {
         throw "Archive or remove the previous result before starting a new qualification."
@@ -584,8 +681,12 @@ function Invoke-Prepare {
             }
             prepared_at = [DateTime]::UtcNow.ToString("o")
         }
+        if ($Scenario -eq "SleepWake") {
+            $transaction.system_log_watermark = Get-SystemLogWatermark
+            $transaction.prepared_at = [DateTime]::UtcNow.ToString("o")
+        }
         Write-AtomicJson -Path $TransactionPath -Value $transaction
-        [ordered]@{
+        $instructions = [ordered]@{
             schema_version = 1
             contract = $ContractName
             phase = "prepared"
@@ -593,7 +694,13 @@ function Invoke-Prepare {
             reboot_required = $true
             automatic_reboot = $false
             next_command = "Run the same script with -Phase resume after a real Windows restart."
-        } | ConvertTo-Json -Depth 4
+        }
+        if ($Scenario -eq "SleepWake") {
+            $instructions.reboot_required = $false
+            $instructions.sleep_wake_required = $true
+            $instructions.next_command = "After one Windows sleep and wake, run the same script with -Scenario SleepWake -Phase resume."
+        }
+        $instructions | ConvertTo-Json -Depth 4
     } catch {
         if ($installed -and -not (Test-Path -LiteralPath $TransactionPath)) {
             try {
@@ -618,15 +725,16 @@ function Invoke-Prepare {
 
 function Invoke-Resume {
     if (-not (Test-Path -LiteralPath $TransactionPath -PathType Leaf)) {
-        throw "No prepared physical reboot qualification transaction exists."
+        throw "No prepared $Scenario qualification transaction exists."
     }
-    $transaction = Read-BoundedJson -Path $TransactionPath
+    $transaction = Read-PreparedTransaction
     $currentBootIdentity = Get-BootIdentity
     $postBootProcessId = [uint32]0
     $postBootProcessCreatedAt = ""
     try {
         Assert-TransactionIdentity -Transaction $transaction -Owner (Read-InstalledIdentity)
-        if ($currentBootIdentity -eq $transaction.before_boot_identity) {
+        if ($Scenario -eq "Reboot" -and
+            ([datetime]$currentBootIdentity).ToUniversalTime() -eq ([datetime]$transaction.before_boot_identity).ToUniversalTime()) {
             throw "The Windows boot identity did not change; a physical restart has not been proven."
         }
         Assert-Equal -Actual (Get-Sha256 -Path $transaction.independent_sentinel.path) -Expected $transaction.independent_sentinel.sha256 -Label "independent sentinel SHA-256"
@@ -645,9 +753,18 @@ function Invoke-Resume {
             throw "The service process was not created in the current Windows boot."
         }
 
+        $sleepWakeEvidence = $null
+        if ($Scenario -eq "SleepWake") {
+            $sleepWakeEvidence = Get-SleepWakeEvidence -Transaction $transaction `
+                -CurrentBootIdentity $currentBootIdentity -ProcessId $postBootProcessId `
+                -ProcessCreatedAt $postBootProcessCreatedAt
+        }
         Invoke-ExactRollback -Transaction $transaction
         Assert-Equal -Actual (Get-Sha256 -Path $transaction.independent_sentinel.path) -Expected $transaction.independent_sentinel.sha256 -Label "post-uninstall sentinel SHA-256"
-        Write-Result -Transaction $transaction -Outcome "passed" -CurrentBootIdentity $currentBootIdentity -PostBootProcessId $postBootProcessId -PostBootProcessCreatedAt $postBootProcessCreatedAt
+        if ($Scenario -eq "SleepWake") {
+            Assert-Equal -Actual (Get-NetworkSettingsSnapshot).sha256 -Expected $transaction.network_settings.sha256 -Label "post-uninstall DNS/proxy/PAC snapshot"
+        }
+        Write-Result -Transaction $transaction -Outcome "passed" -CurrentBootIdentity $currentBootIdentity -PostBootProcessId $postBootProcessId -PostBootProcessCreatedAt $postBootProcessCreatedAt -SleepWakeEvidence $sleepWakeEvidence
         Remove-Item -LiteralPath $TransactionPath -Force
         Remove-Item -LiteralPath $SentinelPath -Force
         Get-Content -LiteralPath $ResultPath -Raw
@@ -661,9 +778,9 @@ function Invoke-Resume {
                 Remove-Item -LiteralPath $SentinelPath -Force
             }
         } catch {
-            throw "Physical reboot qualification failed: $failure. Exact rollback also failed: $($_.Exception.Message)"
+            throw "$Scenario qualification failed: $failure. Exact rollback also failed: $($_.Exception.Message)"
         }
-        throw "Physical reboot qualification failed and was rolled back exactly: $failure"
+        throw "$Scenario qualification failed and was rolled back exactly: $failure"
     }
 }
 
@@ -682,7 +799,7 @@ function Invoke-Cleanup {
         }
         throw "Cleanup refuses product mutation without the protected transaction record."
     }
-    $transaction = Read-BoundedJson -Path $TransactionPath
+    $transaction = Read-PreparedTransaction
     $currentBootIdentity = Get-BootIdentity
     Invoke-ExactRollback -Transaction $transaction
     Write-Result -Transaction $transaction -Outcome "cleanup_only" -CurrentBootIdentity $currentBootIdentity

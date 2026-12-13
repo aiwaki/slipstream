@@ -10,6 +10,7 @@ on:
       - "contracts/windows-production-host-generation-recovery-v1.json"
       - "contracts/windows-production-host-physical-reboot-v1.json"
       - "contracts/windows-production-host-reboot-admission-v1.json"
+      - "contracts/windows-production-host-sleep-wake-v1.json"
       - "contracts/windows-service-generation-recovery-v1.json"
       - "contracts/windows-capture-fragment-effect-v1.json"
       - "contracts/windows-packet-flow-v1.json"
@@ -31,6 +32,8 @@ on:
       - "crates/slipstream-windows-adapter/**"
       - "scripts/run_bounded_windows_cargo_test.ps1"
       - "scripts/qualify_windows_production_host_reboot.ps1"
+      - "scripts/test_windows_production_host_sleep_wake.ps1"
+      - "app-tauri/src-tauri/icons/64x64.png"
       - "vendor/wintun/**"
   push:
     branches: ["main"]
@@ -43,6 +46,8 @@ on:
       - "crates/slipstream-windows-adapter/**"
       - "scripts/run_bounded_windows_cargo_test.ps1"
       - "scripts/qualify_windows_production_host_reboot.ps1"
+      - "scripts/test_windows_production_host_sleep_wake.ps1"
+      - "app-tauri/src-tauri/icons/64x64.png"
       - "vendor/wintun/**"
 
 permissions:
@@ -110,6 +115,14 @@ jobs:
             $errors | ForEach-Object { Write-Error $_.Message }
             throw "Physical reboot qualification harness has parser errors"
           }
+
+      - name: Validate synthetic sleep and wake evidence
+        shell: pwsh
+        run: ./scripts/test_windows_production_host_sleep_wake.ps1
+
+      - name: Open, refresh and close the native status dialog
+        timeout-minutes: 3
+        run: cargo test --locked --manifest-path crates/slipstream-windows-adapter/Cargo.toml --test status_dialog_windows -- --ignored --test-threads=1
 
       - name: Qualify same-name Windows service-generation recovery
         timeout-minutes: 4
@@ -510,19 +523,39 @@ jobs:
         run: cargo clippy --locked --manifest-path crates/slipstream-userspace-stack-effect-evaluation/Cargo.toml --all-targets -- -D warnings
 
       - name: Qualify the exact physical reboot production host before packaging
+        timeout-minutes: 5
         shell: pwsh
         env:
           QUALIFICATION_GENERATION: ${{ github.run_id }}
+          EXPECTED_ARCH: ${{ matrix.source_architecture }}
         run: |
           cargo build --locked `
             --manifest-path crates/slipstream-windows-adapter/Cargo.toml `
             --release `
-            --bin slipstream-windows-service
+            --bin slipstream-windows-service --bin slipstream-windows-status
           if ($LASTEXITCODE -ne 0) {
             throw "The release production host build failed."
           }
           $script = (Resolve-Path "scripts/qualify_windows_production_host_reboot.ps1").Path
           $hostPath = (Resolve-Path "crates/slipstream-windows-adapter/target/release/slipstream-windows-service.exe").Path
+          $diagnostic = (Resolve-Path "crates/slipstream-windows-adapter/target/release/slipstream-windows-status.exe").Path
+          function Assert-Diagnostic([string]$Expected) {
+            $status = & $diagnostic --json | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $status.schema_version -ne 1 -or
+                $status.binary_arch -ne $env:EXPECTED_ARCH -or $status.service -ne $Expected -or
+                $null -ne $status.scm_error) {
+              throw "Unexpected Windows diagnostic result, expected $Expected."
+            }
+            if ($Expected -eq "running") {
+              $service = Get-CimInstance Win32_Service -Filter "Name='dev.slipstream.service'"
+              if ($service.ProcessId -le 0 -or $service.ProcessId -ne $status.pid) {
+                throw "The diagnostic reported the wrong service process."
+              }
+            } elseif ($null -ne $status.pid) {
+              throw "An absent service cannot have a PID."
+            }
+          }
+          Assert-Diagnostic absent
           $stateRoot = Join-Path $env:RUNNER_TEMP "slipstream-physical-reboot-preflight"
           $prepared = $false
           try {
@@ -532,8 +565,10 @@ jobs:
               -Generation ([long]$env:QUALIFICATION_GENERATION) `
               -StateRoot $stateRoot
             $prepared = $true
+            Assert-Diagnostic running
             & $script -Phase cleanup -StateRoot $stateRoot
             $prepared = $false
+            Assert-Diagnostic absent
             $result = Get-Content -LiteralPath (Join-Path $stateRoot "result-v1.json") -Raw |
               ConvertFrom-Json
             if ($result.outcome -ne "cleanup_only" -or -not $result.exact_uninstall_verified) {
@@ -542,6 +577,36 @@ jobs:
           } finally {
             if ($prepared) {
               & $script -Phase cleanup -StateRoot $stateRoot
+            }
+          }
+
+          # This runner stays awake. A second transaction must reject a
+          # healthy but uninterrupted process and roll back the exact install.
+          $sleepRoot = Join-Path $env:RUNNER_TEMP "slipstream-sleep-wake-preflight"
+          $sleepArgs = @{ Scenario = "SleepWake"; StateRoot = $sleepRoot }
+          try {
+            & $script @sleepArgs -Phase prepare -ServiceHost $hostPath -Generation ([long]$env:QUALIFICATION_GENERATION + 1)
+            $prepared = $true
+            Assert-Diagnostic running
+            try {
+              & $script @sleepArgs -Phase resume
+              throw "Unexpected sleep qualification on an awake runner."
+            } catch {
+              if ($_.Exception.Message -notlike "*rolled back exactly*Expected the prepared System log watermark and one sleep/wake pair*") {
+                throw
+              }
+            }
+            $prepared = $false
+            $result = Get-Content -LiteralPath (Join-Path $sleepRoot "result-v1.json") -Raw | ConvertFrom-Json
+            if ($result.result -ne "slipstream.windows_production_host_sleep_wake_result" -or
+                $result.outcome -ne "failed_rolled_back" -or $null -ne $result.sleep_wake -or
+                -not $result.exact_uninstall_verified) {
+              throw "Unexpected no-sleep rollback report."
+            }
+            Assert-Diagnostic absent
+          } finally {
+            if ($prepared) {
+              & $script @sleepArgs -Phase cleanup
             }
           }
 
@@ -557,6 +622,8 @@ jobs:
           New-Item -ItemType Directory -Path $bundle -Force | Out-Null
           $sources = [ordered]@{
             "slipstream-windows-service.exe" = "crates/slipstream-windows-adapter/target/release/slipstream-windows-service.exe"
+            "slipstream-windows-status.exe" = "crates/slipstream-windows-adapter/target/release/slipstream-windows-status.exe"
+            "windows-production-host-sleep-wake-v1.json" = "contracts/windows-production-host-sleep-wake-v1.json"
             "qualify_windows_production_host_reboot.ps1" = "scripts/qualify_windows_production_host_reboot.ps1"
             "windows-production-host-physical-reboot-v1.json" = "contracts/windows-production-host-physical-reboot-v1.json"
           }

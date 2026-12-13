@@ -1,5 +1,34 @@
 # Slipstream Windows Adapter
 
+## Windows diagnostics
+
+`slipstream-windows-status.exe` is a portable diagnostic tool for Windows x64
+and ARM64. Double-click it to read the service state and the sleep modes
+Windows reports. **Refresh** repeats both queries. The dialog follows the
+Windows display language (Russian or English). It needs no administrator
+rights, installs nothing and makes no network requests.
+
+The service is a separate test host. A clean PC should report **Service not
+installed**. A running process proves neither ownership nor connectivity.
+The host does not yet route traffic. An unreadable service reports an
+unknown state and, when available, a Win32 error number.
+
+Build from the repository root with the native MSVC Rust toolchain.
+
+```powershell
+cargo build --locked --release --manifest-path crates/slipstream-windows-adapter/Cargo.toml --bins
+$status = ".\crates\slipstream-windows-adapter\target\release\slipstream-windows-status.exe"
+& $status --json | ConvertFrom-Json
+```
+
+In the JSON output, `binary_arch` describes the executable. A null
+`sleep_modes` means the capability query failed. An empty list means the
+system reported none of the tested modes. The report excludes the service
+command line and filesystem paths. See [sleep and wake](../../docs/RESILIENCE.md#windows-sleep-and-wake)
+for the separate attended service test.
+
+## Adapter boundaries
+
 This crate is the first Windows platform boundary around `slipstream-core`.
 Its routing v1 module is deliberately a no-network harness: it verifies signed
 policies, executes activation and recovery reducers through injected effects,
