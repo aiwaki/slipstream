@@ -70,13 +70,14 @@ impl Gateway {
             copy_bidirectional(&mut client, &mut remote).await?;
             return Ok(());
         }
-        let (name, mut client) = tls::inspect(client).await?;
+        let (name, mut client, preconnected) =
+            tls::inspect(client, self.uplink.tcp(original)).await?;
         let policy = name.as_deref().and_then(|host| self.session.classify(host));
         let mut dest = original;
         if let Some(p) = policy.as_ref() {
             let protected = p.service_group.is_protected_local_bypass();
             let geo = self.geph && !protected && p.route_class == RouteClass::GeoExit;
-            if geo || p.service_group == ServiceGroup::Discord {
+            if geo || (p.service_group == ServiceGroup::Discord && preconnected.is_none()) {
                 // Outer SNI alone is never permission to redirect a socket.
                 // All endpoints must be public, with the original IP included.
                 let answer = timeout(
@@ -89,6 +90,7 @@ impl Gateway {
                     .and_then(Result::ok)
                     .filter(|a| a.contains(&SocketAddr::V4(original)));
                 if geo {
+                    drop(preconnected);
                     if peers.is_none() {
                         return Err(io::Error::other("geo address mismatch"));
                     }
@@ -120,7 +122,9 @@ impl Gateway {
             }
         }
         // May retry a failed TCP open. Never resend a single client byte.
-        let mut remote = if dest != original {
+        let mut remote = if let Some(socket) = preconnected {
+            socket
+        } else if dest != original {
             match timeout(Duration::from_secs(2), self.uplink.tcp(dest)).await {
                 Ok(Ok(stream)) => stream,
                 _ => timeout(Duration::from_secs(6), self.uplink.tcp(original)).await??,

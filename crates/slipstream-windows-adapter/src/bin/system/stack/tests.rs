@@ -691,3 +691,50 @@ fn only_client_retransmission_of_unanswered_discovery_gets_one_new_mapping() {
         assert_eq!(relay.sent, 4);
     }
 }
+
+#[tokio::test]
+async fn large_download_drains_before_fin_even_when_client_stops_reading() {
+    let (mut client, mut server, handle, mut stream) = handshake();
+    // Exceed the client window, server transmit ring and in-memory pipe together.
+    let data: Vec<u8> = (0..173_015).map(|i| (i % 251) as u8).collect();
+    let mut sent = 0;
+    let mut received = vec![];
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut chunk = [0; 4079];
+    for step in 0..2000 {
+        if sent < data.len() {
+            if let Poll::Ready(result) = Pin::new(&mut stream).poll_write(&mut cx, &data[sent..]) {
+                let n = result.unwrap();
+                assert_ne!(n, 0);
+                sent += n;
+                if sent == data.len() {
+                    stream.shutdown().await.unwrap();
+                }
+            }
+        }
+        client.step(&mut server);
+        if step == 100 {
+            assert!(
+                sent < data.len(),
+                "a full client window must stall the writer"
+            );
+        }
+        if step >= 100 {
+            let sock = client.sockets.get_mut::<tcp::Socket>(handle);
+            if sock.can_recv() {
+                let n = sock.recv_slice(&mut chunk).unwrap();
+                received.extend_from_slice(&chunk[..n]);
+            }
+            if !sock.may_recv() {
+                assert_eq!(received.len(), data.len());
+                assert!(received == data);
+                return;
+            }
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!(
+        "download stalled before FIN: sent {sent}, received {}",
+        received.len()
+    );
+}

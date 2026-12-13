@@ -1,5 +1,20 @@
 # Decisions
 
+### 2026-12-13 — Windows Preview 0.1.6, delayed TLS and Discord media
+
+Count the two-second ClientHello assembly window from the first byte on
+system TCP 443. After two seconds of silence the original TCP connection
+can open for a server greeting. Continue reading the client while it opens.
+Keep the normal address if already connected locally. For a reviewed
+geo-exit discard that socket and require the existing address check before
+sending any client data. Never replay a request on another connection.
+
+On the two local Discord asset hosts below, both Windows previews may
+collect short writes once, immediately after ClientHello. Use the existing
+buffer, stop gathering at 4096 bytes or six milliseconds, and forward
+buffered bytes before EOF or an error. No delay on downloads or later
+writes. No changes to UDP, DNS, external proxies or Geph eligibility.
+
 ### 2026-12-13 — Windows Preview 0.1.5, Discord media
 
 In the Windows previews, only local Discord policy for `cdn.discordapp.com`

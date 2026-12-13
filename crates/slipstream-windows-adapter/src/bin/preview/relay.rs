@@ -393,6 +393,7 @@ impl Session {
             pump(
                 cr,
                 sw,
+                discord_asset(policy),
                 |_| {
                     progress.lock().unwrap().record(false);
                     None
@@ -404,6 +405,7 @@ impl Session {
         let download = pump(
             sr,
             cw,
+            false,
             |bytes| {
                 self.stats.lock().unwrap().received += bytes.len() as u64;
                 let mut p = progress.lock().unwrap();
@@ -597,9 +599,32 @@ fn record_gap(policy: &RoutePolicyResult, data: &records::Downstream) -> Option<
     Some(RECORD_GAP)
 }
 
+// Edge often writes several small chunks together after its ClientHello.
+// The public Wave transfer stalled when they went out as separate writes.
+// Gather only the first burst on a media upload, with one absolute deadline.
+// Never inspect the bytes. A trailing FIN or read error follows buffered data.
+async fn gather_first_burst(
+    reader: &mut (impl AsyncRead + Unpin),
+    buffer: &mut [u8],
+    len: &mut usize,
+) -> Option<io::Result<()>> {
+    let end = Instant::now() + Duration::from_millis(6);
+    let limit = buffer.len().min(4096);
+    while *len < limit && Instant::now() < end {
+        match tokio::time::timeout_at(end, reader.read(&mut buffer[*len..limit])).await {
+            Ok(Ok(0)) => return Some(Ok(())),
+            Ok(Ok(n)) => *len += n,
+            Ok(Err(err)) => return Some(Err(err)),
+            Err(_) => break,
+        }
+    }
+    None
+}
+
 async fn pump(
     mut reader: impl AsyncRead + Unpin,
     mut writer: impl AsyncWrite + Unpin,
+    mut batch_first: bool,
     mut sent: impl FnMut(&[u8]) -> Option<Duration>,
     input_closed: impl FnOnce(bool),
 ) -> io::Result<()> {
@@ -617,7 +642,7 @@ async fn pump(
         } else {
             read.await
         };
-        let n = match result {
+        let mut n = match result {
             Err(error) => {
                 input_closed(true);
                 return Err(error);
@@ -628,8 +653,19 @@ async fn pump(
             input_closed(false);
             return writer.shutdown().await;
         }
+        let trailing = if batch_first {
+            batch_first = false;
+            gather_first_burst(&mut reader, &mut buffer, &mut n).await
+        } else {
+            None
+        };
         timeout(IO_TIMEOUT, writer.write_all(&buffer[..n])).await??;
         gap = sent(&buffer[..n]);
+        if let Some(result) = trailing {
+            input_closed(result.is_err());
+            result?;
+            return writer.shutdown().await;
+        }
     }
 }
 

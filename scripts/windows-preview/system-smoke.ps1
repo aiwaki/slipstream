@@ -4,12 +4,13 @@ param(
     [Parameter(Mandatory)][string]$Directory,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedSha256,
     [switch]$Trial,
-    [switch]$DiscordMedia
+    [switch]$DiscordMedia,
+    [switch]$DiscordEdge
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Requires Windows.' }
-if ($DiscordMedia -and !$Trial) { throw 'Use -DiscordMedia only with -Trial.' }
+if (($DiscordMedia -or $DiscordEdge) -and !$Trial) { throw 'Discord checks require -Trial.' }
 $folder = (Get-Item -LiteralPath $Directory).FullName
 $exe = Join-Path $folder 'slipstream-windows-system.exe'
 if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $ExpectedSha256) {
@@ -24,6 +25,8 @@ function Test-SlipstreamDiscordMedia {
     # options from the user profile or follow a redirect to another host.
     Add-Type -AssemblyName System.Drawing
     $stickerPath = 'stickers/749054660769218631.json'
+    $failures = @()
+    $stickerHash = $null
     foreach ($case in 'embed/avatars/0.png','embed/avatars/1.png','compressed','identity') {
         $asset = if ($case.EndsWith('.png')) { $case } else { $stickerPath }
         # Exercise ordinary content negotiation AND the larger plain response.
@@ -32,10 +35,12 @@ function Test-SlipstreamDiscordMedia {
         $encoding = @('--compressed')
         if ($case -eq 'identity') { $encoding = @('-H', 'Accept-Encoding: identity') }
         $file = [IO.Path]::GetTempFileName()
+        $headers = "$file.headers"
         try {
-            $meta = & curl.exe -q -4 -sS @encoding --max-time 10 --max-filesize 1048576 -o $file --write-out '%{http_code} %{local_ip} %{content_type}' "https://cdn.discordapp.com/$asset"
+            $meta = & curl.exe -q -4 -sS --noproxy '*' @encoding --max-time 10 --max-filesize 1048576 -D $headers -o $file --write-out '%{http_code} %{local_ip} %{content_type}' "https://cdn.discordapp.com/$asset"
             if ($LASTEXITCODE -ne 0 -or $meta -notmatch '^200 192\.0\.2\.1 ') {
-                throw "Missing $asset ($case) via preview (curl exit $LASTEXITCODE)."
+                $length = (Get-Item -LiteralPath $file).Length
+                throw "Incomplete download via preview (curl exit $LASTEXITCODE, $length bytes)."
             }
             if ($asset.EndsWith('.png')) {
                 $bytes = [IO.File]::ReadAllBytes($file)
@@ -46,18 +51,92 @@ function Test-SlipstreamDiscordMedia {
                 }
                 $bitmap = [Drawing.Bitmap]::new($file)
                 try {
-                    if ($bitmap.Width -lt 1 -or $bitmap.Height -lt 1) { throw 'Invalid dimensions.' }
+                    if ($bitmap.Width -ne 256 -or $bitmap.Height -ne 256) { throw 'Invalid dimensions.' }
                     $null = $bitmap.GetPixel($bitmap.Width - 1, $bitmap.Height - 1)
                     "Decoded $asset via preview ($($bitmap.Width)x$($bitmap.Height))"
                 } finally { $bitmap.Dispose() }
             } else {
+                $compressed = [bool](Select-String -LiteralPath $headers -Pattern '^Content-Encoding:\s*(gzip|deflate|br|zstd)\s*$' -Quiet)
+                if ($compressed -ne ($case -eq 'compressed')) { throw 'Unexpected sticker encoding.' }
                 $sticker = [IO.File]::ReadAllText($file) | ConvertFrom-Json
                 if ($meta -notmatch ' application/json\b' -or !$sticker.layers -or $sticker.op -le $sticker.ip) {
                     throw 'Missing animation layers or frames.'
                 }
-                "Parsed public Discord sticker via preview ($case)"
+                $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+                if ($stickerHash -and $stickerHash -ne $hash) { throw 'Decoded sticker bodies differ.' }
+                $stickerHash = $hash
+                "Parsed public Discord sticker via preview ($case, $((Get-Item -LiteralPath $file).Length) decoded bytes)"
             }
-        } finally { Remove-Item -LiteralPath $file -Force }
+        } catch {
+            # A missing avatar must not hide a second, independent sticker failure.
+            $failures += "$case - $($_.Exception.Message)"
+        } finally {
+            Remove-Item -LiteralPath $file -Force
+            if (Test-Path -LiteralPath $headers) { Remove-Item -LiteralPath $headers -Force }
+        }
+    }
+    if ($failures.Count) { throw ($failures -join [Environment]::NewLine) }
+}
+
+function Test-SlipstreamDiscordEdge {
+    # Check what a new browser profile actually renders. Independent of the
+    # curl source-address check above. No proxy override, private URLs or logs.
+    $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
+    if (!(Test-Path -LiteralPath $edge)) { throw 'Microsoft Edge is missing.' }
+    $root = Join-Path ([IO.Path]::GetTempPath()) ('Slipstream-Edge-' + [guid]::NewGuid().ToString('N'))
+    $null = New-Item -ItemType Directory -Path $root
+    try {
+        $page = Join-Path $root 'media.html'
+        $output = Join-Path $root 'dom.txt'
+        $html = '<body id="waiting">'
+        foreach ($n in 0,1,2) {
+            $html += "<img src='https://cdn.discordapp.com/embed/avatars/$n.png' onload='this.alt=this.naturalWidth+&quot;x&quot;+this.naturalHeight'>"
+        }
+        # A synchronous public request keeps dump-dom from completing before
+        # the animation has been parsed. The outer process deadline still applies.
+        $html += @'
+<script>
+const wave = new XMLHttpRequest();
+wave.open("GET", "https://cdn.discordapp.com/stickers/749054660769218631.json", false);
+wave.send();
+const animation = JSON.parse(wave.responseText);
+if (wave.status === 200 && animation.layers.length && animation.op > animation.ip) {
+    document.body.id = "wave-" + new TextEncoder().encode(wave.responseText).length;
+}
+</script>
+'@
+        [IO.File]::WriteAllText($page, $html)
+        $options = @("--user-data-dir=""$root\profile""", '--no-first-run', '--no-default-browser-check',
+            '--disable-background-mode', '--disable-background-networking', '--disable-sync',
+            '--headless=new', '--dump-dom', '--timeout=13000', ([Uri]::new($page)).AbsoluteUri)
+        $browser = Start-Process -FilePath $edge -ArgumentList $options -PassThru `
+            -RedirectStandardOutput $output -RedirectStandardError (Join-Path $root 'stderr.txt')
+        if (!$browser.WaitForExit(22000)) {
+            $browser.Kill()
+            throw 'Edge media check timed out.'
+        }
+        $browser.WaitForExit()
+        # Windows PowerShell may still own the redirected file after Edge exits.
+        for ($read = 0; ; $read++) {
+            try { $dom = [IO.File]::ReadAllText($output); break }
+            catch [IO.IOException] {
+                if ($read -ge 20) { throw }
+                Start-Sleep -Milliseconds 100
+            }
+        }
+        $images = [regex]::Matches($dom, 'alt="256x256"').Count
+        $wave = [regex]::Match($dom, '<body id="wave-([1-9][0-9]*)"')
+        if ($images -ne 3 -or !$wave.Success) {
+            throw "Edge decoded $images/3 images, parsed Wave=$($wave.Success)."
+        }
+        "Edge decoded 3/3 images and parsed Wave ($($wave.Groups[1].Value) decoded bytes)."
+    } finally {
+        # Edge can hold the fresh profile open briefly while its helpers exit.
+        for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath $root); $i++) {
+            Remove-Item -LiteralPath $root -Force -Recurse -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $root) { Start-Sleep -Milliseconds 150 }
+        }
+        if (Test-Path -LiteralPath $root) { Write-Warning "Temporary Edge profile remains in $root" }
     }
 }
 
@@ -130,7 +209,14 @@ try {
         throw 'Missing HTTPS response via preview.'
     }
     'HTTPS 200 via preview'
-    if ($DiscordMedia) { Test-SlipstreamDiscordMedia }
+    $mediaErrors = @()
+    if ($DiscordEdge) {
+        try { Test-SlipstreamDiscordEdge } catch { $mediaErrors += $_.Exception.Message }
+    }
+    if ($DiscordMedia) {
+        try { Test-SlipstreamDiscordMedia } catch { $mediaErrors += $_.Exception.Message }
+    }
+    if ($mediaErrors.Count) { throw ($mediaErrors -join [Environment]::NewLine) }
     $delay = [Math]::Max(0, 35000 - [int]$timer.ElapsedMilliseconds)
     if ($process.WaitForExit($delay)) { throw 'Preview stopped early.' }
     Test-SlipstreamUdp $stun

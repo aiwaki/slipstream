@@ -1,5 +1,34 @@
 # Routing Research Notes
 
+## Windows Discord media on delayed connections, 2026-12-13
+
+Edge on Windows 11 ARM64 loaded public CDN assets through a disposable
+loopback driver feeding the system gateway on the original uplink. It
+held back the client for 2.3 seconds to model an idle preconnection.
+This tests the TLS and relay paths without installing routes. It cannot
+prove that Wintun or the signed-in desktop app delivered the bytes.
+
+* With 0.1.5 all three delayed handshakes lost the host hint and the
+  three images were still pending at the deadline. Immediate requests
+  worked. Starting the parsing budget on the first byte kept the hint.
+* Wave still failed twice in Edge with a recognized host. Restoring
+  ordinary TCP buffering alone failed three times. Collecting just the
+  first post-handshake burst succeeded four times in the same fixture.
+  This is a timing comparison, not proof of where the remote close began.
+* With both changes and the delay, three fresh profiles each decoded
+  three 256×256 avatars. Three more each parsed the 173,015-byte Wave
+  animation. Three further profiles completed **both** on the same page.
+  The new Edge smoke check rejected missing media and passed the fixture.
+* Schannel decoded both PNGs and compressed Wave. The identity request
+  still failed with curl 56 at 24,362 bytes. Keep this failure visible
+  even when the browser renders. A separate local stack test drains
+  173,015 bytes and FIN after a stalled reader resumes.
+
+Next run the packaged system trial with `-DiscordEdge -DiscordMedia`
+without a test driver. Check the original routes after trial exit and
+confirm desktop rendering separately. The public CDN does not exercise
+signed attachments on media.discordapp.net.
+
 ## Windows Discord images and voice setup, 2026-12-13
 
 The user signed in to Discord Desktop with the Windows 11 ARM64 System

@@ -552,7 +552,7 @@ dependencies = [
 
 [[package]]
 name = "slipstream-windows-adapter"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "getrandom 0.3.4",
  "httparse",

@@ -1,5 +1,26 @@
 # Current Project State
 
+## Windows — Discord media, Preview 0.1.6 candidate, December 13
+
+Local `codex/windows-desktop` after 4a7f15196, unpublished. Main aa7e63e75
+and #512 unchanged, CI and audit green. [Delayed connections](ROUTING_RESEARCH.md#windows-discord-media-on-delayed-connections-2026-12-13):
+separated idle time from TLS parsing and collected the first short writes
+on the two local asset hosts. Host browser/system tests 45/24, guest
+51/28 passed. ARM64 and x64 unsigned packages, checksums and
+`windows-media.log` in
+`crates/slipstream-windows-adapter/target/dist/system-preview/media016/`.
+Edge in three isolated gateway runs loaded all nine images and parsed
+Wave three times. **Open**: identity curl 56 at 24,362/173,015 bytes.
+
+Windows 11 paused. Both installed shortcuts still use 0.1.5. Its old
+trial launcher was stopped while awaiting UAC. No preview routes or
+adapter remained. Dismiss any stale prompt on resume. System 0.1.6
+staged in `%LOCALAPPDATA%\Slipstream System Preview\candidate-016`
+(EXE SHA256 `dc30b53cfd0cbd5d439eea21f65780ff07df9cb409fe63af846b4fdb3d6dfc78`).
+Preflight passed. Next run `scripts/windows-preview/system-smoke.ps1`
+against this directory with `-Trial -DiscordEdge -DiscordMedia` and
+user UAC. Wintun, Discord Desktop media, voice and streams remain open.
+
 ## Windows — Discord media, Preview 0.1.5, December 13
 
 Local `codex/windows-desktop` after 40a4030f0. Main aa7e63e75 / #512

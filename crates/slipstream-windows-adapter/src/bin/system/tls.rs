@@ -7,47 +7,73 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, DuplexStream, ReadBuf};
+use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 const HEADER: usize = 5;
 const MAX_PLAIN: usize = 1 << 14;
+const HELLO_BUDGET: Duration = Duration::from_secs(2);
 
+// A speculative connection may sit idle before the first ClientHello. Keep
+// the original server-first path available after two seconds, but don't
+// spend the ClientHello assembly budget until a client byte arrives.
 pub(super) async fn inspect(
-    client: DuplexStream,
-) -> io::Result<(
-    Option<String>,
-    impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
-)> {
-    inspect_for(client, Duration::from_secs(2)).await
+    mut client: DuplexStream,
+    dial_original: impl std::future::Future<Output = io::Result<TcpStream>>,
+) -> io::Result<(Option<String>, Replay, Option<TcpStream>)> {
+    let mut prefix = Vec::new();
+    let mut original = None;
+    // Reading the first byte must stay live while a speculative dial is
+    // pending. If it wins, no bytes have been written on the abandoned dial.
+    let greeting = async {
+        tokio::time::sleep(HELLO_BUDGET).await;
+        let socket = timeout(Duration::from_secs(8), dial_original).await??;
+        let socket = original.insert(socket);
+        socket.peek(&mut [0]).await
+    };
+    let has_byte = tokio::select! {
+        biased;
+        result = greeting => {
+            result?;
+            false
+        }
+        read = timeout(Duration::from_secs(30), fill(&mut client, &mut prefix, 1)) => read??,
+    };
+    if !has_byte {
+        // A client FIN is a half-close. Let the server send a final reply.
+        return Ok((None, Replay::new(client, prefix), original));
+    }
+    let (host, stream) = inspect_for(client, prefix, HELLO_BUDGET).await?;
+    Ok((host, stream, original))
 }
 
 async fn inspect_for(
     mut client: DuplexStream,
+    mut prefix: Vec<u8>,
     budget: Duration,
-) -> io::Result<(
-    Option<String>,
-    impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
-)> {
-    let mut prefix = Vec::new();
+) -> io::Result<(Option<String>, Replay)> {
     let host = timeout(budget, probe(&mut client, &mut prefix))
         .await
         .unwrap_or(Ok(None))?;
-    Ok((
-        host,
-        Replay {
-            client,
-            prefix,
-            offset: 0,
-        },
-    ))
+    Ok((host, Replay::new(client, prefix)))
 }
 
 // Release the prefix once delivered, including on long-lived connections.
 // Writes and shutdown never wait for the client to drain the read side.
-struct Replay {
+pub(super) struct Replay {
     client: DuplexStream,
     prefix: Vec<u8>,
     offset: usize,
+}
+
+impl Replay {
+    fn new(client: DuplexStream, prefix: Vec<u8>) -> Self {
+        Self {
+            client,
+            prefix,
+            offset: 0,
+        }
+    }
 }
 
 impl AsyncRead for Replay {
@@ -215,6 +241,105 @@ mod tests {
     use super::*;
     use tokio::io::{duplex, AsyncWriteExt};
 
+    async fn inspect_now(client: DuplexStream) -> io::Result<(Option<String>, Replay)> {
+        let (host, stream, socket) =
+            inspect(client, async { panic!("unexpected early dial") }).await?;
+        assert!(socket.is_none());
+        Ok((host, stream))
+    }
+
+    async fn tcp_pair() -> (TcpStream, TcpStream) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (left, right) = tokio::join!(
+            TcpStream::connect(listener.local_addr().unwrap()),
+            listener.accept()
+        );
+        (left.unwrap(), right.unwrap().0)
+    }
+
+    #[tokio::test]
+    async fn delayed_media_hello_keeps_the_original_socket_and_all_client_bytes() {
+        let (mut client, stream) = duplex(512);
+        let (socket, _peer) = tcp_pair().await;
+        let addr = socket.local_addr().unwrap();
+        let wire = record(&sni(b"cdn.discordapp.com"));
+        // Release the client only after the preconnect idle deadline.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let dial = async {
+            tx.send(()).unwrap();
+            Ok(socket)
+        };
+        let send = async {
+            rx.await.unwrap();
+            client.write_all(&wire).await.unwrap();
+            client.shutdown().await.unwrap();
+        };
+        let (result, ()) = tokio::join!(inspect(stream, dial), send);
+        let (host, mut replay, original) = result.unwrap();
+        assert_eq!(host.as_deref(), Some("cdn.discordapp.com"));
+        assert_eq!(original.unwrap().local_addr().unwrap(), addr);
+        let mut data = vec![];
+        replay.read_to_end(&mut data).await.unwrap();
+        assert_eq!(data, wire);
+    }
+
+    #[tokio::test]
+    async fn pending_speculative_dial_cannot_delay_a_late_hello() {
+        let (mut client, stream) = duplex(512);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let dial = async {
+            tx.send(()).unwrap();
+            std::future::pending().await
+        };
+        let send = async {
+            rx.await.unwrap();
+            client
+                .write_all(&record(&sni(b"media.discordapp.net")))
+                .await
+                .unwrap();
+        };
+        let result = timeout(Duration::from_secs(5), async {
+            tokio::join!(inspect(stream, dial), send)
+        })
+        .await
+        .unwrap()
+        .0
+        .unwrap();
+        assert_eq!(result.0.as_deref(), Some("media.discordapp.net"));
+        assert!(result.2.is_none());
+    }
+
+    #[tokio::test]
+    async fn client_half_close_without_payload_keeps_the_reply_path() {
+        let (mut client, stream) = duplex(64);
+        client.shutdown().await.unwrap();
+        let (host, mut replay) = inspect_now(stream).await.unwrap();
+        assert!(host.is_none());
+        assert_eq!(replay.read(&mut [0]).await.unwrap(), 0);
+        replay.write_all(b"reply").await.unwrap();
+        let mut reply = [0; 5];
+        client.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"reply");
+    }
+
+    #[tokio::test]
+    async fn server_first_still_forwards_the_greeting_without_consuming_it() {
+        let (_client, stream) = duplex(512);
+        let (socket, mut peer) = tcp_pair().await;
+        peer.write_all(b"hello").await.unwrap();
+        let (host, _, original) = timeout(
+            Duration::from_secs(5),
+            inspect(stream, async { Ok(socket) }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(host.is_none());
+        let mut buf = [0; 5];
+        original.unwrap().read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"hello");
+    }
+
     fn framed(data: &[u8]) -> Vec<u8> {
         let mut bytes = (data.len() as u16).to_be_bytes().to_vec();
         bytes.extend(data);
@@ -257,7 +382,7 @@ mod tests {
             assert_eq!(reply, b"reply");
         };
         let read = async {
-            let (host, mut stream) = inspect(stream).await.unwrap();
+            let (host, mut stream) = inspect_now(stream).await.unwrap();
             assert_eq!(host.as_deref(), Some("gateway.discord.gg"));
             let mut data = Vec::new();
             stream.read_to_end(&mut data).await.unwrap();
@@ -274,7 +399,7 @@ mod tests {
         for at in [0, 3, wire.len() - 1] {
             let (mut sender, stream) = duplex(512);
             sender.write_all(&wire[..at]).await.unwrap();
-            let (host, mut stream) = inspect_for(stream, Duration::from_millis(10))
+            let (host, mut stream) = inspect_for(stream, Vec::new(), Duration::from_millis(10))
                 .await
                 .unwrap();
             assert_eq!(host, None);
@@ -291,7 +416,7 @@ mod tests {
         for input in [&b"G"[..], &[22, 3, 3, 0x40, 1], &[22, 3, 3, 0, 3]] {
             let (mut sender, stream) = duplex(16);
             sender.write_all(input).await.unwrap();
-            let (host, mut stream) = timeout(Duration::from_secs(1), inspect(stream))
+            let (host, mut stream) = timeout(Duration::from_secs(1), inspect_now(stream))
                 .await
                 .unwrap()
                 .unwrap();
@@ -323,7 +448,7 @@ mod tests {
             let (mut sender, stream) = duplex(512);
             sender.write_all(&input).await.unwrap();
             sender.shutdown().await.unwrap();
-            let (host, mut stream) = inspect(stream).await.unwrap();
+            let (host, mut stream) = inspect_now(stream).await.unwrap();
             assert_eq!(host, None);
             let mut data = Vec::new();
             stream.read_to_end(&mut data).await.unwrap();

@@ -729,6 +729,7 @@ async fn check_record_stall(host: &str, gap: Duration) {
     let a_pump = pump(
         a,
         tokio::io::sink(),
+        false,
         |data| {
             partial.record(data);
             record_gap(&policy, &partial)
@@ -738,6 +739,7 @@ async fn check_record_stall(host: &str, gap: Duration) {
     let b_pump = pump(
         b,
         tokio::io::sink(),
+        false,
         |data| {
             complete.record(data);
             record_gap(&policy, &complete)
@@ -770,4 +772,103 @@ fn transport_feedback_separates_upload_failure_and_client_cancel() {
     p.upload_failed = false;
     p.client_done = true;
     assert_eq!(p.outcome(false), Outcome::Ignore);
+}
+
+#[tokio::test]
+async fn media_batch_preserves_order_cap_and_later_writes() {
+    // Each chained reader supplies one short read regardless of packet timing.
+    let first = vec![1u8; 64];
+    let second = vec![2u8; 92];
+    let third = vec![3u8; 404];
+    for batch in [true, false] {
+        let input = first
+            .as_slice()
+            .chain(second.as_slice())
+            .chain(third.as_slice());
+        let mut writes = Vec::new();
+        let mut bytes = vec![];
+        pump(
+            input,
+            &mut bytes,
+            batch,
+            |chunk| {
+                writes.push(chunk.len());
+                None
+            },
+            |failed| assert!(!failed),
+        )
+        .await
+        .unwrap();
+        assert_eq!(bytes, [&first[..], &second, &third].concat());
+        assert_eq!(writes, if batch { vec![560] } else { vec![64, 92, 404] });
+    }
+
+    let tail = vec![4u8; 4096];
+    let input = first
+        .as_slice()
+        .chain(tail.as_slice())
+        .chain(third.as_slice());
+    let mut writes = Vec::new();
+    let mut bytes = vec![];
+    pump(
+        input,
+        &mut bytes,
+        true,
+        |chunk| {
+            writes.push(chunk.len());
+            None
+        },
+        |failed| assert!(!failed),
+    )
+    .await
+    .unwrap();
+    assert_eq!(writes, [4096, 64, 404]);
+    assert_eq!(bytes, [&first[..], &tail, &third].concat());
+}
+
+#[tokio::test]
+async fn media_batch_does_not_wait_for_a_second_chunk_or_eof() {
+    let (mut client, reader) = tokio::io::duplex(128);
+    let (writer, mut server) = tokio::io::duplex(128);
+    let upload = pump(reader, writer, true, |_| None, |failed| assert!(!failed));
+    let exercise = async {
+        client.write_all(b"one").await.unwrap();
+        let mut first = [0; 3];
+        server.read_exact(&mut first).await.unwrap();
+        assert_eq!(&first, b"one");
+        client.write_all(b"two").await.unwrap();
+        client.shutdown().await.unwrap();
+        let mut rest = Vec::new();
+        server.read_to_end(&mut rest).await.unwrap();
+        assert_eq!(&rest, b"two");
+    };
+    timeout(Duration::from_secs(1), async {
+        let (result, ()) = tokio::join!(upload, exercise);
+        result.unwrap()
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn media_batch_delivers_buffered_data_before_a_read_error() {
+    struct Fault;
+    impl AsyncRead for Fault {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()))
+        }
+    }
+    let input = b"first".as_slice().chain(Fault);
+    let mut bytes = vec![];
+    let mut closed = false;
+    let err = pump(input, &mut bytes, true, |_| None, |failed| closed = failed)
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::ConnectionReset);
+    assert!(closed);
+    assert_eq!(bytes, b"first");
 }

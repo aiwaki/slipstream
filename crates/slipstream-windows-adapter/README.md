@@ -67,8 +67,11 @@ The test does not launch Discord or need a user account for any site.
 
 Add `-DiscordMedia` alongside `-Trial` to decode two public PNG avatars
 and parse the public Wave sticker with compression enabled and disabled.
-Both sticker transfers must finish. The check fails if a download stops
-after a 200 response or takes a different route.
+Both sticker transfers must finish and decode to identical bytes. The
+check fails if a download stops after a 200 response or takes a different
+route. Add `-DiscordEdge` to the trial to load three public avatars and
+the same animation together in a fresh headless Edge profile. This checks
+rendering. Use both switches to include curl's source-address check.
 
 ### Build the ZIP
 
