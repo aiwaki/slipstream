@@ -1,5 +1,54 @@
 # Slipstream Windows Adapter
 
+## Browser Preview
+
+Use the **arm64** installer on a Windows ARM PC or Windows 11 on Apple
+silicon. Use **x64** on Intel and AMD PCs. This local test build is unsigned.
+It installs for your account only. The Start menu entry is **Slipstream
+Browser Preview**. Remove it through Windows Settings → Apps → Installed apps.
+
+Open the shortcut and enter a public HTTPS address on the dashboard. The
+test window uses a temporary Edge profile (Chrome if Edge is unavailable).
+The browser must be installed under Program Files. Close all windows of that
+profile to stop the session. Normal exit removes its data. A crash may leave
+a `Slipstream-Preview-*` directory in `%LOCALAPPDATA%`. Avoid signing in or
+saving passwords during a test.
+
+The dashboard counts connections and encrypted bytes delivered to the browser
+across the entire test profile, including background requests. Check the
+actual tabs for rendered text, images and styles. The counters alone cannot
+tell whether a web page loaded completely.
+
+This mode tests direct connections on port 443, including selection between
+multiple IP addresses. Sites that require Geph or a protected local strategy
+(including Discord and YouTube) are unsupported. The installer does not install
+a service, driver, certificate or VPN, or change system proxy and DNS settings.
+Browser traffic other than HTTPS CONNECT, including browser-specific local
+exceptions, is outside the preview's coverage.
+
+### Build and test
+
+Use Rust with the MSVC target, Python 3.11+ and NSIS 3 with `makensis` on
+PATH. From the repository root on Windows ARM64, run the following. On x64,
+use `x86_64-pc-windows-msvc` and `--arch x64`.
+
+```powershell
+$manifest = "crates/slipstream-windows-adapter/Cargo.toml"
+$target = "aarch64-pc-windows-msvc"
+cargo test --locked --release --manifest-path $manifest --target $target --features browser-preview --bin slipstream-windows-preview
+cargo build --locked --release --manifest-path $manifest --target $target --features browser-preview --bin slipstream-windows-preview --bin slipstream-windows-status
+python scripts/windows-preview/build.py --arch arm64 --out-dir crates/slipstream-windows-adapter/target/dist/browser-preview
+```
+
+For an explicit public-network check, append `-- --ignored public_https_pages --nocapture`
+to the test command. The test uses Windows curl to check a response body from
+Example Domain, GitHub and TestGlider through the relay. To open those same
+pages in the installed browser, run
+`& "$env:LOCALAPPDATA\Slipstream Browser Preview\slipstream-windows-preview.exe" --sites`.
+The default shortcut opens only the dashboard. The separate installer
+[smoke test](../../scripts/windows-preview/smoke.ps1) is for a disposable
+user account with no previous installation.
+
 ## Windows diagnostics
 
 `slipstream-windows-status.exe` is a portable diagnostic tool for Windows x64

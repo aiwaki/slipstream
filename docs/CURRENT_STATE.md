@@ -1,5 +1,27 @@
 # Current Project State
 
+## Windows — per-user Browser Preview, December 13
+
+The [optional browser build](../crates/slipstream-windows-adapter/README.md#browser-preview)
+on `codex/windows-desktop` uses isolated Edge/Chrome, the bundled route
+classifier and the shared address planner for direct HTTPS. No SCM, driver,
+system network or Geph setup. The unsigned NSIS installers and SHA-256 list
+are local in `crates/slipstream-windows-adapter/target/dist/browser-preview/`.
+Both ARM64 and x64 payload pairs match the MSVC cross-builds byte for byte.
+Eleven offline tests passed on macOS, including the reserved DNS worker
+capacity and a half-close with 512 KiB + 17 bytes. The manual HTTPS test
+returned complete Example Domain, GitHub and TestGlider HTML. One subsequent
+GitHub sample reached the 25 s client deadline at 493240 bytes. A paired
+recheck completed through both paths (539763 bytes via the relay, 539999
+via system curl). The reason for the intermittent timeout remains unknown.
+The new Windows workflow passed actionlint. No remote run or release yet.
+
+The Windows 11 ARM64 VM reached sign-in after Parallels released an orphan
+disk lock and completed its consistency check. Next verify native tests,
+per-user installation, the browser window and profile cleanup. Keep the
+preview installed, then pause the VM. Native x64 installation and the
+separate production service gates below remain open.
+
 ## Windows — service diagnostics and sleep/wake, December 13
 
 Work on `codex/windows-desktop` started from `aa7e63e75`. The [diagnostic

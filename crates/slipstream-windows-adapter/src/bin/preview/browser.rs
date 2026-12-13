@@ -1,0 +1,305 @@
+//! A user-visible, disposable browser session. No default browser, PATH lookup,
+//! remote debugging, system proxy changes or process enumeration.
+use std::ffi::OsString;
+use std::io;
+use std::path::Path;
+use std::process::Command;
+
+fn browser_command(exe: &Path, profile: &Path, port: u16, token: &str) -> io::Result<Command> {
+    if port == 0
+        || !(1..=128).contains(&token.len())
+        || !token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid preview address",
+        ));
+    }
+    let mut user_data = OsString::from("--user-data-dir=");
+    user_data.push(profile);
+    let mut command = Command::new(exe);
+    command
+        .arg(user_data)
+        .arg(format!("--proxy-server=http://127.0.0.1:{port}"))
+        .args([
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-mode",
+            "--disable-background-networking",
+            "--disable-sync",
+            "--new-window",
+        ])
+        .arg(format!("http://127.0.0.1:{port}/{token}/"));
+    Ok(command)
+}
+
+#[cfg(windows)]
+pub(super) use native::launch;
+
+#[cfg(windows)]
+mod native {
+    use super::{browser_command, io, OsString, Path};
+    use std::fs::{self, File};
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
+    use std::path::{Component, PathBuf, Prefix};
+    use std::process::Child;
+    use std::ptr::null_mut;
+    use std::time::{Duration, Instant};
+    use windows_sys::core::GUID;
+    use windows_sys::Win32::Globalization::lstrlenW;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{
+        FOLDERID_LocalAppData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86,
+        SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY,
+    };
+
+    fn known_folder(id: &GUID) -> io::Result<PathBuf> {
+        let mut raw = null_mut();
+        // The shell returns a CoTaskMem-allocated, NUL-terminated UTF-16 string.
+        let result =
+            unsafe { SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY as u32, null_mut(), &mut raw) };
+        let path = if result >= 0 && !raw.is_null() {
+            let units = unsafe { std::slice::from_raw_parts(raw, lstrlenW(raw) as usize) };
+            Some(PathBuf::from(OsString::from_wide(units)))
+        } else {
+            None
+        };
+        unsafe { CoTaskMemFree(raw.cast()) };
+        let path = path.ok_or_else(|| io::Error::other("Windows folder unavailable"))?;
+        if !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+            || !path.is_absolute()
+        {
+            return Err(io::Error::other("expected a local Windows folder"));
+        }
+        plain_path(&path, true)?;
+        Ok(path)
+    }
+
+    // Reject junctions and symlinks in the installation and profile paths.
+    fn plain_path(path: &Path, directory: bool) -> io::Result<()> {
+        for part in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+            let info = fs::symlink_metadata(part)?;
+            if info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                || info.is_dir() != (part != path || directory)
+            {
+                return Err(io::Error::other("unexpected Windows path"));
+            }
+        }
+        Ok(())
+    }
+
+    fn installed_browser() -> io::Result<PathBuf> {
+        let roots = [FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86]
+            .iter()
+            .filter_map(|id| known_folder(id).ok())
+            .collect::<Vec<_>>();
+        for relative in [
+            r"Microsoft\Edge\Application\msedge.exe",
+            r"Google\Chrome\Application\chrome.exe",
+        ] {
+            for root in &roots {
+                let exe = root.join(relative);
+                if plain_path(&exe, false).is_ok() {
+                    return Ok(exe);
+                }
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Edge or Chrome required in Program Files",
+        ))
+    }
+
+    struct Profile {
+        path: PathBuf,
+        // Deny rename/deletion of this directory until recursive work is done.
+        pin: File,
+    }
+
+    fn directory_id(file: &File) -> io::Result<(u32, u32, u32)> {
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // The borrowed handle remains open throughout this call.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+            != FILE_ATTRIBUTE_DIRECTORY
+        {
+            return Err(io::Error::other("unexpected profile directory"));
+        }
+        Ok((
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
+        ))
+    }
+
+    fn pin_directory(path: &Path) -> io::Result<File> {
+        plain_path(path, true)?;
+        File::options()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(path)
+    }
+
+    impl Profile {
+        fn create(path: PathBuf) -> io::Result<Self> {
+            // Exclusive creation. Never adopt or clean a pre-existing directory.
+            fs::create_dir(&path)?;
+            match pin_directory(&path) {
+                Ok(pin) => Ok(Self { path, pin }),
+                Err(error) => {
+                    let _ = fs::remove_dir(path);
+                    Err(error)
+                }
+            }
+        }
+
+        fn clear_contents(&self) -> io::Result<()> {
+            let current = pin_directory(&self.path)?;
+            if directory_id(&current)? != directory_id(&self.pin)? {
+                return Err(io::Error::other("preview folder identity changed"));
+            }
+            for entry in fs::read_dir(&self.path)? {
+                let entry = entry?;
+                let attributes = entry.metadata()?.file_attributes();
+                if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+                    fs::remove_file(entry.path())?;
+                } else if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    fs::remove_dir(entry.path())?;
+                } else {
+                    fs::remove_dir_all(entry.path())?;
+                }
+            }
+            Ok(())
+        }
+
+        fn remove(self) -> io::Result<()> {
+            // A utility process can briefly hold a database after the browser exits.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while let Err(error) = self.clear_contents() {
+                if Instant::now() >= deadline {
+                    return Err(error);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            drop(self.pin);
+            fs::remove_dir(self.path)
+        }
+    }
+
+    pub(crate) struct Browser {
+        pub(crate) child: Child,
+        profile: Profile,
+    }
+
+    impl Browser {
+        // Do not clean a live browser's files on early return or unwinding.
+        pub(crate) fn cleanup(mut self) -> io::Result<()> {
+            if self.child.try_wait()?.is_none() {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "browser is still running",
+                ));
+            }
+            self.profile.remove()
+        }
+    }
+
+    pub(crate) fn launch(port: u16, token: &str, examples: bool) -> io::Result<Browser> {
+        let exe = installed_browser()?;
+        let path = known_folder(&FOLDERID_LocalAppData)?
+            .join(format!("Slipstream-Preview-{}", super::super::random_id()?));
+        let mut command = browser_command(&exe, &path, port, token)?;
+        if examples {
+            command.args([
+                "https://example.com/",
+                "https://github.com/",
+                "https://www.testglider.com/en",
+            ]);
+        }
+        let profile = Profile::create(path)?;
+        match command.spawn() {
+            Ok(child) => Ok(Browser { child, profile }),
+            Err(error) => {
+                profile.remove()?;
+                Err(error)
+            }
+        }
+    }
+
+    #[test]
+    fn occupied_profile_is_never_reused_and_cleanup_preserves_neighbors() {
+        let root = known_folder(&FOLDERID_LocalAppData).unwrap();
+        let path = root.join(format!(
+            "Slipstream-Preview-Test-{}",
+            super::super::random_id().unwrap()
+        ));
+        let mut profile = Profile::create(path.clone()).unwrap();
+        let sibling = path.with_extension("other");
+        fs::create_dir(&sibling).unwrap();
+        let sentinel = sibling.join("untouched");
+        File::create_new(&sentinel).unwrap();
+        profile.path = sibling.clone();
+        assert!(profile.clear_contents().is_err());
+        assert!(sentinel.is_file());
+        profile.path = path.clone();
+        fs::create_dir(path.join("Default")).unwrap();
+        let file = path.join("Default").join("Preferences");
+        fs::write(&file, "fixture").unwrap();
+        assert!(Profile::create(path.clone()).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "fixture");
+        assert!(fs::rename(&path, path.with_extension("moved")).is_err());
+        profile.remove().unwrap();
+        assert!(!path.exists());
+        fs::remove_file(sentinel).unwrap();
+        fs::remove_dir(sibling).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_opens_only_the_local_start_page_in_an_isolated_browser() {
+        let exe = Path::new(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe");
+        let profile = Path::new(r"C:\Users\Иван И.\AppData\Local\Slipstream-Preview-123");
+        let command = browser_command(exe, profile, 31415, "Abc_0-x").unwrap();
+        assert_eq!(command.get_program(), exe);
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                r"--user-data-dir=C:\Users\Иван И.\AppData\Local\Slipstream-Preview-123",
+                "--proxy-server=http://127.0.0.1:31415",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-background-mode",
+                "--disable-background-networking",
+                "--disable-sync",
+                "--new-window",
+                "http://127.0.0.1:31415/Abc_0-x/",
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_nonlocal_or_ambiguous_start_arguments() {
+        let exe = Path::new("browser.exe");
+        let profile = Path::new("profile");
+        assert!(browser_command(exe, profile, 0, "ok").is_err());
+        for token in ["", "../a", "a?b", "//example.com", "a b", &"a".repeat(129)] {
+            assert!(browser_command(exe, profile, 1234, token).is_err());
+        }
+    }
+}

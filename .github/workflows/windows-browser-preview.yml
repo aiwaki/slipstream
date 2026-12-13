@@ -1,0 +1,81 @@
+name: windows-browser-preview
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/windows-browser-preview.yml"
+      - "app-tauri/src-tauri/icons/64x64.png"
+      - "app-tauri/src-tauri/icons/icon.ico"
+      - "crates/slipstream-core/**"
+      - "crates/slipstream-windows-adapter/**"
+      - "scripts/windows-preview/**"
+  push:
+    branches: ["main"]
+    paths:
+      - ".github/workflows/windows-browser-preview.yml"
+      - "app-tauri/src-tauri/icons/64x64.png"
+      - "app-tauri/src-tauri/icons/icon.ico"
+      - "crates/slipstream-core/**"
+      - "crates/slipstream-windows-adapter/**"
+      - "scripts/windows-preview/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-browser-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser-preview:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Both images ship NSIS. Keep this per-user test independent of the driver fixtures.
+          - runner: windows-2022
+            arch: x64
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            arch: arm64
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    env:
+      PREVIEW_ARCH: ${{ matrix.arch }}
+      RUST_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - name: Test the native browser preview
+        shell: pwsh
+        run: |
+          $actual = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+          if ($actual -ne $env:PREVIEW_ARCH) {
+            throw "Expected $env:PREVIEW_ARCH, got $actual"
+          }
+          cargo test --locked --release --target $env:RUST_TARGET `
+            --manifest-path crates/slipstream-windows-adapter/Cargo.toml `
+            --features browser-preview --bin slipstream-windows-preview -- --test-threads=1
+
+      - name: Build the two browser preview payloads
+        shell: pwsh
+        run: |
+          cargo build --locked --release --target $env:RUST_TARGET `
+            --manifest-path crates/slipstream-windows-adapter/Cargo.toml `
+            --features browser-preview --bin slipstream-windows-preview --bin slipstream-windows-status
+
+      - name: Verify per-user installation, busy-file refusal, reinstall and removal
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          $env:PATH += ";${env:ProgramFiles(x86)}\NSIS;$env:ProgramFiles\NSIS"
+          Get-Command makensis.exe -ErrorAction Stop | Out-Null
+          $output = Join-Path $env:RUNNER_TEMP "browser-preview"
+          python scripts/windows-preview/build.py --arch $env:PREVIEW_ARCH --out-dir $output
+          if ($LASTEXITCODE -ne 0) { throw "Browser preview packaging failed." }
+          ./scripts/windows-preview/smoke.ps1 `
+            -SetupPath (Join-Path $output "Slipstream-Browser-Preview-$env:PREVIEW_ARCH-setup.exe") `
+            -ReleaseDir "crates/slipstream-windows-adapter/target/$env:RUST_TARGET/release"

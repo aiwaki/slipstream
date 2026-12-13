@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Slipstream Browser Preview</title>
+  <link rel="icon" href="mark.png">
+  <style>
+    :root {
+      color-scheme: light dark;
+      --canvas: #f5f8fb; --surface: #fff; --ink: #172941; --muted: #50647b;
+      --line: #dce5ed; --edge: #c3d1de; --accent: #0663bb; --action: #0864bc;
+      --hover: #0756a0; --ok: #087766; --warn: #9c4a0b; --focus: #1293db;
+      --shadow: 0 2px 3px #162b4510, 0 8px 26px #162b4507;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --canvas: #101923; --surface: #192634; --ink: #f0f6fc; --muted: #afc1d3;
+        --line: #304357; --edge: #4a6279; --accent: #8bc6ff; --action: #1268bc;
+        --hover: #1772ce; --ok: #6addc2; --warn: #ffba7d; --focus: #78caff;
+        --shadow: 0 3px 14px #0001;
+      }
+    }
+    * { box-sizing: border-box }
+    body {
+      margin: 0; background: var(--canvas); color: var(--ink);
+      font: 15px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    }
+    h1, h2, p, dl, dd { margin: 0 }
+    button, input { font: inherit; color: inherit; border: 0; background: transparent }
+    button { cursor: pointer }
+    :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px }
+    svg { flex: none; width: 18px; height: 18px; stroke: currentColor; fill: none;
+          stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round }
+    header, main, footer { width: min(840px, 100% - 64px); margin-inline: auto }
+    header, .language, .address, button, .examples, .examples a, .summary, .status, footer {
+      display: flex; align-items: center;
+    }
+    header { gap: 10px; padding-block: 20px; border-bottom: 1px solid var(--line) }
+    header img { width: 36px; height: 36px }
+    .brand { display: flex; align-items: baseline; gap: 9px; line-height: 1.25 }
+    .brand strong { font-size: 19px; font-weight: 650; letter-spacing: -.5px }
+    .brand span { font-size: 14px; color: var(--muted) }
+    .language { padding: 3px; margin-left: auto; border: 1px solid var(--line); border-radius: 9px }
+    .language button { padding: 5px 11px; color: var(--muted); font: 600 12px/1.5 "Segoe UI", sans-serif }
+    .language [aria-pressed=true] {
+      color: var(--accent); background: var(--surface); border-radius: 6px;
+      box-shadow: 0 1px 3px #162b4524;
+    }
+    .language button:hover { color: var(--ink) }
+    main { padding-top: clamp(32px, 7vh, 84px) }
+    h1 { font-size: clamp(27px, 4vw, 36px); letter-spacing: -.035em; font-weight: 650; line-height: 1.2 }
+    .intro { margin-top: 9px; color: var(--muted); max-width: 64ch; text-wrap: pretty }
+    .address {
+      gap: 12px; margin-top: 24px; padding: 7px 7px 7px 18px; background: var(--surface);
+      border: 1px solid var(--edge); border-radius: 14px; box-shadow: var(--shadow);
+    }
+    .address:focus-within { border-color: var(--accent); outline: 3px solid color-mix(in srgb, var(--focus) 17%, transparent) }
+    .address > svg { width: 20px; height: 20px; color: var(--muted) }
+    input { flex: 1; width: 100%; min-width: 0; padding: 8px 0; font-size: 17px; outline: none !important }
+    input::placeholder { color: var(--muted); opacity: 1 }
+    .open {
+      background: var(--action); color: white; gap: 9px; font-weight: 600;
+      padding: 11px 22px; border-radius: 9px; min-height: 46px; justify-content: center;
+    }
+    .open:hover { background: var(--hover) }
+    .open:active { transform: translateY(1px) }
+    .open:disabled { opacity: .6; cursor: default }
+    .examples { margin: 14px 0 0 2px; gap: 6px 21px; flex-wrap: wrap; font-size: 14px; color: var(--muted) }
+    .examples a { display: inline-flex; gap: 4px; color: var(--accent); text-decoration: none }
+    .examples a[href]:hover { text-decoration: underline; text-underline-offset: 3px }
+    .examples a:not([href]) { color: var(--muted) }
+    .examples svg { width: 14px; height: 14px }
+    .activity {
+      margin-top: clamp(28px, 6vh, 64px); padding: 22px 26px; border: 1px solid var(--line);
+      border-radius: 16px; background: var(--surface);
+    }
+    .summary { justify-content: space-between; gap: 6px 18px; flex-wrap: wrap }
+    h2 { font-size: 18px; font-weight: 600; letter-spacing: -.02em }
+    .status { gap: 8px; color: var(--muted); font-size: 14px }
+    .status::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: currentColor }
+    .status[data-state=online] { color: var(--ok) }
+    .status[data-state=offline], .error { color: var(--warn) }
+    dl { display: grid; grid-template-columns: 1.1fr 1fr 1.3fr .85fr 1fr; margin: 22px 0; gap: 14px }
+    dt { color: var(--muted); font-size: 13px }
+    dd { font-variant-numeric: tabular-nums; font-size: 23px; font-weight: 600;
+         line-height: 1.3; letter-spacing: -.025em; margin-top: 4px; overflow-wrap: anywhere }
+    .note, .error, footer { font-size: 14px; text-wrap: pretty }
+    .note { padding-top: 15px; border-top: 1px solid var(--line); color: var(--muted) }
+    .error { margin-top: 10px }
+    .error:empty { display: none }
+    footer { padding: 20px 2px 32px; color: var(--muted); gap: 10px; align-items: flex-start }
+    footer svg { margin-top: 2px }
+    @media (max-width: 740px) {
+      header, main, footer { width: calc(100% - 40px) }
+      .activity { padding: 19px }
+      dl { grid-template-columns: repeat(3, 1fr) }
+      .examples { column-gap: 14px }
+      .open { padding-inline: 16px }
+    }
+    @media (max-width: 540px) {
+      header { padding-block: 14px }
+      .brand { display: grid; gap: 0 }
+      .brand span { font-size: 12px }
+      .language button { padding-inline: 9px }
+      .address { display: grid; grid-template-columns: auto 1fr; gap: 7px 10px; padding: 7px }
+      .address > svg { margin-left: 7px }
+      input { font-size: 16px }
+      .open { grid-column: 1 / -1; min-height: 42px; padding: 9px }
+      .examples > span { flex-basis: 100% }
+      dl { grid-template-columns: repeat(2, 1fr) }
+      dl > :nth-child(3) { grid-row: 3; grid-column: 1 / -1 }
+      .summary { display: grid }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <img src="mark.png" alt="" width="36" height="36">
+    <div class="brand"><strong>Slipstream</strong><span>Browser Preview</span></div>
+    <div class="language" role="group" aria-label="Язык / Language">
+      <button lang="ru" aria-label="Русский" aria-pressed="true">RU</button>
+      <button lang="en" aria-label="English" aria-pressed="false">EN</button>
+    </div>
+  </header>
+  <main>
+    <h1 data-text="heading"></h1>
+    <p class="intro" data-text="intro"></p>
+    <form novalidate>
+      <div class="address">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14.5v2"/></svg>
+        <input id="url" type="text" inputmode="url" dir="ltr" spellcheck="false" autocomplete="off"
+               autocapitalize="off" aria-describedby="validation" maxlength="4096" autofocus>
+        <button class="open" type="submit" disabled>
+          <span data-text="open"></span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path id="arrow" d="M6 18 18 6M6 6h12v12"/></svg>
+        </button>
+      </div>
+      <p class="error" id="validation" role="alert"></p>
+    </form>
+    <div class="examples">
+      <span data-text="examples"></span>
+      <a data-url="https://github.com/" title="GitHub" target="_blank" rel="noopener noreferrer">github.com<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
+      <a data-url="https://example.com/" target="_blank" rel="noopener noreferrer">example.com<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
+      <a data-url="https://www.testglider.com/en" title="TestGlider" target="_blank" rel="noopener noreferrer">www.testglider.com/en<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
+    </div>
+    <section class="activity" aria-labelledby="activity-title">
+      <div class="summary">
+        <h2 id="activity-title" data-text="activity"></h2>
+        <p class="status" role="status"></p>
+      </div>
+      <dl>
+        <div><dt data-text="opened"></dt><dd id="opened">—</dd></div>
+        <div><dt data-text="active"></dt><dd id="active">—</dd></div>
+        <div><dt data-text="received"></dt><dd id="received">—</dd></div>
+        <div><dt data-text="failed"></dt><dd id="failed">—</dd></div>
+        <div><dt data-text="unsupported"></dt><dd id="unsupported">—</dd></div>
+      </dl>
+      <p class="note" data-text="note"></p>
+      <p class="error" id="last-error" aria-live="polite"></p>
+    </section>
+  </main>
+  <footer>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M6.5 6.5h.1M9.5 6.5h.1"/></svg>
+    <p data-text="stop"></p>
+  </footer>
+  <script>
+    'use strict';
+    const copy = {
+      ru: {
+        heading: 'Проверка сайтов',
+        intro: 'Slipstream выбирает адрес из ответа системного DNS и подключается напрямую. В этой версии пока недоступны Geph, YouTube и Discord.',
+        address: 'Домен или HTTPS-адрес', open: 'Открыть', examples: 'Примеры',
+        invalid: 'Введи домен или HTTPS-адрес без логина и пароля. Поддерживается только порт 443.',
+        activity: 'За этот сеанс', checking: 'Проверяем связь…', online: 'Приложение на связи',
+        offline: 'Нет связи с локальным приложением',
+        opened: 'Подключений', active: 'Активно', received: 'Получено', failed: 'Ошибок',
+        unsupported: 'Не поддержано', units: ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'],
+        note: 'Счётчики общие для всех вкладок. Один сайт может открыть несколько соединений. Загрузку страницы проверь в самой вкладке.',
+        stop: 'Сайты открываются в новых вкладках этого тестового окна. Чтобы завершить сеанс, закрой всё окно.',
+        last: 'Последняя ошибка', dns: 'Не удалось получить IP-адрес сайта.',
+        connect: 'Не удалось подключиться к сайту.', policy: 'Для сайта нужен другой маршрут.',
+        target: 'Адрес или порт не поддерживается.', timeout: 'Время ожидания истекло.',
+        transfer: 'Соединение прервалось при передаче данных.', busy: 'Слишком много подключений. Попробуй чуть позже.'
+      },
+      en: {
+        heading: 'Test a website',
+        intro: 'Slipstream picks an address from the system DNS response and connects directly. This preview does not yet support Geph, YouTube or Discord.',
+        address: 'Domain or HTTPS URL', open: 'Open', examples: 'Examples',
+        invalid: 'Enter a domain or HTTPS URL without a username or password. Only port 443 is supported.',
+        activity: 'This session', checking: 'Checking connection…', online: 'App connected',
+        offline: 'Cannot reach the local app',
+        opened: 'Connections', active: 'Active', received: 'Received', failed: 'Failed',
+        unsupported: 'Unsupported', units: ['B', 'KB', 'MB', 'GB', 'TB'],
+        note: 'These totals cover all tabs. A site may open several connections. Check the tab itself to see if the page loaded.',
+        stop: 'Sites open in new tabs in this test window. Close the entire window to end the session.',
+        last: 'Last error', dns: 'Could not resolve the site address.',
+        connect: 'Could not connect to the site.', policy: 'This site needs a different route.',
+        target: 'Unsupported address or port.', timeout: 'The connection timed out.',
+        transfer: 'The connection dropped during transfer.', busy: 'Too many connections. Try again shortly.'
+      }
+    };
+    const field = document.getElementById('url');
+    const openButton = document.querySelector('.open');
+    const statusLine = document.querySelector('.status');
+    const validation = document.getElementById('validation');
+    const lastError = document.getElementById('last-error');
+    const counters = ['opened', 'active', 'received', 'failed', 'unsupported'];
+    const reasons = ['dns', 'connect', 'policy', 'target', 'timeout', 'transfer', 'busy'];
+    let language = /^en\b/i.test(navigator.language) ? 'en' : 'ru';
+    let report;
+    let pending = false;
+
+    function setText(element, value) {
+      if (element.textContent !== value) element.textContent = value;
+    }
+
+    function formatBytes(bytes) {
+      let unit = 0;
+      const units = copy[language].units;
+      while (bytes >= 1000 && unit < units.length - 1) {
+        bytes /= 1000;
+        unit++;
+      }
+      return bytes.toLocaleString(language, { maximumFractionDigits: 1 }) + '\u00a0' + units[unit];
+    }
+
+    function showStatus() {
+      const t = copy[language];
+      const state = report === undefined ? 'checking' : report ? 'online' : 'offline';
+      statusLine.dataset.state = state;
+      setText(statusLine, t[state]);
+      openButton.disabled = !report;
+      document.querySelectorAll('.examples a').forEach(link => {
+        if (report) link.href = link.dataset.url;
+        else link.removeAttribute('href');
+      });
+      for (const key of counters) {
+        const value = report ? (key === 'received' ? formatBytes(report[key]) : report[key].toLocaleString(language)) : '—';
+        setText(document.getElementById(key), value);
+      }
+      const reason = report && report.last_error;
+      setText(lastError, reasons.includes(reason) ? t.last + ' — ' + t[reason][0].toLowerCase() + t[reason].slice(1) : '');
+    }
+
+    function translate() {
+      const t = copy[language];
+      document.documentElement.lang = language;
+      document.querySelectorAll('[data-text]').forEach(node => setText(node, t[node.dataset.text]));
+      document.querySelectorAll('.language button').forEach(button => {
+        button.setAttribute('aria-pressed', String(button.lang === language));
+      });
+      field.placeholder = t.address;
+      field.setAttribute('aria-label', t.address);
+      if (validation.textContent) setText(validation, t.invalid);
+      showStatus();
+    }
+
+    async function refresh() {
+      if (pending) return;
+      pending = true;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
+      try {
+        const response = await fetch('status.json', { cache: 'no-store', signal: controller.signal });
+        if (!response.ok) throw new Error();
+        const data = await response.json();
+        if (!counters.every(key => Number.isSafeInteger(data[key]) && data[key] >= 0)) throw new Error();
+        report = data;
+      } catch {
+        report = null;
+      } finally {
+        clearTimeout(timer);
+        pending = false;
+        showStatus();
+      }
+    }
+
+    document.querySelectorAll('.language button').forEach(button => {
+      button.addEventListener('click', () => { language = button.lang; translate(); });
+    });
+    field.addEventListener('input', () => {
+      field.removeAttribute('aria-invalid');
+      setText(validation, '');
+    });
+    document.querySelector('form').addEventListener('submit', event => {
+      event.preventDefault();
+      if (!report) return;
+      const raw = field.value.trim();
+      let url;
+      try {
+        if (!raw || /[\s\\]/.test(raw) || /^[/?#]/.test(raw)) throw new Error();
+        url = new URL(/^https:\/\//i.test(raw) ? raw : 'https://' + raw);
+        if (url.protocol !== 'https:' || url.username || url.password || url.port ||
+            !url.hostname.includes('.') || url.hostname.length > 253 ||
+            /^\d+\.\d+\.\d+\.\d+$/.test(url.hostname) || url.hostname.endsWith('.localhost') ||
+            url.hostname.split('.').some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) {
+          throw new Error();
+        }
+      } catch {
+        setText(validation, copy[language].invalid);
+        field.setAttribute('aria-invalid', 'true');
+        field.focus();
+        return;
+      }
+      window.open(url.href, '_blank', 'noopener,noreferrer');
+    });
+
+    translate();
+    refresh();
+    setInterval(refresh, 2000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+  </script>
+</body>
+</html>

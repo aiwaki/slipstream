@@ -1,5 +1,24 @@
 # Decisions
 
+### 2026-12-13 — Windows Browser Preview
+
+The optional `browser-preview` binary serves one explicitly launched Edge
+or Chrome profile. A random loopback port and per-session dashboard path
+expire with the browser. The listener checks the local TCP owner and
+browser process ancestry before serving a request. Aggregate session
+counters stay in memory. The browser handles TLS and certificates.
+
+CONNECT provides a hostname, without original packet destination evidence.
+Keep this path separate from transparent packet admission and the no-network
+SCM host. Use the bundled core classifier and address planner. Only public
+HTTPS names on direct, direct-first or unknown routes are eligible for a
+direct attempt. Reject protected local groups and geo-exit routes before
+resolution. Resolve once using the system resolver, reject mixed public
+and nonpublic answers and dial only the checked numeric results. Race up to
+three attempts per request with a 200 ms stagger and an eight-second budget.
+Never replay a tunnel after acknowledging CONNECT. No changes to host network
+configuration, production routing gates or existing browser profiles.
+
 ### 2026-12-03 — protected release-readiness runs
 
 The owner reserved positions four and five for the Safari investigation and

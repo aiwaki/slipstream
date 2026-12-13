@@ -482,7 +482,9 @@ fn is_usable_source_ipv4(address: Ipv4Addr) -> bool {
         || (a == 192 && b == 168)
 }
 
-pub(super) fn is_safe_public_destination(destination: IpAddr) -> bool {
+/// Shared numeric address check for the explicit, loopback browser preview.
+/// This predicate alone cannot grant a packet route.
+pub fn is_safe_public_destination(destination: IpAddr) -> bool {
     match destination {
         IpAddr::V4(address) => is_safe_public_ipv4(address),
         IpAddr::V6(address) => is_safe_public_ipv6(address),

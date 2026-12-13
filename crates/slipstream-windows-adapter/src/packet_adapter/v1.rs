@@ -535,7 +535,8 @@ pub fn admit_windows_packet_route_conflicts(
     })
 }
 
-fn is_canonical_policy_host(host: &str) -> bool {
+/// Check the normalized DNS spelling without granting a route.
+pub fn is_canonical_policy_host(host: &str) -> bool {
     if host.is_empty()
         || host.len() > MAX_PACKET_ROUTE_CONFLICT_HOST_BYTES
         || !host.is_ascii()
