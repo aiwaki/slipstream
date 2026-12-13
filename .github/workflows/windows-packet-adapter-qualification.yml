@@ -2,6 +2,11 @@ name: windows-packet-adapter-qualification
 
 on:
   workflow_dispatch:
+    inputs:
+      discord_media_only:
+        description: Compare a public sticker directly and through System Preview without starting Wintun
+        type: boolean
+        default: false
   pull_request:
     paths:
       - ".github/workflows/windows-packet-adapter-qualification.yml"
@@ -54,12 +59,70 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-packet-adapter-${{ github.workflow }}-${{ github.ref }}
+  group: windows-packet-adapter-${{ github.workflow }}-${{ github.ref }}${{ inputs.discord_media_only && '-media' || '' }}
   cancel-in-progress: true
 
 jobs:
+  discord-media:
+    if: github.event_name == 'workflow_dispatch' && inputs.discord_media_only
+    runs-on: windows-2022
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Build and verify the x64 system package
+        run: |
+          if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'X64') {
+            throw 'Expected native Windows x64'
+          }
+          cargo build --locked --release --target x86_64-pc-windows-msvc `
+            --manifest-path crates/slipstream-windows-adapter/Cargo.toml `
+            --features system-preview --bin slipstream-windows-system
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $archive = Join-Path $env:RUNNER_TEMP 'wintun-0.14.1.zip'
+          Invoke-WebRequest -Uri 'https://www.wintun.net/builds/wintun-0.14.1.zip' -OutFile $archive -TimeoutSec 60
+          # build_system verifies archive, DLL, architecture and license against vendor pins.
+          python scripts/windows-preview/build_system.py --arch x64 --wintun $archive --out-dir package
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath package/Slipstream-System-Preview-x64.zip -DestinationPath unpacked
+          Get-FileHash unpacked/slipstream-windows-system.exe -Algorithm SHA256 | Format-List
+          ./unpacked/slipstream-windows-system.exe --check
+
+      - name: Compare one direct GET and one local relay GET
+        timeout-minutes: 2
+        run: |
+          # Direct Schannel is a control. Only the complete verified gateway response passes.
+          $PSNativeCommandUseErrorActionPreference = $false
+          $file = [IO.Path]::GetTempFileName()
+          try {
+            $code = & curl.exe -q -4 -sS --noproxy '*' --header 'Accept-Encoding: identity' `
+              --max-time 18 --max-filesize 1048576 --output $file --write-out '%{http_code}' `
+              'https://cdn.discordapp.com/stickers/781291131828699156.png'
+            $rc = $LASTEXITCODE
+            $bytes = (Get-Item -LiteralPath $file).Length
+            $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+            $complete = $rc -eq 0 -and $code -eq '200' -and $bytes -eq 471047 -and
+              $hash -eq '3e8aec79eb0b30189b134dda40c227b64eb18cc0663e70dd9057c11885eebf4c'
+            Write-Output "Direct Schannel exit=$rc HTTP=$code bytes=$bytes complete=$complete"
+          } finally {
+            Remove-Item -LiteralPath $file -Force
+          }
+          $output = & ./unpacked/slipstream-windows-system.exe --check-discord-media 2>&1
+          $rc = $LASTEXITCODE
+          $output | Write-Output
+          if ($rc -ne 0 -or $output -notcontains 'Discord CDN: complete public sticker, 471047 bytes, SHA-256 verified. Local relay only.') {
+            throw 'Full Discord sticker via the local relay was not verified'
+          }
+
   native-wintun-lifecycle:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      (github.event_name != 'workflow_dispatch' || inputs.discord_media_only != true) &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     timeout-minutes: 20
     strategy:
       fail-fast: false

@@ -2,6 +2,26 @@
 
 This page keeps operational checks short and current.
 
+### Windows opens Discord but fails to load stickers
+
+From the extracted System Preview directory, run
+`./slipstream-windows-system.exe --check-discord-media`. It requests one
+public animation. No login, administrator access or route changes are
+needed. Use this same command on each network being compared.
+
+| Result | What to check next |
+|---|---|
+| No `Preflight passed` line | Check the unpacked files and the Windows IPv4 route table before investigating the CDN. |
+| `Incomplete Discord sticker` | Compare the byte count on the other connection. A partial HTTP 200 can still render the first frame. |
+| Verified SHA-256 on all 471,047 bytes | Check the desktop picker during the system trial. The local relay test does not exercise Wintun or the signed-in client. |
+
+For an independent x64 control, manually select `discord_media_only` on
+the [Windows workflow](../.github/workflows/windows-packet-adapter-qualification.yml)
+at the branch being tested. This rebuilds from source and compares a
+direct Schannel GET with the packaged Rustls check. They use different
+TLS clients. A passing result elsewhere cannot establish success on
+the affected network. The regular Wintun job does not run in this mode.
+
 ### DNS, partial pages and HTTP403 are different failure stages
 
 | Observed symptom | Decisive evidence | Limit of the conclusion |

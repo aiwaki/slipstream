@@ -2,7 +2,7 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 13
 
-Local `codex/windows-desktop` after 7518b25b9. Unpublished. Remote main
+Local `codex/windows-desktop` after 138882ce9. Unpublished. Remote main
 aa7e63e75 (#512) still green, no remote Windows branch. Fixed speculative
 connection EOF and parallel address learning. Added the standalone
 `--check-discord-media` command for a single verified public download.
@@ -22,6 +22,9 @@ Native ARM64 tests 58 preview (12 ignored), 33 system, zero failures.
 Host preview 52 passed (4 ignored), system 29 passed. Formatting,
 ARM64 Clippy, both package tests and both preflights passed. Next use
 the standalone check on a different Windows uplink to isolate the path.
+An [opt-in x64 comparison](TROUBLESHOOTING.md#windows-opens-discord-but-fails-to-load-stickers)
+is ready locally. It has not run on GitHub. Publishing the branch to the
+public repository requires the owner's decision.
 Keep Discord local-only. Require the complete APNG before a fresh
 picker trial, then verify two-way voice and a live stream.
 
