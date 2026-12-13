@@ -30,6 +30,11 @@ README = r"""Slipstream System Preview
 через свой сетевой код и сверяет весь файл. Права администратора и вход
 в Discord не нужны. Маршруты Windows не меняются.
 
+.\slipstream-windows-system.exe --compare-discord-media
+Два независимых запроса к одному адресу CDN с одинаковым TLS-клиентом.
+Один идёт напрямую, другой через локальный обработчик Slipstream. Оба
+должны получить стикер целиком. Сторонние службы остаются включёнными.
+
 .\slipstream-windows-system.exe --save-discord-media https://cdn.discordapp.com/stickers/781291131828699156.png
 Сохранить публичный стикер в текущей папке по частям. Поддерживаются
 прямые ссылки на стикеры и эмодзи Discord до 2 МиБ. Существующий файл
@@ -61,6 +66,11 @@ Read-only check. Running without arguments does the same thing.
 .\slipstream-windows-system.exe --check-discord-media
 Fetch one public Discord sticker through the local relay and verify the
 entire file. No administrator rights, Discord account or route changes.
+
+.\slipstream-windows-system.exe --compare-discord-media
+Fetch the sticker twice with the same TLS client and CDN address, once
+directly and once through the local relay. Both must verify the whole file.
+Other network services may affect both requests.
 
 .\slipstream-windows-system.exe --save-discord-media https://cdn.discordapp.com/stickers/781291131828699156.png
 Save a public Discord sticker or emoji in parts, up to 2 MiB. Run in a

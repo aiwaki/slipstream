@@ -2,13 +2,29 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 13
 
+**[Windows media, matched peer](ROUTING_RESEARCH.md#windows-discord-physical-pc-2026-12-13).**
+On physical x64 with the user's `zapret` service active (ALT11), the
+same-peer Rustls control verified 471,047 bytes. Slipstream got 24,473.
+The upstream parser missed both Discord media names in all three split
+modes. Preserving the name alone still stalled on standalone ARM64.
+No new retry enabled. The follow-up x64 experiment failed ZIP integrity
+after clipboard transfer and was never run. Use a verified artifact
+channel for PC trials. Evaluate local packet handling separately from
+TLS record splitting. Keep the user's service unchanged and require a
+full standalone response before the Discord Desktop, voice and stream tests.
+
+`--compare-discord-media` now distinguishes upstream record timeouts
+from EOF. ARM64 returned 10054 on the control and a record timeout at
+24,959 bytes in the relay. Host tests 59 + 42 passed, 4 skipped.
+Packaging 2 passed, format, host and x64 Clippy passed. Both unsigned
+preview ZIPs and logs under `media018/name-lab/final/`. VM suspended.
+
 **[Failure after progress](ROUTING_RESEARCH.md#windows-discord-write-failures-after-progress-2026-12-13).**
 Fixed upstream write failure feedback on reused connections. A client reset
 preserves the working address. Host relay tests 31 passed, 4 skipped.
 Windows ARM64 10 passed. Format, host and x64 Clippy and offline PowerShell
 checks passed. Edge still decoded 2/12 with an upstream read error. Keep the
-desktop gate open. Compare the same full APNG with the reference service
-confirmed active on the physical PC. Logs under `media018/write/`.
+desktop gate open. Logs under `media018/write/`.
 No install. Zero test processes or adapters, VM suspended.
 
 **[Reused media connections](ROUTING_RESEARCH.md#windows-discord-reused-connections-2026-12-13).**
@@ -27,9 +43,8 @@ and 23,589 on emulated x64 after the parallel learning fixes. Unsigned
 packages and receipts in `media018/parallel/final/`. Host tests passed
 (57 preview and 39 system, 4 skipped). Five native ARM64 tests passed.
 VM suspended after cleanup. No install or change to routing.
-The physical PC returned SCM 1060 for `zapret`, `WinDivert` and
-`WinDivert14`. Compare the public file if the reference service becomes
-available. The VM-tested `parallel/final/Slipstream-Compare-x64.zip`
+The physical PC initially returned SCM 1060 for `zapret`, `WinDivert` and
+`WinDivert14`. The VM-tested `parallel/final/Slipstream-Compare-x64.zip`
 includes Compare.cmd. The [PowerShell comparison](TROUBLESHOOTING.md#windows-opens-discord-but-fails-to-load-stickers)
 is also available from source. Neither starts the reference service.
 Require independent success without that service before a desktop trial.

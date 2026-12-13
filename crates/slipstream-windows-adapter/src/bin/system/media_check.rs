@@ -2,10 +2,56 @@
 //! a decodable first frame alone does not establish a complete response.
 use sha2::{Digest, Sha256};
 use std::io;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, DuplexStream};
 
 pub(super) const HOST: &str = "cdn.discordapp.com";
 const SIZE: usize = 471_047;
+
+pub(super) async fn media_exchange<T>(
+    fetch: impl AsyncFnOnce(DuplexStream) -> io::Result<T>,
+    relay: impl AsyncFnOnce(DuplexStream) -> io::Result<()>,
+) -> io::Result<T> {
+    let (client, stream) = tokio::io::duplex(32768);
+    let get = fetch(client);
+    tokio::pin!(get);
+    let transport = tokio::select! {
+        status = &mut get => return status,
+        result = relay(stream) => result,
+    };
+    // A reset can follow the last buffered record. Drain it under the
+    // caller's deadline and let the response verifier decide completeness.
+    match (get.await, transport) {
+        (Err(response), Err(error)) => Err(io::Error::new(
+            error.kind(),
+            format!("{response} (transport: {error})"),
+        )),
+        (status, _) => status,
+    }
+}
+
+// A good control must never mask a short relay response (or vice versa).
+fn comparison_summary(control: io::Result<()>, local: io::Result<()>) -> io::Result<String> {
+    let describe = |result: &io::Result<()>| match result {
+        Ok(()) => format!("{SIZE} bytes, SHA-256 verified"),
+        Err(error) => format!("failed ({error})"),
+    };
+    let summary = format!(
+        "Rustls control: {}. Slipstream relay: {}.",
+        describe(&control),
+        describe(&local)
+    );
+    if control.is_ok() && local.is_ok() {
+        Ok(summary)
+    } else {
+        Err(io::Error::other(summary))
+    }
+}
+
+#[cfg(all(windows, not(test)))]
+pub(super) fn comparison_result(control: io::Result<()>, local: io::Result<()>) -> io::Result<()> {
+    println!("{}", comparison_summary(control, local)?);
+    Ok(())
+}
 
 // Keep this outside the timed future. Only report body bytes after all
 // framing checks, never TLS bytes or a count inferred from the relay.
@@ -149,6 +195,25 @@ mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
 
+    #[test]
+    fn comparison_never_promotes_partial_success() {
+        let short = || Err(CheckProgress(Some(23_623)).deadline_error());
+        for (control, local, expected) in [
+            (Ok(()), Ok(()), 2),
+            (Ok(()), short(), 1),
+            (short(), Ok(()), 1),
+            (short(), short(), 0),
+        ] {
+            let control_ok = control.is_ok();
+            let result = comparison_summary(control, local);
+            assert_eq!(result.is_ok(), expected == 2);
+            let report = result.unwrap_or_else(|e| e.to_string());
+            assert_eq!(report.starts_with("Rustls control: 471047"), control_ok);
+            assert_eq!(report.matches("SHA-256 verified").count(), expected);
+            assert_eq!(report.matches("23623/471047").count(), 2 - expected);
+        }
+    }
+
     #[tokio::test]
     async fn deadline_counts_only_body_bytes_after_validated_headers() {
         let header = b"HTTP/1.1 200 OK\r\nContent-Length: 471047\r\n\r\n";
@@ -176,6 +241,39 @@ mod tests {
 
     async fn verify(stream: impl AsyncRead + Unpin, length: usize, sha: &str) -> io::Result<()> {
         verify_with_progress(stream, length, sha, &mut CheckProgress::default()).await
+    }
+
+    async fn reset_after_body(body: &[u8], sha: &str) -> io::Result<()> {
+        media_exchange(
+            async |client| verify(client, SIZE, sha).await,
+            async |mut stream| {
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 471047\r\n\r\n")
+                    .await?;
+                stream.write_all(body).await?;
+                Err(io::Error::new(io::ErrorKind::ConnectionReset, "test RST"))
+            },
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn exchange_drains_and_verifies_a_complete_body_after_reset() {
+        let mut body = vec![0x42; SIZE];
+        let sha = format!("{:x}", Sha256::digest(&body));
+        reset_after_body(&body, &sha).await.unwrap();
+        body[SIZE - 1] ^= 1;
+        let error = reset_after_body(&body, &sha).await.unwrap_err();
+        assert!(error.to_string().contains("SHA-256 mismatch"));
+        assert!(error.to_string().contains("test RST"));
+    }
+
+    #[tokio::test]
+    async fn exchange_reports_both_the_short_body_and_reset() {
+        let error = reset_after_body(&[0x42; 23_623], "").await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+        assert!(error.to_string().contains("23623/471047"));
+        assert!(error.to_string().contains("test RST"));
     }
 
     #[tokio::test]

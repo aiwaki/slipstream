@@ -4,6 +4,7 @@ use crate::{
     connect,
     datagrams::Datagrams,
     geph::Geph,
+    media_check::media_exchange,
     relay::Session,
     stack::Stack,
     tls,
@@ -277,17 +278,66 @@ async fn media_request<T>(
     dest: SocketAddrV4,
     fetch: impl AsyncFnOnce(DuplexStream) -> io::Result<T>,
 ) -> io::Result<T> {
-    let (client, stream) = tokio::io::duplex(32768);
-    let get = fetch(client);
-    tokio::pin!(get);
-    tokio::select! {
-        status = &mut get => status,
-        result = gateway.relay(stream, dest) => {
-            result?;
-            // The final records may already be buffered in the duplex.
-            get.await
-        }
+    media_exchange(fetch, async |stream| gateway.relay(stream, dest).await).await
+}
+
+// Only the local request uses the session. A closed duplex stream can look
+// like EOF to Rustls even when the upstream reader timed out. Never attach
+// these observations to a control or infer a timeout from a short body.
+fn local_media_error(session: &Session, error: io::Error) -> io::Error {
+    let ends = session.relay_ends();
+    if ends.record_timeout == 1 {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("{error} (upstream read timed out inside a TLS record)"),
+        )
+    } else if ends.partial_eof == 1 {
+        io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            format!("{error} (upstream closed inside a TLS record)"),
+        )
+    } else {
+        error
     }
+}
+
+// Two independent, application-owned GETs. Pin the *same* validated answer
+// before either open, deliberately skipping normal DNS reordering. The
+// unmodified control has no listener and cannot accept caller-supplied data.
+async fn compare_media(gateway: &Gateway) -> io::Result<()> {
+    use crate::media_check::{self, CheckProgress};
+    let policy = gateway
+        .session
+        .classify(media_check::HOST)
+        .filter(crate::adaptive::discord_asset)
+        .ok_or_else(|| io::Error::other("Expected local Discord CDN policy"))?;
+    let dest = timeout(Duration::from_secs(6), media_target()).await??;
+    let probe = async |local: bool| {
+        let mut progress = CheckProgress::default();
+        let transfer = media_exchange(
+            async |client| media_check::fetch(client, &mut progress).await,
+            async |mut stream| {
+                let mut remote = gateway.uplink.tcp(dest).await?;
+                if remote.peer_addr()? != SocketAddr::V4(dest) {
+                    return Err(io::Error::other("Unexpected Discord CDN peer"));
+                }
+                if local {
+                    gateway.session.relay_tls(stream, remote, &policy).await;
+                } else {
+                    let _ = remote.set_nodelay(true);
+                    crate::relay::configure_media_retransmission(&remote, &policy);
+                    copy_bidirectional(&mut stream, &mut remote).await?;
+                }
+                Ok(())
+            },
+        );
+        timeout(Duration::from_secs(18), transfer)
+            .await
+            .unwrap_or_else(|_| Err(progress.deadline_error()))
+    };
+    let (control, local) = tokio::join!(probe(false), probe(true));
+    let local = local.map_err(|error| local_media_error(&gateway.session, error));
+    media_check::comparison_result(control, local)
 }
 
 // This gate always requires a single full HTTP 200 response.
@@ -361,6 +411,11 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         runtime.shutdown_background();
         return image.save(&transfer?);
     }
+    if opts.mode == Mode::CompareDiscordMedia {
+        let result = runtime.block_on(compare_media(&gateway));
+        runtime.shutdown_background();
+        return result;
+    }
     if opts.mode == Mode::CheckDiscordMedia {
         let mut progress = crate::media_check::CheckProgress::default();
         let result = runtime.block_on(async {
@@ -372,25 +427,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         });
         runtime.shutdown_background();
         let transfer = result.map_err(|_| progress.deadline_error())?;
-        // This session has exactly one request. A closed duplex stream can
-        // look like EOF to Rustls even when the upstream reader timed out.
-        // Only use a recorded relay outcome, never infer it from body size.
-        return transfer.map_err(|error| {
-            let ends = gateway.session.relay_ends();
-            if ends.record_timeout == 1 {
-                io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!("{error} (upstream read timed out inside a TLS record)"),
-                )
-            } else if ends.partial_eof == 1 {
-                io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    format!("{error} (upstream closed inside a TLS record)"),
-                )
-            } else {
-                error
-            }
-        });
+        return transfer.map_err(|error| local_media_error(&gateway.session, error));
     }
     // SAFETY: static handler, installed once for this foreground process.
     if unsafe { SetConsoleCtrlHandler(Some(cancel), 1) } == 0 {

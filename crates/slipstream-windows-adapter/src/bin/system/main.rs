@@ -62,6 +62,7 @@ fn public_ip(ip: std::net::Ipv4Addr) -> bool {
 enum Mode {
     Check,
     CheckDiscordMedia,
+    CompareDiscordMedia,
     SaveDiscordMedia(media_save::Image),
     Trial,
     Start,
@@ -76,11 +77,12 @@ struct Options {
 #[cfg(any(windows, test))]
 fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Result<Options> {
     let usage = || {
-        std::io::Error::other("Usage: --check | --check-discord-media | --save-discord-media PUBLIC_URL | --trial 90 | --start [--geph-exe ABSOLUTE_PATH --geph-socks-port PORT]")
+        std::io::Error::other("Usage: --check | --check-discord-media | --compare-discord-media | --save-discord-media PUBLIC_URL | --trial 90 | --start [--geph-exe ABSOLUTE_PATH --geph-socks-port PORT]")
     };
     let mode = match args.next().as_deref().map(std::ffi::OsStr::to_str) {
         None | Some(Some("--check")) => Mode::Check,
         Some(Some("--check-discord-media")) => Mode::CheckDiscordMedia,
+        Some(Some("--compare-discord-media")) => Mode::CompareDiscordMedia,
         Some(Some("--save-discord-media")) => Mode::SaveDiscordMedia(
             args.next()
                 .and_then(|v| media_save::Image::parse(v.to_str()?))
@@ -126,6 +128,9 @@ fn no_implicit_activation_or_unbounded_trial() {
         parse("--check-discord-media").unwrap().mode,
         Mode::CheckDiscordMedia
     );
+    let comparison = parse("--compare-discord-media").unwrap();
+    assert_eq!(comparison.mode, Mode::CompareDiscordMedia);
+    assert!(comparison.geph.is_none());
     let trial = parse("--trial 90").unwrap();
     assert_eq!(trial.mode, Mode::Trial);
     assert!(trial.geph.is_none());
@@ -143,6 +148,10 @@ fn no_implicit_activation_or_unbounded_trial() {
         "--check-discord-media --start",
         "--check-discord-media https://example.com/",
         "--check-discord-media --geph-exe C:\\test.exe --geph-socks-port 8080",
+        "--compare-discord-media --start",
+        "--compare-discord-media --trial 90",
+        "--compare-discord-media https://example.com/",
+        "--compare-discord-media --geph-exe C:\\test.exe --geph-socks-port 8080",
         "--start --geph-exe relative --geph-socks-port 8080",
     ] {
         assert!(parse(args).is_err());

@@ -689,7 +689,7 @@ async fn watch(progress: &Mutex<Progress>) {
 // which alone knows whether it can retry. An idle socket with no outstanding
 // bytes has no retransmission timer. Never impose a four-second read timeout.
 #[cfg(windows)]
-fn configure_media_retransmission(socket: &TcpStream, policy: &RoutePolicyResult) {
+pub(crate) fn configure_media_retransmission(socket: &TcpStream, policy: &RoutePolicyResult) {
     use std::os::windows::io::AsRawSocket;
     use windows_sys::Win32::Networking::WinSock::{setsockopt, IPPROTO_TCP, TCP_MAXRT};
 

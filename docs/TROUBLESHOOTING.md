@@ -9,6 +9,13 @@ From the extracted System Preview directory, run
 public animation. No login, administrator access or route changes are
 needed. Use this same command on each network being compared.
 
+If Windows curl succeeds while the relay stalls, run
+`./slipstream-windows-system.exe --compare-discord-media`. Both downloads
+use Rustls, HTTP/1.1 and the same validated IPv4 address on the same
+uplink. This isolates the relay as a whole, including its timeouts. It
+does not identify the individual setting responsible. A complete control
+alone never passes the check. Neither request uses Discord credentials.
+
 To compare Windows curl with the local relay, run the following from the
 repository in PowerShell. Supply the extracted directory and the expected
 SHA-256 of the **executable** from the build record. The ZIP hash differs.

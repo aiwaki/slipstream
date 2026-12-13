@@ -1,5 +1,15 @@
 # Decisions
 
+### 2026-12-13 — Paired Windows media diagnostic
+
+Only the explicit `--compare-discord-media` command starts two independent
+Rustls requests for the fixed public sticker. Use one validated public CDN
+IPv4 address and the same uplink for both. One app-owned control sends
+unmodified TLS, the other uses the local relay. Both must verify the full
+length and SHA-256. No listener, caller-supplied target, Geph, Wintun
+activation, production fallback or persistent learning. Keep the existing
+single-request gateway check and the desktop qualification separate.
+
 ### 2026-12-13 — Unacknowledged writes on Windows Discord media sockets
 
 Only for local Discord routes to `cdn.discordapp.com` and

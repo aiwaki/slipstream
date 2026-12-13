@@ -159,6 +159,61 @@ Slipstream cannot issue byte ranges inside Discord's encrypted stream.
 
 ## Windows Discord physical PC, 2026-12-13
 
+The follow-up x64 comparison used two independent Rustls requests on the
+same validated IPv4 peer and uplink. At 23:16 with the reference service
+running, the control verified SHA-256 for 471,047 bytes. The local relay
+received 24,473 bytes. This removes the client library and peer choice as
+necessary explanations for that difference. Framing, write timing and
+relay deadlines still differed. The diagnostic executable was
+`8616338d2bbe003ab61c70af8786e9e1a134c03f5573dc99dcc690bd2c9646ad`.
+
+The service directory identified the wrapper as 1.9.6. Its
+[ALT11 configuration](https://github.com/Flowseal/zapret-discord-youtube/blob/1.9.6/general%20%28ALT11%29.bat)
+uses a [list covering both media domains](https://github.com/Flowseal/zapret-discord-youtube/blob/1.9.6/lists/list-general.txt).
+This identifies the profile, not the source revision of the installed binary.
+The [upstream reader](https://github.com/bol-van/zapret/blob/5fa754d03113d290e6ce30dc9d0d08aa9d481612/nfq/protocol.c#L480-L491)
+limits extension parsing to the first TLS record, even with multiple records
+in the buffer. Tested its `TLSHelloExtractHost` with partial input allowed
+on fresh Rustls ClientHellos for both media hosts. It found both names in
+the originals and when splitting after the name. It found neither with
+Slipstream's 5, 16 or 64 byte initial fragments. This establishes a parser
+compatibility issue. It does not identify the cause of the transfer cutoff.
+
+On Windows 11 ARM64 without the reference service, both single-record
+write splits (first byte and final byte) failed during TLS. A record split
+after the name with the existing header pause received 23,601 of 471,047
+bytes. Without that pause it failed during TLS. Do not add a retry on
+the strength of parser recognition alone. The Windows preview operates
+on an upstream TCP stream. It cannot reproduce the packet operations of
+the reference program just by changing record boundaries.
+
+The final packaged ARM64 comparison recorded an upstream timeout inside
+a record at 24,959 bytes and a control reset (10054). A further x64
+layout test was blocked before execution. The original ZIP SHA-256
+started with `efcb9064` and the copy in Windows App with `c2469d1c`.
+Discarded the mismatched copy. No inference about the cause of the
+mismatch or the new layout on physical Windows. Guest cleanup verified
+zero test processes, preview adapters or temporary lab and pair folders.
+
+Local evidence under `crates/slipstream-windows-adapter/target/dist/system-preview/media018/`
+includes `parser-check/result.log`, `pair-final/{arm64,x64}.log`,
+`tail-lab/arm64-result.log` and `name-lab/arm64-result.log`.
+
+After the user started the reference service, repeated the same
+`Check.cmd` on the same PC. The second report next to the first is
+`Slipstream-result-20261213-225113-037.txt`. Service status before and
+after was Running, registry profile label `general (ALT11)`. The process
+was `winws`. Neither the label nor the executable name proves the version.
+
+| Public sticker with the reference service running | Observed result |
+|---|---|
+| Windows curl | HTTP 200, 471,047 bytes, SHA-256 verified, exit 0 |
+| Slipstream local check | 23,623 of 471,047 bytes, upstream read timeout inside a TLS record, exit 1 |
+
+This rules out a blanket inability to download this file over the link.
+It does not isolate a particular TLS setting, CDN peer or network device.
+The user-controlled service was left running.
+
 Ran the standalone x64 build from `9750e8a62` on a physical Windows PC
 via Windows App. Compared the SHA-256 of the transferred archive, launcher
 and executable with the build outputs before running `Check.cmd`. The
