@@ -468,6 +468,7 @@ impl Session {
             )
             .await
         };
+        let mut hint_id = None;
         let download = pump(
             sr,
             cw,
@@ -488,7 +489,7 @@ impl Session {
                             eprintln!("discord peer={id} received >=256 KiB");
                         }
                         if let Some(peer) = peer {
-                            self.learning.lock().unwrap().progressing(
+                            hint_id = self.learning.lock().unwrap().progressing(
                                 policy,
                                 attempt,
                                 Instant::now(),
@@ -547,6 +548,7 @@ impl Session {
                     received: p.downstream.bytes,
                     elapsed: started.elapsed(),
                     peer,
+                    hint_id,
                 },
             ) {
                 self.stats.lock().unwrap().switches += 1;

@@ -1,6 +1,6 @@
 [package]
 name = "slipstream-windows-adapter"
-version = "0.1.7"
+version = "0.1.8"
 description = "Effect-injected Windows adapter contracts for Slipstream"
 edition = "2021"
 rust-version = "1.85"
@@ -111,6 +111,7 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [dev-dependencies]
+sha2 = "0.10"
 socket2 = "=0.6.4"
 # Integration tests use the evaluation stack, which requires Rust 1.91.
 slipstream-userspace-stack-evaluation = { path = "../slipstream-userspace-stack-evaluation" }

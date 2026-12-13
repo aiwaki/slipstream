@@ -1,5 +1,46 @@
 # Routing Research Notes
 
+## Windows Discord socket counters, 2026-12-13
+
+Windows 11 ARM64 had one active physical interface, one default IPv4
+route and no default IPv6 route. No active System Preview, Mac forwarding,
+Geph or changes to network preferences. The [public animation](https://cdn.discordapp.com/stickers/781291131828699156.png)
+is the same fixture used in the earlier range comparison.
+
+* One direct Schannel GET with `Accept-Encoding: identity` received no
+  HTTP response within 12 seconds. The same request through the local
+  Windows gateway got HTTP 200 and 24,959 of 471,047 bytes. The SHA-256
+  matched that prefix of the complete file. No Range or redirect.
+* The 160-pixel WebP finished in 0.35 s, 6,114 bytes. Its response
+  advertised HTTP/3. In separate clean Edge profiles requesting the full
+  PNG over HTTP/3, both the CDN and media origin returned a browser
+  network error. No browser flags retained.
+* A disposable instrumented build used the same gateway with the
+  final peer preference logic. It received 23,633 correct body bytes.
+  Windows [TCP_INFO](https://learn.microsoft.com/en-us/windows/win32/winsock/sio-tcp-info)
+  reported 29,340 inbound bytes on the upstream socket at 266 ms
+  and again at 3,276 ms. Slipstream read and relayed all 29,340.
+  At both observations the unread queue was empty, the advertised
+  receive window was 65,535 and the reorder counter was zero. One
+  upstream timeout inside a TLS record and no client delivery error.
+  The counters cover encrypted bytes. No packet capture or payload
+  logging. This identifies the boundary, not the cause outside the socket.
+* The packaged `--check-discord-media` command uses a separate Rustls
+  client over an in-memory stream into the same System Preview gateway.
+  It never opens a listening port. On ARM64 it rejected the truncated
+  response at 23,623 bytes in 3.55 seconds with exit code 1. The x64
+  package under Windows ARM emulation rejected a 24,479-byte prefix in
+  3.83 seconds. Both offline preflight checks passed. This test
+  exercises the actual gateway without a Discord login or route changes.
+  It cannot establish picker rendering, Wintun behavior or voice quality.
+
+Two separate races reproduced offline. A failed speculative connection
+could discard the host hint before the delayed client sent a byte.
+And a parallel download that crossed 256 KiB could remain preferred after
+failing, depending on when another address failed. The fixes cover
+both orders of progress, multiple generation changes and concurrent
+transfers on the same address. Neither explains the short single GET.
+
 ## Windows Discord gateway and sticker thumbnails, 2026-12-13
 
 The desktop client remained on its loading screen during a 90-second

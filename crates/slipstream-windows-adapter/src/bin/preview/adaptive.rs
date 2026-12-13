@@ -61,8 +61,7 @@ pub(super) struct Attempt {
 
 struct Entry {
     attempt: Attempt,
-    // One immediately preceding Discord ticket can still report a large
-    // parallel transfer if only the peer changed, never another failure.
+    // Only the immediately preceding Discord ticket may supply a late hint.
     parallel_progress: Option<Attempt>,
     expires: Instant,
     direct_retry: Option<Instant>,
@@ -73,6 +72,8 @@ struct Entry {
 #[derive(Default)]
 struct Peers {
     good: Option<SocketAddr>,
+    // Multiple downloads can share the same peer AND strategy ticket.
+    hint_id: Option<u64>,
     failed: Vec<SocketAddr>,
     // Least recently selected first. A speculative CONNECT is not a
     // failure, but the next one needn't bet on that same unproven address.
@@ -108,6 +109,7 @@ impl Peers {
     fn demote(&mut self, peer: SocketAddr) {
         if self.good == Some(peer) {
             self.good = None;
+            self.hint_id = None;
         }
         Self::remember(&mut self.failed, peer);
     }
@@ -118,11 +120,13 @@ pub(super) struct Transport {
     pub received: u64,
     pub elapsed: Duration,
     pub peer: Option<SocketAddr>,
+    pub hint_id: Option<u64>,
 }
 
 #[derive(Default)]
 pub(super) struct Learning {
     entries: HashMap<String, Entry>,
+    next_hint: u64,
     generation: u64,
 }
 
@@ -208,7 +212,9 @@ impl Learning {
     ) {
         if let Some(entry) = self.entries.get_mut(&policy.host) {
             if entry.attempt == ticket && now < entry.expires && entry.peers.good.is_none() {
+                entry.parallel_progress = None;
                 entry.peers.good = Some(peer);
+                entry.peers.hint_id = None;
             }
         }
     }
@@ -232,6 +238,8 @@ impl Learning {
             .is_some_and(|peer| !endpoints.contains(&peer))
         {
             entry.peers.good = None;
+            entry.peers.hint_id = None;
+            entry.parallel_progress = None;
         }
         entry.peers.rank(endpoints);
         if policy.service_group == ServiceGroup::Discord
@@ -247,17 +255,24 @@ impl Learning {
         attempt: Attempt,
         now: Instant,
         peer: SocketAddr,
-    ) {
-        if let Some(entry) = self.entries.get_mut(&policy.host) {
-            let parallel = entry.parallel_progress == Some(attempt)
-                && entry.peers.good.is_none()
-                && !entry.peers.failed.contains(&peer);
-            if now < entry.expires && (entry.attempt == attempt || parallel) {
-                entry.parallel_progress = None;
-                entry.peers.good = Some(peer);
-                entry.peers.failed.retain(|p| *p != peer);
-            }
+    ) -> Option<u64> {
+        let entry = self.entries.get_mut(&policy.host)?;
+        let parallel = entry.parallel_progress == Some(attempt)
+            && entry.peers.good.is_none()
+            && !entry.peers.failed.contains(&peer);
+        if now >= entry.expires || (entry.attempt != attempt && !parallel) {
+            return None;
         }
+        entry.parallel_progress = None;
+        entry.peers.good = Some(peer);
+        entry.peers.failed.retain(|p| *p != peer);
+        // Progress can precede or follow a simultaneous failure. Identify
+        // its owner separately from the ticket used to authorize it.
+        entry.peers.hint_id = (policy.service_group == ServiceGroup::Discord).then(|| {
+            self.next_hint = self.next_hint.wrapping_add(1);
+            self.next_hint
+        });
+        entry.peers.hint_id
     }
 
     pub(super) fn finish(
@@ -271,7 +286,20 @@ impl Learning {
         let Some(entry) = self.entries.get_mut(&policy.host) else {
             return false;
         };
-        if entry.attempt != attempt || now >= entry.expires {
+        if now >= entry.expires {
+            return false;
+        }
+        if entry.attempt != attempt {
+            // Revoke only our own provisional preference. A stale failure
+            // must never demote a peer, change mode or advance the ticket.
+            if outcome == Outcome::Failure
+                && transport.hint_id.is_some()
+                && entry.peers.hint_id == transport.hint_id
+                && entry.peers.good == transport.peer
+            {
+                entry.peers.good = None;
+                entry.peers.hint_id = None;
+            }
             return false;
         }
         match outcome {
@@ -565,6 +593,64 @@ mod tests {
         assert_ne!(book.begin(&policy, now).unwrap().mode, first.mode);
         book.progressing(&policy, second, now, c);
         assert_eq!(book.entries[&policy.host].peers.good, None);
+    }
+
+    #[test]
+    fn only_a_failed_download_can_withdraw_its_own_stale_discord_hint() {
+        let policy = route("cdn.discordapp.com");
+        let now = Instant::now();
+        let [a, b, c] = [1, 2, 3].map(|n| SocketAddr::from(([1, 1, 1, n], 443)));
+        let fail = |book: &mut Learning, attempt, peer, hint_id| {
+            book.finish(
+                &policy,
+                attempt,
+                Outcome::Failure,
+                now,
+                Transport {
+                    peer: Some(peer),
+                    hint_id,
+                    ..Transport::default()
+                },
+            )
+        };
+        for early in [true, false] {
+            for confirmed in [true, false] {
+                let mut book = Learning::default();
+                let first = book.begin(&policy, now).unwrap();
+                // Another download to the same address may have reported
+                // progress first or may not have supplied a hint at all.
+                let (owner, other) = if early {
+                    let other = book.progressing(&policy, first, now, b);
+                    let owner = book.progressing(&policy, first, now, b);
+                    assert!(fail(&mut book, first, a, None));
+                    (owner, other)
+                } else {
+                    assert!(fail(&mut book, first, a, None));
+                    let owner = book.progressing(&policy, first, now, b);
+                    let other = book.progressing(&policy, first, now, b);
+                    assert!(other.is_none());
+                    (owner, other)
+                };
+                assert!(owner.is_some());
+                let second = book.begin(&policy, now).unwrap();
+                assert_ne!(second, first);
+                assert!(!fail(&mut book, first, b, other));
+                assert_eq!(book.entries[&policy.host].peers.good, Some(b));
+                // The hint must survive a second, unrelated ticket change.
+                assert!(fail(&mut book, second, c, None));
+                let current = book.begin(&policy, now).unwrap();
+                assert_ne!(current, second);
+                assert_eq!(current.mode, first.mode);
+                if confirmed {
+                    book.progressing(&policy, current, now, b);
+                }
+                assert!(!fail(&mut book, first, b, owner));
+                let entry = &book.entries[&policy.host];
+                assert_eq!(entry.peers.good, confirmed.then_some(b));
+                assert_eq!(entry.peers.failed, [a, c]);
+                assert_eq!(entry.attempt, current);
+            }
+        }
     }
 
     #[test]

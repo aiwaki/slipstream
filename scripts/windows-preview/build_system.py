@@ -25,6 +25,11 @@ README = r"""Slipstream System Preview
 .\slipstream-windows-system.exe --check
 Проверка без изменений в системе. Это же действие выполняется без аргументов.
 
+.\slipstream-windows-system.exe --check-discord-media
+По этой команде Slipstream один раз загружает публичный стикер Discord
+через свой сетевой код и сверяет весь файл. Права администратора и вход
+в Discord не нужны. Маршруты Windows не меняются.
+
 Для следующих двух команд открой PowerShell от имени администратора.
 Они временно меняют маршруты Windows и могут прервать текущие соединения.
 Обрабатывается только TCP и UDP к публичным адресам IPv4. Системные
@@ -46,6 +51,10 @@ Open PowerShell there. Do not run the program from inside the ZIP.
 
 .\slipstream-windows-system.exe --check
 Read-only check. Running without arguments does the same thing.
+
+.\slipstream-windows-system.exe --check-discord-media
+Fetch one public Discord sticker through the local relay and verify the
+entire file. No administrator rights, Discord account or route changes.
 
 The next two commands require an elevated PowerShell window. They temporarily
 change Windows routes and may interrupt existing connections. Only TCP and UDP

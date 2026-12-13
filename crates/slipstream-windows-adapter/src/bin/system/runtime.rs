@@ -258,6 +258,38 @@ async fn pump(
     Ok(())
 }
 
+// Run exactly one public request through the regular gateway. Neither
+// the TLS client nor the relay listens on a port or reads app traffic.
+async fn check_media(gateway: &Gateway) -> io::Result<()> {
+    let dest = connect::resolve(format!("{}.", crate::media_check::HOST), true)
+        .await
+        .map_err(io::Error::other)?
+        .into_iter()
+        .find_map(|addr| match addr {
+            SocketAddr::V4(v4) => Some(v4),
+            _ => None,
+        })
+        .ok_or_else(|| io::Error::other("No public IPv4 address for Discord CDN"))?;
+    let (client, stream) = tokio::io::duplex(32768);
+    let get = crate::media_check::fetch(client);
+    tokio::pin!(get);
+    tokio::select! {
+        status = &mut get => status?,
+        result = gateway.relay(stream, dest) => {
+            result?;
+            // The final records may already be buffered in the duplex.
+            get.await?;
+        }
+    }
+    if gateway.count.discord.load(Relaxed) != 1 || gateway.count.geo.load(Relaxed) != 0 {
+        return Err(io::Error::other("Discord local relay not confirmed"));
+    }
+    println!(
+        "Discord CDN: complete public sticker, 471047 bytes, SHA-256 verified. Local relay only."
+    );
+    Ok(())
+}
+
 pub(super) fn run(opts: Options) -> io::Result<()> {
     let exe = std::env::current_exe()?;
     let dir = exe
@@ -288,6 +320,14 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         .enable_all()
         .max_blocking_threads(connect::BLOCKING_WORKERS)
         .build()?;
+    if opts.mode == Mode::CheckDiscordMedia {
+        let result = runtime
+            .block_on(async { timeout(Duration::from_secs(18), check_media(&gateway)).await });
+        runtime.shutdown_background();
+        return result.map_err(|_| {
+            io::Error::new(io::ErrorKind::TimedOut, "Discord media check timed out")
+        })?;
+    }
     // SAFETY: static handler, installed once for this foreground process.
     if unsafe { SetConsoleCtrlHandler(Some(cancel), 1) } == 0 {
         return Err(io::Error::last_os_error());

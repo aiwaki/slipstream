@@ -1,5 +1,30 @@
 # Current Project State
 
+## Windows — System Preview 0.1.8 candidate, December 13
+
+Local `codex/windows-desktop` after 7518b25b9. Unpublished. Remote main
+aa7e63e75 (#512) still green, no remote Windows branch. Fixed speculative
+connection EOF and parallel address learning. Added the standalone
+`--check-discord-media` command for a single verified public download.
+
+**Large stickers still fail.** [Windows socket measurements](ROUTING_RESEARCH.md#windows-discord-socket-counters-2026-12-13)
+show an empty receive queue with all inbound bytes read before timeout.
+The installed ARM64 check explicitly failed at 23,623/471,047 bytes.
+The x64 ZIP under emulation failed at 24,479. No new desktop trial.
+No Mac relay, Geph or network changes. Windows 11 paused after cleanup
+with zero preview adapters or routes. ARM64 is staged separately in
+`%LOCALAPPDATA%\Slipstream System Preview\candidate-018`. Shortcuts
+are unchanged. Both unsigned ZIPs and SHA256SUMS are in `candidate/`
+under `crates/slipstream-windows-adapter/target/dist/system-preview/media018/`.
+See `guest-scratch/{socket018.log,standalone018.txt,x64check018.txt}`.
+
+Native ARM64 tests 58 preview (12 ignored), 33 system, zero failures.
+Host preview 52 passed (4 ignored), system 29 passed. Formatting,
+ARM64 Clippy, both package tests and both preflights passed. Next use
+the standalone check on a different Windows uplink to isolate the path.
+Keep Discord local-only. Require the complete APNG before a fresh
+picker trial, then verify two-way voice and a live stream.
+
 ## Windows — System Preview 0.1.7 candidate, December 13
 
 Local `codex/windows-desktop` after 02f252cab, unpublished. Main aa7e63e75

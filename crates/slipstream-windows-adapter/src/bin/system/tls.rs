@@ -31,13 +31,27 @@ pub(super) async fn inspect(
         let socket = original.insert(socket);
         socket.peek(&mut [0]).await
     };
-    let has_byte = tokio::select! {
-        biased;
-        result = greeting => {
-            result?;
-            false
+    let has_byte = {
+        let first = timeout(Duration::from_secs(30), fill(&mut client, &mut prefix, 1));
+        tokio::pin!(first);
+        tokio::select! {
+            biased;
+            result = greeting => match result {
+                Ok(1..) => false,
+                // EOF is not a greeting. No client bytes have been sent.
+                // Keep the original first-byte deadline and let a real
+                // request use the ordinary policy and dial path exactly once.
+                failed => {
+                    original = None;
+                    if !first.await?? {
+                        // The client abandoned the idle connection too.
+                        return Err(failed.err().unwrap_or_else(|| io::ErrorKind::UnexpectedEof.into()));
+                    }
+                    true
+                }
+            },
+            read = &mut first => read??,
         }
-        read = timeout(Duration::from_secs(30), fill(&mut client, &mut prefix, 1)) => read??,
     };
     if !has_byte {
         // A client FIN is a half-close. Let the server send a final reply.
@@ -257,17 +271,14 @@ mod tests {
         (left.unwrap(), right.unwrap().0)
     }
 
-    #[tokio::test]
-    async fn delayed_media_hello_keeps_the_original_socket_and_all_client_bytes() {
+    async fn delayed_media_hello(preconnect: io::Result<TcpStream>) -> Option<TcpStream> {
         let (mut client, stream) = duplex(512);
-        let (socket, _peer) = tcp_pair().await;
-        let addr = socket.local_addr().unwrap();
         let wire = record(&sni(b"cdn.discordapp.com"));
         // Release the client only after the preconnect idle deadline.
         let (tx, rx) = tokio::sync::oneshot::channel();
         let dial = async {
             tx.send(()).unwrap();
-            Ok(socket)
+            preconnect
         };
         let send = async {
             rx.await.unwrap();
@@ -277,10 +288,52 @@ mod tests {
         let (result, ()) = tokio::join!(inspect(stream, dial), send);
         let (host, mut replay, original) = result.unwrap();
         assert_eq!(host.as_deref(), Some("cdn.discordapp.com"));
-        assert_eq!(original.unwrap().local_addr().unwrap(), addr);
         let mut data = vec![];
         replay.read_to_end(&mut data).await.unwrap();
         assert_eq!(data, wire);
+        original
+    }
+
+    #[tokio::test]
+    async fn delayed_media_hello_keeps_the_original_socket_and_all_client_bytes() {
+        let (socket, _peer) = tcp_pair().await;
+        let addr = socket.local_addr().unwrap();
+        let original = delayed_media_hello(Ok(socket)).await.unwrap();
+        assert_eq!(original.local_addr().unwrap(), addr);
+    }
+
+    #[tokio::test]
+    async fn delayed_media_hello_discards_a_preconnect_that_already_sent_fin() {
+        let (socket, mut peer) = tcp_pair().await;
+        peer.shutdown().await.unwrap();
+        // Make EOF observable before the speculative connection is handed off.
+        assert_eq!(socket.peek(&mut [0]).await.unwrap(), 0);
+        assert!(delayed_media_hello(Ok(socket)).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn delayed_media_hello_survives_a_failed_preconnect() {
+        let refused = Err(io::Error::from(io::ErrorKind::ConnectionRefused));
+        assert!(delayed_media_hello(refused).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn abandoned_failed_preconnect_does_not_request_a_second_socket() {
+        let (mut client, stream) = duplex(64);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let dial = async {
+            tx.send(()).unwrap();
+            Err(io::Error::from(io::ErrorKind::ConnectionRefused))
+        };
+        let close = async {
+            rx.await.unwrap();
+            client.shutdown().await.unwrap();
+        };
+        let (result, ()) = tokio::join!(inspect(stream, dial), close);
+        assert_eq!(
+            result.err().unwrap().kind(),
+            io::ErrorKind::ConnectionRefused
+        );
     }
 
     #[tokio::test]

@@ -1,5 +1,24 @@
 # Decisions
 
+### 2026-12-13 — Windows Preview 0.1.8, preconnections and parallel transfers
+
+Only a nonempty server greeting takes precedence over a delayed client.
+If the speculative TCP open fails or the server closes before any client
+data, keep the same first-byte deadline. A later client request enters
+normal classification with no stale socket. Never replay a client byte.
+
+Tie each live Discord address preference to the transfer that provided it.
+If another address fails, that preference may outlive its strategy ticket.
+The owner's later failure can withdraw its own preference. Stale feedback
+cannot displace newer progress, demote a peer or change strategy.
+
+Only the explicit `--check-discord-media` command initiates the standalone
+sticker check. Use one fixed public HTTPS GET through the local gateway
+with normal certificate verification. Require the exact full file and
+reject redirects or partial responses. No listener, Geph, Wintun activation,
+account, driver installation or persistent learning. Keep normal preflight
+offline with respect to the Discord CDN.
+
 ### 2026-12-13 — Windows Preview 0.1.7, Discord gateway and TLS feedback
 
 For the first local mode (cap 5) only, apply the updater's 100 ms

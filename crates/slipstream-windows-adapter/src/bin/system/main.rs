@@ -2,6 +2,8 @@
 #[cfg(any(windows, test))]
 mod datagrams;
 #[cfg(any(windows, test))]
+mod media_check;
+#[cfg(any(windows, test))]
 mod routes;
 #[cfg(all(windows, not(test)))]
 mod runtime;
@@ -57,6 +59,7 @@ fn public_ip(ip: std::net::Ipv4Addr) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 enum Mode {
     Check,
+    CheckDiscordMedia,
     Trial,
     Start,
 }
@@ -70,10 +73,11 @@ struct Options {
 #[cfg(any(windows, test))]
 fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Result<Options> {
     let usage = || {
-        std::io::Error::other("Usage: --check | --trial 90 | --start [--geph-exe ABSOLUTE_PATH --geph-socks-port PORT]")
+        std::io::Error::other("Usage: --check | --check-discord-media | --trial 90 | --start [--geph-exe ABSOLUTE_PATH --geph-socks-port PORT]")
     };
     let mode = match args.next().as_deref().map(std::ffi::OsStr::to_str) {
         None | Some(Some("--check")) => Mode::Check,
+        Some(Some("--check-discord-media")) => Mode::CheckDiscordMedia,
         Some(Some("--trial")) if args.next().as_deref() == Some(std::ffi::OsStr::new("90")) => {
             Mode::Trial
         }
@@ -82,7 +86,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
     };
     let mut geph = None;
     if let Some(flag) = args.next() {
-        if mode == Mode::Trial || flag != "--geph-exe" {
+        if matches!(mode, Mode::Trial | Mode::CheckDiscordMedia) || flag != "--geph-exe" {
             return Err(usage());
         }
         let exe = std::path::PathBuf::from(args.next().ok_or_else(usage)?);
@@ -110,6 +114,10 @@ fn no_implicit_activation_or_unbounded_trial() {
     let parse = |s: &str| options(s.split_whitespace().map(Into::into));
     assert_eq!(parse("").unwrap().mode, Mode::Check);
     assert_eq!(parse("--check").unwrap().mode, Mode::Check);
+    assert_eq!(
+        parse("--check-discord-media").unwrap().mode,
+        Mode::CheckDiscordMedia
+    );
     let trial = parse("--trial 90").unwrap();
     assert_eq!(trial.mode, Mode::Trial);
     assert!(trial.geph.is_none());
@@ -121,6 +129,9 @@ fn no_implicit_activation_or_unbounded_trial() {
         "--trial 90 --start",
         "--start --trial 90",
         "--check --start",
+        "--check-discord-media --start",
+        "--check-discord-media https://example.com/",
+        "--check-discord-media --geph-exe C:\\test.exe --geph-socks-port 8080",
         "--start --geph-exe relative --geph-socks-port 8080",
     ] {
         assert!(parse(args).is_err());
