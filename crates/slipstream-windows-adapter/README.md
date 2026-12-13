@@ -45,6 +45,13 @@ to 256 TCP and 256 UDP flows, with UDP payloads up to 4,068 bytes. Check
 audio in both directions and actual stream playback separately. Packet
 counters cannot confirm either.
 
+If voice setup times out, watch the `Discord IP discovery` line in the
+console. It counts matching request formats, uplink sends, matching replies,
+replies queued for the client and changes of local port. An unanswered
+discovery can use a fresh local port once, only when the application
+retries. Neither the destination nor the payload changes. These counters
+do not include addresses or account data.
+
 Discord, YouTube and all UDP stay local. Geph is off by default. For
 reviewed geo-exit sites on TCP 443, `--start` accepts
 `--geph-exe ABSOLUTE_PATH --geph-socks-port PORT` for an already running
@@ -57,6 +64,11 @@ elevation for the 90-second client, check HTTPS to example.com and UDP
 to stun.cloudflare.com, then compare the IPv4 routes, DNS servers, user
 proxy settings and preview adapter count with their starting values.
 The test does not launch Discord or need a user account for any site.
+
+Add `-DiscordMedia` alongside `-Trial` to decode two public PNG avatars
+and parse the public Wave sticker with compression enabled and disabled.
+Both sticker transfers must finish. The check fails if a download stops
+after a 200 response or takes a different route.
 
 ### Build the ZIP
 
@@ -178,6 +190,11 @@ pages in the installed browser, run
 The default shortcut opens only the dashboard. The separate installer
 [smoke test](../../scripts/windows-preview/smoke.ps1) is for a disposable
 user account with no previous installation.
+
+On Windows, `public_discord_avatars` loads three public images in a new
+browser profile. `public_discord_avatars_after_failure` repeats that check
+in both fallback modes after simulating failed connections in local memory.
+Both are opt-in tests and require image dimensions in the rendered page.
 
 The ignored test `public_media_pages` checks the two HTTPS bodies and
 route counters with curl. `public_media_recovery` reports up to three

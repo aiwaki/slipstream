@@ -15,6 +15,43 @@ async fn pair() -> (TcpStream, TcpStream) {
 }
 
 #[test]
+fn pace_only_the_verified_local_discord_origins() {
+    let s = session();
+    for host in [
+        "updates.discord.com",
+        "cdn.discordapp.com",
+        "MEDIA.DISCORDAPP.NET",
+    ] {
+        let mut policy = s.classify(host).unwrap();
+        assert!(pace_header(&policy, 5), "{host}");
+        for cap in [16, 64] {
+            assert_eq!(
+                pace_header(&policy, cap),
+                host != "updates.discord.com",
+                "{host}"
+            );
+        }
+        let peers = [
+            "1.1.1.1:443".parse().unwrap(),
+            "8.8.8.8:443".parse().unwrap(),
+        ];
+        assert!(!cold::eligible(&policy, &peers), "{host}");
+        policy.route_class = RouteClass::DirectFirst;
+        assert!(!pace_header(&policy, 5));
+    }
+    for host in [
+        "discord.com",
+        "gateway.discord.gg",
+        "voice.discord.media",
+        "cdn.discordapp.com.example.org",
+        "media.discordapp.net.example.org",
+        "www.youtube.com",
+    ] {
+        assert!(!pace_header(&s.classify(host).unwrap(), 5), "{host}");
+    }
+}
+
+#[test]
 fn only_public_https_names_on_supported_routes() {
     let s = session();
     for host in [
@@ -289,6 +326,44 @@ async fn public_discord_render() {
 }
 
 #[cfg(windows)]
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "loads three public images in a fresh browser without a Discord account"]
+async fn public_discord_avatars() {
+    assert!(check_discord(1, DiscordPage::Avatars).await);
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "renders public images after forcing both local fallback modes"]
+async fn public_discord_avatars_after_failure() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let session = std::sync::Arc::new(Session::new(
+        listener.local_addr().unwrap(),
+        &crate::random_id().unwrap(),
+        None,
+    ));
+    let policy = session.classify("cdn.discordapp.com").unwrap();
+    let mut passed = 0;
+    for cap in [64, 16] {
+        {
+            let now = Instant::now();
+            let mut book = session.learning.lock().unwrap();
+            for _ in 0..3 {
+                let ticket = book.begin(&policy, now).unwrap();
+                if ticket.mode.cap() == Some(cap) {
+                    break;
+                }
+                book.finish(&policy, ticket, Outcome::Failure, now, Transport::default());
+            }
+            assert_eq!(book.begin(&policy, now).unwrap().mode.cap(), Some(cap));
+        }
+        *session.stats.lock().unwrap() = Stats::default();
+        passed += usize::from(render_discord(&listener, &session, DiscordPage::Avatars).await);
+    }
+    assert_eq!(passed, 2);
+}
+
+#[cfg(windows)]
 use crate::browser::DiscordPage;
 
 #[cfg(windows)]
@@ -357,6 +432,7 @@ async fn render_discord(
             // This public root currently returns a nine-byte text/plain 404.
             // An Edge error page also contains text, but not the expected body.
             html.contains(">Not Found</pre>"),
+            html.matches("alt=\"256\"").count(),
         )
     });
     let mut tick = tokio::time::interval(Duration::from_millis(100));
@@ -386,8 +462,15 @@ async fn render_discord(
     };
     tasks.shutdown().await;
     browser.cleanup().unwrap();
-    let (size, form, origin) = read.await.unwrap();
+    let (size, form, origin, images) = read.await.unwrap();
     let s = session.stats.lock().unwrap();
+    if page == DiscordPage::Avatars {
+        println!(
+            "avatars={images}/3 exit_ok={status} dom_bytes={size} local={} geph={} error={:?}",
+            s.local, s.geph, s.last_error
+        );
+        return status && images == 3 && s.local > 0 && s.geph == 0;
+    }
     if page == DiscordPage::Updater {
         println!(
             "updater_origin={origin} exit_ok={status} dom_bytes={size} local={} geph={} error={:?}",

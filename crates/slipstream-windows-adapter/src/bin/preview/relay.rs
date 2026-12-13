@@ -1,7 +1,7 @@
 //! HTTP/1.1 control plane on a browser-owned socket. CONNECT transfers opaque
 //! bytes. There is no certificate store, interception or replay after a 200.
 use super::{
-    adaptive::{Learning, Outcome, Transport},
+    adaptive::{discord_asset, Learning, Outcome, Transport},
     geph::Geph,
     records,
 };
@@ -83,7 +83,7 @@ impl Session {
 
     #[cfg(test)]
     fn discord_test_peer(&self, host: &str, peer: Option<SocketAddr>) -> Option<usize> {
-        let peer = peer.filter(|_| host == "discord.com")?;
+        let peer = peer.filter(|_| matches!(host, "discord.com" | "cdn.discordapp.com"))?;
         let mut labels = self.discord_test_peers.lock().unwrap();
         if let Some(index) = labels.iter().position(|old| *old == peer) {
             return Some(index);
@@ -382,13 +382,7 @@ impl Session {
                 progress.lock().unwrap().record(false);
                 let result = timeout(
                     IO_TIMEOUT,
-                    records::write_flight(
-                        &mut sw,
-                        &flight,
-                        cap,
-                        policy.service_group == ServiceGroup::Discord
-                            && policy.host == "updates.discord.com",
-                    ),
+                    records::write_flight(&mut sw, &flight, cap, pace_header(policy, cap)),
                 )
                 .await?;
                 if result.is_err() {
@@ -575,6 +569,16 @@ async fn watch(progress: &Mutex<Progress>) {
         }
         tokio::time::sleep_until(deadline.min(Instant::now() + LOCAL_HELLO_TIMEOUT)).await;
     }
+}
+
+// These origins timed out before the server hello when all initial
+// records were written together. Do not delay login or voice signalling.
+fn pace_header(policy: &RoutePolicyResult, cap: usize) -> bool {
+    discord_asset(policy)
+        || (cap == 5
+            && policy.route_class == RouteClass::LocalBypass
+            && policy.service_group == ServiceGroup::Discord
+            && policy.host == "updates.discord.com")
 }
 
 // Discord cold loads can stall mid-record around 23 KiB. Give the

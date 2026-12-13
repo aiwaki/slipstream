@@ -155,6 +155,22 @@ async fn pump(
     let mut flows = JoinSet::new();
     let mut stack = Stack::new(ADDRESS);
     let mut udp = Datagrams::default();
+    let mut reported = udp.discovery;
+    let mut report_discovery = |udp: &Datagrams| {
+        let d = udp.discovery;
+        if d != reported {
+            let _ = writeln!(
+                io::stdout(),
+                "Discord IP discovery | requests {} sent {} replies {} queued {} rebound {}",
+                d.requests,
+                d.sent,
+                d.replies,
+                d.queued,
+                d.rebound
+            );
+            reported = d;
+        }
+    };
     let mut check = Instant::now();
     let mut print = check;
     let (mut packets, mut drops) = (0u64, 0u64);
@@ -200,6 +216,7 @@ async fn pump(
             let c = &gateway.count;
             let _=writeln!(io::stdout(),"IPv4 active | packets {packets} drops {drops} | TCP {} errors {} local {} Discord {} Geph {} | UDP sent {} received {} drops {}",
                 c.connected.load(Relaxed),c.failed.load(Relaxed),c.local.load(Relaxed),c.discord.load(Relaxed),c.geo.load(Relaxed),udp.sent,udp.received,udp.dropped);
+            report_discovery(&udp);
             print = now + Duration::from_secs(5);
         }
         if busy {
@@ -208,6 +225,7 @@ async fn pump(
             tokio::time::sleep(Duration::from_millis(1)).await
         }
     }
+    report_discovery(&udp);
     flows.shutdown().await;
     Ok(())
 }

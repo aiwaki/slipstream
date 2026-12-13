@@ -51,12 +51,10 @@ pub(super) async fn write_flight(
     writer: &mut (impl AsyncWrite + Unpin),
     flight: &[u8],
     cap: usize,
-    short_client: bool,
+    pace_header: bool,
 ) -> io::Result<()> {
-    // Only the updater and our independent public sample use this delay.
-    // Short client hellos stalled when all three records left together.
     // A socket write need not correspond to a packet on the wire.
-    if short_client && cap == 5 {
+    if pace_header {
         let (header, rest) = flight
             .split_at_checked(HEADER)
             .ok_or(io::ErrorKind::InvalidData)?;
@@ -168,7 +166,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn discord_updater_separates_header_and_preserves_wire_bytes() {
+    async fn paced_initial_mode_separates_header_and_preserves_wire_bytes() {
         // A recorder avoids timing assertions on overloaded Windows hosts.
         #[derive(Default)]
         struct Writes(Vec<Vec<u8>>);
@@ -203,6 +201,19 @@ mod tests {
         let mut other = Writes::default();
         write_flight(&mut other, &wire, 5, false).await.unwrap();
         assert_eq!(other.0, [wire]);
+        for cap in [16, 64] {
+            let mut other_mode = Writes::default();
+            let mut paced = Writes::default();
+            let bytes = writer.0.concat();
+            write_flight(&mut other_mode, &bytes, cap, false)
+                .await
+                .unwrap();
+            write_flight(&mut paced, &bytes, cap, true).await.unwrap();
+            assert_eq!(other_mode.0.len(), 3);
+            assert!(other_mode.0[0].len() > HEADER);
+            assert_eq!(other_mode.0.concat(), bytes);
+            assert_eq!(paced.0, writer.0);
+        }
         assert!(write_flight(&mut writer, &[22], 5, true).await.is_err());
         assert_eq!(writer.0.len(), 2);
     }

@@ -43,6 +43,7 @@ pub(crate) enum DiscordPage {
     Login,
     App,
     Updater,
+    Avatars,
 }
 #[cfg(windows)]
 pub(super) use native::launch;
@@ -267,6 +268,14 @@ mod native {
                     super::DiscordPage::Updater => "https://updates.discord.com/",
                     super::DiscordPage::Login => "https://discord.com/login",
                     super::DiscordPage::App => "https://discord.com/app",
+                    // A fixed public document with no external scripts or account data.
+                    // Inspect the rendered dimensions, not the presence of the tags.
+                    super::DiscordPage::Avatars => concat!(
+                        "data:text/html,<body>",
+                        "<img src='https://cdn.discordapp.com/embed/avatars/0.png' onload='this.alt=this.naturalWidth' >",
+                        "<img src='https://cdn.discordapp.com/embed/avatars/1.png' onload='this.alt=this.naturalWidth' >",
+                        "<img src='https://cdn.discordapp.com/embed/avatars/2.png' onload='this.alt=this.naturalWidth' >"
+                    ),
                 },
             ])
             .stdin(std::process::Stdio::null())

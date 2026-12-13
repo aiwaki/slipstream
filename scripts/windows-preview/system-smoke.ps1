@@ -3,11 +3,13 @@
 param(
     [Parameter(Mandatory)][string]$Directory,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedSha256,
-    [switch]$Trial
+    [switch]$Trial,
+    [switch]$DiscordMedia
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Requires Windows.' }
+if ($DiscordMedia -and !$Trial) { throw 'Use -DiscordMedia only with -Trial.' }
 $folder = (Get-Item -LiteralPath $Directory).FullName
 $exe = Join-Path $folder 'slipstream-windows-system.exe'
 if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $ExpectedSha256) {
@@ -16,6 +18,48 @@ if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $ExpectedSha256)
 & $exe --check
 if ($LASTEXITCODE -ne 0) { throw 'Preflight failed.' }
 if (!$Trial) { return }
+
+function Test-SlipstreamDiscordMedia {
+    # Public fixtures only. Do not fetch a private attachment, inherit curl
+    # options from the user profile or follow a redirect to another host.
+    Add-Type -AssemblyName System.Drawing
+    $stickerPath = 'stickers/749054660769218631.json'
+    foreach ($case in 'embed/avatars/0.png','embed/avatars/1.png','compressed','identity') {
+        $asset = if ($case.EndsWith('.png')) { $case } else { $stickerPath }
+        # Exercise ordinary content negotiation AND the larger plain response.
+        # Parsing the full animation is required in either case.
+        # A scalar string splatted in Windows PowerShell becomes individual characters.
+        $encoding = @('--compressed')
+        if ($case -eq 'identity') { $encoding = @('-H', 'Accept-Encoding: identity') }
+        $file = [IO.Path]::GetTempFileName()
+        try {
+            $meta = & curl.exe -q -4 -sS @encoding --max-time 10 --max-filesize 1048576 -o $file --write-out '%{http_code} %{local_ip} %{content_type}' "https://cdn.discordapp.com/$asset"
+            if ($LASTEXITCODE -ne 0 -or $meta -notmatch '^200 192\.0\.2\.1 ') {
+                throw "Missing $asset ($case) via preview (curl exit $LASTEXITCODE)."
+            }
+            if ($asset.EndsWith('.png')) {
+                $bytes = [IO.File]::ReadAllBytes($file)
+                if ($meta -notmatch ' image/png\b' -or $bytes.Length -lt 32 -or
+                    [BitConverter]::ToString($bytes, 0, 8) -ne '89-50-4E-47-0D-0A-1A-0A' -or
+                    [BitConverter]::ToString($bytes, $bytes.Length - 12) -ne '00-00-00-00-49-45-4E-44-AE-42-60-82') {
+                    throw "Incomplete PNG for $asset."
+                }
+                $bitmap = [Drawing.Bitmap]::new($file)
+                try {
+                    if ($bitmap.Width -lt 1 -or $bitmap.Height -lt 1) { throw 'Invalid dimensions.' }
+                    $null = $bitmap.GetPixel($bitmap.Width - 1, $bitmap.Height - 1)
+                    "Decoded $asset via preview ($($bitmap.Width)x$($bitmap.Height))"
+                } finally { $bitmap.Dispose() }
+            } else {
+                $sticker = [IO.File]::ReadAllText($file) | ConvertFrom-Json
+                if ($meta -notmatch ' application/json\b' -or !$sticker.layers -or $sticker.op -le $sticker.ip) {
+                    throw 'Missing animation layers or frames.'
+                }
+                "Parsed public Discord sticker via preview ($case)"
+            }
+        } finally { Remove-Item -LiteralPath $file -Force }
+    }
+}
 
 function Read-SlipstreamBaseline {
     $routes = Get-NetRoute -AddressFamily IPv4 | ForEach-Object {
@@ -86,7 +130,9 @@ try {
         throw 'Missing HTTPS response via preview.'
     }
     'HTTPS 200 via preview'
-    if ($process.WaitForExit(35000)) { throw 'Preview stopped early.' }
+    if ($DiscordMedia) { Test-SlipstreamDiscordMedia }
+    $delay = [Math]::Max(0, 35000 - [int]$timer.ElapsedMilliseconds)
+    if ($process.WaitForExit($delay)) { throw 'Preview stopped early.' }
     Test-SlipstreamUdp $stun
 } finally {
     # Never terminate the client mid-cleanup, even on a failed public check.

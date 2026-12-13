@@ -1,5 +1,30 @@
 # Current Project State
 
+## Windows — Discord media, Preview 0.1.5, December 13
+
+Local `codex/windows-desktop` after 40a4030f0. Main aa7e63e75 / #512
+still green, Windows work unpublished. User reported broken images and
+voice on installed 0.1.3. Reproduced TLS timeouts and three UDP sends
+without a completed voice connection. Never use Geph for these services.
+Header pacing restored TLS on two addresses per image host. Based on
+the 0.1.4 trial, 0.1.5 uses it in fallback modes too. [Media evidence](ROUTING_RESEARCH.md#windows-discord-images-and-voice-setup-2026-12-13).
+
+Local 0.1.5 unsigned ARM64 and x64 packages, SHA256SUMS, build logs and
+`windows-media.log` under
+`crates/slipstream-windows-adapter/target/dist/system-preview/media015/`.
+Installed ARM64 browser a6c6fb4e3861 and system f5f9cb13d0e0. Host
+42 browser / 19 system and guest 48 / 23 passed. Browser proxy 9/9
+avatars across three fresh Edge profiles. System trial decoded two
+avatars and parsed compressed Wave. **Open**: raw Wave disconnects,
+Edge system routing only completed one of four image sets within the
+deadline, and real Discord attachments, two-way voice and streams
+remain unverified. Next correlate fresh Edge transport and timings, then
+observe discovery counts during a real call. No credential or chat data.
+
+Windows 11 paused with both previews installed, no active preview,
+no temporary routes or adapter and original DNS and proxy. User signed
+in to Discord during the 0.1.3 session. Avoid inspecting chat windows.
+
 ## Windows — Discord cold start in Preview 0.1.3, December 13
 
 Local `codex/windows-desktop` tested at 6e083cf7a71a. Remote main aa7e63e75
@@ -20,8 +45,7 @@ HTTPS and two UDP STUN checks passed. IPv4 routes, DNS and proxy matched
 the baseline after exit. Zero preview adapters, routes or client processes
 left. Windows 11 paused. Both previews and Discord remain installed.
 
-Next, arrange a user-led session to verify signed-in messaging, two-way
-audio and stream playback. No account used in this test. Repeatability
+No account used in the initial sign-in screen test. Repeatability
 of desktop startup, browser handoff and native x64 execution remain open.
 
 ## Windows — foreground IPv4 System Preview 0.1.2, December 13

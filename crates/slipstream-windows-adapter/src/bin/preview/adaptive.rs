@@ -15,6 +15,15 @@ const MEMORY: Duration = Duration::from_secs(300);
 const DIRECT_RECHECK: Duration = Duration::from_secs(60);
 const MAX_PEERS: usize = 16;
 
+pub(super) fn discord_asset(policy: &RoutePolicyResult) -> bool {
+    policy.route_class == RouteClass::LocalBypass
+        && policy.service_group == ServiceGroup::Discord
+        && matches!(
+            policy.host.as_str(),
+            "cdn.discordapp.com" | "media.discordapp.net"
+        )
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Mode {
     Plain,
@@ -272,6 +281,9 @@ impl Learning {
                 entry.expires = now + MEMORY;
                 return false;
             }
+            // A whole avatar can be smaller than one TLS record. A clean
+            // EOF at a record boundary proves neither success nor failure.
+            Outcome::ShortClose if discord_asset(policy) => return false,
             Outcome::ShortClose if !entry.short_close => {
                 entry.short_close = true;
                 return false;
@@ -307,7 +319,10 @@ impl Learning {
         // Otherwise retry the same framing once after a truncated response.
         let next = if policy.route_class == RouteClass::LocalBypass
             && transport.peer.is_some()
-            && (peers.good.is_some() || (first_address_failure && transport.received >= 4096))
+            && (peers.good.is_some()
+                || (first_address_failure
+                    && (transport.received >= 4096
+                        || (discord_asset(policy) && attempt.mode == Mode::Split5))))
         {
             attempt.mode
         } else {
@@ -347,6 +362,35 @@ mod tests {
 
     fn route(host: &str) -> RoutePolicyResult {
         classify_route_policy(host, &bundled_policy_v1())
+    }
+
+    #[test]
+    fn small_assets_keep_initial_pacing_and_repeated_real_failures_still_rotate() {
+        let now = Instant::now();
+        let mut book = Learning::default();
+        for host in ["cdn.discordapp.com", "media.discordapp.net"] {
+            let policy = route(host);
+            let first = book.begin(&policy, now).unwrap();
+            let [a, b] = [1, 2].map(|n| SocketAddr::from(([1, 1, 1, n], 443)));
+            let response = |peer, received| Transport {
+                peer: Some(peer),
+                received,
+                ..Transport::default()
+            };
+            for _ in 0..3 {
+                assert!(!book.finish(&policy, first, Outcome::ShortClose, now, response(a, 2800)));
+            }
+            assert_eq!(book.begin(&policy, now), Some(first));
+            book.finish(&policy, first, Outcome::Failure, now, response(a, 0));
+            let mut peers = [a, b];
+            book.rank(&policy, now, &mut peers);
+            assert_eq!(peers, [b, a]);
+            let second = book.begin(&policy, now).unwrap();
+            assert_ne!(second, first);
+            assert_eq!(second.mode, Mode::Split5);
+            book.finish(&policy, second, Outcome::Failure, now, response(b, 127));
+            assert_eq!(book.begin(&policy, now).unwrap().mode, Mode::Split64);
+        }
     }
 
     #[test]

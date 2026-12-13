@@ -1,5 +1,76 @@
 # Routing Research Notes
 
+## Windows Discord images and voice setup, 2026-12-13
+
+The user signed in to Discord Desktop with the Windows 11 ARM64 System
+Preview 0.1.3 active. They reported missing images and no voice connection.
+No messages, private file URLs, audio or login data were needed to test.
+
+### Images
+
+Three Schannel GETs to public fixtures failed before HTTP in 5.09–5.24 s
+(curl exit 35). In a separate TLS-verified control with the same original
+interface, compared each address with and without a 100 ms delay after
+the first record header. Reversed the order for the second address of
+each host. With no delay all four attempts timed out. With the delay
+both CDN addresses returned the complete PNG in 284–313 ms. Both media
+addresses returned 401 for the CDN avatar path. Response status proves
+that TLS worked, not that a private attachment can be displayed.
+
+On installed 0.1.4 the system relay delivered both 256×256 PNGs, then
+lost the uncompressed [Wave sticker](https://docs.discord.com/developers/resources/sticker#example-sticker)
+mid-record. Later requests hit the original first-byte timeout again.
+An independent short-client control reproduced the handshake failure
+on both addresses with the 16 and 64 byte fallback splits (4/4).
+Separating the header restored TLS on all four. Keep that timing in
+all three modes on the two image hosts. The original framing of other
+origins and the eligibility of the public login check have not changed.
+
+An uncompressed GET on each of five CDN addresses directly on the
+original uplink received only 16,655–17,547 of 173,015 body bytes,
+despite HTTP 200 on every connection. Thus address rotation alone
+cannot guarantee large transfers. The proxy cannot negotiate HTTP
+compression or continue an encrypted HTTP request for the client.
+
+### Voice
+
+At 15:46:48 local time the control connection reached READY and entered
+RTC_CONNECTING. Discord logged sends at 0, 1 and 3 seconds, then a UDP
+timeout at 6 seconds. A separate STUN transaction through the preview
+succeeded. The 0.1.3 evidence cannot locate the missing UDP response.
+There was no Discord-specific UDP accounting on that version.
+
+The connected socket was reused across all retries. In a controlled
+loopback test a silent first mapping now gets one replacement on a
+delayed client retry. The tests cover early duplicates, a changed SSRC,
+nonempty address data, a prior reply and failure to open a new socket.
+The preview reports counts for discovery and queueing independently.
+The test demonstrates recovery from one failure mode. It cannot confirm
+that the same fault occurred on this network or that a call now works.
+
+### Installed Windows 0.1.5
+
+The local ARM64 test binaries passed 48 browser and 23 system tests.
+With the explicit browser proxy, three new Edge profiles loaded three
+public 256×256 avatars each. The two fallback runs start from simulated
+transport failures and then perform real downloads. No Geph connection.
+
+The installed system preview used two 90-second trials. In the first,
+one Edge fixture rendered three avatars. Another fixture from a local
+file was still waiting at the observation deadline. The first PowerShell
+check incorrectly splatted a scalar curl argument. After correcting that
+test, the second trial decoded both PNGs and parsed the compressed
+animation. An independent check repeated that result. The uncompressed
+animation still failed with curl exit 56. Both fresh Edge fixtures still
+showed three pending images at their deadlines. The smoke test remains
+red. Do not equate the browser proxy result with desktop coverage.
+
+No live call or stream was exercised on 0.1.5. Both trials ended with
+matching route, DNS, proxy and adapter baselines. Next, isolate the
+system-only Edge stalls by correlating a disposable profile's request
+timings with the transport it used. Check discovery counters on the
+next real call. Do not infer the cause from a successful STUN reply.
+
 ## Windows Discord first load and desktop startup, 2026-12-13
 
 ### Browser Preview

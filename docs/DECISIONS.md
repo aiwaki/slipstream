@@ -1,5 +1,31 @@
 # Decisions
 
+### 2026-12-13 — Windows Preview 0.1.5, Discord media
+
+In the Windows previews, only local Discord policy for `cdn.discordapp.com`
+and `media.discordapp.net` adds the updater's 100 ms delay after the
+first record header in all three split modes. This supersedes the
+updater-only rule below. Keep the existing updater and login behavior.
+No new active probe, proxy, DNS source, TLS termination or replay.
+The media origins can return small complete files. Ignore a clean short
+close at a record boundary for these two hosts. A real failure still
+demotes the address. Keep the initial framing for one address change
+even on zero received bytes, then allow the next mode.
+
+In System Preview, observe [IP discovery](https://docs.discord.com/developers/topics/voice-connections#ip-discovery)
+on each connected UDP socket. Count requests, sends, matching replies,
+replies accepted by the stack and successful socket replacements. Keep
+only the latest request's four-byte SSRC and time for up to 30 seconds.
+Print aggregate counters only. A matching wire format cannot identify
+a process or confirm audio delivery.
+
+Only a repeated, zero-padded discovery request with the same nonzero
+SSRC on a previously silent mapping can trigger one fresh local port.
+Require at least 750 ms since the last send and no other traffic or
+pending reply. Use the same uplink, address and port at the server.
+Keep the original socket if allocation fails. Do not generate any
+datagrams or resend application data. A received packet ends eligibility.
+
 ### 2026-12-13 — Windows Preview 0.1.3, first Discord connection
 
 Both previews can check the public login page once per relay session.

@@ -442,3 +442,252 @@ fn native_udp_relay_isolates_open_errors_and_accounts_for_queue_backpressure() {
     drop(relay);
     UdpSocket::bind(endpoint.unwrap()).unwrap();
 }
+
+fn discovery_packets() -> ([u8; 74], [u8; 74]) {
+    let mut request = [0; 74];
+    request[..8].copy_from_slice(&[0, 1, 0, 70, 1, 2, 3, 4]);
+    let mut reply = request;
+    reply[1] = 2;
+    reply[8..19].copy_from_slice(b"192.0.2.123");
+    reply[72..].copy_from_slice(&50001u16.to_be_bytes());
+    (request, reply)
+}
+
+#[test]
+fn discord_discovery_counts_only_matching_replies_and_relays_all_datagrams_intact() {
+    use super::super::datagrams::{Datagrams, Discovery};
+    use std::net::UdpSocket;
+    let mut server = Stack::new(SOURCE);
+    let mut client = Client::new();
+    let mut relay = Datagrams::default();
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let sender = client.udp(33004);
+    let other = client.udp(33005);
+    let (request, reply) = discovery_packets();
+    // Same public peer, different clients. A 74-byte unrelated message
+    // must not authorize the second flow to claim the first one's reply.
+    for (handle, data) in [(sender, request), (other, [0; 74])] {
+        client
+            .sockets
+            .get_mut::<udp::Socket>(handle)
+            .send_slice(&data, peer)
+            .unwrap();
+    }
+    let echo = UdpSocket::bind("127.0.0.1:0").unwrap();
+    echo.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let now = Instant::now();
+    client.step(&mut server);
+    relay
+        .pump(&mut server, now, |dest| {
+            assert_eq!(dest, peer);
+            let s = UdpSocket::bind("127.0.0.1:0")?;
+            s.connect(echo.local_addr()?)?;
+            s.set_nonblocking(true)?;
+            Ok(s)
+        })
+        .unwrap();
+    assert_eq!(relay.sent, 2);
+    assert_eq!(
+        relay.discovery,
+        Discovery {
+            requests: 1,
+            sent: 1,
+            ..Discovery::default()
+        }
+    );
+    let receive = || {
+        let mut bytes = [0; 75];
+        let (n, endpoint) = echo.recv_from(&mut bytes).unwrap();
+        assert_eq!(n, 74);
+        (bytes[..n].to_vec(), endpoint)
+    };
+    let mut sent = [receive(), receive()];
+    sent.sort_by_key(|(bytes, _)| bytes[1]);
+    assert_eq!(sent[0].0, [0; 74]);
+    assert_eq!(sent[1].0, request);
+    assert_ne!(sent[0].1, sent[1].1);
+
+    let mut wrong_id = reply;
+    wrong_id[7] ^= 1;
+    let mut wrong_length = reply;
+    wrong_length[3] = 69;
+    let mut missing_nul = reply;
+    missing_nul[8..72].fill(b'1');
+    let mut invalid_ip = reply;
+    invalid_ip[8] = b'x';
+    let mut no_port = reply;
+    no_port[72..].fill(0);
+    for (endpoint, handle, data, matched) in [
+        (sent[0].1, other, reply, 0),
+        (sent[1].1, sender, request, 0),
+        (sent[1].1, sender, wrong_id, 0),
+        (sent[1].1, sender, wrong_length, 0),
+        (sent[1].1, sender, missing_nul, 0),
+        (sent[1].1, sender, invalid_ip, 0),
+        (sent[1].1, sender, no_port, 0),
+        (sent[1].1, sender, reply, 1),
+        (sent[1].1, sender, reply, 1),
+    ] {
+        let before = relay.received;
+        echo.send_to(&data, endpoint).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while relay.received == before {
+            assert!(Instant::now() < deadline);
+            relay
+                .pump(&mut server, now, |_| panic!("unexpected new mapping"))
+                .unwrap();
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            (relay.discovery.replies, relay.discovery.queued),
+            (matched, matched)
+        );
+        client.step(&mut server);
+        client.step(&mut server);
+        let (got, info) = client
+            .sockets
+            .get_mut::<udp::Socket>(handle)
+            .recv()
+            .unwrap();
+        assert_eq!(info.endpoint, peer.into());
+        assert_eq!(got, data);
+    }
+    assert_eq!(relay.dropped, 0);
+}
+
+#[test]
+fn discord_discovery_distinguishes_open_failure_expiry_and_failed_queue() {
+    use super::super::datagrams::{Datagrams, Discovery};
+    use std::net::UdpSocket;
+    let mut stack = Stack::new(SOURCE);
+    let mut relay = Datagrams::default();
+    let src = SocketAddrV4::new(SOURCE, 33006);
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let (request, reply) = discovery_packets();
+    let start = Instant::now();
+    let send = |stack: &mut Stack| stack.datagrams.push((src, peer, request.to_vec()));
+    send(&mut stack);
+    relay
+        .pump(&mut stack, start, |_| {
+            Err(std::io::Error::other("open failed"))
+        })
+        .unwrap();
+    assert_eq!(
+        relay.discovery,
+        Discovery {
+            requests: 1,
+            ..Discovery::default()
+        }
+    );
+    // Feed the relay directly so Stack has no pair and rejects every reply.
+    let echo = UdpSocket::bind("127.0.0.1:0").unwrap();
+    echo.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    for (attempt, delay) in [31, 1].into_iter().enumerate() {
+        let now = start + Duration::from_secs(60 * attempt as u64);
+        send(&mut stack);
+        relay
+            .pump(&mut stack, now, |_| {
+                let s = UdpSocket::bind("127.0.0.1:0")?;
+                s.connect(echo.local_addr()?)?;
+                s.set_nonblocking(true)?;
+                Ok(s)
+            })
+            .unwrap();
+        let (_, endpoint) = echo.recv_from(&mut [0; 74]).unwrap();
+        let before = relay.dropped;
+        echo.send_to(&reply, endpoint).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while relay.dropped == before {
+            assert!(Instant::now() < deadline);
+            relay
+                .pump(&mut stack, now + Duration::from_secs(delay), |_| {
+                    panic!("unexpected new mapping")
+                })
+                .unwrap();
+            std::thread::yield_now();
+        }
+        assert_eq!(relay.discovery.replies, attempt as u64);
+    }
+    assert_eq!(
+        relay.discovery,
+        Discovery {
+            requests: 3,
+            sent: 2,
+            replies: 1,
+            queued: 0,
+            rebound: 0
+        }
+    );
+    assert_eq!(relay.dropped, 3);
+}
+
+#[test]
+fn only_client_retransmission_of_unanswered_discovery_gets_one_new_mapping() {
+    use super::super::datagrams::Datagrams;
+    use std::net::UdpSocket;
+    let src = SocketAddrV4::new(SOURCE, 33007);
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let (request, reply) = discovery_packets();
+    let echo = UdpSocket::bind("127.0.0.1:0").unwrap();
+    echo.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let mut different = request;
+    different[7] ^= 1;
+    let mut nonempty = request;
+    nonempty[8] = 1;
+    for (first, retry, respond, fail, expect_open) in [
+        (request, request, false, false, true),
+        (request, request, false, true, true),
+        (request, request, true, false, false),
+        (request, different, false, false, false),
+        (nonempty, request, false, false, false),
+        (request, nonempty, false, false, false),
+        ([0; 74], request, false, false, false),
+    ] {
+        let mut stack = Stack::new(SOURCE);
+        let mut relay = Datagrams::default();
+        let start = Instant::now();
+        let mut opens = 0;
+        let mut observed = Vec::new();
+        for (elapsed, data) in [(0, first), (50, first), (1050, retry), (3050, retry)] {
+            stack.datagrams.push((src, peer, data.to_vec()));
+            relay
+                .pump(
+                    &mut stack,
+                    start + Duration::from_millis(elapsed),
+                    |destination| {
+                        assert_eq!(destination, peer);
+                        opens += 1;
+                        if opens > 1 && fail {
+                            return Err(std::io::Error::other("no fresh socket"));
+                        }
+                        let socket = UdpSocket::bind("127.0.0.1:0")?;
+                        socket.connect(echo.local_addr()?)?;
+                        socket.set_nonblocking(true)?;
+                        Ok(socket)
+                    },
+                )
+                .unwrap();
+            let mut buf = [0; 80];
+            let (n, addr) = echo.recv_from(&mut buf).unwrap();
+            assert_eq!(buf[..n], data);
+            observed.push(addr);
+            if respond && elapsed == 0 {
+                echo.send_to(&reply, addr).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while relay.discovery.replies == 0 {
+                    assert!(Instant::now() < deadline);
+                    relay
+                        .pump(&mut stack, start, |_| panic!("unexpected new mapping"))
+                        .unwrap();
+                    std::thread::yield_now();
+                }
+            }
+        }
+        assert_eq!(opens, 1 + usize::from(expect_open));
+        assert_eq!(observed[0], observed[1]);
+        assert_eq!(observed[1] != observed[2], expect_open && !fail);
+        assert_eq!(observed[2], observed[3]);
+        assert_eq!(relay.discovery.rebound, u64::from(expect_open && !fail));
+        assert_eq!(relay.sent, 4);
+    }
+}

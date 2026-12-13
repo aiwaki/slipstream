@@ -110,7 +110,9 @@ fn no_implicit_activation_or_unbounded_trial() {
     let parse = |s: &str| options(s.split_whitespace().map(Into::into));
     assert_eq!(parse("").unwrap().mode, Mode::Check);
     assert_eq!(parse("--check").unwrap().mode, Mode::Check);
-    assert_eq!(parse("--trial 90").unwrap().mode, Mode::Trial);
+    let trial = parse("--trial 90").unwrap();
+    assert_eq!(trial.mode, Mode::Trial);
+    assert!(trial.geph.is_none());
     assert_eq!(parse("--start").unwrap().mode, Mode::Start);
     for args in [
         "--trial",
