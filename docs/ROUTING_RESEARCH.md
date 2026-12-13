@@ -33,6 +33,13 @@ Evidence under `crates/slipstream-windows-adapter/target/dist/system-preview/med
 includes `before.log`, `after.log`, `native-tests.log`, `compare-tests.log`,
 `final/arm-comparison.log`, `final/x64-check.log` and `final/zip/SHA256SUMS`.
 
+The local, unsigned `final/Slipstream-Compare-x64.zip` at 560f29715
+(SHA-256 `eb1994e86009927c30c6e9546573b4532e7a62134753cec10aff897169942f06`)
+includes a separate `Compare.cmd` for the physical PC. The Windows 11 VM
+test verified that it writes one report and returns failure for partial
+data (23,590 bytes, service absent). See `final/pc-compare.log`. The
+physical PC's older Check.cmd does not record service state.
+
 ## Windows Discord explicit image save, 2026-12-13
 
 Kept the current connection. On Wi-Fi five tests preserving the original

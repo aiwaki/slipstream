@@ -10,7 +10,9 @@ packages and receipts in `media018/parallel/final/`. Host tests passed
 VM suspended after cleanup. No install or change to routing.
 Next compare the same public file on the physical PC while its reported
 working service is active. The service and process were not visible at
-inspection. Use the [read-only comparison](TROUBLESHOOTING.md#windows-opens-discord-but-fails-to-load-stickers).
+inspection. The VM-tested `parallel/final/Slipstream-Compare-x64.zip`
+includes Compare.cmd. The [PowerShell comparison](TROUBLESHOOTING.md#windows-opens-discord-but-fails-to-load-stickers)
+is also available from source. Neither starts the reference service.
 Require independent success without that service before a desktop trial.
 
 **Same connection, partial recovery only.** [Windows comparison](ROUTING_RESEARCH.md#windows-discord-explicit-image-save-2026-12-13)
