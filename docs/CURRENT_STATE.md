@@ -2,12 +2,12 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 13
 
-Local `codex/windows-desktop` after 138882ce9. Unpublished. Remote main
-aa7e63e75 (#512) still green, no remote Windows branch. Fixed speculative
+Published [Windows source branch](https://github.com/aiwaki/slipstream/tree/codex/windows-desktop)
+at 555a1b484. No release. Main aa7e63e75 (#512) unchanged. Fixed speculative
 connection EOF and parallel address learning. Added the standalone
 `--check-discord-media` command for a single verified public download.
 
-**Large stickers still fail.** [Windows socket measurements](ROUTING_RESEARCH.md#windows-discord-socket-counters-2026-12-13)
+**Large stickers still fail in Parallels.** [Windows socket measurements](ROUTING_RESEARCH.md#windows-discord-socket-counters-2026-12-13)
 show an empty receive queue with all inbound bytes read before timeout.
 The installed ARM64 check explicitly failed at 23,623/471,047 bytes.
 The x64 ZIP under emulation failed at 24,479. No new desktop trial.
@@ -20,13 +20,13 @@ See `guest-scratch/{socket018.log,standalone018.txt,x64check018.txt}`.
 
 Native ARM64 tests 58 preview (12 ignored), 33 system, zero failures.
 Host preview 52 passed (4 ignored), system 29 passed. Formatting,
-ARM64 Clippy, both package tests and both preflights passed. Next use
-the standalone check on a different Windows uplink to isolate the path.
-An [opt-in x64 comparison](TROUBLESHOOTING.md#windows-opens-discord-but-fails-to-load-stickers)
-is ready locally. It has not run on GitHub. Publishing the branch to the
-public repository requires the owner's decision.
-Keep Discord local-only. Require the complete APNG before a fresh
-picker trial, then verify two-way voice and a live stream.
+ARM64 Clippy, both package tests and both preflights passed.
+[Native x64 comparison](https://github.com/aiwaki/slipstream/actions/runs/49119310901/job/151096723272)
+passed at 555a1b484, attempt 1. Direct Schannel and the packaged local
+relay both verified all 471,047 bytes. The OS, build and network differed
+from the affected VM. Next compare the same installed ARM64 executable
+on a second uplink in that VM. Keep Discord local-only. Require the
+complete APNG there before a fresh picker trial, then check voice and streams.
 
 ## Windows — System Preview 0.1.7 candidate, December 13
 

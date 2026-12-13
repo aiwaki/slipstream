@@ -1,5 +1,25 @@
 # Routing Research Notes
 
+## Windows Discord independent x64 comparison, 2026-12-13
+
+[Run 49119310901, attempt 1](https://github.com/aiwaki/slipstream/actions/runs/49119310901/job/151096723272)
+built source `555a1b48461db4c4582ca5c9f4802a019df28081` on native
+`windows-2022` image `20261207.389.1`. The Wintun lifecycle job was
+skipped. Preflight found 116 prefixes with Geph disabled and left routes
+unchanged. The rebuilt x64 executable SHA-256 was
+`fe224187c9793203776ac78a11dbe0ab4d8807739895a4cddc1f77e32952db95`.
+
+| Public sticker check | Result |
+|---|---|
+| Direct Schannel | HTTP 200, curl exit 0, 471,047 bytes, SHA-256 matched |
+| Packaged Rustls client through the local gateway | 471,047 bytes, SHA-256 matched, local route confirmed |
+
+This rules out a fixed 24 KiB limit in every Windows relay transfer.
+The [Parallels failures](#windows-discord-socket-counters-2026-12-13)
+remain unexplained. The runner used a different OS, build and uplink.
+To isolate the network, keep the same VM and installed ARM64 binary
+and change only its uplink. No desktop picker, voice or video ran in CI.
+
 ## Windows Discord socket counters, 2026-12-13
 
 Windows 11 ARM64 had one active physical interface, one default IPv4
