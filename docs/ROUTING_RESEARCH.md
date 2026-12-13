@@ -1,5 +1,63 @@
 # Routing Research Notes
 
+## Windows Discord first load and desktop startup, 2026-12-13
+
+### Browser Preview
+
+In the Windows 11 ARM64 VM, the 0.1.2 baseline missed the login form
+on both cold starts. Two alternative initial split sizes also missed
+twice each. The baseline stopped inside a TLS record at 22,940 and
+22,825 bytes. Changing only the address order allowed one fresh render.
+Another attempt delivered over 6 MB across the profile without a form.
+Neither a successful browser exit nor an aggregate byte count is a pass.
+
+An independent HTTPS request for the public login page with the short
+client write schedule returned HTTP 200 on all five current addresses.
+Four stopped at 21,904 bytes during the measurement. One delivered the
+entire 49,152-byte sample in 260 ms. That address also worked when tried
+first in the browser. The sample identifies a difference in transfer
+progress on this network. It does not identify who interrupted the
+transfer or imply a particular IP will keep working.
+
+0.1.3 uses a bounded public sample to order the first connections. A
+regression test also reproduced a race where an early failure invalidated
+a concurrent 256 KiB success on another address. Retain that observation
+only across the immediately following same-mode address retry.
+
+| Final relay test | First navigation | Login form | Geph connections |
+| --- | --- | --- | --- |
+| Fresh Edge profile and relay 1 | `/login` | Yes | 0 |
+| Fresh Edge profile and relay 2 | `/app` | Yes | 0 |
+| Fresh Edge profile and relay 3 | `/login` | Yes | 0 |
+
+These headless checks require the form and password field in the DOM.
+Separately, a visible Edge window with a new test profile and the same
+relay showed the login form on its first navigation to `/login` without
+refreshing. A previous visual run timed out before observation. The
+visible fixture has no DOM dump. No account was used. These results
+cover the browser relay only, without system routing.
+
+### Discord Desktop
+
+After the official reinstall, the 0.1.2 timed system trial launched the
+installed client through its normal launcher. At 15:03:16 local time it
+requested the manifest, received it four seconds later and downloaded
+all six required modules by 15:03:27. The updater reported up to date and
+the renderer logged `launching`. The splash still showed **Checking for
+updates** and no login form appeared during the trial. The last updater
+query opened and released the database successfully. The cause of the
+subsequent stall remains unconfirmed.
+
+The trial recorded up to six Discord TCP connections via Wintun, two UDP
+STUN replies and HTTPS 200. It exited 0 with matching IPv4 route rows,
+DNS servers and user proxy settings, and no remaining preview adapter.
+
+With the adapter off, a separate 0.1.3 diagnostic launched the versioned
+client with proxy settings scoped to that process. A helper connected to
+the relay twice. The updater connected directly and its manifest requests
+reset twice (Windows 10054). This test cannot establish desktop startup
+with System Preview 0.1.3. Neither trial exercised calls or streaming.
+
 ## Windows 11 System Preview and Discord, 2026-12-13
 
 The ARM64 guest ran two separate 90-second Wintun trials. Each had
@@ -27,7 +85,7 @@ the normal launcher. Keep it separate from a connection failure.
 Reinstalling with the signed ARM64 installer in ordinary interactive mode
 reinitialized the installer database. Without the adapter, the client
 again stalled fetching the manifest (Windows connection reset 10054).
-The repaired client has not yet been tested over the adapter.
+The follow-up trial after reinstall is recorded above.
 
 In Edge, applying the updater delay across Discord failed all three fresh
 renders. Restricted it to the updater. On the final 0.1.2 relay test the

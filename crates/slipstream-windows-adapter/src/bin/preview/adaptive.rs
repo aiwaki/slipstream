@@ -52,6 +52,9 @@ pub(super) struct Attempt {
 
 struct Entry {
     attempt: Attempt,
+    // One immediately preceding Discord ticket can still report a large
+    // parallel transfer if only the peer changed, never another failure.
+    parallel_progress: Option<Attempt>,
     expires: Instant,
     direct_retry: Option<Instant>,
     short_close: bool,
@@ -169,11 +172,36 @@ impl Learning {
                 attempt,
                 expires: now + MEMORY,
                 direct_retry: None,
+                parallel_progress: None,
                 short_close: false,
                 peers: Peers::default(),
             },
         );
         Some(attempt)
+    }
+
+    pub(super) fn cold_attempt(
+        &mut self,
+        policy: &RoutePolicyResult,
+        now: Instant,
+    ) -> Option<Attempt> {
+        let attempt = self.begin(policy, now)?;
+        let peers = &self.entries[&policy.host].peers;
+        (peers.good.is_none() && peers.failed.is_empty()).then_some(attempt)
+    }
+
+    pub(super) fn seed(
+        &mut self,
+        policy: &RoutePolicyResult,
+        ticket: Attempt,
+        now: Instant,
+        peer: SocketAddr,
+    ) {
+        if let Some(entry) = self.entries.get_mut(&policy.host) {
+            if entry.attempt == ticket && now < entry.expires && entry.peers.good.is_none() {
+                entry.peers.good = Some(peer);
+            }
+        }
     }
 
     // Called after validating DNS, before starting the TCP race. Select and
@@ -212,7 +240,11 @@ impl Learning {
         peer: SocketAddr,
     ) {
         if let Some(entry) = self.entries.get_mut(&policy.host) {
-            if entry.attempt == attempt && now < entry.expires {
+            let parallel = entry.parallel_progress == Some(attempt)
+                && entry.peers.good.is_none()
+                && !entry.peers.failed.contains(&peer);
+            if now < entry.expires && (entry.attempt == attempt || parallel) {
+                entry.parallel_progress = None;
                 entry.peers.good = Some(peer);
                 entry.peers.failed.retain(|p| *p != peer);
             }
@@ -288,6 +320,10 @@ impl Learning {
         } else {
             None
         };
+        let parallel_progress = (policy.service_group == ServiceGroup::Discord
+            && next == attempt.mode
+            && peers.good.is_none())
+        .then_some(attempt);
         let attempt = self.ticket(next);
         self.entries.insert(
             policy.host.clone(),
@@ -295,6 +331,7 @@ impl Learning {
                 attempt,
                 expires: now + MEMORY,
                 direct_retry,
+                parallel_progress,
                 short_close: false,
                 peers,
             },
@@ -408,6 +445,82 @@ mod tests {
         book.rank(&policy, now, &mut changed);
         assert_eq!(changed, [a, b]);
         assert_eq!(rank(&mut book, &policy, now + MEMORY, dns), dns);
+    }
+
+    #[test]
+    fn public_hint_cannot_override_new_progress_failures_or_new_dns() {
+        let mut book = Learning::default();
+        let now = Instant::now();
+        let policy = route("discord.com");
+        let [a, b, c] = [1, 2, 3].map(|n| SocketAddr::from(([1, 1, 1, n], 443)));
+        let first = book.cold_attempt(&policy, now).unwrap();
+        book.seed(&policy, first, now, c);
+        let mut peers = [a, b, c];
+        book.rank(&policy, now, &mut peers);
+        assert_eq!(peers[0], c);
+        assert_eq!(book.cold_attempt(&policy, now), None);
+        book.progressing(&policy, first, now, b);
+        book.seed(&policy, first, now, c);
+        book.rank(&policy, now, &mut peers);
+        assert_eq!(peers[0], b);
+        let mut changed = [a, c];
+        book.rank(&policy, now, &mut changed);
+        assert_eq!(book.entries[&policy.host].peers.good, None);
+        assert!(book.finish(
+            &policy,
+            first,
+            Outcome::Failure,
+            now,
+            Transport {
+                peer: Some(c),
+                ..Default::default()
+            }
+        ));
+        book.seed(&policy, first, now, c);
+        assert_eq!(book.entries[&policy.host].peers.good, None);
+        assert_eq!(book.cold_attempt(&policy, now), None);
+    }
+
+    #[test]
+    fn discord_parallel_download_can_finish_after_another_peer_failed() {
+        let policy = route("discord.com");
+        let now = Instant::now();
+        let [a, b, c] = [1, 2, 3].map(|n| SocketAddr::from(([1, 1, 1, n], 443)));
+        let mut book = Learning::default();
+        let first = book.begin(&policy, now).unwrap();
+        let fail = |book: &mut Learning, attempt, peer| {
+            book.finish(
+                &policy,
+                attempt,
+                Outcome::Failure,
+                now,
+                Transport {
+                    peer: Some(peer),
+                    received: 21_257,
+                    ..Default::default()
+                },
+            )
+        };
+        assert!(fail(&mut book, first, a));
+        let second = book.begin(&policy, now).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(first.mode, second.mode);
+        // A stale failure cannot start a second recovery. A delayed transfer
+        // from the failed peer itself must not cancel the demotion either.
+        assert!(!fail(&mut book, first, b));
+        book.progressing(&policy, first, now, a);
+        assert_eq!(book.entries[&policy.host].peers.good, None);
+        book.progressing(&policy, first, now, c);
+        let mut answer = [a, b, c];
+        book.rank(&policy, now, &mut answer);
+        assert_eq!(answer, [c, b, a]);
+        book.progressing(&policy, second, now, b);
+        book.progressing(&policy, first, now, c);
+        assert_eq!(book.entries[&policy.host].peers.good, Some(b));
+        assert!(fail(&mut book, second, b));
+        assert_ne!(book.begin(&policy, now).unwrap().mode, first.mode);
+        book.progressing(&policy, second, now, c);
+        assert_eq!(book.entries[&policy.host].peers.good, None);
     }
 
     #[test]

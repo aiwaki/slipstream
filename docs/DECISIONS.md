@@ -1,5 +1,28 @@
 # Decisions
 
+### 2026-12-13 — Windows Preview 0.1.3, first Discord connection
+
+Both previews can check the public login page once per relay session.
+Only the first eligible `discord.com:443` request with local Discord
+policy and at least two validated public addresses qualifies. In System
+Preview the original IPv4 destination must belong to the current answer.
+Use the existing uplink binding. Never issue checks for other origins,
+during startup, through Geph or with any client data.
+
+Use independent TLS connections with certificate verification, a fixed
+`GET /login`, no credentials and no redirects. Try up to five addresses
+from the answer at 100 ms intervals within one 1.6 s budget. Concurrent
+requests share that budget. Stop on the first HTTP 200 HTML response with
+32 KiB of data after the headers. This only influences address ordering.
+On timeout, error or cancellation keep the usual learning rules. Never
+terminate the application's TLS or retry its request.
+
+Discard a hint on newer evidence, expiry or removal from DNS. If a
+Discord failure only changed the address ordering, one large transfer
+from a different, non-demoted address on the immediately preceding attempt
+can still inform the next connection. Ignore stale failures and never let
+late progress override a newer good address or a change of mode.
+
 ### 2026-12-13 — Foreground Windows System Preview
 
 The `system-preview` binary is a separate, optional user-initiated test

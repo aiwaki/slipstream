@@ -104,7 +104,15 @@ impl Gateway {
                 }
                 if let Some(mut peers) = peers {
                     peers.retain(SocketAddr::is_ipv4);
-                    self.session.peer_order(p, &mut peers);
+                    let uplink = self.uplink;
+                    self.session
+                        .peer_order(p, &mut peers, move |peer| async move {
+                            match peer {
+                                SocketAddr::V4(addr) => uplink.tcp(addr).await,
+                                SocketAddr::V6(_) => Err(io::ErrorKind::InvalidInput.into()),
+                            }
+                        })
+                        .await;
                     if let Some(SocketAddr::V4(peer)) = peers.first() {
                         dest = *peer;
                     }

@@ -37,6 +37,13 @@ fn browser_command(exe: &Path, profile: &Path, port: u16, token: &str) -> io::Re
 
 #[cfg(all(windows, test))]
 pub(super) use native::discord_render;
+#[cfg(all(windows, test))]
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum DiscordPage {
+    Login,
+    App,
+    Updater,
+}
 #[cfg(windows)]
 pub(super) use native::launch;
 
@@ -243,7 +250,7 @@ mod native {
     }
 
     #[cfg(test)]
-    pub(crate) fn discord_render(port: u16, updater: bool) -> io::Result<Browser> {
+    pub(crate) fn discord_render(port: u16, page: super::DiscordPage) -> io::Result<Browser> {
         let exe = installed_browser()?;
         let path = known_folder(&FOLDERID_LocalAppData)?
             .join(format!("Slipstream-Preview-{}", crate::random_id()?));
@@ -256,10 +263,10 @@ mod native {
                 "--dump-dom",
                 "--virtual-time-budget=12000",
                 "--timeout=24000",
-                if updater {
-                    "https://updates.discord.com/"
-                } else {
-                    "https://discord.com/login"
+                match page {
+                    super::DiscordPage::Updater => "https://updates.discord.com/",
+                    super::DiscordPage::Login => "https://discord.com/login",
+                    super::DiscordPage::App => "https://discord.com/app",
                 },
             ])
             .stdin(std::process::Stdio::null())

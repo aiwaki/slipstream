@@ -51,12 +51,12 @@ pub(super) async fn write_flight(
     writer: &mut (impl AsyncWrite + Unpin),
     flight: &[u8],
     cap: usize,
-    discord_updater: bool,
+    short_client: bool,
 ) -> io::Result<()> {
-    // Only the updater origin demonstrated a benefit from this delay.
-    // Short updater hellos stalled when all three records left together.
+    // Only the updater and our independent public sample use this delay.
+    // Short client hellos stalled when all three records left together.
     // A socket write need not correspond to a packet on the wire.
-    if discord_updater && cap == 5 {
+    if short_client && cap == 5 {
         let (header, rest) = flight
             .split_at_checked(HEADER)
             .ok_or(io::ErrorKind::InvalidData)?;

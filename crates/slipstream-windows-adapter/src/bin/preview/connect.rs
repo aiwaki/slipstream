@@ -35,7 +35,10 @@ fn with_tcp_recovery(
     }
 }
 
-pub(super) async fn resolve(fqdn: String, protected: bool) -> Result<Vec<SocketAddr>, &'static str> {
+pub(super) async fn resolve(
+    fqdn: String,
+    protected: bool,
+) -> Result<Vec<SocketAddr>, &'static str> {
     let deadline = Instant::now() + DNS_TIMEOUT;
     let permit = DNS_SLOTS.acquire().await.map_err(|_| "busy")?;
     tokio::task::spawn_blocking(move || {
@@ -73,7 +76,9 @@ pub(super) async fn connect(
     )
     .await
     .map_err(|_| "timeout")??;
-    session.peer_order(policy, &mut endpoints);
+    session
+        .peer_order(policy, &mut endpoints, TcpStream::connect)
+        .await;
     race(&endpoints, CONNECT_DEADLINE_MS, TcpStream::connect).await
 }
 

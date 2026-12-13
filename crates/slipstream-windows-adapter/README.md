@@ -1,5 +1,12 @@
 # Slipstream Windows Adapter
 
+Both Windows previews check the first connection to `discord.com` when
+DNS returns several eligible addresses. Once per session, Slipstream may
+request the public login page from up to five of those addresses. It
+allows 1.6 seconds in total and prefers an address that delivers at least
+32 KiB of HTML data after the headers. These separate requests contain
+no cookies or account details. Discord traffic stays local without Geph.
+
 ## System Preview
 
 Use the **System Preview** ZIP to test a desktop app such as Discord.

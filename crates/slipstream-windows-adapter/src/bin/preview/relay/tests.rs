@@ -285,25 +285,35 @@ const MEDIA: &[(&str, &str)] = &[
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "renders the public Discord sign-in form in a fresh headless browser"]
 async fn public_discord_render() {
-    assert!(check_discord(1, false).await);
+    assert!(check_discord(1, DiscordPage::Login).await);
+}
+
+#[cfg(windows)]
+use crate::browser::DiscordPage;
+
+#[cfg(windows)]
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "opens the public app entry in a new browser and checks its sign-in form"]
+async fn public_discord_app() {
+    assert!(check_discord(1, DiscordPage::App).await);
 }
 
 #[cfg(windows)]
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "public updater origin in Edge, no installation identifiers or manifest requests"]
 async fn public_discord_update_origin() {
-    assert!(check_discord(1, true).await);
+    assert!(check_discord(1, DiscordPage::Updater).await);
 }
 
 #[cfg(windows)]
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "up to three fresh renders reusing only the relay's in-memory route history"]
 async fn public_discord_recovery() {
-    assert!(check_discord(3, false).await);
+    assert!(check_discord(3, DiscordPage::Login).await);
 }
 
 #[cfg(windows)]
-async fn check_discord(limit: usize, updater: bool) -> bool {
+async fn check_discord(limit: usize, page: DiscordPage) -> bool {
     use std::sync::Arc;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let local = listener.local_addr().unwrap();
@@ -311,7 +321,7 @@ async fn check_discord(limit: usize, updater: bool) -> bool {
     for pass in 1..=limit {
         println!("render {pass}/{limit}");
         *session.stats.lock().unwrap() = Stats::default();
-        if render_discord(&listener, &session, updater).await {
+        if render_discord(&listener, &session, page).await {
             return true;
         }
         if session.stats.lock().unwrap().switches == 0 {
@@ -325,12 +335,12 @@ async fn check_discord(limit: usize, updater: bool) -> bool {
 async fn render_discord(
     listener: &TcpListener,
     session: &std::sync::Arc<Session>,
-    updater: bool,
+    page: DiscordPage,
 ) -> bool {
     use std::io::Read;
     use tokio::task::JoinSet;
     let local = listener.local_addr().unwrap();
-    let mut browser = crate::browser::discord_render(local.port(), updater).unwrap();
+    let mut browser = crate::browser::discord_render(local.port(), page).unwrap();
     let pid = browser.child.id();
     let mut tasks = JoinSet::new();
     let stdout = browser.child.stdout.take().unwrap();
@@ -378,7 +388,7 @@ async fn render_discord(
     browser.cleanup().unwrap();
     let (size, form, origin) = read.await.unwrap();
     let s = session.stats.lock().unwrap();
-    if updater {
+    if page == DiscordPage::Updater {
         println!(
             "updater_origin={origin} exit_ok={status} dom_bytes={size} local={} geph={} error={:?}",
             s.local, s.geph, s.last_error
