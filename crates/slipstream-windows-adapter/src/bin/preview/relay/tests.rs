@@ -720,8 +720,13 @@ fn relay_ends_count_one_signal_without_promoting_a_record_boundary() {
 
     let s = session();
     s.stats.lock().unwrap().active = 1;
+    // Cancelling in the middle of a record is not itself proof of EOF.
+    let mut pending = Progress::default();
+    pending.record(true);
+    pending.downstream.record(&[23, 3, 3, 0, 9, 1]);
     drop(ActiveRelay {
         stats: &s.stats,
+        progress: Mutex::new(pending),
         finished: false,
     });
     assert_eq!(
@@ -969,6 +974,62 @@ async fn media_first_read_stops_the_hello_clock_before_delivery() {
     .unwrap();
     assert_eq!(s.relay_ends(), RelayEnds::default());
     assert_eq!(s.stats.lock().unwrap().failed, 0);
+}
+
+#[tokio::test]
+async fn media_fetch_ending_before_upload_keeps_confirmed_eof() {
+    let partial = [23, 3, 3, 0, 9, 1];
+    let complete = [23, 3, 3, 0, 1, 1];
+    for (response, partial_eof, empty_eof, cancelled) in [
+        (partial.as_slice(), 1, 0, 0),
+        (&[][..], 0, 1, 0),
+        (complete.as_slice(), 0, 0, 1),
+    ] {
+        let s = session();
+        let (mut client, stream) = tokio::io::duplex(128);
+        let (mut upload, download) = tokio::io::split(stream);
+        let relay = async {
+            s.stats.lock().unwrap().active += 1;
+            let active = ActiveRelay {
+                stats: &s.stats,
+                progress: Mutex::default(),
+                finished: false,
+            };
+            let progress = &active.progress;
+            progress.lock().unwrap().record(false);
+            pump(
+                response,
+                download,
+                PumpStart::Reply(progress),
+                |bytes| {
+                    progress.lock().unwrap().downstream.record(bytes);
+                    None
+                },
+                |failed| progress.lock().unwrap().server_eof = !failed,
+            )
+            .await
+            .unwrap();
+            upload.read_u8().await.unwrap();
+        };
+        // As in media_exchange, the consumer returns on EOF without first
+        // closing its own write half. The upload is still pending at drop.
+        let mut reply = Vec::new();
+        tokio::select! {
+            result = client.read_to_end(&mut reply) => result.unwrap(),
+            _ = relay => panic!("upload finished before the client closed"),
+        };
+        assert_eq!(reply, response);
+        assert_eq!(
+            s.relay_ends(),
+            RelayEnds {
+                partial_eof,
+                empty_eof,
+                cancelled,
+                ..Default::default()
+            }
+        );
+        assert_eq!(s.stats.lock().unwrap().active, 0);
+    }
 }
 
 #[tokio::test]

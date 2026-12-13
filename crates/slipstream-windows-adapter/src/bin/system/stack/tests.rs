@@ -63,6 +63,11 @@ impl Client {
 }
 
 fn handshake() -> (Client, Stack, SocketHandle, DuplexStream) {
+    let (client, server, handle, relay) = handshake_relay();
+    (client, server, handle, relay.stream)
+}
+
+fn handshake_relay() -> (Client, Stack, SocketHandle, TcpRelay) {
     let mut server = Stack::new(SOURCE);
     let mut client = Client::new();
     let handle = client.tcp(31000);
@@ -71,9 +76,9 @@ fn handshake() -> (Client, Stack, SocketHandle, DuplexStream) {
     }
     let mut opened = server.take_open();
     assert_eq!(opened.len(), 1);
-    let (dst, stream) = opened.pop().unwrap();
-    assert_eq!(dst, REMOTE);
-    (client, server, handle, stream)
+    let relay = opened.pop().unwrap();
+    assert_eq!(relay.destination, REMOTE);
+    (client, server, handle, relay)
 }
 
 #[tokio::test]
@@ -101,7 +106,12 @@ async fn concurrent_same_peer_syns_keep_separate_streams() {
         client.step(&mut server);
     }
     let mut seen = Vec::new();
-    for (destination, mut stream) in opened.drain(..) {
+    for TcpRelay {
+        destination,
+        mut stream,
+        ..
+    } in opened.drain(..)
+    {
         assert_eq!(destination, REMOTE);
         let id = tokio::time::timeout(Duration::from_secs(1), stream.read_u8())
             .await
@@ -122,6 +132,205 @@ async fn concurrent_same_peer_syns_keep_separate_streams() {
         assert_eq!(got, [i as u8 + 20]);
         assert!(!sock.may_recv());
     }
+}
+
+#[tokio::test]
+async fn late_client_write_does_not_discard_the_final_buffered_reply() {
+    let (mut client, mut server, handle, mut stream) = handshake();
+    let reply: Vec<u8> = (0..PIPE_BUFFER).map(|i| (i % 251) as u8).collect();
+    stream.write_all(&reply).await.unwrap();
+    drop(stream);
+
+    let sock = client.sockets.get_mut::<tcp::Socket>(handle);
+    assert_eq!(sock.send_slice(b"late").unwrap(), 4);
+    sock.close();
+    for _ in 0..50 {
+        client.step(&mut server);
+    }
+    let sock = client.sockets.get_mut::<tcp::Socket>(handle);
+    let mut received = vec![0; reply.len()];
+    assert_eq!(sock.recv_slice(&mut received).unwrap(), reply.len());
+    assert!(received == reply);
+    assert!(!sock.may_recv());
+    assert!(server.tcp.is_empty());
+}
+
+#[tokio::test]
+async fn dropped_relay_without_a_reply_does_not_accept_an_upload() {
+    let (mut client, mut server, handle, stream) = handshake();
+    drop(stream);
+    let sock = client.sockets.get_mut::<tcp::Socket>(handle);
+    assert_eq!(sock.send_slice(b"late").unwrap(), 4);
+    for _ in 0..8 {
+        client.step(&mut server);
+    }
+    assert!(server.tcp.is_empty());
+    assert!(!client.sockets.get::<tcp::Socket>(handle).may_send());
+}
+
+fn copy_worker(
+    relay: TcpRelay,
+    capacity: usize,
+) -> (tokio::task::JoinHandle<io::Result<()>>, DuplexStream) {
+    let (mut upstream, peer) = duplex(capacity);
+    let worker = tokio::spawn(relay.run(async move |mut stream, _| {
+        tokio::io::copy_bidirectional(&mut stream, &mut upstream)
+            .await
+            .map(|_| ())
+    }));
+    (worker, peer)
+}
+
+#[tokio::test]
+async fn client_reset_releases_only_its_worker_while_upstream_stays_silent() {
+    let (mut client, mut server, handle, relay) = handshake_relay();
+    let (worker, _silent_peer) = copy_worker(relay, 64);
+    let other = client.tcp(31001);
+    for _ in 0..6 {
+        client.step(&mut server);
+    }
+    let (other_worker, mut peer) = copy_worker(server.take_open().pop().unwrap(), 64);
+    tokio::task::yield_now().await;
+    assert!(!worker.is_finished());
+    client.sockets.get_mut::<tcp::Socket>(handle).abort();
+    for _ in 0..6 {
+        client.step(&mut server);
+    }
+    assert_eq!(server.tcp.len(), 1);
+    tokio::time::timeout(Duration::from_secs(1), worker)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(!other_worker.is_finished());
+    peer.write_all(b"ok").await.unwrap();
+    for _ in 0..6 {
+        tokio::task::yield_now().await;
+        client.step(&mut server);
+    }
+    let mut buf = [0; 2];
+    assert_eq!(
+        client
+            .sockets
+            .get_mut::<tcp::Socket>(other)
+            .recv_slice(&mut buf)
+            .unwrap(),
+        2
+    );
+    assert_eq!(&buf, b"ok");
+    drop(server);
+    other_worker.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn expired_flow_cannot_dial_when_its_worker_starts_late() {
+    let (client, mut server, _, relay) = handshake_relay();
+    server.tick(client.start + Duration::from_secs(601));
+    assert!(server.tcp.is_empty());
+    relay
+        .run(async |_, _| panic!("expired flow attempted to dial"))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn client_fin_keeps_worker_alive_but_subsequent_reset_cancels_it() {
+    let (mut client, mut server, handle, relay) = handshake_relay();
+    let (worker, mut peer) = copy_worker(relay, 64);
+    client.sockets.get_mut::<tcp::Socket>(handle).close();
+    for _ in 0..6 {
+        client.step(&mut server);
+    }
+    let mut buf = [0];
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), peer.read(&mut buf))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+    assert!(!worker.is_finished());
+    client.sockets.get_mut::<tcp::Socket>(handle).abort();
+    for _ in 0..6 {
+        client.step(&mut server);
+    }
+    assert!(server.tcp.is_empty());
+    tokio::time::timeout(Duration::from_secs(1), worker)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn normal_close_allows_upstream_to_finish_reading_the_buffered_request() {
+    for client_first in [true, false] {
+        let (mut client, mut server, handle, relay) = handshake_relay();
+        let (worker, mut peer) = copy_worker(relay, 1);
+        if !client_first {
+            peer.shutdown().await.unwrap();
+            tokio::task::yield_now().await;
+            for _ in 0..6 {
+                client.step(&mut server);
+            }
+            assert!(!client.sockets.get::<tcp::Socket>(handle).may_recv());
+        }
+        let sock = client.sockets.get_mut::<tcp::Socket>(handle);
+        assert_eq!(sock.send_slice(b"trailer").unwrap(), 7);
+        sock.close();
+        for _ in 0..6 {
+            client.step(&mut server);
+        }
+        if client_first {
+            peer.shutdown().await.unwrap();
+        }
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+            client.step(&mut server);
+        }
+        assert!(server.tcp.is_empty());
+        assert!(!worker.is_finished());
+        let mut received = vec![];
+        tokio::time::timeout(Duration::from_secs(1), peer.read_to_end(&mut received))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(received, b"trailer");
+        worker.await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn relay_fin_in_close_wait_preserves_client_tail_behind_a_full_pipe() {
+    let (mut client, mut server, handle, mut stream) = handshake();
+    let payload = vec![0x4d; PIPE_BUFFER + 8192];
+    let sock = client.sockets.get_mut::<tcp::Socket>(handle);
+    assert_eq!(sock.send_slice(&payload).unwrap(), payload.len());
+    sock.close();
+    for _ in 0..50 {
+        client.step(&mut server);
+    }
+    let flow = server.tcp.values().next().unwrap();
+    let sock = server.sockets.get::<tcp::Socket>(flow.handle);
+    assert_eq!(sock.state(), tcp::State::CloseWait);
+    assert!(sock.can_recv());
+
+    stream.shutdown().await.unwrap();
+    for _ in 0..8 {
+        client.step(&mut server);
+    }
+    let mut received = vec![0; PIPE_BUFFER];
+    stream.read_exact(&mut received).await.unwrap();
+    for _ in 0..8 {
+        client.step(&mut server);
+    }
+    tokio::time::timeout(Duration::from_secs(1), stream.read_to_end(&mut received))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(received.len(), payload.len());
+    assert!(received == payload);
+    assert!(server.tcp.is_empty());
 }
 
 #[tokio::test]
@@ -696,7 +905,7 @@ fn only_client_retransmission_of_unanswered_discovery_gets_one_new_mapping() {
 async fn large_download_drains_before_fin_even_when_client_stops_reading() {
     let (mut client, mut server, handle, mut stream) = handshake();
     // Exceed the client window, server transmit ring and in-memory pipe together.
-    let data: Vec<u8> = (0..173_015).map(|i| (i % 251) as u8).collect();
+    let data: Vec<u8> = (0..471_047).map(|i| (i % 251) as u8).collect();
     let mut sent = 0;
     let mut received = vec![];
     let mut cx = Context::from_waker(Waker::noop());

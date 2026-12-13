@@ -227,14 +227,18 @@ async fn pump(
             }
         }
         udp.pump(&mut stack, now, |dst| base.uplink.udp(dst))?;
-        for (dest, client) in stack.take_open() {
+        for flow in stack.take_open() {
             if flows.len() >= 256 {
                 drops += 1;
                 continue;
             }
             let gw = gateway.clone();
             flows.spawn(async move {
-                if gw.relay(client, dest).await.is_err() {
+                if flow
+                    .run(async |client, dest| gw.relay(client, dest).await)
+                    .await
+                    .is_err()
+                {
                     gw.count.failed.fetch_add(1, Relaxed);
                 }
             });

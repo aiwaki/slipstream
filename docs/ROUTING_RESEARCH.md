@@ -1,5 +1,34 @@
 # Routing Research Notes
 
+## Windows TCP shutdown, 2026-12-14
+
+The in-memory TCP stack reproduced three failures without external traffic.
+These affect system mode. The same-peer CDN comparison does not traverse
+this stack, so the results do not explain its upstream timeout.
+
+| Sequence | Before | Verified behavior |
+|---|---|---|
+| Relay drops after queuing a reply, then the client writes again | A broken upload pipe reset the socket before delivery | All 32,768 queued bytes arrive. An empty failed connection still resets. |
+| Client sends data and FIN, then the relay closes its write half behind a full pipe | The final ACK discarded 8,192 of 40,960 bytes | The stack drains the entire client tail before the last ACK can remove the socket. |
+| Client resets while the server is silent | The TCP entry vanished but its worker stayed occupied | The exact worker exits. A second connection to the same destination still delivers bytes. |
+
+Worker lifetime follows the individual stack entry. A single FIN leaves
+the other direction live. After both FINs the existing worker has up to
+30 seconds to flush buffered data. A reset or idle expiry cancels it,
+including an expired connection whose worker has not started yet.
+The relay also preserves a confirmed empty or mid-record EOF when the
+consumer exits before the upload finishes. An EOF on a complete record
+boundary alone cannot establish that the HTTP object arrived intact.
+
+Local receipts in `crates/slipstream-windows-adapter/target/dist/system-preview/media018/`
+include `lifecycle/red2.log`, `lifecycle/red-empty.log`, `eof/red.log`,
+`lifecycle/system-final.log`, `lifecycle/tests.log` (browser suite) and
+`lifecycle/guest.log`. Format and host, x64 and ARM64 Clippy passed.
+On Windows 11 ARM64 each architecture passed 11 stack and 3 relay
+tests using in-memory streams, including a synthetic 471,047-byte
+transfer with a stalled reader. No public sticker, adapter activation
+or desktop session was part of those tests.
+
 ## Windows Discord isolated x64 check, 2026-12-14
 
 The x64 winws, WinDivert DLL, driver and Cygwin DLL in the pinned

@@ -11,18 +11,21 @@ use smoltcp::{
 use std::{
     collections::{HashMap, VecDeque},
     hash::{BuildHasher, RandomState},
+    io,
     net::{Ipv4Addr, SocketAddrV4},
     pin::Pin,
     task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
 use tokio::io::{duplex, AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
+use tokio::sync::oneshot;
 
 const MTU: usize = 1420;
 const PACKETS: usize = 512;
 const TCP_LIMIT: usize = 256;
 const TCP_BUFFER: usize = 64 * 1024;
 const PIPE_BUFFER: usize = 32 * 1024;
+const FINAL_FLUSH: Duration = Duration::from_secs(30);
 pub(super) const UDP_LIMIT: usize = 256;
 pub(super) const UDP_IDLE: Duration = Duration::from_secs(300);
 // Reserve space for both headers in the configured 4096-byte fragment buffer.
@@ -89,22 +92,68 @@ fn interface(link: &mut Link, address: Ipv4Addr) -> Interface {
     iface
 }
 
+pub(super) struct TcpRelay {
+    destination: SocketAddrV4,
+    stream: DuplexStream,
+    closed: oneshot::Receiver<()>,
+}
+
+impl TcpRelay {
+    pub(super) async fn run(
+        self,
+        forward: impl AsyncFnOnce(DuplexStream, SocketAddrV4) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let relay = forward(self.stream, self.destination);
+        tokio::pin!(relay);
+        // A dropped sender means this exact flow was reset or expired. EOF on
+        // the pipe alone cannot wake a relay waiting for a silent server.
+        tokio::select! {
+            biased;
+            end = self.closed => {
+                if end.is_err() {
+                    return Ok(());
+                }
+                // Both FINs were exchanged. Bytes accepted by the pipe can
+                // still be waiting for the uplink, so finish the same relay.
+                tokio::time::timeout(FINAL_FLUSH, relay).await?
+            }
+            result = &mut relay => result,
+        }
+    }
+}
+
 struct TcpFlow {
     handle: SocketHandle,
     activity: Instant,
-    pipe: Option<DuplexStream>,
+    pipe: Option<(DuplexStream, oneshot::Sender<()>)>,
     fin_sent: bool,
+    relay_gone: bool,
+    replied: bool,
 }
 
 impl TcpFlow {
+    fn finish(&mut self) {
+        if let Some((_, closed)) = self.pipe.take() {
+            let _ = closed.send(());
+        }
+    }
+
     fn pump(&mut self, socket: &mut tcp::Socket<'_>, now: Instant) {
-        let Some(pipe) = &mut self.pipe else { return };
+        let Some((pipe, _)) = &mut self.pipe else {
+            return;
+        };
         // The timer is the readiness source for this side. Smoltcp advances
         // its ring cursors only by the actual DuplexStream transfer count.
         let cx = &mut Context::from_waker(Waker::noop());
-        if socket.can_recv() {
+        if socket.can_recv() && !self.relay_gone {
             let wrote = socket.recv(|bytes| match Pin::new(&mut *pipe).poll_write(cx, bytes) {
                 Poll::Ready(Ok(n)) => (n, Some(n)),
+                // Stop accepting uploads, but drain any final reply queued
+                // in the other half of the pipe before closing this socket.
+                Poll::Ready(Err(e)) if e.kind() == io::ErrorKind::BrokenPipe => {
+                    self.relay_gone = true;
+                    (0, Some(0))
+                }
                 Poll::Ready(Err(_)) => (0, None),
                 Poll::Pending => (0, Some(0)),
             });
@@ -138,12 +187,27 @@ impl TcpFlow {
             match read {
                 Ok(Poll::Pending) => {}
                 Ok(Poll::Ready(Ok(0))) => {
+                    // Entering LAST-ACK now would let the final ACK remove
+                    // this socket with unread client bytes behind a full pipe.
+                    if !self.relay_gone
+                        && socket.state() == tcp::State::CloseWait
+                        && socket.can_recv()
+                    {
+                        return;
+                    }
                     socket.close();
                     self.activity = now;
                 }
-                Ok(Poll::Ready(Ok(_))) => self.activity = now,
+                Ok(Poll::Ready(Ok(_))) => {
+                    self.replied = true;
+                    self.activity = now;
+                }
                 _ => socket.abort(),
             }
+        }
+        // Preserve the reset for a rejected connection with no response.
+        if self.relay_gone && !self.replied && !socket.may_send() {
+            socket.abort();
         }
     }
 }
@@ -163,7 +227,7 @@ pub(super) struct Stack {
     tcp: HashMap<Pair, TcpFlow>,
     udp: HashMap<u16, UdpPort>,
     pairs: HashMap<Pair, Instant>,
-    opened: Vec<(SocketAddrV4, DuplexStream)>,
+    opened: Vec<TcpRelay>,
     datagrams: Vec<Datagram>,
 }
 
@@ -195,7 +259,7 @@ impl Stack {
         }
     }
 
-    pub(super) fn take_open(&mut self) -> Vec<(SocketAddrV4, DuplexStream)> {
+    pub(super) fn take_open(&mut self) -> Vec<TcpRelay> {
         std::mem::take(&mut self.opened)
     }
 
@@ -251,6 +315,8 @@ impl Stack {
                     activity: now,
                     pipe: None,
                     fin_sent: false,
+                    relay_gone: false,
+                    replied: false,
                 },
             );
         }
@@ -300,12 +366,18 @@ impl Stack {
             // even in this batch, must not steal an unused listener.
             self.iface
                 .poll_ingress_single(clock, &mut self.link, &mut self.sockets);
-            if let Admission::Tcp(pair) | Admission::Syn(pair) = admission {
-                if let Some(flow) = self.tcp.get(&pair) {
+            if let Admission::Tcp(pair) | Admission::Reset(pair) | Admission::Syn(pair) = admission
+            {
+                if let Some(flow) = self.tcp.get_mut(&pair) {
                     if matches!(
                         self.sockets.get::<tcp::Socket>(flow.handle).state(),
                         tcp::State::Listen | tcp::State::Closed
                     ) {
+                        // Only act on a reset accepted by smoltcp. The final
+                        // ACK of a normal LAST-ACK socket also closes it.
+                        if !matches!(admission, Admission::Reset(_)) {
+                            flow.finish();
+                        }
                         self.sockets.remove(flow.handle);
                         self.tcp.remove(&pair);
                     }
@@ -366,13 +438,24 @@ impl Stack {
                     continue;
                 }
                 let (local, remote) = duplex(PIPE_BUFFER);
-                flow.pipe = Some(local);
-                self.opened.push((destination, remote));
+                let (sender, closed) = oneshot::channel();
+                flow.pipe = Some((local, sender));
+                self.opened.push(TcpRelay {
+                    destination,
+                    stream: remote,
+                    closed,
+                });
                 flow.activity = now;
             }
             flow.pump(socket, now);
-            let budget = if flow.pipe.is_none() { 15 } else { 600 };
-            if now.saturating_duration_since(flow.activity) >= Duration::from_secs(budget) {
+            let budget = if flow.pipe.is_none() {
+                Duration::from_secs(15)
+            } else if flow.relay_gone && socket.send_queue() == 0 {
+                FINAL_FLUSH
+            } else {
+                Duration::from_secs(600)
+            };
+            if now.saturating_duration_since(flow.activity) >= budget {
                 socket.abort();
             }
         }
@@ -381,9 +464,14 @@ impl Stack {
             let socket = self.sockets.get::<tcp::Socket>(flow.handle);
             // TIME-WAIT can still contain unread data if the remote end
             // closed first and the client combined its final bytes and FIN.
-            if socket.is_active() || (socket.state() == tcp::State::TimeWait && socket.can_recv()) {
+            if socket.is_active()
+                || (!flow.relay_gone && socket.state() == tcp::State::TimeWait && socket.can_recv())
+            {
                 true
             } else {
+                if socket.state() == tcp::State::TimeWait {
+                    flow.finish();
+                }
                 self.sockets.remove(flow.handle);
                 false
             }
@@ -394,6 +482,7 @@ impl Stack {
 
 enum Admission {
     Tcp(Pair),
+    Reset(Pair),
     Syn(Pair),
     Udp(u16),
     Fragment,
@@ -426,6 +515,8 @@ fn admit(bytes: &[u8], source: Ipv4Addr) -> Option<Admission> {
                     return None;
                 }
                 Some(Admission::Syn(pair))
+            } else if tcp.rst() {
+                Some(Admission::Reset(pair))
             } else {
                 Some(Admission::Tcp(pair))
             }

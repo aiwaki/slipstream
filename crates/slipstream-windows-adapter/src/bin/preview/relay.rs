@@ -58,13 +58,26 @@ pub(crate) struct RelayEnds {
 }
 
 impl RelayEnds {
+    // A later failure or cancellation of the other half cannot undo a
+    // confirmed upstream EOF. A complete record boundary is inconclusive.
+    fn observe_eof(&mut self, p: &Progress) -> bool {
+        if p.server_eof && p.downstream.truncated() {
+            self.partial_eof += 1;
+        } else if p.server_eof && !p.replied && p.waiting.is_some() {
+            self.empty_eof += 1;
+        } else {
+            return false;
+        }
+        true
+    }
+
     fn observe(&mut self, p: &Progress, error: Option<io::ErrorKind>) {
+        if self.observe_eof(p) {
+            return;
+        }
         // A failed download pump can be a socket read or a write to the
         // client. Only the former invokes input_closed(true).
         match error {
-            // A later failure in the other half cannot undo a confirmed EOF.
-            _ if p.server_eof && p.downstream.truncated() => self.partial_eof += 1,
-            _ if p.server_eof && !p.replied && p.waiting.is_some() => self.empty_eof += 1,
             Some(io::ErrorKind::TimedOut) if p.server_failed && p.downstream.truncated() => {
                 self.record_timeout += 1
             }
@@ -84,6 +97,7 @@ impl RelayEnds {
 // Dropping the relay future (e.g. at trial shutdown) is not a network error.
 struct ActiveRelay<'a> {
     stats: &'a Mutex<Stats>,
+    progress: Mutex<Progress>,
     finished: bool,
 }
 impl Drop for ActiveRelay<'_> {
@@ -91,7 +105,12 @@ impl Drop for ActiveRelay<'_> {
         let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.active -= 1;
         if !self.finished {
-            stats.ends.cancelled += 1;
+            // A consumer can return on EOF while try_join! still awaits
+            // the upload. Preserve that observation without waiting for FIN.
+            let p = self.progress.get_mut().unwrap_or_else(|e| e.into_inner());
+            if !stats.ends.observe_eof(p) {
+                stats.ends.cancelled += 1;
+            }
         }
     }
 }
@@ -410,6 +429,14 @@ impl Session {
         }
         let mut active = ActiveRelay {
             stats: &self.stats,
+            progress: Mutex::new(Progress {
+                first_byte: if policy.route_class == RouteClass::LocalBypass {
+                    LOCAL_HELLO_TIMEOUT
+                } else {
+                    RECORD_GAP
+                },
+                ..Progress::default()
+            }),
             finished: false,
         };
         if cap.is_some() {
@@ -427,14 +454,7 @@ impl Session {
         }
         let (sr, mut sw) = remote.split();
         let started = Instant::now();
-        let progress = Mutex::new(Progress {
-            first_byte: if policy.route_class == RouteClass::LocalBypass {
-                LOCAL_HELLO_TIMEOUT
-            } else {
-                RECORD_GAP
-            },
-            ..Progress::default()
-        });
+        let progress = &active.progress;
         let upload = async {
             if let Some(cap) = cap {
                 // Browsers can drop an unused preconnection without sending TLS.
@@ -483,7 +503,7 @@ impl Session {
         let download = pump(
             sr,
             cw,
-            PumpStart::Reply(&progress),
+            PumpStart::Reply(progress),
             |bytes| {
                 self.stats.lock().unwrap().received += bytes.len() as u64;
                 let mut p = progress.lock().unwrap();
@@ -527,7 +547,7 @@ impl Session {
         };
         let result = tokio::select! {
             result=async{tokio::try_join!(upload,download)}=>result.map(|_|()),
-            _=watch(&progress)=>Err(io::ErrorKind::TimedOut.into()),
+            _=watch(progress)=>Err(io::ErrorKind::TimedOut.into()),
         };
         let p = progress.lock().unwrap();
         self.stats
