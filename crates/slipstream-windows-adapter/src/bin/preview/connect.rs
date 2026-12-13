@@ -1,9 +1,10 @@
-//! Resolve an approved CONNECT authority once and race only its numeric endpoints.
+//! Accept one checked system answer and race only its numeric endpoints.
 
 use slipstream_core::address_attempts::{
     plan_address_attempts, AddressAttempt, AddressAttemptState, AddressCandidate,
     AddressDecisionKind, AddressFamily, AddressPlanContext,
 };
+use slipstream_core::routing_policy::RoutePolicyResult;
 use slipstream_windows_adapter::packet_egress::is_safe_public_destination;
 use std::future::Future;
 use std::io;
@@ -21,24 +22,58 @@ const CONNECT_DEADLINE_MS: u64 = 8_000;
 pub(super) const BLOCKING_WORKERS: usize = 12;
 static DNS_SLOTS: Semaphore = Semaphore::const_new(BLOCKING_WORKERS - 4);
 
-async fn resolve(fqdn: String) -> Result<Vec<SocketAddr>, &'static str> {
+fn with_tcp_recovery(
+    primary: Result<Vec<SocketAddr>, &'static str>,
+    protected: bool,
+    fallback: impl FnOnce() -> Result<Vec<SocketAddr>, &'static str>,
+) -> Result<Vec<SocketAddr>, &'static str> {
+    // Never use recovery to replace a mixed/private answer or combine
+    // different resolutions. Check the entire replacement just like the first.
+    match primary {
+        Err("dns") if protected => public_endpoints(fallback()?),
+        result => result,
+    }
+}
+
+async fn resolve(fqdn: String, protected: bool) -> Result<Vec<SocketAddr>, &'static str> {
+    let deadline = Instant::now() + DNS_TIMEOUT;
     let permit = DNS_SLOTS.acquire().await.map_err(|_| "busy")?;
     tokio::task::spawn_blocking(move || {
         // A timeout cannot stop getaddrinfo. Retain the slot in the worker
         // until it actually returns, including when its caller goes away.
         let _slot = permit;
-        public_endpoints((fqdn.as_str(), 443).to_socket_addrs().map_err(|_| "dns")?)
+        let result = (fqdn.as_str(), 443)
+            .to_socket_addrs()
+            .map_err(|_| "dns")
+            .and_then(public_endpoints);
+        with_tcp_recovery(result, protected && Instant::now() < deadline, || {
+            #[cfg(windows)]
+            {
+                super::dns_tcp::resolve(&fqdn)
+            }
+            #[cfg(not(windows))]
+            {
+                Err("dns")
+            }
+        })
     })
     .await
     .map_err(|_| "dns")?
 }
 
-pub(super) async fn connect(host: &str) -> Result<TcpStream, &'static str> {
+pub(super) async fn connect(
+    policy: &RoutePolicyResult,
+    peers: super::adaptive::Peers,
+) -> Result<TcpStream, &'static str> {
     // Absolute DNS names prevent resolver search suffixes from changing the host.
-    let fqdn = format!("{host}.");
-    let endpoints = timeout(DNS_TIMEOUT, resolve(fqdn))
-        .await
-        .map_err(|_| "timeout")??;
+    let fqdn = format!("{}.", policy.host);
+    let mut endpoints = timeout(
+        DNS_TIMEOUT,
+        resolve(fqdn, policy.service_group.is_protected_local_bypass()),
+    )
+    .await
+    .map_err(|_| "timeout")??;
+    peers.rank(&mut endpoints);
     race(&endpoints, CONNECT_DEADLINE_MS, TcpStream::connect).await
 }
 
@@ -161,13 +196,37 @@ mod tests {
         let permits = DNS_SLOTS
             .try_acquire_many((BLOCKING_WORKERS - 4) as u32)
             .unwrap();
-        let mut lookup = Box::pin(resolve("127.0.0.1".to_owned()));
+        let mut lookup = Box::pin(resolve("127.0.0.1".to_owned(), true));
         assert!(timeout(Duration::from_millis(30), &mut lookup)
             .await
             .is_err());
         assert!(tokio::task::spawn_blocking(|| true).await.unwrap());
         drop(permits);
         assert_eq!(lookup.await, Err("target"));
+    }
+
+    #[test]
+    fn tcp_recovery_only_replaces_a_missing_protected_answer() {
+        let valid = SocketAddr::from(([1, 1, 1, 1], 443));
+        let bad = SocketAddr::from(([127, 0, 0, 1], 443));
+        for result in [Ok(vec![valid]), Err("target"), Err("busy"), Err("timeout")] {
+            assert_eq!(
+                with_tcp_recovery(result.clone(), true, || unreachable!()),
+                result
+            );
+        }
+        assert_eq!(
+            with_tcp_recovery(Err("dns"), false, || unreachable!()),
+            Err("dns")
+        );
+        assert_eq!(
+            with_tcp_recovery(Err("dns"), true, || Ok(vec![valid, bad])),
+            Err("target")
+        );
+        assert_eq!(
+            with_tcp_recovery(Err("dns"), true, || Ok(vec![valid])),
+            Ok(vec![valid])
+        );
     }
 
     #[test]

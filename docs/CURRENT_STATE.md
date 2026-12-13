@@ -1,5 +1,25 @@
 # Current Project State
 
+## Windows — adaptive Browser Preview 0.1.1, December 13
+
+On `codex/windows-desktop` after `8573d0e45`, upgraded the Windows 11
+ARM64 guest from 0.1.0 to 0.1.1 and verified the final installed payload
+hashes, Start shortcut and uninstall entry. Fixed the NSIS comparison that
+rejected an existing installation. Local unsigned packages and evidence
+are in `crates/slipstream-windows-adapter/target/dist/adaptive-preview/`
+(`checks.json`, `windows-final.log`, `windows-fresh.log`, `windows-native.log`).
+35 offline tests passed per Windows architecture (x64 emulated), plus an
+ARM64 stall check. The real x64 Geph client passed SOCKS loopback and
+shutdown. No account or Internet exit tested. No remote run or release.
+
+Edge played a short YouTube video in the initial 0.1.1 build. After peer
+ranking, Discord rendered a login form in headless Edge on attempt 3/3.
+The installed dashboard opened, but Parallels did not deliver tab changes
+on the final check. See [measurements](ROUTING_RESEARCH.md#windows-11-browser-preview-2026-12-13).
+Test processes and profiles cleared. VM confirmed paused. Next measure
+cold-start reliability in ordinary Edge and qualify an opt-in Geph exit.
+This is isolated browser HTTPS only. Native Discord and UDP are out of scope.
+
 ## Windows — per-user Browser Preview, December 13
 
 The [optional browser build](../crates/slipstream-windows-adapter/README.md#browser-preview)

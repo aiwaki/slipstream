@@ -1,5 +1,49 @@
 # Routing Research Notes
 
+## Windows 11 browser preview, 2026-12-13
+
+The original preview rejected the protected service groups before lookup.
+After admission changed, the system resolver in the ARM64 Parallels guest
+returned a name error for `www.youtube.com.`. The configured resolver
+answered the same A question over TCP. A single fallback query via Windows
+DNS Client recovered the address. It uses the original six-second budget
+and does not replace a private or mixed answer.
+
+Windows curl through the relay received no bytes before the handshake
+deadline for both media pages (exit 35). Host curl reached the markers on
+both pages, but the Mac has its own routing. In a new Edge profile with the
+installed ARM64 preview the short YouTube video played through to the end.
+Discord returned the page title and icon but no login form, even after a
+reload. A separate fresh-profile browser test saw a 12-second wait for
+the first byte followed by another connection that stalled inside a TLS
+record after 22,333 bytes. Neither a CONNECT nor a matching HTML title
+proves that the browser received the scripts needed to render the page.
+The transport cannot identify which encrypted resource stalled.
+
+Across three diagnostic attempts, 17 connections reused one address
+despite several addresses in DNS. Changing the split alone did not
+reliably help. The preview now moves failed addresses behind fresh
+alternatives and remembers a peer that carried at least 256 KiB. It
+only ranks addresses present in a newly validated answer for this host.
+
+The Windows `public_discord_recovery` test reused the relay but launched
+Edge with a fresh temporary profile each time. Counts include background
+traffic. The form check looks for a form and a password input in the
+rendered DOM. The test discards the DOM without entering any credentials.
+
+| Attempt | Bytes received by relay | Login form | Switches | Geph tunnels |
+|---|---:|---|---:|---:|
+| 1 | 401,335 | No | 1 | 0 |
+| 2 | 6,164,774 | No | 1 | 0 |
+| 3 | 8,375,109 | Yes | 0 | 0 |
+
+This sequence took 56 seconds. It shows recovery in one run, with no
+guarantee of a cold load. The final installed `--media` session opened
+both tabs and showed zero Geph tunnels on the dashboard. Parallels did
+not pass through tab switching during that check, so the interactive
+Discord form and playback on this final binary remain unconfirmed.
+The earlier playback observation preceded peer ranking.
+
 ## Chromium runtime review 2026-12-03
 
 The official Chrome for Testing Stable and version catalogs selected

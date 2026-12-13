@@ -51,7 +51,7 @@
     .language button:hover { color: var(--ink) }
     main { padding-top: clamp(32px, 7vh, 84px) }
     h1 { font-size: clamp(27px, 4vw, 36px); letter-spacing: -.035em; font-weight: 650; line-height: 1.2 }
-    .intro { margin-top: 9px; color: var(--muted); max-width: 64ch; text-wrap: pretty }
+    .intro { margin-top: 9px; color: var(--muted); max-width: 77ch; text-wrap: pretty }
     .address {
       gap: 12px; margin-top: 24px; padding: 7px 7px 7px 18px; background: var(--surface);
       border: 1px solid var(--edge); border-radius: 14px; box-shadow: var(--shadow);
@@ -68,6 +68,8 @@
     .open:active { transform: translateY(1px) }
     .open:disabled { opacity: .6; cursor: default }
     .examples { margin: 14px 0 0 2px; gap: 6px 21px; flex-wrap: wrap; font-size: 14px; color: var(--muted) }
+    .examples.geph { margin-top: 8px; gap: 6px 12px }
+    .examples.geph[hidden], .examples a[hidden] { display: none }
     .examples a { display: inline-flex; gap: 4px; color: var(--accent); text-decoration: none }
     .examples a[href]:hover { text-decoration: underline; text-underline-offset: 3px }
     .examples a:not([href]) { color: var(--muted) }
@@ -82,7 +84,8 @@
     .status::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: currentColor }
     .status[data-state=online] { color: var(--ok) }
     .status[data-state=offline], .error { color: var(--warn) }
-    dl { display: grid; grid-template-columns: 1.1fr 1fr 1.3fr .85fr 1fr; margin: 22px 0; gap: 14px }
+    dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 20px 0; gap: 16px 14px }
+    dl > div { display: grid; grid-template-rows: 1fr auto }
     dt { color: var(--muted); font-size: 13px }
     dd { font-variant-numeric: tabular-nums; font-size: 23px; font-weight: 600;
          line-height: 1.3; letter-spacing: -.025em; margin-top: 4px; overflow-wrap: anywhere }
@@ -95,12 +98,14 @@
     @media (max-width: 740px) {
       header, main, footer { width: calc(100% - 40px) }
       .activity { padding: 19px }
-      dl { grid-template-columns: repeat(3, 1fr) }
+      dl { grid-template-columns: repeat(2, minmax(0, 1fr)) }
       .examples { column-gap: 14px }
       .open { padding-inline: 16px }
     }
     @media (max-width: 540px) {
       header { padding-block: 14px }
+      main { padding-top: 30px }
+      .activity { margin-top: 28px }
       .brand { display: grid; gap: 0 }
       .brand span { font-size: 12px }
       .language button { padding-inline: 9px }
@@ -109,8 +114,6 @@
       input { font-size: 16px }
       .open { grid-column: 1 / -1; min-height: 42px; padding: 9px }
       .examples > span { flex-basis: 100% }
-      dl { grid-template-columns: repeat(2, 1fr) }
-      dl > :nth-child(3) { grid-row: 3; grid-column: 1 / -1 }
       .summary { display: grid }
     }
   </style>
@@ -141,9 +144,15 @@
     </form>
     <div class="examples">
       <span data-text="examples"></span>
+      <a data-url="https://www.youtube.com/" target="_blank" rel="noopener noreferrer">YouTube<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
+      <a data-url="https://discord.com/login" target="_blank" rel="noopener noreferrer">Discord<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
       <a data-url="https://github.com/" title="GitHub" target="_blank" rel="noopener noreferrer">github.com<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
       <a data-url="https://example.com/" target="_blank" rel="noopener noreferrer">example.com<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
       <a data-url="https://www.testglider.com/en" title="TestGlider" target="_blank" rel="noopener noreferrer">www.testglider.com/en<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
+    </div>
+    <div class="examples geph" hidden>
+      <span id="geph-mode"></span>
+      <a data-url="https://chatgpt.com/" target="_blank" rel="noopener noreferrer" hidden><span data-text="checkGeph"></span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
     </div>
     <section class="activity" aria-labelledby="activity-title">
       <div class="summary">
@@ -155,6 +164,9 @@
         <div><dt data-text="active"></dt><dd id="active">—</dd></div>
         <div><dt data-text="received"></dt><dd id="received">—</dd></div>
         <div><dt data-text="failed"></dt><dd id="failed">—</dd></div>
+        <div><dt data-text="local"></dt><dd id="local">—</dd></div>
+        <div><dt data-text="switches"></dt><dd id="switches">—</dd></div>
+        <div><dt data-text="viaGeph"></dt><dd id="geph">—</dd></div>
         <div><dt data-text="unsupported"></dt><dd id="unsupported">—</dd></div>
       </dl>
       <p class="note" data-text="note"></p>
@@ -170,33 +182,41 @@
     const copy = {
       ru: {
         heading: 'Проверка сайтов',
-        intro: 'Slipstream выбирает адрес из ответа системного DNS и подключается напрямую. В этой версии пока недоступны Geph, YouTube и Discord.',
+        intro: 'YouTube и Discord всегда подключаются локально. После сбоя Slipstream может сменить маршрут для следующего подключения. Только HTTPS, без звонков и UDP.',
+        gephOn: 'Geph включён только для сайтов, разрешённых правилами маршрутизации.',
+        gephOff: 'В этом сеансе Geph выключен.', checkGeph: 'Проверить на ChatGPT',
         address: 'Домен или HTTPS-адрес', open: 'Открыть', examples: 'Примеры',
         invalid: 'Введи домен или HTTPS-адрес без логина и пароля. Поддерживается только порт 443.',
         activity: 'За этот сеанс', checking: 'Проверяем связь…', online: 'Приложение на связи',
         offline: 'Нет связи с локальным приложением',
         opened: 'Подключений', active: 'Активно', received: 'Получено', failed: 'Ошибок',
+        local: 'Локальных туннелей', switches: 'Смен стратегии', viaGeph: 'Через Geph',
         unsupported: 'Не поддержано', units: ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'],
         note: 'Счётчики общие для всех вкладок. Один сайт может открыть несколько соединений. Загрузку страницы проверь в самой вкладке.',
         stop: 'Сайты открываются в новых вкладках этого тестового окна. Чтобы завершить сеанс, закрой всё окно.',
         last: 'Последняя ошибка', dns: 'Не удалось получить IP-адрес сайта.',
         connect: 'Не удалось подключиться к сайту.', policy: 'Для сайта нужен другой маршрут.',
+        geph: 'Не удалось подключиться через Geph.', geph_off: 'Для сайта нужен Geph, а он выключен.',
         target: 'Адрес или порт не поддерживается.', timeout: 'Время ожидания истекло.',
         transfer: 'Соединение прервалось при передаче данных.', busy: 'Слишком много подключений. Попробуй чуть позже.'
       },
       en: {
         heading: 'Test a website',
-        intro: 'Slipstream picks an address from the system DNS response and connects directly. This preview does not yet support Geph, YouTube or Discord.',
+        intro: 'YouTube and Discord always use a local route. After a failure, Slipstream may try a different local route on the next connection. HTTPS only. Calls and UDP are outside this test.',
+        gephOn: 'Geph is enabled only for sites allowed by the routing policy.',
+        gephOff: 'Geph is off for this session.', checkGeph: 'Test with ChatGPT',
         address: 'Domain or HTTPS URL', open: 'Open', examples: 'Examples',
         invalid: 'Enter a domain or HTTPS URL without a username or password. Only port 443 is supported.',
         activity: 'This session', checking: 'Checking connection…', online: 'App connected',
         offline: 'Cannot reach the local app',
         opened: 'Connections', active: 'Active', received: 'Received', failed: 'Failed',
+        local: 'Local tunnels', switches: 'Strategy switches', viaGeph: 'Via Geph',
         unsupported: 'Unsupported', units: ['B', 'KB', 'MB', 'GB', 'TB'],
         note: 'These totals cover all tabs. A site may open several connections. Check the tab itself to see if the page loaded.',
         stop: 'Sites open in new tabs in this test window. Close the entire window to end the session.',
         last: 'Last error', dns: 'Could not resolve the site address.',
         connect: 'Could not connect to the site.', policy: 'This site needs a different route.',
+        geph: 'Could not connect via Geph.', geph_off: 'This site requires Geph, which is off.',
         target: 'Unsupported address or port.', timeout: 'The connection timed out.',
         transfer: 'The connection dropped during transfer.', busy: 'Too many connections. Try again shortly.'
       }
@@ -206,8 +226,10 @@
     const statusLine = document.querySelector('.status');
     const validation = document.getElementById('validation');
     const lastError = document.getElementById('last-error');
-    const counters = ['opened', 'active', 'received', 'failed', 'unsupported'];
-    const reasons = ['dns', 'connect', 'policy', 'target', 'timeout', 'transfer', 'busy'];
+    const gephRow = document.querySelector('.examples.geph');
+    const gephLink = gephRow.querySelector('a');
+    const counters = ['opened', 'active', 'received', 'failed', 'local', 'switches', 'geph', 'unsupported'];
+    const reasons = ['dns', 'connect', 'policy', 'target', 'timeout', 'transfer', 'busy', 'geph', 'geph_off'];
     let language = /^en\b/i.test(navigator.language) ? 'en' : 'ru';
     let report;
     let pending = false;
@@ -232,8 +254,11 @@
       statusLine.dataset.state = state;
       setText(statusLine, t[state]);
       openButton.disabled = !report;
+      gephRow.hidden = !report;
+      gephLink.hidden = !report?.geph_enabled;
+      setText(document.getElementById('geph-mode'), report?.geph_enabled ? t.gephOn : t.gephOff);
       document.querySelectorAll('.examples a').forEach(link => {
-        if (report) link.href = link.dataset.url;
+        if (report && !link.hidden) link.href = link.dataset.url;
         else link.removeAttribute('href');
       });
       for (const key of counters) {
@@ -266,7 +291,8 @@
         const response = await fetch('status.json', { cache: 'no-store', signal: controller.signal });
         if (!response.ok) throw new Error();
         const data = await response.json();
-        if (!counters.every(key => Number.isSafeInteger(data[key]) && data[key] >= 0)) throw new Error();
+        if (typeof data.geph_enabled !== 'boolean' ||
+            !counters.every(key => Number.isSafeInteger(data[key]) && data[key] >= 0)) throw new Error();
         report = data;
       } catch {
         report = null;

@@ -1,6 +1,54 @@
 # Decisions
 
-### 2026-12-13 — Windows Browser Preview
+### 2026-12-13 — Windows Browser Preview 0.1.1
+
+This changes admission and resolution **only for the optional browser
+preview**. Use the same first-match domain policy and service groups
+as the rest of Slipstream. The Windows preview has a user-space transport
+for protected local routes. It can split the first handshake record while
+preserving all handshake bytes ([RFC 8446 §5.1](https://www.rfc-editor.org/rfc/rfc8446#section-5.1)).
+It cannot inject the fake packets used by the macOS transport. The preview
+maps `LocalBypass/FakeOnly` to local split modes only. No ordinary direct
+fallback for those routes. This is a separate preview capability, with no
+change to production FakeOnly policy or Windows service admission.
+
+Discord and YouTube control hosts start with a split. Googlevideo starts
+plain and may use a local split for up to a minute after failure. The
+protected service group always excludes Geph, regardless of route class.
+Other direct-first and unknown hosts may change local framing, never their
+route class. Direct passthrough stays plain. Local failure affects only the
+next CONNECT to that exact host. No midstream switch or replay. Record
+framing, early closure and timeouts are transport signals. They do not prove
+page or video completion. Retain up to 256 hosts for five minutes in memory,
+with generation checks against stale feedback. Discard state on exit.
+
+The initial split is five bytes on Discord and 64 on YouTube. Expect
+the first downstream byte within five seconds for local control routes.
+Allow 12 seconds of silence inside a TLS record and five minutes at a
+record boundary. Prefer a peer that has delivered at least 256 KiB in
+one tunnel and move recent failed peers to the back of a new DNS answer.
+Only reorder candidates after validating the full answer. Never add a
+cached address to it. On the first substantial local control reply that
+stalls, try another peer with the same framing before changing both.
+
+Windows 11 returned a name error for the YouTube homepage while its
+configured DNS server returned public addresses over TCP. If normal system
+resolution returns no addresses for a protected host, allow one Windows
+DNS Client IPv4 query over TCP for the same absolute name, within the
+original six-second budget. Never combine both answer sets or replace
+a result containing unsafe addresses. Keep the system server selection.
+No new resolver, DoH, hosts file edits, or changes to adapter settings.
+
+Only reviewed `GeoExit/Geph` destinations can use the opt-in loopback SOCKS5
+client. Verify the selected image path, live process and listener, then check
+the connected server socket before sending a hostname. No local DNS or
+direct retry for these destinations. An explicitly supplied config starts
+a private child in a [Windows job](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
+that closes with the session. A separately launched client stays external.
+The installer does not install or activate Geph, copy an account, change
+system networking, or grant production service approval.
+
+### 2026-12-13 — Windows Browser Preview 0.1.0 (admission superseded by 0.1.1)
 
 The optional `browser-preview` binary serves one explicitly launched Edge
 or Chrome profile. A random loopback port and per-session dashboard path

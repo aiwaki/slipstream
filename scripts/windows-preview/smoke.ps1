@@ -96,6 +96,9 @@ try {
     }
     Invoke-SilentSetup 0
     Assert-PreviewInstalled
+    if ((Get-ItemProperty -LiteralPath $key).FilesID -eq $oldID) {
+        throw 'Setup returned success without replacing the previous files.'
+    }
     Assert-Sentinel
 } finally {
     # NSIS starts a temporary copy. Check the actual result after the launcher exits.

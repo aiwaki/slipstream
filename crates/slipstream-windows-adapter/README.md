@@ -19,12 +19,71 @@ across the entire test profile, including background requests. Check the
 actual tabs for rendered text, images and styles. The counters alone cannot
 tell whether a web page loaded completely.
 
-This mode tests direct connections on port 443, including selection between
-multiple IP addresses. Sites that require Geph or a protected local strategy
-(including Discord and YouTube) are unsupported. The installer does not install
-a service, driver, certificate or VPN, or change system proxy and DNS settings.
-Browser traffic other than HTTPS CONNECT, including browser-specific local
-exceptions, is outside the preview's coverage.
+Select **YouTube** or **Discord** on the dashboard. To open both tabs at
+launch, run the following in PowerShell.
+
+```powershell
+$preview = "$env:LOCALAPPDATA\Slipstream Browser Preview\slipstream-windows-preview.exe"
+& $preview --media
+```
+
+YouTube and Discord always stay local. The preview tries different ways
+to split the initial TLS record without changing handshake bytes. The next
+connection to the same host can use a different split after an early failure.
+When the server stops sending data, the next connection can try another
+address from the current DNS answer. The preview gives priority to addresses
+that have already delivered a large transfer for that host in this session.
+Googlevideo starts with ordinary TLS. If a page fails, retry it in the same
+window to keep the session's learning. Closing the window clears it.
+
+If Windows cannot find an address for a YouTube or Discord host, the preview
+can ask the same system DNS service once over TCP. This affects only the
+current lookup. It never replaces a private or mixed address response.
+
+The test covers HTTPS CONNECT on port 443 in this profile. It does not cover
+the Discord desktop app, voice calls, UDP or browser-specific local exceptions.
+The installer does not install a service, driver, certificate or VPN, or
+change system proxy and DNS settings.
+
+### Optional Geph
+
+The default shortcut leaves Geph off. Use an explicitly selected, trusted
+`geph5-client.exe` for the reviewed geo-exit sites. The client is separate
+from the two-file browser installer. In PowerShell, from the client's folder,
+use the exact path and SOCKS5 port of your running client.
+
+```powershell
+$preview = "$env:LOCALAPPDATA\Slipstream Browser Preview\slipstream-windows-preview.exe"
+& $preview --geph-exe "$PWD\geph5-client.exe" --geph-socks-port 9954
+```
+
+To let Slipstream start and stop a separate client for this window, add
+`--geph-config "$PWD\geph.yaml"` to the command. Use a private, local
+config with `socks5_listen: 127.0.0.1:9954`, `allow_lan: false`,
+`allow_direct: false`, a separate cache and no other listeners. Keep
+account data out of command arguments, screenshots and shared folders.
+Only the selected client reads the config. A separately running Geph stays
+open after the preview exits. Restart the preview if that client restarts.
+
+The dashboard offers a ChatGPT link when Geph is selected. Verify the
+rendered page and the Geph counter. Listener ownership alone does not
+establish a working exit. If Geph fails, geo-exit sites stay unavailable.
+Unknown sites never use Geph in this preview.
+
+The separate local test archive `Slipstream-Geph-Windows-x64.zip` contains
+the x64 client, a sample configuration, instructions, patched sources
+and a build receipt. It includes no account. To rebuild the client from
+the archive, run this from its extracted directory with the MSVC Rust
+toolchain and the build flags recorded in `receipt.json`.
+
+```powershell
+cargo build --locked --release --target x86_64-pc-windows-msvc --manifest-path .\source\geph5-client-0.4.3\Cargo.toml --bin geph5-client --features aws_lambda
+```
+
+For the source preparation step, use `scripts/geph_vendor_source.py extract`
+with `vendor/geph/{SOURCE.json,VERSION,Cargo.lock}` and the crate pinned
+there. The Windows build is experimental and outside the macOS vendor
+release process.
 
 ### Build and test
 
@@ -48,6 +107,21 @@ pages in the installed browser, run
 The default shortcut opens only the dashboard. The separate installer
 [smoke test](../../scripts/windows-preview/smoke.ps1) is for a disposable
 user account with no previous installation.
+
+The ignored test `public_media_pages` checks the two HTTPS bodies and
+route counters with curl. `public_media_recovery` reports up to three
+attempts separately. On Windows, `public_discord_render` checks for the
+login form in a fresh headless browser profile. `public_discord_recovery`
+allows up to three profiles sharing only the relay's route history.
+Both tests discard the HTML and never sign in.
+
+Use `real_client_lifetime_and_local_echo` on Windows with
+`SLIPSTREAM_PREVIEW_GEPH_EXE` set to the absolute path of a trusted build
+of geph5-client. That test starts the actual executable with an ephemeral
+loopback-only listener, no broker or account, and an in-memory cache.
+It checks SOCKS5 traffic to a local echo server and confirms that the
+listener disappears. Internet access through an authenticated Geph exit
+requires a separate check.
 
 ## Windows diagnostics
 

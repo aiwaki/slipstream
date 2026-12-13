@@ -10,7 +10,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, MIB_TCP_STATE_ESTAB,
-    TCP_TABLE_OWNER_PID_CONNECTIONS,
+    MIB_TCP_STATE_LISTEN, TCP_TABLE_OWNER_PID_CONNECTIONS, TCP_TABLE_OWNER_PID_LISTENER,
 };
 use windows_sys::Win32::Networking::WinSock::AF_INET;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -43,7 +43,15 @@ pub(super) fn belongs_to_browser(
     parents().is_some_and(|map| has_ancestor(pid, browser_pid, &map, created_at))
 }
 
-fn connection_owner(client: u16, listener: u16) -> Option<u32> {
+pub(super) fn connection_owner(client: u16, listener: u16) -> Option<u32> {
+    tcp_owner(client, Some(listener))
+}
+
+pub(super) fn listener_owner(port: u16) -> Option<u32> {
+    tcp_owner(port, None)
+}
+
+fn tcp_owner(local: u16, remote: Option<u16>) -> Option<u32> {
     // Keep the common case to one call. The table may grow between retries.
     let mut bytes = 16 * 1024u32;
     for _ in 0..3 {
@@ -52,14 +60,18 @@ fn connection_owner(client: u16, listener: u16) -> Option<u32> {
         }
         let mut buffer = vec![0u32; (bytes as usize).div_ceil(size_of::<u32>())];
         let mut size = bytes;
-        // AF_INET with OWNER_PID_CONNECTIONS yields MIB_TCPTABLE_OWNER_PID.
+        // Both IPv4 OWNER_PID table classes return MIB_TCPTABLE_OWNER_PID.
         let result = unsafe {
             GetExtendedTcpTable(
                 buffer.as_mut_ptr().cast(),
                 &mut size,
                 0,
                 AF_INET.into(),
-                TCP_TABLE_OWNER_PID_CONNECTIONS,
+                if remote.is_some() {
+                    TCP_TABLE_OWNER_PID_CONNECTIONS
+                } else {
+                    TCP_TABLE_OWNER_PID_LISTENER
+                },
                 0,
             )
         };
@@ -67,7 +79,10 @@ fn connection_owner(client: u16, listener: u16) -> Option<u32> {
             ERROR_INSUFFICIENT_BUFFER if size > bytes => bytes = size,
             ERROR_SUCCESS if size <= bytes => {
                 let rows = table_rows(&buffer, size as usize)?;
-                return match_owner(rows, client, listener);
+                return match remote {
+                    Some(port) => match_owner(rows, local, port),
+                    None => match_listener(rows, local),
+                };
             }
             _ => return None,
         }
@@ -99,6 +114,18 @@ fn match_owner(rows: &[MIB_TCPROW_OWNER_PID], client: u16, listener: u16) -> Opt
     });
     let pid = matches.next()?.dwOwningPid;
     (pid != 0 && matches.next().is_none()).then_some(pid)
+}
+
+fn match_listener(rows: &[MIB_TCPROW_OWNER_PID], port: u16) -> Option<u32> {
+    let mut matches = rows.iter().filter(|row| {
+        row.dwState == MIB_TCP_STATE_LISTEN as u32
+            && u16::from_be(row.dwLocalPort as u16) == port
+            && (row.dwLocalAddr == 0
+                || row.dwLocalAddr == u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets()))
+    });
+    let row = matches.next()?;
+    (port != 0 && row.dwOwningPid != 0 && row.dwLocalAddr != 0 && matches.next().is_none())
+        .then_some(row.dwOwningPid)
 }
 
 fn parents() -> Option<HashMap<u32, u32>> {
@@ -198,6 +225,11 @@ mod tests {
         let local = listener.local_addr().unwrap();
         let client = TcpStream::connect(local).unwrap();
         let (_accepted, peer) = listener.accept().unwrap();
+        assert_eq!(listener_owner(local.port()), Some(std::process::id()));
+        assert_eq!(
+            connection_owner(local.port(), peer.port()),
+            Some(std::process::id())
+        );
         assert_eq!(client.local_addr().unwrap(), peer);
         assert!(belongs_to_browser(peer, local, std::process::id()));
         assert!(!belongs_to_browser(peer, local, u32::MAX));

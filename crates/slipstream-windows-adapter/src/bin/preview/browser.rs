@@ -35,6 +35,8 @@ fn browser_command(exe: &Path, profile: &Path, port: u16, token: &str) -> io::Re
     Ok(command)
 }
 
+#[cfg(all(windows, test))]
+pub(super) use native::discord_render;
 #[cfg(windows)]
 pub(super) use native::launch;
 
@@ -216,18 +218,49 @@ mod native {
         }
     }
 
-    pub(crate) fn launch(port: u16, token: &str, examples: bool) -> io::Result<Browser> {
+    pub(crate) fn launch(port: u16, token: &str, pages: crate::Pages) -> io::Result<Browser> {
         let exe = installed_browser()?;
         let path = known_folder(&FOLDERID_LocalAppData)?
             .join(format!("Slipstream-Preview-{}", super::super::random_id()?));
         let mut command = browser_command(&exe, &path, port, token)?;
-        if examples {
+        if pages == crate::Pages::Examples {
             command.args([
                 "https://example.com/",
                 "https://github.com/",
                 "https://www.testglider.com/en",
             ]);
+        } else if pages == crate::Pages::Media {
+            command.args(["https://www.youtube.com/", "https://discord.com/login"]);
         }
+        let profile = Profile::create(path)?;
+        match command.spawn() {
+            Ok(child) => Ok(Browser { child, profile }),
+            Err(error) => {
+                profile.remove()?;
+                Err(error)
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn discord_render(port: u16) -> io::Result<Browser> {
+        let exe = installed_browser()?;
+        let path = known_folder(&FOLDERID_LocalAppData)?
+            .join(format!("Slipstream-Preview-{}", crate::random_id()?));
+        let normal = browser_command(&exe, &path, port, "unused")?;
+        let mut command = std::process::Command::new(&exe);
+        command
+            .args(normal.get_args().take_while(|v| *v != "--new-window"))
+            .args([
+                "--headless=new",
+                "--dump-dom",
+                "--virtual-time-budget=12000",
+                "--timeout=24000",
+                "https://discord.com/login",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
         let profile = Profile::create(path)?;
         match command.spawn() {
             Ok(child) => Ok(Browser { child, profile }),

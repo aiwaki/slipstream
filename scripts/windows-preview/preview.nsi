@@ -128,7 +128,8 @@ Function ${prefix}Check
     StrCpy $0 $INSTDIR
     System::Call 'kernel32::GetFileAttributesW(w r0) i.r0'
     IntOp $0 $0 & 0x410
-    ${If} $0 != 0x10
+    ; LogicLib != compares strings. IntOp renders FILE_ATTRIBUTE_DIRECTORY as 16.
+    ${IfNot} $0 = 0x10
       !insertmacro Stop Conflict
     ${EndIf}
     Push "$INSTDIR\${CLIENT}"
