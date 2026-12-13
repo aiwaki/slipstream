@@ -612,25 +612,25 @@ impl Progress {
         if !self.replied && self.waiting.is_none() {
             return Outcome::Ignore;
         }
-        if self.server_eof && (self.downstream.truncated() || !self.replied) {
+        // A client FIN only ends the upload. A subsequent upstream read
+        // error still fails the transfer, even between complete records.
+        if self.server_failed || (self.server_eof && (self.downstream.truncated() || !self.replied))
+        {
             return Outcome::Failure;
         }
         // The last *delivered* chunk can end mid-record while the next
-        // write is blocked on the client. Only the reader can establish
-        // that upstream stalled. A client FIN only ends the upload.
-        if self.download_failed && !self.server_failed && !self.server_first {
+        // write is blocked on the client.
+        if self.download_failed && !self.server_first {
             return Outcome::Ignore;
         }
         if self.upload_failed
             || (timed_out && self.waiting.is_some() && !self.client_done)
-            || (self.server_failed && self.downstream.truncated())
-            || (self.server_first
-                && (self.server_failed || self.downstream.truncated() || !self.replied))
+            || (self.server_first && (self.downstream.truncated() || !self.replied))
             || self.downstream.alert_first
         {
             return Outcome::Failure;
         }
-        if self.downstream.truncated() || self.server_failed {
+        if self.downstream.truncated() {
             return Outcome::Ignore;
         }
         if self.downstream.bytes >= 32768 {

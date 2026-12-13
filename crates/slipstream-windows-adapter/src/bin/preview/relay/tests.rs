@@ -929,6 +929,27 @@ async fn media_read_timeout_after_client_fin_is_counted_once() {
 }
 
 #[test]
+fn upstream_reset_at_record_boundary_after_client_fin_is_a_failure() {
+    let mut p = Progress::default();
+    p.record(false);
+    p.client_done = true;
+    p.record(true);
+    // Cross the live address preference threshold on complete TLS records.
+    for _ in 0..16 {
+        p.downstream.record(&[23, 3, 3, 64, 0]);
+        p.downstream.record(&[1; 16_384]);
+    }
+    assert!(!p.downstream.truncated());
+    p.server_eof = true;
+    assert_eq!(p.outcome(false), Outcome::Progress);
+    p.server_eof = false;
+    p.download_failed = true; // client write failed
+    assert_eq!(p.outcome(false), Outcome::Ignore);
+    p.server_failed = true; // upstream read failed instead
+    assert_eq!(p.outcome(false), Outcome::Failure);
+}
+
+#[test]
 fn truncated_reply_after_upload_fin_is_not_download_progress() {
     let mut p = Progress::default();
     p.record(false);
