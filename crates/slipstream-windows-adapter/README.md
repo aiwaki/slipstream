@@ -45,6 +45,14 @@ to 256 TCP and 256 UDP flows, with UDP payloads up to 4,068 bytes. Check
 audio in both directions and actual stream playback separately. Packet
 counters cannot confirm either.
 
+For missing images, check the `TLS relay` line. The TCP count includes
+connections that opened but later stalled. `timeout record` counts
+upstream reads that timed out partway through a TLS record. `timeout
+delivery` counts timeouts writing to the local application. The counters
+cover all relayed TLS sessions and include no names or URLs. A cancelled
+task at shutdown is counted separately. A zero count cannot prove an
+image was complete. Use the media checks below for that.
+
 If voice setup times out, watch the `Discord IP discovery` line in the
 console. It counts matching request formats, uplink sends, matching replies,
 replies queued for the client and changes of local port. An unanswered
@@ -70,8 +78,17 @@ and parse the public Wave sticker with compression enabled and disabled.
 Both sticker transfers must finish and decode to identical bytes. The
 check fails if a download stops after a 200 response or takes a different
 route. Add `-DiscordEdge` to the trial to load three public avatars and
-the same animation together in a fresh headless Edge profile. This checks
-rendering. Use both switches to include curl's source-address check.
+the same animation together in a fresh headless Edge profile. Edge must
+also receive the full 471,047-byte pack sticker through its final PNG
+chunk and decode it. Use both switches to include curl's source check.
+
+Run `-Trial -DiscordThumbnails` separately to compare twelve concurrent
+public sticker previews in two temporary Edge profiles. One uses normal
+settings, the other disables HTTP/2 for that process only. Both must
+decode all twelve images at 160×160. A missing thumbnail fails the check
+even if the other profile succeeds. This test does not check full-size
+animations or the desktop picker. Run `test_system_smoke.ps1` for the
+offline checks of the comparison logic.
 
 ### Build the ZIP
 

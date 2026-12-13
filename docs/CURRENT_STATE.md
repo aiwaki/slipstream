@@ -1,5 +1,39 @@
 # Current Project State
 
+## Windows — System Preview 0.1.7 candidate, December 13
+
+Local `codex/windows-desktop` after 02f252cab, unpublished. Main aa7e63e75
+and merged #512 unchanged. [Upstream comparison](ROUTING_RESEARCH.md#windows-discord-upstream-reads-2026-12-13)
+reproduced the media failure in Windows alone, on both hosts. The user
+wants a standalone solution with no Mac relay. Preserve the local-only
+policy. Client backpressure and upstream failure after upload FIN now
+produce different feedback. System mode reports TLS endings separately.
+
+Windows 11 ARM64 preview tests 57 passed, 12 ignored, system tests
+28 passed. ARM64 `--check`, format, ARM64 Clippy, host preview (51
+passed, 4 ignored), packaging tests and offline thumbnail checks passed.
+Unsigned ARM64 and x64 system ZIPs in `candidate/` under
+`crates/slipstream-windows-adapter/target/dist/system-preview/media017/`.
+**Still failing** on the updated relay: 6,114-byte WebP complete, APNG
+23,623 or 24,631 of 471,047 bytes, each with a record read timeout.
+All 29 public ranges assembled to the correct SHA-256 on Windows.
+This is a diagnostic control only. Keep TLS end-to-end.
+
+[Desktop results](ROUTING_RESEARCH.md#windows-discord-gateway-and-sticker-thumbnails-2026-12-13):
+Schannel Hello improved from 0/3 to 3/3. Normal cold startup did not
+reach confirmed READY in the trial. A new trial with the client open
+reached READY and Friends. Missing avatars after shutdown, no verified
+picker result. No HTTP/2 override retained. Both trials restored the
+baseline. Windows 11 paused with zero preview routes or adapters.
+Local ARM64 copy at `%LOCALAPPDATA%\Slipstream System Preview\candidate-017`.
+Shortcuts still use 0.1.5. Logs in `media017/guest-scratch/` include
+`desktop017.txt`, `warm017.txt`, `relaycheck.txt` and `pieces017.txt`.
+
+Next require a full single-request APNG on a standalone Windows path
+before another desktop trial. Avoid repeating timing or address sweeps.
+No exception to local-only routing has been approved. Desktop media,
+two-way voice and actual stream playback remain open.
+
 ## Windows — Discord media, Preview 0.1.6 candidate, December 13
 
 Local `codex/windows-desktop` tested at 369db2e26, unpublished. Main aa7e63e75
@@ -20,9 +54,8 @@ adapter remain. **Desktop media failed** despite Edge avatars and Wave.
 [Same-pack comparison](ROUTING_RESEARCH.md#windows-desktop-sticker-picker-2026-12-13)
 in the isolated gateway completed 12/12 small WebPs and 0/12 full PNGs.
 Local receipts in `media016/desktop-20261213/`. The strengthened
-`system-smoke.ps1` rejects a truncated animation offline. Next locate the
-first short read on the public APNG, then retest Wintun and the desktop
-picker. Attachments, two-way voice and streams remain unverified.
+`system-smoke.ps1` rejects a truncated animation offline. The follow-up
+above isolates the stall on the upstream side of the relay.
 
 ## Windows — Discord media, Preview 0.1.5, December 13
 

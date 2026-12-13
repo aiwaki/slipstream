@@ -1,5 +1,99 @@
 # Routing Research Notes
 
+## Windows Discord gateway and sticker thumbnails, 2026-12-13
+
+The desktop client remained on its loading screen during a 90-second
+ARM64 System Preview trial with the temporary
+[`--disable-http2` option](https://www.electronjs.org/docs/latest/api/command-line-switches/#--disable-http2).
+The signed desktop process had the switch. HTTPS and both STUN checks
+passed and the network baseline was restored. The picker was unreachable.
+After the trial the client reported that it had timed out waiting for
+the gateway greeting. That message alone cannot explain the earlier stall.
+
+Compared fresh, Windows-only connections through the same gateway code
+and original uplink to `gateway.discord.gg`. Validated TLS, the WebSocket
+upgrade and [Hello](https://docs.discord.com/developers/events/gateway)
+(opcode 10 with a positive heartbeat interval), then disconnected. No
+Identify, account data or application messages. With the previous first
+mode, Schannel received no server bytes in three attempts. Waiting 100 ms
+after the TLS record header, as on the updater, yielded three Hellos in
+three attempts. A fresh Edge WebSocket received Hello with either mode.
+This only measures connection setup.
+
+The normal signed client, with no switches, started at 18:24:17 local
+time under 0.1.7. Its log reported a connection and sending Identify at
+18:25:13. Another gateway connection started close to teardown. There
+was no confirmed session READY and the client still showed the loading
+screen after the trial. HTTPS, both STUN checks and cleanup passed.
+The later Hello timeouts were outside the trial.
+
+With the same unmodified client still running and a fresh 0.1.7
+trial, routes were active at 18:31:03. The first new gateway attempt
+was at 18:31:57, connected at 18:31:58 and reached READY at 18:32:00.
+The Friends screen appeared. Up to 16 established Discord HTTPS
+sockets were observed on the preview interface. At 18:32:28 the
+gateway closed and a CDN fetch failed around trial teardown. Some
+avatars were missing after teardown. The timing cannot establish
+which images failed during routing. No in-trial sticker picker result.
+Both normal trials restored the network baseline. No message was sent.
+
+For the twelve public Cheerful Choco WebPs, the isolated Edge fixture
+decoded 1/12 by default and 12/12 twice with HTTP/2 off. The stricter
+`-DiscordThumbnails` comparison through the loopback test gateway saw
+1/12 and 11/12 respectively, with one request still pending. Both failed.
+On one HTTP/1.1 connection the fourth of seven small transfers timed out.
+On separate connections all seven completed. Disabling HTTP/2 does not
+guarantee delivery or fix a single large file. The Mac route lookup for
+the CDN currently selects a tunnel interface, so the complete Mac file
+is a size reference, not evidence for a direct Windows path.
+
+## Windows Discord upstream reads, 2026-12-13
+
+Used a temporary loopback harness in the bridged Windows 11 ARM64 VM
+with the system gateway, original interface and Schannel. The only test
+requests were for public stickers. No Wintun, Mac relay, Discord account,
+Geph or changes to network settings. The instrumented relay recorded
+read times and byte counts. Wire totals include TLS overhead.
+
+* The first [Cheerful Choco animation](https://cdn.discordapp.com/stickers/781291131828699156.png)
+  reached 471,047 bytes on the Mac. Windows fetched its first and last
+  8,192 bytes independently with HTTP 206. Both matched the corresponding
+  prefixes of the reference slice hashes. These requests were controls.
+  Slipstream cannot issue HTTP ranges for the application's TLS stream.
+* On Windows the relay delivered all 30,461 encrypted bytes it read in
+  the baseline run. No further bytes arrived before the three-second
+  read deadline. A 15-second deadline also expired, after 30,417 bytes.
+  All five current CDN IPv4 addresses returned HTTP 200 on separate
+  delayed requests. None completed. Three stalled within records and
+  two reached the client's 23-second deadline at a record boundary.
+* Tested socket receive buffers, per-socket MTU, preconnection delays
+  and different first-flight sizes. None completed the animation.
+  No timing, buffer, MTU or framing change shipped from these experiments.
+  A separate HTTPS control using [port 8443](https://developers.cloudflare.com/fundamentals/reference/network-ports/)
+  also stalled at 23,590 bytes. The preview still uses port 443.
+* A fresh Edge process per host failed to render the complete animation
+  on both `cdn.discordapp.com` and `media.discordapp.net`. The two
+  downstream totals were 25,872 and 25,028 encrypted bytes. Neither
+  identifies the cause of the upstream silence.
+* In a separate Windows-only control, 29 independent requests for
+  consecutive 16 KiB ranges (last one shorter) all returned HTTP 206
+  and matching Content-Range. Together they yielded exactly 471,047
+  bytes in 16.34 s, with the same SHA-256 as the full animation.
+  The test client owned its requests. A transparent relay cannot split
+  Discord's encrypted HTTP request like this.
+* Exercised the revised relay with experimental overrides removed.
+  The 6,114-byte WebP completed with zero TLS errors. The full PNG
+  stopped at 23,623 bytes on an immediate connection and 24,631 after
+  a 2.3-second client delay. Each reported one upstream record timeout
+  and zero delivery errors. This still fails the desktop media goal.
+
+Two independent feedback errors reproduced in tests. A blocked client
+writer could demote a peer, and an upstream timeout in a partial record
+after a client half-close could count as progress. The fixes and new
+system counters distinguish these outcomes. They cannot restore missing
+bytes on an established connection. Keep the existing desktop and
+complete-animation checks as the acceptance criteria.
+
 ## Windows Discord media on delayed connections, 2026-12-13
 
 Edge on Windows 11 ARM64 loaded public CDN assets through a disposable

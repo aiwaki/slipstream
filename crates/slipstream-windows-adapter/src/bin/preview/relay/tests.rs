@@ -19,6 +19,7 @@ fn pace_only_the_verified_local_discord_origins() {
     let s = session();
     for host in [
         "updates.discord.com",
+        "gateway.discord.gg",
         "cdn.discordapp.com",
         "MEDIA.DISCORDAPP.NET",
     ] {
@@ -27,7 +28,7 @@ fn pace_only_the_verified_local_discord_origins() {
         for cap in [16, 64] {
             assert_eq!(
                 pace_header(&policy, cap),
-                host != "updates.discord.com",
+                !matches!(host, "updates.discord.com" | "gateway.discord.gg"),
                 "{host}"
             );
         }
@@ -41,7 +42,8 @@ fn pace_only_the_verified_local_discord_origins() {
     }
     for host in [
         "discord.com",
-        "gateway.discord.gg",
+        "gateway.discord.gg.example.org",
+        "other.discord.gg",
         "voice.discord.media",
         "cdn.discordapp.com.example.org",
         "media.discordapp.net.example.org",
@@ -642,6 +644,7 @@ async fn server_truncation_moves_only_the_next_connection_to_another_local_mode(
         .await
         .unwrap();
     }
+    assert_eq!(s.relay_ends().partial_eof, 2);
     let stats = s.stats.lock().unwrap();
     assert_eq!(
         (
@@ -675,8 +678,62 @@ async fn cancelled_browser_preconnection_does_not_demote_the_host() {
     })
     .await
     .unwrap();
+    assert_eq!(s.relay_ends().unused, 1);
     let stats = s.stats.lock().unwrap();
     assert_eq!((stats.switches, stats.failed, stats.active), (0, 0, 0));
+}
+
+#[test]
+fn relay_ends_count_one_signal_without_promoting_a_record_boundary() {
+    let mut ends = RelayEnds::default();
+    let mut p = Progress::default();
+    p.record(false);
+    p.server_first = true;
+    p.server_eof = true;
+    ends.observe(&p, None);
+    p.record(true);
+    p.downstream.record(&[23, 3, 3, 0, 2, 1]);
+    ends.observe(&p, Some(io::ErrorKind::BrokenPipe));
+    p.server_eof = false;
+    p.download_failed = true;
+    p.server_failed = true;
+    ends.observe(&p, Some(io::ErrorKind::TimedOut));
+    ends.observe(&p, Some(io::ErrorKind::ConnectionReset));
+    p.server_failed = false;
+    ends.observe(&p, Some(io::ErrorKind::TimedOut));
+    ends.observe(&p, Some(io::ErrorKind::BrokenPipe));
+    p.download_failed = false;
+    p.downstream.record(&[2]);
+    ends.observe(&p, None);
+    assert_eq!(
+        ends,
+        RelayEnds {
+            record_timeout: 1,
+            partial_eof: 1,
+            empty_eof: 1,
+            upstream_read: 1,
+            delivery_timeout: 1,
+            delivery_error: 1,
+            ..Default::default()
+        }
+    );
+
+    let s = session();
+    s.stats.lock().unwrap().active = 1;
+    drop(ActiveRelay {
+        stats: &s.stats,
+        finished: false,
+    });
+    assert_eq!(
+        s.relay_ends(),
+        RelayEnds {
+            cancelled: 1,
+            ..Default::default()
+        }
+    );
+    let stats = s.stats.lock().unwrap();
+    assert_eq!((stats.active, stats.failed), (0, 0));
+    assert!(serde_json::to_value(&*stats).unwrap().get("ends").is_none());
 }
 
 #[test]
@@ -729,7 +786,7 @@ async fn check_record_stall(host: &str, gap: Duration) {
     let a_pump = pump(
         a,
         tokio::io::sink(),
-        false,
+        PumpStart::Immediate,
         |data| {
             partial.record(data);
             record_gap(&policy, &partial)
@@ -739,7 +796,7 @@ async fn check_record_stall(host: &str, gap: Duration) {
     let b_pump = pump(
         b,
         tokio::io::sink(),
-        false,
+        PumpStart::Immediate,
         |data| {
             complete.record(data);
             record_gap(&policy, &complete)
@@ -761,6 +818,132 @@ async fn check_record_stall(host: &str, gap: Duration) {
         .await
         .unwrap()
         .unwrap();
+}
+
+#[test]
+fn delivery_stall_inside_a_record_never_demotes_the_upstream() {
+    let mut p = Progress::default();
+    p.record(false);
+    p.record(true);
+    p.downstream.record(&[23, 3, 3, 0, 9, 1]);
+    p.download_failed = true; // client write, no upstream read failure
+    assert_eq!(p.outcome(true), Outcome::Ignore);
+    p.server_failed = true;
+    p.server_first = true;
+    assert_eq!(p.outcome(true), Outcome::Failure);
+}
+
+#[tokio::test]
+async fn media_first_read_stops_the_hello_clock_before_delivery() {
+    let s = session();
+    let policy = s.classify("cdn.discordapp.com").unwrap();
+    let (mut client, inbound) = tokio::io::duplex(128);
+    let (outbound, mut server) = pair().await;
+    let mut hello = [0; 105];
+    hello[..9].copy_from_slice(&[22, 3, 1, 0, 100, 1, 0, 0, 96]);
+    let mut record = [0; 205];
+    record[..5].copy_from_slice(&[22, 3, 3, 0, 200]);
+    client.write_all(&hello).await.unwrap();
+    timeout(LOCAL_HELLO_TIMEOUT + Duration::from_secs(4), async {
+        tokio::join!(s.relay_tls(inbound, outbound, &policy), async {
+            server.read_exact(&mut [0; 115]).await.unwrap();
+            server.write_all(&record).await.unwrap();
+            // Block the first delivery beyond the hello budget, well
+            // within the writer budget. The server replied on time.
+            tokio::time::sleep(LOCAL_HELLO_TIMEOUT + Duration::from_millis(250)).await;
+            client.shutdown().await.unwrap();
+            server.shutdown().await.unwrap();
+            let mut reply = Vec::new();
+            client.read_to_end(&mut reply).await.unwrap();
+            assert_eq!(reply, record);
+        });
+    })
+    .await
+    .unwrap();
+    assert_eq!(s.relay_ends(), RelayEnds::default());
+    assert_eq!(s.stats.lock().unwrap().failed, 0);
+}
+
+#[tokio::test]
+async fn media_partial_eof_after_client_fin_still_demotes_the_peer() {
+    let s = session();
+    let policy = s.classify("cdn.discordapp.com").unwrap();
+    let (mut client, inbound) = tokio::io::duplex(128);
+    let (outbound, mut server) = pair().await;
+    let mut hello = [0; 105];
+    hello[..9].copy_from_slice(&[22, 3, 1, 0, 100, 1, 0, 0, 96]);
+    client.write_all(&hello).await.unwrap();
+    client.shutdown().await.unwrap();
+    timeout(Duration::from_secs(3), async {
+        tokio::join!(s.relay_tls(inbound, outbound, &policy), async {
+            let mut request = Vec::new();
+            server.read_to_end(&mut request).await.unwrap();
+            assert_eq!(request.len(), hello.len() + 10);
+            server.write_all(&[23, 3, 3, 0, 9, 1]).await.unwrap();
+            server.shutdown().await.unwrap();
+            let mut reply = Vec::new();
+            client.read_to_end(&mut reply).await.unwrap();
+            assert_eq!(reply.len(), 6);
+        });
+    })
+    .await
+    .unwrap();
+    assert_eq!(s.relay_ends().partial_eof, 1);
+    let stats = s.stats.lock().unwrap();
+    assert_eq!((stats.failed, stats.switches), (1, 1));
+}
+
+#[tokio::test]
+async fn media_read_timeout_after_client_fin_is_counted_once() {
+    let s = session();
+    let policy = s.classify("cdn.discordapp.com").unwrap();
+    let (mut client, inbound) = tokio::io::duplex(128);
+    let (outbound, mut server) = pair().await;
+    let mut hello = [0; 105];
+    hello[..9].copy_from_slice(&[22, 3, 1, 0, 100, 1, 0, 0, 96]);
+    let partial = [23, 3, 3, 0, 9, 1];
+    client.write_all(&hello).await.unwrap();
+    client.shutdown().await.unwrap();
+    timeout(DISCORD_START_RECORD_GAP + Duration::from_secs(3), async {
+        tokio::join!(s.relay_tls(inbound, outbound, &policy), async {
+            let mut request = Vec::new();
+            server.read_to_end(&mut request).await.unwrap();
+            assert_eq!(request.len(), hello.len() + 10);
+            server.write_all(&partial).await.unwrap();
+            let mut reply = Vec::new();
+            client.read_to_end(&mut reply).await.unwrap();
+            assert_eq!(reply, partial);
+        });
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        s.relay_ends(),
+        RelayEnds {
+            record_timeout: 1,
+            ..Default::default()
+        }
+    );
+    let stats = s.stats.lock().unwrap();
+    assert_eq!((stats.active, stats.failed, stats.switches), (0, 1, 1));
+}
+
+#[test]
+fn truncated_reply_after_upload_fin_is_not_download_progress() {
+    let mut p = Progress::default();
+    p.record(false);
+    p.client_done = true;
+    p.record(true);
+    for _ in 0..2 {
+        p.downstream.record(&[23, 3, 3, 64, 0]);
+        p.downstream.record(&[1; 16_384]);
+    }
+    p.downstream.record(&[23, 3, 3, 0, 9, 1]);
+    p.download_failed = true;
+    p.server_failed = true;
+    assert_eq!(p.outcome(true), Outcome::Failure);
+    p.server_failed = false;
+    assert_eq!(p.outcome(true), Outcome::Ignore);
 }
 
 #[test]
@@ -790,7 +973,7 @@ async fn media_batch_preserves_order_cap_and_later_writes() {
         pump(
             input,
             &mut bytes,
-            batch,
+            PumpStart::upload(batch),
             |chunk| {
                 writes.push(chunk.len());
                 None
@@ -813,7 +996,7 @@ async fn media_batch_preserves_order_cap_and_later_writes() {
     pump(
         input,
         &mut bytes,
-        true,
+        PumpStart::Gather,
         |chunk| {
             writes.push(chunk.len());
             None
@@ -830,7 +1013,13 @@ async fn media_batch_preserves_order_cap_and_later_writes() {
 async fn media_batch_does_not_wait_for_a_second_chunk_or_eof() {
     let (mut client, reader) = tokio::io::duplex(128);
     let (writer, mut server) = tokio::io::duplex(128);
-    let upload = pump(reader, writer, true, |_| None, |failed| assert!(!failed));
+    let upload = pump(
+        reader,
+        writer,
+        PumpStart::Gather,
+        |_| None,
+        |failed| assert!(!failed),
+    );
     let exercise = async {
         client.write_all(b"one").await.unwrap();
         let mut first = [0; 3];
@@ -865,9 +1054,15 @@ async fn media_batch_delivers_buffered_data_before_a_read_error() {
     let input = b"first".as_slice().chain(Fault);
     let mut bytes = vec![];
     let mut closed = false;
-    let err = pump(input, &mut bytes, true, |_| None, |failed| closed = failed)
-        .await
-        .unwrap_err();
+    let err = pump(
+        input,
+        &mut bytes,
+        PumpStart::Gather,
+        |_| None,
+        |failed| closed = failed,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::ConnectionReset);
     assert!(closed);
     assert_eq!(bytes, b"first");

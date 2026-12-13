@@ -1,5 +1,25 @@
 # Decisions
 
+### 2026-12-13 — Windows Preview 0.1.7, Discord gateway and TLS feedback
+
+For the first local mode (cap 5) only, apply the updater's 100 ms
+first-header wait to the exact host `gateway.discord.gg` as well.
+The [gateway comparison](ROUTING_RESEARCH.md#windows-discord-gateway-and-sticker-thumbnails-2026-12-13)
+tested the server greeting without identifying a user. This does not
+change the login host, voice hosts, UDP, Geph eligibility or DNS.
+Do not force HTTP/1.1 in the browser or desktop client.
+
+Separate a read failure on the uplink from backpressure writing to the
+client. A client write timeout after a partial record cannot demote the
+peer. Stop waiting for the first server byte when the socket returns
+data. Only count bytes once the write completes. A client FIN only
+ends the upload. A subsequent upstream read failure or EOF inside a
+record still counts as a failure, even after 32 KiB.
+Never use an incomplete record at close as evidence of progress.
+Keep the existing silence budgets and the live 256 KiB signal. System
+Preview reports aggregate termination counters without hosts or payloads.
+No new route, active check or replay is authorized by these counters.
+
 ### 2026-12-13 — Windows Preview 0.1.6, delayed TLS and Discord media
 
 Count the two-second ClientHello assembly window from the first byte on

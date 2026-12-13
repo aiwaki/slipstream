@@ -175,6 +175,28 @@ async fn pump(
             reported = d;
         }
     };
+    let mut last_ends = Default::default();
+    let mut report_tls = || {
+        let e = gateway.session.relay_ends();
+        if e != last_ends {
+            let _ = writeln!(
+                io::stdout(),
+                "TLS relay | timeout record {} delivery {} other {} | EOF partial {} empty {} \
+                 | errors read {} delivery {} upload {} | unused {} cancelled tasks {}",
+                e.record_timeout,
+                e.delivery_timeout,
+                e.other_timeout,
+                e.partial_eof,
+                e.empty_eof,
+                e.upstream_read,
+                e.delivery_error,
+                e.upload_error,
+                e.unused,
+                e.cancelled,
+            );
+            last_ends = e;
+        }
+    };
     let mut check = Instant::now();
     let mut print = check;
     let (mut packets, mut drops) = (0u64, 0u64);
@@ -221,6 +243,7 @@ async fn pump(
             let _=writeln!(io::stdout(),"IPv4 active | packets {packets} drops {drops} | TCP {} errors {} local {} Discord {} Geph {} | UDP sent {} received {} drops {}",
                 c.connected.load(Relaxed),c.failed.load(Relaxed),c.local.load(Relaxed),c.discord.load(Relaxed),c.geo.load(Relaxed),udp.sent,udp.received,udp.dropped);
             report_discovery(&udp);
+            report_tls();
             print = now + Duration::from_secs(5);
         }
         if busy {
@@ -231,6 +254,7 @@ async fn pump(
     }
     report_discovery(&udp);
     flows.shutdown().await;
+    report_tls();
     Ok(())
 }
 

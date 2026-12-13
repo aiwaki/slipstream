@@ -1,6 +1,6 @@
 [package]
 name = "slipstream-windows-adapter"
-version = "0.1.6"
+version = "0.1.7"
 description = "Effect-injected Windows adapter contracts for Slipstream"
 edition = "2021"
 rust-version = "1.85"

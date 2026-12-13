@@ -37,6 +37,63 @@ struct Stats {
     geph: u64,
     geph_enabled: bool,
     last_error: Option<&'static str>,
+    #[serde(skip)]
+    ends: RelayEnds,
+}
+
+// Mutually exclusive observations per finished relay. A clean record
+// boundary says nothing about whether an HTTP response was complete.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RelayEnds {
+    pub record_timeout: u64,
+    pub other_timeout: u64,
+    pub partial_eof: u64,
+    pub empty_eof: u64,
+    pub upstream_read: u64,
+    pub delivery_timeout: u64,
+    pub delivery_error: u64,
+    pub upload_error: u64,
+    pub unused: u64,
+    pub cancelled: u64,
+}
+
+impl RelayEnds {
+    fn observe(&mut self, p: &Progress, error: Option<io::ErrorKind>) {
+        // A failed download pump can be a socket read or a write to the
+        // client. Only the former invokes input_closed(true).
+        match error {
+            // A later failure in the other half cannot undo a confirmed EOF.
+            _ if p.server_eof && p.downstream.truncated() => self.partial_eof += 1,
+            _ if p.server_eof && !p.replied && p.waiting.is_some() => self.empty_eof += 1,
+            Some(io::ErrorKind::TimedOut) if p.server_failed && p.downstream.truncated() => {
+                self.record_timeout += 1
+            }
+            Some(io::ErrorKind::TimedOut) if p.download_failed && !p.server_failed => {
+                self.delivery_timeout += 1
+            }
+            Some(io::ErrorKind::TimedOut) => self.other_timeout += 1,
+            Some(_) if p.server_failed => self.upstream_read += 1,
+            Some(_) if p.download_failed => self.delivery_error += 1,
+            Some(_) => self.upload_error += 1,
+            None if !p.replied && p.client_done && p.waiting.is_none() => self.unused += 1,
+            _ => {}
+        }
+    }
+}
+
+// Dropping the relay future (e.g. at trial shutdown) is not a network error.
+struct ActiveRelay<'a> {
+    stats: &'a Mutex<Stats>,
+    finished: bool,
+}
+impl Drop for ActiveRelay<'_> {
+    fn drop(&mut self) {
+        let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
+        stats.active -= 1;
+        if !self.finished {
+            stats.ends.cancelled += 1;
+        }
+    }
 }
 
 pub(super) struct Session {
@@ -64,6 +121,11 @@ enum Request {
 }
 
 impl Session {
+    #[allow(dead_code)] // Only the system preview reports this snapshot.
+    pub(crate) fn relay_ends(&self) -> RelayEnds {
+        self.stats.lock().unwrap().ends
+    }
+
     pub(super) fn new(local: SocketAddr, token: &str, geph: Option<Geph>) -> Self {
         Self {
             origin: local.to_string(),
@@ -346,6 +408,10 @@ impl Session {
                 stats.local += 1;
             }
         }
+        let mut active = ActiveRelay {
+            stats: &self.stats,
+            finished: false,
+        };
         if cap.is_some() {
             let _ = remote.set_nodelay(true);
         }
@@ -393,7 +459,7 @@ impl Session {
             pump(
                 cr,
                 sw,
-                discord_asset(policy),
+                PumpStart::upload(discord_asset(policy)),
                 |_| {
                     progress.lock().unwrap().record(false);
                     None
@@ -405,7 +471,7 @@ impl Session {
         let download = pump(
             sr,
             cw,
-            false,
+            PumpStart::Reply(&progress),
             |bytes| {
                 self.stats.lock().unwrap().received += bytes.len() as u64;
                 let mut p = progress.lock().unwrap();
@@ -436,15 +502,28 @@ impl Session {
             |failed| {
                 let mut p = progress.lock().unwrap();
                 p.server_first = !p.client_done;
+                p.server_eof = !failed;
                 p.server_failed = failed;
             },
         );
+        let download = async {
+            let result = download.await;
+            if result.is_err() {
+                progress.lock().unwrap().download_failed = true;
+            }
+            result
+        };
         let result = tokio::select! {
             result=async{tokio::try_join!(upload,download)}=>result.map(|_|()),
             _=watch(&progress)=>Err(io::ErrorKind::TimedOut.into()),
         };
-        self.stats.lock().unwrap().active -= 1;
         let p = progress.lock().unwrap();
+        self.stats
+            .lock()
+            .unwrap()
+            .ends
+            .observe(&p, result.as_ref().err().map(io::Error::kind));
+        active.finished = true;
         let timed_out = result
             .as_ref()
             .is_err_and(|e| e.kind() == io::ErrorKind::TimedOut);
@@ -504,7 +583,9 @@ struct Progress {
     client_done: bool,
     upload_failed: bool,
     server_first: bool,
+    server_eof: bool,
     server_failed: bool,
+    download_failed: bool,
     downstream: records::Downstream,
 }
 impl Default for Progress {
@@ -517,7 +598,9 @@ impl Default for Progress {
             client_done: false,
             upload_failed: false,
             server_first: false,
+            server_eof: false,
             server_failed: false,
+            download_failed: false,
             downstream: records::Downstream::default(),
         }
     }
@@ -527,15 +610,26 @@ impl Progress {
         if !self.replied && self.waiting.is_none() {
             return Outcome::Ignore;
         }
+        if self.server_eof && (self.downstream.truncated() || !self.replied) {
+            return Outcome::Failure;
+        }
+        // The last *delivered* chunk can end mid-record while the next
+        // write is blocked on the client. Only the reader can establish
+        // that upstream stalled. A client FIN only ends the upload.
+        if self.download_failed && !self.server_failed && !self.server_first {
+            return Outcome::Ignore;
+        }
         if self.upload_failed
-            || (timed_out
-                && (self.waiting.is_some() || self.downstream.truncated())
-                && !self.client_done)
+            || (timed_out && self.waiting.is_some() && !self.client_done)
+            || (self.server_failed && self.downstream.truncated())
             || (self.server_first
                 && (self.server_failed || self.downstream.truncated() || !self.replied))
             || self.downstream.alert_first
         {
             return Outcome::Failure;
+        }
+        if self.downstream.truncated() || self.server_failed {
+            return Outcome::Ignore;
         }
         if self.downstream.bytes >= 32768 {
             return Outcome::Progress;
@@ -574,13 +668,16 @@ async fn watch(progress: &Mutex<Progress>) {
 }
 
 // These origins timed out before the server hello when all initial
-// records were written together. Do not delay login or voice signalling.
+// records were written together. Leave login and voice hosts alone.
 fn pace_header(policy: &RoutePolicyResult, cap: usize) -> bool {
     discord_asset(policy)
         || (cap == 5
             && policy.route_class == RouteClass::LocalBypass
             && policy.service_group == ServiceGroup::Discord
-            && policy.host == "updates.discord.com")
+            && matches!(
+                policy.host.as_str(),
+                "updates.discord.com" | "gateway.discord.gg"
+            ))
 }
 
 // Discord cold loads can stall mid-record around 23 KiB. Give the
@@ -621,10 +718,26 @@ async fn gather_first_burst(
     None
 }
 
+enum PumpStart<'a> {
+    Immediate,
+    Gather,
+    Reply(&'a Mutex<Progress>),
+}
+
+impl PumpStart<'_> {
+    fn upload(batch: bool) -> Self {
+        if batch {
+            Self::Gather
+        } else {
+            Self::Immediate
+        }
+    }
+}
+
 async fn pump(
     mut reader: impl AsyncRead + Unpin,
     mut writer: impl AsyncWrite + Unpin,
-    mut batch_first: bool,
+    mut first: PumpStart<'_>,
     mut sent: impl FnMut(&[u8]) -> Option<Duration>,
     input_closed: impl FnOnce(bool),
 ) -> io::Result<()> {
@@ -653,11 +766,15 @@ async fn pump(
             input_closed(false);
             return writer.shutdown().await;
         }
-        let trailing = if batch_first {
-            batch_first = false;
-            gather_first_burst(&mut reader, &mut buffer, &mut n).await
-        } else {
-            None
+        let trailing = match std::mem::replace(&mut first, PumpStart::Immediate) {
+            PumpStart::Gather => gather_first_burst(&mut reader, &mut buffer, &mut n).await,
+            PumpStart::Reply(progress) => {
+                // Stop the hello deadline on read. Count bytes and TLS
+                // records only after the client accepts the entire write.
+                progress.lock().unwrap().record(true);
+                None
+            }
+            PumpStart::Immediate => None,
         };
         timeout(IO_TIMEOUT, writer.write_all(&buffer[..n])).await??;
         gap = sent(&buffer[..n]);

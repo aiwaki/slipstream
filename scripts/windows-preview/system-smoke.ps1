@@ -5,12 +5,16 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedSha256,
     [switch]$Trial,
     [switch]$DiscordMedia,
-    [switch]$DiscordEdge
+    [switch]$DiscordEdge,
+    [switch]$DiscordThumbnails
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Requires Windows.' }
-if (($DiscordMedia -or $DiscordEdge) -and !$Trial) { throw 'Discord checks require -Trial.' }
+if (($DiscordMedia -or $DiscordEdge -or $DiscordThumbnails) -and !$Trial) { throw 'Discord checks require -Trial.' }
+if ($DiscordThumbnails -and ($DiscordMedia -or $DiscordEdge)) {
+    throw 'Run -DiscordThumbnails in its own 90-second trial.'
+}
 $folder = (Get-Item -LiteralPath $Directory).FullName
 $exe = Join-Path $folder 'slipstream-windows-system.exe'
 if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $ExpectedSha256) {
@@ -91,7 +95,7 @@ function Test-SlipstreamDiscordMedia {
     if ($failures.Count) { throw ($failures -join [Environment]::NewLine) }
 }
 
-function Test-SlipstreamDiscordEdge {
+function Invoke-SlipstreamEdgeFixture([string]$Html, [switch]$DisableHttp2) {
     # Check what a new browser profile actually renders. Independent of the
     # curl source-address check above. No proxy override, private URLs or logs.
     $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
@@ -101,14 +105,47 @@ function Test-SlipstreamDiscordEdge {
     try {
         $page = Join-Path $root 'media.html'
         $output = Join-Path $root 'dom.txt'
-        $html = '<body id="waiting">'
-        foreach ($n in 0,1,2) {
-            $html += "<img src='https://cdn.discordapp.com/embed/avatars/$n.png' onload='this.alt=this.naturalWidth+&quot;x&quot;+this.naturalHeight'>"
+        [IO.File]::WriteAllText($page, $Html)
+        $options = @("--user-data-dir=""$root\profile""", '--no-first-run', '--no-default-browser-check',
+            '--disable-background-mode', '--disable-background-networking', '--disable-sync',
+            '--headless=new', '--dump-dom', '--timeout=13000')
+        if ($DisableHttp2) { $options += '--disable-http2' }
+        $options += ([Uri]::new($page)).AbsoluteUri
+        $browser = Start-Process -FilePath $edge -ArgumentList $options -PassThru `
+            -RedirectStandardOutput $output -RedirectStandardError (Join-Path $root 'stderr.txt')
+        if (!$browser.WaitForExit(22000)) {
+            $browser.Kill()
+            throw 'Edge media check timed out.'
         }
-        $html += "<img id='pack' data-src='https://cdn.discordapp.com/$packSticker' onload='this.alt=this.naturalWidth+&quot;x&quot;+this.naturalHeight'>"
-        # A synchronous public request keeps dump-dom from completing before
-        # the animation has been parsed. The outer process deadline still applies.
-        $html += @'
+        $browser.WaitForExit()
+        # Windows PowerShell may still own the redirected file after Edge exits.
+        for ($read = 0; ; $read++) {
+            try { $dom = [IO.File]::ReadAllText($output); break }
+            catch [IO.IOException] {
+                if ($read -ge 20) { throw }
+                Start-Sleep -Milliseconds 100
+            }
+        }
+        return $dom
+    } finally {
+        # Edge can hold the fresh profile open briefly while its helpers exit.
+        for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath $root); $i++) {
+            Remove-Item -LiteralPath $root -Force -Recurse -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $root) { Start-Sleep -Milliseconds 150 }
+        }
+        if (Test-Path -LiteralPath $root) { Write-Warning "Temporary Edge profile remains in $root" }
+    }
+}
+
+function Test-SlipstreamDiscordEdge {
+    $html = '<body id="waiting">'
+    foreach ($n in 0,1,2) {
+        $html += "<img src='https://cdn.discordapp.com/embed/avatars/$n.png' onload='this.alt=this.naturalWidth+&quot;x&quot;+this.naturalHeight'>"
+    }
+    $html += "<img id='pack' data-src='https://cdn.discordapp.com/$packSticker' onload='this.alt=this.naturalWidth+&quot;x&quot;+this.naturalHeight'>"
+    # A synchronous public request keeps dump-dom from completing before
+    # the animation has been parsed. The outer process deadline still applies.
+    $html += @'
 <script>
 const wave = new XMLHttpRequest();
 wave.open("GET", "https://cdn.discordapp.com/stickers/749054660769218631.json", false);
@@ -135,40 +172,47 @@ if (png.status === 200 && png.responseText.length === 471047) {
 }
 </script>
 '@
-        [IO.File]::WriteAllText($page, $html)
-        $options = @("--user-data-dir=""$root\profile""", '--no-first-run', '--no-default-browser-check',
-            '--disable-background-mode', '--disable-background-networking', '--disable-sync',
-            '--headless=new', '--dump-dom', '--timeout=13000', ([Uri]::new($page)).AbsoluteUri)
-        $browser = Start-Process -FilePath $edge -ArgumentList $options -PassThru `
-            -RedirectStandardOutput $output -RedirectStandardError (Join-Path $root 'stderr.txt')
-        if (!$browser.WaitForExit(22000)) {
-            $browser.Kill()
-            throw 'Edge media check timed out.'
-        }
-        $browser.WaitForExit()
-        # Windows PowerShell may still own the redirected file after Edge exits.
-        for ($read = 0; ; $read++) {
-            try { $dom = [IO.File]::ReadAllText($output); break }
-            catch [IO.IOException] {
-                if ($read -ge 20) { throw }
-                Start-Sleep -Milliseconds 100
-            }
-        }
-        $images = [regex]::Matches($dom, 'alt="256x256"').Count
-        $apng = $dom.Contains('alt="320x320"')
-        $wave = [regex]::Match($dom, '<body id="wave-([1-9][0-9]*)"')
-        if ($images -ne 3 -or !$apng -or !$wave.Success) {
-            throw "Edge decoded $images/3 avatars, APNG=$apng, parsed Wave=$($wave.Success)."
-        }
-        "Edge decoded 3/3 avatars and the 320x320 APNG, and parsed Wave ($($wave.Groups[1].Value) decoded bytes)."
-    } finally {
-        # Edge can hold the fresh profile open briefly while its helpers exit.
-        for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath $root); $i++) {
-            Remove-Item -LiteralPath $root -Force -Recurse -ErrorAction SilentlyContinue
-            if (Test-Path -LiteralPath $root) { Start-Sleep -Milliseconds 150 }
-        }
-        if (Test-Path -LiteralPath $root) { Write-Warning "Temporary Edge profile remains in $root" }
+    $dom = Invoke-SlipstreamEdgeFixture -Html $html
+    $images = [regex]::Matches($dom, 'alt="256x256"').Count
+    $apng = $dom.Contains('alt="320x320"')
+    $wave = [regex]::Match($dom, '<body id="wave-([1-9][0-9]*)"')
+    if ($images -ne 3 -or !$apng -or !$wave.Success) {
+        throw "Edge decoded $images/3 avatars, APNG=$apng, parsed Wave=$($wave.Success)."
     }
+    "Edge decoded 3/3 avatars and the 320x320 APNG, and parsed Wave ($($wave.Groups[1].Value) decoded bytes)."
+}
+
+function Test-SlipstreamDiscordThumbnails {
+    # One page per fresh profile, all twelve requests eligible at once.
+    # The switch is a diagnostic comparison, not a change to the user's Edge.
+    $stickers = @(
+        '781291131828699156', '781291442961383434', '781291606493495306',
+        '781321379546398740', '781321702805340200', '781321874650562560',
+        '781321970301796372', '781322427820277791', '781322566060343296',
+        '781322673527193620', '781322765641973770', '781322967127818240'
+    )
+    $html = '<body>'
+    foreach ($id in $stickers) {
+        $html += "<img alt='pending' src='https://cdn.discordapp.com/stickers/$id.webp?size=160' onload='this.alt=this.naturalWidth+&quot;x&quot;+this.naturalHeight' onerror='this.alt=&quot;failed&quot;'>"
+    }
+    $failures = @()
+    foreach ($mode in 'default','--disable-http2') {
+        try {
+            $dom = Invoke-SlipstreamEdgeFixture -Html $html -DisableHttp2:($mode -eq '--disable-http2')
+            $decoded = [regex]::Matches($dom, 'alt="160x160"').Count
+            $wrongSize = [regex]::Matches($dom, 'alt="\d+x\d+"').Count - $decoded
+            $failed = [regex]::Matches($dom, 'alt="failed"').Count
+            $pending = [regex]::Matches($dom, 'alt="pending"').Count
+            "Edge thumbnails ($mode) decoded $decoded/12, wrong size $wrongSize, errors $failed, pending $pending."
+            if ($decoded -ne 12 -or $wrongSize -or $failed -or $pending) {
+                throw 'Expected all twelve 160x160 images.'
+            }
+        } catch {
+            # Always collect both results. A better second run cannot excuse a failure.
+            $failures += "Edge thumbnails ($mode) - $($_.Exception.Message)"
+        }
+    }
+    if ($failures.Count) { throw ($failures -join [Environment]::NewLine) }
 }
 
 function Read-SlipstreamBaseline {
@@ -240,6 +284,7 @@ try {
         throw 'Missing HTTPS response via preview.'
     }
     'HTTPS 200 via preview'
+    if ($DiscordThumbnails) { Test-SlipstreamDiscordThumbnails }
     $mediaErrors = @()
     if ($DiscordEdge) {
         try { Test-SlipstreamDiscordEdge } catch { $mediaErrors += $_.Exception.Message }
