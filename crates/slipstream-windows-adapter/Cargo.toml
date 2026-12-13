@@ -8,6 +8,8 @@ license = "MIT"
 publish = false
 
 [features]
+# Local qualification only. No driver or third-party engine in either preview.
+packet-check = ["system-preview", "windows-sys/Win32_System_Pipes"]
 system-preview = [
   "browser-preview",
   "dep:smoltcp",

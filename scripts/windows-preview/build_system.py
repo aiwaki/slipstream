@@ -16,6 +16,14 @@ from build import ADAPTER, ARCHES, ROOT, check_client
 SOURCE = ROOT / "vendor" / "wintun" / "SOURCE.json"
 ARCHIVE = "wintun-0.14.1.zip"
 CLIENT = "slipstream-windows-system.exe"
+# Earlier packet-check builds predate the marker. Optimized x64 binaries
+# can split --check-discord-packets, so also recognize the lab-only files.
+PACKET_CHECK_MARKERS = (
+    b"SLIPSTREAM_INTERNAL_PACKET_CHECK_V1",
+    b"-discord-packets",
+    b"WinDivert.dll",
+    b"WinDivert64.sys",
+)
 
 README = r"""Slipstream System Preview
 
@@ -130,8 +138,11 @@ def wintun_files(path: Path, cpu: str, machine: int) -> dict[str, bytes]:
 def build(arch: str, out_dir: Path, wintun: Path) -> Path:
     cpu, machine = ARCHES[arch]
     release = ADAPTER / "target" / f"{cpu}-pc-windows-msvc" / "release"
+    client = (release / CLIENT).read_bytes()
+    if any(marker in client for marker in PACKET_CHECK_MARKERS):
+        raise ValueError(f"{CLIENT} contains --check-discord-packets. Rebuild without packet-check.")
     files = wintun_files(wintun, cpu, machine)
-    files[CLIENT] = (release / CLIENT).read_bytes()
+    files[CLIENT] = client
     files["README.txt"] = README.replace("\n", "\r\n").encode("utf-8-sig")
     out_dir.mkdir(exist_ok=True, parents=True)
     output = out_dir / f"Slipstream-System-Preview-{arch}.zip"

@@ -64,7 +64,7 @@ pub(super) struct Pinned {
 // Deny rename/delete of every ancestor while the verified DLL handle is
 // alive. A fixed local drive and plain directories are required for an
 // elevated load. The collector itself retains a read-only DLL handle.
-fn pin_directories(path: &Path) -> io::Result<Vec<File>> {
+pub(crate) fn pin_directories(path: &Path) -> io::Result<Vec<File>> {
     let bad_path = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,

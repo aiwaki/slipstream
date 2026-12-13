@@ -1,17 +1,24 @@
 # Current Project State
 
-## Windows — System Preview 0.1.8 candidate, December 13
+## Windows — System Preview 0.1.8 candidate, December 14
+
+**[Physical x64 sticker check](ROUTING_RESEARCH.md#windows-discord-isolated-x64-check-2026-12-14).**
+Windows App transferred the new diagnostic folder. PowerShell 7 confirmed
+the entire ZIP SHA-256 on the PC. No driver activation or service changes.
+The next step needs the owner's approval for a brief interruption of the
+reference service and an elevated, single-socket test. Restore its original
+state even on failure. Require 471,047 verified bytes with the external
+service stopped, then test Discord Desktop. Voice and streams remain open.
+Host system tests 46 passed, packaging 6 passed, host and x64 Clippy passed.
+The ordinary x64 packager rejected the lab PE and accepted the clean rebuild.
 
 **[Windows media, matched peer](ROUTING_RESEARCH.md#windows-discord-physical-pc-2026-12-13).**
 On physical x64 with the user's `zapret` service active (ALT11), the
 same-peer Rustls control verified 471,047 bytes. Slipstream got 24,473.
 The upstream parser missed both Discord media names in all three split
 modes. Preserving the name alone still stalled on standalone ARM64.
-No new retry enabled. The follow-up x64 experiment failed ZIP integrity
-after clipboard transfer and was never run. Use a verified artifact
-channel for PC trials. Evaluate local packet handling separately from
-TLS record splitting. Keep the user's service unchanged and require a
-full standalone response before the Discord Desktop, voice and stream tests.
+No new retry enabled. A previous TLS layout experiment failed ZIP integrity
+after clipboard transfer and was never run.
 
 `--compare-discord-media` now distinguishes upstream record timeouts
 from EOF. ARM64 returned 10054 on the control and a record timeout at

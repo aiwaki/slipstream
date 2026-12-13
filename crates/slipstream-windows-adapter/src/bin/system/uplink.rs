@@ -166,6 +166,28 @@ impl Baseline {
     }
 }
 impl Uplink {
+    #[cfg(all(feature = "packet-check", target_arch = "x86_64", not(test)))]
+    pub(super) fn reserve_check(&self, dest: SocketAddrV4) -> io::Result<(Socket, Ipv4Addr)> {
+        let socket = self.socket(*dest.ip(), Type::STREAM)?;
+        use windows_sys::Win32::Networking::WinSock::{SOL_SOCKET, SO_EXCLUSIVEADDRUSE};
+        let yes = 1i32;
+        // Request exclusive ownership *before* bind. No address reuse for
+        // another socket while the per-connection test is in progress.
+        if unsafe {
+            setsockopt(
+                socket.as_raw_socket() as SOCKET,
+                SOL_SOCKET,
+                SO_EXCLUSIVEADDRUSE,
+                std::ptr::from_ref(&yes).cast(),
+                4,
+            )
+        } != 0
+        {
+            return Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
+        }
+        Ok((self.bind(socket)?, self.source))
+    }
+
     fn validate(&self, ip: Ipv4Addr) -> io::Result<()> {
         let r = constrained(ip.into(), self.iface, self.source.into()).map_err(io::Error::other)?;
         if r.route_is_loopback() || r.route_prefix() != "0.0.0.0/0" {
@@ -174,6 +196,9 @@ impl Uplink {
         Ok(())
     }
     fn bound(&self, dest: Ipv4Addr, typ: Type) -> io::Result<Socket> {
+        self.bind(self.socket(dest, typ)?)
+    }
+    fn socket(&self, dest: Ipv4Addr, typ: Type) -> io::Result<Socket> {
         self.validate(dest)?;
         let socket = Socket::new(Domain::IPV4, typ, None)?;
         let raw = socket.as_raw_socket() as SOCKET;
@@ -204,6 +229,9 @@ impl Uplink {
         if size != 4 || readback != self.iface.index {
             return Err(io::Error::other("socket bound to wrong interface"));
         }
+        Ok(socket)
+    }
+    fn bind(&self, socket: Socket) -> io::Result<Socket> {
         socket.bind(&SocketAddrV4::new(self.source, 0).into())?;
         socket.set_nonblocking(true)?;
         Ok(socket)

@@ -1,5 +1,22 @@
 # Decisions
 
+### 2026-12-14 — Isolated Windows x64 sticker check
+
+Keep the experimental `packet-check` feature out of ordinary previews.
+Only the explicit `--check-discord-packets` mode can test one app-owned
+connection to the fixed public sticker. No arbitrary URLs, traffic from
+other apps, packet logging, TLS termination, request replay, Geph, UDP,
+adapter creation or route changes. Require an elevated interactive test
+and explicit owner approval for temporary driver use.
+
+Use the two pinned input archives offline. Verify hashes and the driver's
+signature before activation. Refuse an active reference service and any
+existing WinDivert registration or device. Control only a service created
+by this invocation through its original handle. The child belongs to a
+private job from process creation. Check shutdown and baseline restoration
+on the way out. Never stop the user's service from the diagnostic itself.
+No redistribution of lab binaries as part of this decision.
+
 ### 2026-12-13 — Paired Windows media diagnostic
 
 Only the explicit `--compare-discord-media` command starts two independent

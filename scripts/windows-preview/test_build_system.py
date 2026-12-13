@@ -69,6 +69,29 @@ class SystemPackageTests(unittest.TestCase):
                 for word in ("Проверка", "English", "--check", "--start", "--trial 90", "Ctrl+C"):
                     self.assertIn(word, guide)
 
+    def test_rejects_packet_check_without_replacing_normal_x64_package(self):
+        client = self.clients["x64"]
+        normal = client.read_bytes() + b"--check-discord-media"
+        client.write_bytes(normal)
+        output = package.build("x64", self.out, self.archive)
+        before = output.read_bytes()
+        with zipfile.ZipFile(output) as z:
+            self.assertEqual(z.read(package.CLIENT), normal)
+
+        for marker in (
+            b"SLIPSTREAM_INTERNAL_PACKET_CHECK_V1",
+            b"--check-discord-packets",
+            b"-discord-packets--check-discord-",
+            b"WinDivert.dll",
+            b"WinDivert64.sys",
+        ):
+            with self.subTest(marker=marker):
+                client.write_bytes(normal + marker)
+                with self.assertRaisesRegex(ValueError, "packet-check"):
+                    package.build("x64", self.out, self.archive)
+                self.assertEqual(output.read_bytes(), before)
+                self.assertEqual(list(self.out.iterdir()), [output])
+
     def test_rejects_modified_inputs_and_preserves_existing_package(self):
         output = package.build("arm64", self.out, self.archive)
         before = output.read_bytes()

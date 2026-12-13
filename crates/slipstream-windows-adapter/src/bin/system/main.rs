@@ -5,6 +5,11 @@ mod datagrams;
 mod media_check;
 #[cfg(any(windows, test))]
 mod media_save;
+#[cfg(all(
+    feature = "packet-check",
+    any(test, all(windows, target_arch = "x86_64"))
+))]
+mod packet_check;
 #[cfg(any(windows, test))]
 mod routes;
 #[cfg(all(windows, not(test)))]
@@ -63,6 +68,11 @@ enum Mode {
     Check,
     CheckDiscordMedia,
     CompareDiscordMedia,
+    #[cfg(all(
+        feature = "packet-check",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    CheckDiscordPackets,
     SaveDiscordMedia(media_save::Image),
     Trial,
     Start,
@@ -83,6 +93,11 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
         None | Some(Some("--check")) => Mode::Check,
         Some(Some("--check-discord-media")) => Mode::CheckDiscordMedia,
         Some(Some("--compare-discord-media")) => Mode::CompareDiscordMedia,
+        #[cfg(all(
+            feature = "packet-check",
+            any(test, all(windows, target_arch = "x86_64"))
+        ))]
+        Some(Some("--check-discord-packets")) => Mode::CheckDiscordPackets,
         Some(Some("--save-discord-media")) => Mode::SaveDiscordMedia(
             args.next()
                 .and_then(|v| media_save::Image::parse(v.to_str()?))
@@ -131,6 +146,13 @@ fn no_implicit_activation_or_unbounded_trial() {
     let comparison = parse("--compare-discord-media").unwrap();
     assert_eq!(comparison.mode, Mode::CompareDiscordMedia);
     assert!(comparison.geph.is_none());
+    #[cfg(feature = "packet-check")]
+    assert_eq!(
+        parse("--check-discord-packets").unwrap().mode,
+        Mode::CheckDiscordPackets
+    );
+    #[cfg(not(feature = "packet-check"))]
+    assert!(parse("--check-discord-packets").is_err());
     let trial = parse("--trial 90").unwrap();
     assert_eq!(trial.mode, Mode::Trial);
     assert!(trial.geph.is_none());
@@ -142,6 +164,10 @@ fn no_implicit_activation_or_unbounded_trial() {
         "--trial 90 --start",
         "--start --trial 90",
         "--check --start",
+        "--check-discord-packets --start",
+        "--check-discord-packets --trial 90",
+        "--check-discord-packets https://example.com/",
+        "--check-discord-packets --geph-exe C:\\test.exe --geph-socks-port 8080",
         "--save-discord-media",
         "--save-discord-media https://cdn.discordapp.com/stickers/1.png --start",
         "--save-discord-media https://cdn.discordapp.com/stickers/1.png --geph-exe C:\\test.exe --geph-socks-port 8080",

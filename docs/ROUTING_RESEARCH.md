@@ -1,5 +1,48 @@
 # Routing Research Notes
 
+## Windows Discord isolated x64 check, 2026-12-14
+
+The x64 winws, WinDivert DLL, driver and Cygwin DLL in the pinned
+[zapret v72.9](https://github.com/bol-van/zapret/releases/tag/v72.9)
+and [Flowseal 1.9.6](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/1.9.6)
+archives matched byte for byte. Only the 664-byte fixture comes from
+the latter alone. This comparison does not authenticate any executable
+installed on the PC. Archive pins and extraction checks are in
+[`prepare_packet_check.py`](../scripts/windows-preview/prepare_packet_check.py).
+
+The experiment keeps the test client's TLS handshake intact. It covers
+one reserved local socket and the selected public CDN peer. The child
+must report readiness before the TCP connection. The app checks both
+endpoints and the full response digest. Reaching the first response
+byte or loading the driver alone cannot pass the test. The CLI, child
+and service guards are separate from normal desktop routing.
+
+An x64 stand-in on the ARM64 Windows guest passed the job and exit tests
+without loading a driver. The first run exposed delayed image release.
+The second left no test processes or directories. Windows reported a
+valid driver signature. Later changes added cancellation during waits,
+rechecking child exit and checking driver absence even after a stop error.
+Only host tests and cross-compilation cover those changes so far.
+Windows [marks a service for deletion](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-deleteservice)
+before it disappears. Forced process termination remains unqualified.
+
+Windows App returned an unspecified error copying an earlier ZIP alone.
+Copying a folder containing the rebuilt ZIP worked. PowerShell 7 on the
+physical PC verified the same SHA-256 as on the Mac. The external service
+has not been changed. No standalone download result yet.
+
+| Private artifact | SHA-256 |
+|---|---|
+| `Slipstream-Check-14-x64.zip` | `48137c6b4855698e1456d3939509c7029f9e74b9c5f9f62d0c552c74e1db3107` |
+| Diagnostic executable | `34a1ef1cad23e271d6788829aa5fa6d0a97e2a4c578978d01c37661d4f728005` |
+| Ordinary x64 preview ZIP | `94437433b5c586dfc4938155606885cf0be379b31dc1cee18adfe929cc99b147` |
+
+Local receipts in `crates/slipstream-windows-adapter/target/dist/system-preview/media018/packet-check/`
+include `guest2.log`, `tests.log`, `python.log`, `check.log`, `build.log`
+and `clean-build.log`. Only the internal ZIP under `standalone-test/`
+contains the lab dependencies. The release packager also checks a
+stable marker because the optimized PE may split a command-line string.
+
 ## Windows Discord write failures after progress, 2026-12-13
 
 The relay recorded upstream write errors only during the first TLS flight.

@@ -406,6 +406,31 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         .enable_all()
         .max_blocking_threads(connect::BLOCKING_WORKERS)
         .build()?;
+    #[cfg(all(feature = "packet-check", target_arch = "x86_64"))]
+    if opts.mode == Mode::CheckDiscordPackets {
+        let _instance = Tun::exclusive_check()?;
+        // Keep a full marker in the PE even when the argument parser inlines
+        // short string comparisons. Public packaging rejects this image.
+        writeln!(io::stdout(), "SLIPSTREAM_INTERNAL_PACKET_CHECK_V1")?;
+        if unsafe { SetConsoleCtrlHandler(Some(cancel), 1) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let result = runtime.block_on(async {
+            gateway
+                .session
+                .classify(crate::media_check::HOST)
+                .filter(crate::adaptive::discord_asset)
+                .ok_or_else(|| io::Error::other("Expected local Discord CDN policy"))?;
+            let dest = crate::packet_check::interruptible(&CANCEL, async {
+                timeout(Duration::from_secs(6), media_target()).await?
+            })
+            .await?;
+            crate::packet_check::run(dir, &base, dest, &CANCEL).await
+        });
+        CLOSED.store(true, Relaxed);
+        runtime.shutdown_background();
+        return result;
+    }
     if let Mode::SaveDiscordMedia(image) = &opts.mode {
         let transfer = runtime.block_on(timeout_media(&gateway, image));
         runtime.shutdown_background();

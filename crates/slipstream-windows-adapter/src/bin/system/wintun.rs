@@ -3,6 +3,9 @@
 mod api;
 mod interface;
 
+#[cfg(all(feature = "packet-check", target_arch = "x86_64", not(test)))]
+pub(super) use api::pin_directories;
+
 use api::{Api, Handle};
 use interface::Interface;
 use std::io;
@@ -89,6 +92,12 @@ pub(super) struct Tun {
 }
 
 impl Tun {
+    #[cfg(all(feature = "packet-check", target_arch = "x86_64", not(test)))]
+    pub(super) fn exclusive_check() -> io::Result<OwnedHandle> {
+        require_elevation()?;
+        acquire(INSTANCE)
+    }
+
     // Preflight performs signature and hash checks without loading a DLL,
     // creating a device or mutating any row.
     pub(super) fn verify(artifacts: &Path) -> io::Result<()> {
