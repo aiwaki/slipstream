@@ -34,6 +34,15 @@ as `commit_artifact_sha256` (64 lowercase hex characters) to
 archive identity before testing rollback. Verify each uploaded report
 against its actual workflow context and both releases.
 
+Both public tests passed on observer `f63eb4c498d0e0dbc2f56c71e42f5ba8e1c5d7ac`.
+The [menu update](https://github.com/aiwaki/slipstream/actions/runs/49042166676)
+exercised cancellation and confirmation, then committed .38. The
+[interrupted update](https://github.com/aiwaki/slipstream/actions/runs/49042776703)
+restored .37 before the successor acknowledged startup. Independent
+verification matched both reports to the published pair, the workflow
+and the native prerequisite. The rollback check also replayed the accepted
+commit report.
+
 ## Preview .37
 
 Preview .37 includes the tray startup recovery from PR #491. A late owned Geph

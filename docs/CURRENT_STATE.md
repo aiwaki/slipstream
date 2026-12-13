@@ -20,8 +20,11 @@ The [dependency audit](https://github.com/aiwaki/slipstream/actions/runs/4903204
 [readiness checks](https://github.com/aiwaki/slipstream/actions/runs/49035309844)
 and [both updater tests](RELEASES.md#preview-38) passed.
 
-Next verify the public menu update, then rollback on the same observer
-revision. A workstation check remains separate from hosted testing.
+The [public .37 → .38 menu update](https://github.com/aiwaki/slipstream/actions/runs/49042166676)
+committed. The [interrupted update](https://github.com/aiwaki/slipstream/actions/runs/49042776703)
+restored .37. Both reports passed independent verification against the
+same published files and observer. The remaining field check is an attended
+update on a physical Mac, followed by the installed and portable menu checks.
 
 ## Preview .37 — published for macOS on Apple Silicon
 
