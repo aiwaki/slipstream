@@ -1,0 +1,222 @@
+//! Outbound sockets must keep the original interface and source. No host
+//! routes to a resolver, no changes to gateways, and no Wintun recapture.
+use super::routes::{plan, Net};
+use slipstream_windows_adapter::packet_egress::{
+    observe_windows_packet_route as observe,
+    observe_windows_packet_route_on_interface as constrained,
+    WindowsPacketInterfaceIdentity as Interface,
+};
+use socket2::{Domain, Socket, Type};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::os::windows::io::AsRawSocket;
+use tokio::net::{TcpSocket, TcpStream};
+use windows_sys::Win32::{
+    NetworkManagement::IpHelper::{FreeMibTable, GetIpForwardTable2, MIB_IPFORWARD_TABLE2},
+    Networking::WinSock::{
+        getsockopt, setsockopt, WSAGetLastError, AF_INET, IPPROTO_IP, IP_UNICAST_IF, SOCKET,
+    },
+};
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct Row(Net, u32, u64, u32, u32);
+
+struct Table(*mut MIB_IPFORWARD_TABLE2);
+impl Drop for Table {
+    fn drop(&mut self) {
+        // SAFETY: this is the non-null table returned by GetIpForwardTable2.
+        unsafe { FreeMibTable(self.0.cast()) };
+    }
+}
+fn rows() -> io::Result<Vec<Row>> {
+    let mut raw = std::ptr::null_mut();
+    let code = unsafe { GetIpForwardTable2(AF_INET, &mut raw) };
+    if code != 0 {
+        return Err(io::Error::from_raw_os_error(code as i32));
+    }
+    if raw.is_null() {
+        return Err(io::Error::other("no IPv4 route table"));
+    }
+    let table = Table(raw);
+    // SAFETY: the OS allocates a flexible array after the header.
+    let count = unsafe { (*table.0).NumEntries } as usize;
+    if count > 32768 {
+        return Err(io::Error::other("IPv4 route table too large"));
+    }
+    let entries = unsafe {
+        std::slice::from_raw_parts(
+            std::ptr::addr_of!((*table.0).Table)
+                .cast::<windows_sys::Win32::NetworkManagement::IpHelper::MIB_IPFORWARD_ROW2>(),
+            count,
+        )
+    };
+    let mut out = Vec::with_capacity(count);
+    for row in entries {
+        let p = &row.DestinationPrefix;
+        // SAFETY: AF_INET was requested and both stored families are checked.
+        if unsafe { p.Prefix.si_family != AF_INET || row.NextHop.si_family != AF_INET }
+            || p.PrefixLength > 32
+        {
+            return Err(io::Error::other("invalid IPv4 route row"));
+        }
+        let (prefix, luid, hop) = unsafe {
+            (
+                p.Prefix.Ipv4.sin_addr.S_un.S_addr,
+                row.InterfaceLuid.Value,
+                row.NextHop.Ipv4.sin_addr.S_un.S_addr,
+            )
+        };
+        out.push(Row(
+            Net(Ipv4Addr::from(prefix.to_ne_bytes()), p.PrefixLength),
+            row.InterfaceIndex,
+            luid,
+            hop,
+            row.Metric,
+        ));
+    }
+    out.sort_unstable();
+    Ok(out)
+}
+
+pub(super) struct Baseline {
+    originals: Vec<Row>,
+    pub prefixes: Vec<Net>,
+    sample: Ipv4Addr,
+    pub uplink: Uplink,
+}
+#[derive(Clone, Copy)]
+pub(super) struct Uplink {
+    source: Ipv4Addr,
+    iface: Interface,
+}
+impl Baseline {
+    pub fn read() -> io::Result<Self> {
+        let originals = rows()?;
+        let defaults: Vec<_> = originals.iter().filter(|r| r.0 .1 == 0).collect();
+        if defaults.len() != 1 || originals.iter().any(|r| r.0 .1 == 1) {
+            return Err(io::Error::other(
+                "need one unambiguous IPv4 gateway without split defaults",
+            ));
+        }
+        let existing: Vec<_> = originals.iter().map(|r| r.0).collect();
+        let prefixes = plan(&existing);
+        if prefixes.is_empty() || prefixes.len() > 256 {
+            return Err(io::Error::other("unexpected IPv4 route plan"));
+        }
+        // This is a local route-table lookup, not a request to an Internet server.
+        let sample = prefixes
+            .iter()
+            .map(|n| Ipv4Addr::from(u32::from(n.0) | 1))
+            .find(|&ip| !existing.iter().any(|e| e.1 > 0 && e.contains(ip)))
+            .ok_or_else(|| io::Error::other("no unobstructed route"))?;
+        let selected = observe(sample.into()).map_err(io::Error::other)?;
+        let iface = selected.egress_interface();
+        let IpAddr::V4(source) = selected.source_address() else {
+            return Err(io::Error::other("IPv4 uplink required"));
+        };
+        if iface.index != defaults[0].1
+            || iface.luid != defaults[0].2
+            || selected.route_is_loopback()
+            || selected.route_prefix() != "0.0.0.0/0"
+            || source == super::ADDRESS
+        {
+            return Err(io::Error::other("unexpected IPv4 uplink"));
+        }
+        let uplink = Uplink { source, iface };
+        // Check that binding is supported before creating any device.
+        drop(uplink.bound(sample, Type::DGRAM)?);
+        drop(uplink.bound(sample, Type::STREAM)?);
+        Ok(Self {
+            originals,
+            prefixes,
+            sample,
+            uplink,
+        })
+    }
+    pub fn before_routes(&self, tun: u32) -> io::Result<()> {
+        let mut current = rows()?;
+        current.retain(|r| r.1 != tun);
+        if tun == self.uplink.iface.index || tun == 0 || current != self.originals {
+            return Err(io::Error::other("routes changed during startup"));
+        }
+        self.uplink.validate(self.sample)
+    }
+    pub fn unchanged(&self, active: Option<u32>) -> io::Result<()> {
+        let mut current = rows()?;
+        if let Some(tun) = active {
+            if tun == self.uplink.iface.index || tun == 0 {
+                return Err(io::Error::other("uplink conflicts with capture"));
+            }
+            let selected = observe(self.sample.into()).map_err(io::Error::other)?;
+            if selected.egress_interface().index != tun
+                || selected.source_address() != IpAddr::V4(super::ADDRESS)
+                || !self
+                    .prefixes
+                    .iter()
+                    .all(|n| current.iter().any(|r| r.1 == tun && r.0 == *n))
+            {
+                return Err(io::Error::other("capture route not active"));
+            }
+            current.retain(|r| r.1 != tun);
+        }
+        if current != self.originals {
+            return Err(io::Error::other("external routes changed, ending session"));
+        }
+        self.uplink.validate(self.sample)
+    }
+}
+impl Uplink {
+    fn validate(&self, ip: Ipv4Addr) -> io::Result<()> {
+        let r = constrained(ip.into(), self.iface, self.source.into()).map_err(io::Error::other)?;
+        if r.route_is_loopback() || r.route_prefix() != "0.0.0.0/0" {
+            return Err(io::Error::other("changed egress route"));
+        }
+        Ok(())
+    }
+    fn bound(&self, dest: Ipv4Addr, typ: Type) -> io::Result<Socket> {
+        self.validate(dest)?;
+        let socket = Socket::new(Domain::IPV4, typ, None)?;
+        let raw = socket.as_raw_socket() as SOCKET;
+        let network = self.iface.index.to_be();
+        let mut readback = 0u32;
+        let mut size = 4;
+        // SAFETY: buffers hold one DWORD. The setter takes network order,
+        // the getter gives the interface index in host order.
+        unsafe {
+            if setsockopt(
+                raw,
+                IPPROTO_IP,
+                IP_UNICAST_IF,
+                (&network as *const u32).cast(),
+                4,
+            ) != 0
+                || getsockopt(
+                    raw,
+                    IPPROTO_IP,
+                    IP_UNICAST_IF,
+                    (&mut readback as *mut u32).cast(),
+                    &mut size,
+                ) != 0
+            {
+                return Err(io::Error::from_raw_os_error(WSAGetLastError()));
+            }
+        }
+        if size != 4 || readback != self.iface.index {
+            return Err(io::Error::other("socket bound to wrong interface"));
+        }
+        socket.bind(&SocketAddrV4::new(self.source, 0).into())?;
+        socket.set_nonblocking(true)?;
+        Ok(socket)
+    }
+    pub async fn tcp(&self, dest: SocketAddrV4) -> io::Result<TcpStream> {
+        let socket = self.bound(*dest.ip(), Type::STREAM)?;
+        TcpSocket::from_std_stream(socket.into())
+            .connect(dest.into())
+            .await
+    }
+    pub fn udp(&self, dest: SocketAddrV4) -> io::Result<UdpSocket> {
+        let socket = self.bound(*dest.ip(), Type::DGRAM)?;
+        socket.connect(&dest.into())?;
+        Ok(socket.into())
+    }
+}

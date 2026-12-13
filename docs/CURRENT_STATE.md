@@ -1,5 +1,31 @@
 # Current Project State
 
+## Windows — foreground IPv4 System Preview 0.1.2, December 13
+
+Local `codex/windows-desktop` after 3bb784529da8, no remote branch or
+release. Base aa7e63e75 / #512 green. ARM64 and x64 local unsigned packages,
+`SHA256SUMS`, `browser-checks.json` and `edge-final.log` in
+`crates/slipstream-windows-adapter/target/dist/system-preview/`.
+Installed System Preview (EXE 492010dc0911, Start shortcut with `--start`,
+use Run as administrator) and Browser Preview 0.1.2 in Windows 11 ARM64.
+Verified both installed payloads and shortcuts. VM paused after cleanup.
+
+Two 90 s trials (initial and final) passed HTTPS and UDP STUN via Wintun
+and captured Discord TCP. Both verified baseline restoration. No adapter
+or routes left. The driver may remain. ARM64 offline tests 20 system and
+41 browser, host 85 scoped Rust tests, two packaging tests and ARM64
+Clippy passed. System smoke script checked for preflight, hash rejection
+and stable baseline only. Native x64 trial and optional Geph exit untested.
+
+[Discord observations](ROUTING_RESEARCH.md#windows-11-system-preview-and-discord-2026-12-13):
+Edge login rendered on the second attempt. Desktop got the manifest in
+four seconds, then the updater rejected the install plan. Reinstalled
+official Discord normally. With the adapter off its requests reset (10054).
+Next, with approval for a new trial, launch the repaired client from
+the normal shortcut after routing starts. Verify modules and login UI
+before a separately arranged real voice/stream session. No login attempted.
+Check cleanup and return VM to pause.
+
 ## Windows — adaptive Browser Preview 0.1.1, December 13
 
 On `codex/windows-desktop` after `8573d0e45`, upgraded the Windows 11

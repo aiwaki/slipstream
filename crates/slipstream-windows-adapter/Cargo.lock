@@ -465,7 +465,7 @@ dependencies = [
 
 [[package]]
 name = "slipstream-windows-adapter"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "getrandom",
  "httparse",
@@ -474,6 +474,7 @@ dependencies = [
  "sha2 0.10.9",
  "slipstream-core",
  "slipstream-userspace-stack-evaluation",
+ "smoltcp",
  "socket2",
  "tokio",
  "windows-sys",

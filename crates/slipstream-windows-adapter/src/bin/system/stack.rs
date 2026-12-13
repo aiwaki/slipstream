@@ -1,0 +1,462 @@
+//! An in-memory IPv4 endpoint for an owned layer-3 adapter. Only raw packets
+//! enter here. The caller owns all native sockets and drives tick regularly,
+//! including when the adapter receives no packets.
+use smoltcp::{
+    iface::{Config, Interface, SocketHandle, SocketSet},
+    phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken},
+    socket::{tcp, udp},
+    time::Instant as Clock,
+    wire::{HardwareAddress, IpAddress, IpCidr, IpProtocol, Ipv4Packet, TcpPacket, UdpPacket},
+};
+use std::{
+    collections::{HashMap, VecDeque},
+    hash::{BuildHasher, RandomState},
+    net::{Ipv4Addr, SocketAddrV4},
+    pin::Pin,
+    task::{Context, Poll, Waker},
+    time::{Duration, Instant},
+};
+use tokio::io::{duplex, AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
+
+const MTU: usize = 1420;
+const PACKETS: usize = 512;
+const TCP_LIMIT: usize = 256;
+const TCP_BUFFER: usize = 64 * 1024;
+const PIPE_BUFFER: usize = 32 * 1024;
+pub(super) const UDP_LIMIT: usize = 256;
+pub(super) const UDP_IDLE: Duration = Duration::from_secs(300);
+// Reserve space for both headers in the configured 4096-byte fragment buffer.
+pub(super) const UDP_PAYLOAD: usize = 4096 - 20 - 8;
+
+type Pair = (SocketAddrV4, SocketAddrV4); // original client, public peer
+type Datagram = (SocketAddrV4, SocketAddrV4, Vec<u8>);
+
+#[derive(Default)]
+struct Link {
+    inbound: VecDeque<Vec<u8>>,
+    outbound: Vec<Vec<u8>>,
+}
+
+struct Input(Vec<u8>);
+struct Output<'a>(&'a mut Vec<Vec<u8>>);
+
+impl RxToken for Input {
+    fn consume<R, F: FnOnce(&[u8]) -> R>(self, f: F) -> R {
+        f(&self.0)
+    }
+}
+
+impl TxToken for Output<'_> {
+    fn consume<R, F: FnOnce(&mut [u8]) -> R>(self, len: usize, f: F) -> R {
+        let mut frame = vec![0; len];
+        let result = f(&mut frame);
+        self.0.push(frame);
+        result
+    }
+}
+
+impl Device for Link {
+    type RxToken<'a> = Input;
+    type TxToken<'a> = Output<'a>;
+
+    fn receive(&mut self, _: Clock) -> Option<(Input, Output<'_>)> {
+        if self.outbound.len() >= PACKETS {
+            return None;
+        }
+        Some((Input(self.inbound.pop_front()?), Output(&mut self.outbound)))
+    }
+
+    fn transmit(&mut self, _: Clock) -> Option<Output<'_>> {
+        (self.outbound.len() < PACKETS).then_some(Output(&mut self.outbound))
+    }
+
+    fn capabilities(&self) -> DeviceCapabilities {
+        let mut caps = DeviceCapabilities::default();
+        caps.medium = Medium::Ip;
+        caps.max_transmission_unit = MTU;
+        caps
+    }
+}
+
+fn interface(link: &mut Link, address: Ipv4Addr) -> Interface {
+    let mut config = Config::new(HardwareAddress::Ip);
+    config.random_seed = RandomState::new().hash_one(address);
+    let mut iface = Interface::new(config, link, Clock::ZERO);
+    iface.update_ip_addrs(|ips| {
+        ips.push(IpCidr::new(address.into(), 32)).unwrap();
+    });
+    iface.routes_mut().add_default_ipv4_route(address).unwrap();
+    iface
+}
+
+struct TcpFlow {
+    handle: SocketHandle,
+    activity: Instant,
+    pipe: Option<DuplexStream>,
+    fin_sent: bool,
+}
+
+impl TcpFlow {
+    fn pump(&mut self, socket: &mut tcp::Socket<'_>, now: Instant) {
+        let Some(pipe) = &mut self.pipe else { return };
+        // The timer is the readiness source for this side. Smoltcp advances
+        // its ring cursors only by the actual DuplexStream transfer count.
+        let cx = &mut Context::from_waker(Waker::noop());
+        if socket.can_recv() {
+            let wrote = socket.recv(|bytes| match Pin::new(&mut *pipe).poll_write(cx, bytes) {
+                Poll::Ready(Ok(n)) => (n, Some(n)),
+                Poll::Ready(Err(_)) => (0, None),
+                Poll::Pending => (0, Some(0)),
+            });
+            match wrote {
+                Ok(Some(0)) => {}
+                Ok(Some(_)) => self.activity = now,
+                _ => {
+                    socket.abort();
+                    return;
+                }
+            }
+        }
+        // FIN may arrive together with the last bytes. Propagate it only
+        // after those bytes have passed into the relay.
+        if !self.fin_sent && !socket.may_recv() && Pin::new(&mut *pipe).poll_shutdown(cx).is_ready()
+        {
+            self.fin_sent = true;
+            self.activity = now;
+        }
+        if socket.can_send() {
+            let read = socket.send(|space| {
+                let mut buf = ReadBuf::new(space);
+                match Pin::new(&mut *pipe).poll_read(cx, &mut buf) {
+                    Poll::Ready(Ok(())) => {
+                        (buf.filled().len(), Poll::Ready(Ok(buf.filled().len())))
+                    }
+                    Poll::Ready(Err(e)) => (0, Poll::Ready(Err(e))),
+                    Poll::Pending => (0, Poll::Pending),
+                }
+            });
+            match read {
+                Ok(Poll::Pending) => {}
+                Ok(Poll::Ready(Ok(0))) => {
+                    socket.close();
+                    self.activity = now;
+                }
+                Ok(Poll::Ready(Ok(_))) => self.activity = now,
+                _ => socket.abort(),
+            }
+        }
+    }
+}
+
+struct UdpPort {
+    handle: SocketHandle,
+    activity: Instant,
+}
+
+pub(super) struct Stack {
+    source: Ipv4Addr,
+    start: Instant,
+    last_tick: Instant,
+    link: Link,
+    iface: Interface,
+    sockets: SocketSet<'static>,
+    tcp: HashMap<Pair, TcpFlow>,
+    udp: HashMap<u16, UdpPort>,
+    pairs: HashMap<Pair, Instant>,
+    opened: Vec<(SocketAddrV4, DuplexStream)>,
+    datagrams: Vec<Datagram>,
+}
+
+impl Stack {
+    pub(super) fn new(source: Ipv4Addr) -> Self {
+        let mut link = Link::default();
+        // This address exists only in smoltcp. It is not assigned on Windows.
+        let mut iface = interface(&mut link, Ipv4Addr::new(192, 0, 2, 254));
+        iface.set_any_ip(true);
+        let start = Instant::now();
+        Self {
+            source,
+            start,
+            last_tick: start,
+            link,
+            iface,
+            sockets: SocketSet::new(vec![]),
+            tcp: HashMap::new(),
+            udp: HashMap::new(),
+            pairs: HashMap::new(),
+            opened: vec![],
+            datagrams: vec![],
+        }
+    }
+
+    pub(super) fn ingest(&mut self, packet: &[u8]) {
+        if packet.len() <= MTU && self.link.inbound.len() < PACKETS {
+            self.link.inbound.push_back(packet.to_vec());
+        }
+    }
+
+    pub(super) fn take_open(&mut self) -> Vec<(SocketAddrV4, DuplexStream)> {
+        std::mem::take(&mut self.opened)
+    }
+
+    pub(super) fn take_udp(&mut self) -> Vec<Datagram> {
+        std::mem::take(&mut self.datagrams)
+    }
+
+    pub(super) fn reply_udp(
+        &mut self,
+        client: SocketAddrV4,
+        peer: SocketAddrV4,
+        data: &[u8],
+    ) -> bool {
+        if data.len() > UDP_PAYLOAD {
+            return false;
+        }
+        let Some(last) = self.pairs.get_mut(&(client, peer)) else {
+            return false;
+        };
+        let Some(port) = self.udp.get_mut(&peer.port()) else {
+            return false;
+        };
+        let mut metadata = udp::UdpMetadata::from(client);
+        metadata.local_address = Some((*peer.ip()).into());
+        if self
+            .sockets
+            .get_mut::<udp::Socket>(port.handle)
+            .send_slice(data, metadata)
+            .is_err()
+        {
+            return false;
+        }
+        // The socket pump follows tick(). Use the same monotonic clock for
+        // both directions so an inbound-only stream keeps its mapping alive.
+        *last = self.last_tick;
+        port.activity = self.last_tick;
+        true
+    }
+
+    fn listen(&mut self, pair: Pair, now: Instant) {
+        if self.tcp.len() >= TCP_LIMIT || self.tcp.contains_key(&pair) {
+            return;
+        }
+        let buffer = || tcp::SocketBuffer::new(vec![0; TCP_BUFFER]);
+        let mut socket = tcp::Socket::new(buffer(), buffer());
+        socket.set_nagle_enabled(false);
+        socket.set_ack_delay(None);
+        if socket.listen(pair.1).is_ok() {
+            self.tcp.insert(
+                pair,
+                TcpFlow {
+                    handle: self.sockets.add(socket),
+                    activity: now,
+                    pipe: None,
+                    fin_sent: false,
+                },
+            );
+        }
+    }
+
+    fn bind(&mut self, port: u16, now: Instant) -> bool {
+        if self.udp.contains_key(&port) {
+            return true;
+        }
+        if self.udp.len() >= UDP_LIMIT {
+            return false;
+        }
+        let buffer =
+            || udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 64], vec![0; 64 * 1024]);
+        let mut socket = udp::Socket::new(buffer(), buffer());
+        if socket.bind(port).is_err() {
+            return false;
+        }
+        self.udp.insert(
+            port,
+            UdpPort {
+                handle: self.sockets.add(socket),
+                activity: now,
+            },
+        );
+        true
+    }
+
+    fn ingress(&mut self, clock: Clock, now: Instant) {
+        while self.link.outbound.len() < PACKETS {
+            let Some(frame) = self.link.inbound.front() else {
+                break;
+            };
+            let Some(admission) = admit(frame, self.source) else {
+                self.link.inbound.pop_front();
+                continue;
+            };
+            match admission {
+                Admission::Syn(pair) => self.listen(pair, now),
+                Admission::Udp(port) if !self.bind(port, now) => {
+                    self.link.inbound.pop_front();
+                    continue;
+                }
+                _ => {}
+            }
+            // Install each listener just before its own SYN. A later SYN,
+            // even in this batch, must not steal an unused listener.
+            self.iface
+                .poll_ingress_single(clock, &mut self.link, &mut self.sockets);
+            if let Admission::Tcp(pair) | Admission::Syn(pair) = admission {
+                if let Some(flow) = self.tcp.get(&pair) {
+                    if matches!(
+                        self.sockets.get::<tcp::Socket>(flow.handle).state(),
+                        tcp::State::Listen | tcp::State::Closed
+                    ) {
+                        self.sockets.remove(flow.handle);
+                        self.tcp.remove(&pair);
+                    }
+                }
+            }
+        }
+    }
+
+    fn drain_udp(&mut self, now: Instant) {
+        self.pairs
+            .retain(|_, t| now.saturating_duration_since(*t) < UDP_IDLE);
+        self.udp.retain(|&port, entry| {
+            let socket = self.sockets.get_mut::<udp::Socket>(entry.handle);
+            while let Ok((payload, info)) = socket.recv() {
+                let (IpAddress::Ipv4(src), Some(IpAddress::Ipv4(dst))) =
+                    (info.endpoint.addr, info.local_address)
+                else {
+                    continue;
+                };
+                let pair = (
+                    SocketAddrV4::new(src, info.endpoint.port),
+                    SocketAddrV4::new(dst, port),
+                );
+                if src != self.source
+                    || pair.0.port() == 0
+                    || !super::public_ip(dst)
+                    || payload.len() > UDP_PAYLOAD
+                    || self.datagrams.len() >= PACKETS
+                    || (self.pairs.len() >= UDP_LIMIT && !self.pairs.contains_key(&pair))
+                {
+                    continue;
+                }
+                self.pairs.insert(pair, now);
+                self.datagrams.push((pair.0, pair.1, payload.to_vec()));
+                entry.activity = now;
+            }
+            if now.saturating_duration_since(entry.activity) >= UDP_IDLE {
+                self.sockets.remove(entry.handle);
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    pub(super) fn tick(&mut self, now: Instant) -> Vec<Vec<u8>> {
+        let now = self.last_tick.max(now);
+        self.last_tick = now;
+        let clock =
+            Clock::from_micros(now.saturating_duration_since(self.start).as_micros() as i64);
+        self.ingress(clock, now);
+        self.drain_udp(now);
+        for (&(_, destination), flow) in &mut self.tcp {
+            let socket = self.sockets.get_mut::<tcp::Socket>(flow.handle);
+            if socket.may_send() && flow.pipe.is_none() {
+                if self.opened.len() >= TCP_LIMIT {
+                    socket.abort();
+                    continue;
+                }
+                let (local, remote) = duplex(PIPE_BUFFER);
+                flow.pipe = Some(local);
+                self.opened.push((destination, remote));
+                flow.activity = now;
+            }
+            flow.pump(socket, now);
+            let budget = if flow.pipe.is_none() { 15 } else { 600 };
+            if now.saturating_duration_since(flow.activity) >= Duration::from_secs(budget) {
+                socket.abort();
+            }
+        }
+        self.iface.poll(clock, &mut self.link, &mut self.sockets);
+        self.tcp.retain(|_, flow| {
+            let socket = self.sockets.get::<tcp::Socket>(flow.handle);
+            // TIME-WAIT can still contain unread data if the remote end
+            // closed first and the client combined its final bytes and FIN.
+            if socket.is_active() || (socket.state() == tcp::State::TimeWait && socket.can_recv()) {
+                true
+            } else {
+                self.sockets.remove(flow.handle);
+                false
+            }
+        });
+        std::mem::take(&mut self.link.outbound)
+    }
+}
+
+enum Admission {
+    Tcp(Pair),
+    Syn(Pair),
+    Udp(u16),
+    Fragment,
+}
+
+fn admit(bytes: &[u8], source: Ipv4Addr) -> Option<Admission> {
+    let ip = Ipv4Packet::new_checked(bytes).ok()?;
+    if ip.version() != 4
+        || usize::from(ip.total_len()) != bytes.len()
+        || ip.src_addr() != source
+        || !super::public_ip(ip.dst_addr())
+        || ip.dst_addr() == source
+        || !ip.verify_checksum()
+    {
+        return None;
+    }
+    let payload = ip.payload();
+    match ip.next_header() {
+        IpProtocol::Tcp if !ip.more_frags() && ip.frag_offset() == 0 => {
+            let tcp = TcpPacket::new_checked(payload).ok()?;
+            if tcp.src_port() == 0 || tcp.dst_port() == 0 {
+                return None;
+            }
+            let pair = (
+                SocketAddrV4::new(source, tcp.src_port()),
+                SocketAddrV4::new(ip.dst_addr(), tcp.dst_port()),
+            );
+            if tcp.syn() && !tcp.ack() && !tcp.rst() && !tcp.fin() {
+                if !tcp.verify_checksum(&source.into(), &ip.dst_addr().into()) {
+                    return None;
+                }
+                Some(Admission::Syn(pair))
+            } else {
+                Some(Admission::Tcp(pair))
+            }
+        }
+        IpProtocol::Udp => {
+            if payload.is_empty()
+                || ip.more_frags() && payload.len() % 8 != 0
+                || usize::from(ip.frag_offset()) + payload.len() > UDP_PAYLOAD + 8
+            {
+                return None;
+            }
+            if ip.frag_offset() != 0 {
+                return Some(Admission::Fragment);
+            }
+            if payload.len() < 8 {
+                return None;
+            }
+            let udp = UdpPacket::new_unchecked(payload);
+            if udp.src_port() == 0
+                || udp.dst_port() == 0
+                || udp.len() < 8
+                || !ip.more_frags() && usize::from(udp.len()) != payload.len()
+                || usize::from(udp.len()) > UDP_PAYLOAD + 8
+            {
+                return None;
+            }
+            Some(Admission::Udp(udp.dst_port()))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests;

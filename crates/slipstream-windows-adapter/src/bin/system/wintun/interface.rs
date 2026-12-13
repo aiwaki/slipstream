@@ -1,0 +1,383 @@
+//! IP Helper mutations are limited to the LUID returned by CreateAdapter.
+//! Keep exact rows only after successful creation, including on partial startup.
+use super::{ADDRESS, MTU};
+use std::io;
+use std::net::Ipv4Addr;
+use std::ptr;
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    ConvertInterfaceIndexToLuid, ConvertInterfaceLuidToIndex, CreateIpForwardEntry2,
+    CreateUnicastIpAddressEntry, DeleteIpForwardEntry2, DeleteUnicastIpAddressEntry, FreeMibTable,
+    GetIfTable2, GetIpForwardEntry2, GetIpForwardTable2, GetIpInterfaceEntry,
+    GetUnicastIpAddressEntry, GetUnicastIpAddressTable, InitializeIpForwardEntry,
+    InitializeUnicastIpAddressEntry, SetIpInterfaceEntry, MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW,
+    MIB_UNICASTIPADDRESS_ROW,
+};
+use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
+use windows_sys::Win32::Networking::WinSock::{
+    IpDadStatePreferred, AF_INET, IN_ADDR, IN_ADDR_0, MIB_IPPROTO_NETMGMT, SOCKADDR_IN,
+    SOCKADDR_INET,
+};
+
+fn status(action: &str, code: u32) -> io::Result<()> {
+    if code == 0 {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "{action}: {}",
+        io::Error::from_raw_os_error(code as i32)
+    )))
+}
+
+fn absent(code: u32) -> bool {
+    matches!(code, ERROR_FILE_NOT_FOUND | ERROR_NOT_FOUND)
+}
+
+fn ipv4(addr: Ipv4Addr) -> SOCKADDR_INET {
+    SOCKADDR_INET {
+        Ipv4: SOCKADDR_IN {
+            sin_family: AF_INET,
+            sin_addr: IN_ADDR {
+                S_un: IN_ADDR_0 {
+                    S_addr: u32::from_ne_bytes(addr.octets()),
+                },
+            },
+            ..Default::default()
+        },
+    }
+}
+
+fn matches_ipv4(addr: SOCKADDR_INET, expected: Ipv4Addr) -> bool {
+    // SAFETY: check the family before accessing the IPv4 arm.
+    unsafe {
+        addr.si_family == AF_INET
+            && addr.Ipv4.sin_addr.S_un.S_addr.to_ne_bytes() == expected.octets()
+    }
+}
+
+// IP Helper tables are variable-length native allocations with one statically
+// declared element. Derive a raw pointer to the tail, never index that array.
+macro_rules! table_any {
+    ($get:ident ($($arg:expr),*), $predicate:expr) => {{
+        let mut table = ptr::null_mut();
+        status(stringify!($get), unsafe { $get($($arg,)* &mut table) })?;
+        if table.is_null() {
+            return Err(io::Error::other("missing IP Helper table"));
+        }
+        // SAFETY: the successful call owns NumEntries initialized rows until
+        // FreeMibTable. This block returns a boolean only, never a borrowed row.
+        let entries = unsafe {
+            std::slice::from_raw_parts(
+                ptr::addr_of!((*table).Table).cast::<_>(),
+                (*table).NumEntries as usize,
+            )
+        };
+        let found = entries.iter().any($predicate);
+        unsafe { FreeMibTable(table.cast()) };
+        found
+    }};
+}
+
+pub(super) fn check_address() -> io::Result<()> {
+    if table_any!(
+        GetUnicastIpAddressTable(AF_INET),
+        |row: &MIB_UNICASTIPADDRESS_ROW| matches_ipv4(row.Address, ADDRESS)
+    ) {
+        return Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            "192.0.2.1 is already in use",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn wait_for_removal(luid: NET_LUID_LH) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        // Check the final state independently. A successful delete request is
+        // not proof that pending interface and route changes have settled.
+        let present = table_any!(
+            GetIfTable2(),
+            |row: &windows_sys::Win32::NetworkManagement::IpHelper::MIB_IF_ROW2| unsafe {
+                row.InterfaceLuid.Value == luid.Value
+            }
+        ) || table_any!(
+            GetIpForwardTable2(AF_INET),
+            |row: &MIB_IPFORWARD_ROW2| unsafe { row.InterfaceLuid.Value == luid.Value }
+        ) || table_any!(
+            GetUnicastIpAddressTable(AF_INET),
+            |row: &MIB_UNICASTIPADDRESS_ROW| unsafe { row.InterfaceLuid.Value == luid.Value }
+        );
+        if !present {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Wintun adapter, routes or address removal unconfirmed",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+pub(super) struct Interface {
+    luid: NET_LUID_LH,
+    pub(super) index: u32,
+    address: Option<MIB_UNICASTIPADDRESS_ROW>,
+    routes: Vec<MIB_IPFORWARD_ROW2>,
+}
+
+impl Interface {
+    pub(super) fn new(luid: NET_LUID_LH) -> io::Result<Self> {
+        let mut index = 0;
+        status("ConvertInterfaceLuidToIndex", unsafe {
+            ConvertInterfaceLuidToIndex(&luid, &mut index)
+        })?;
+        let interface = Self {
+            luid,
+            index,
+            address: None,
+            routes: Vec::new(),
+        };
+        interface.check_identity()?;
+        Ok(interface)
+    }
+
+    fn check_identity(&self) -> io::Result<()> {
+        let mut observed = NET_LUID_LH::default();
+        status("ConvertInterfaceIndexToLuid", unsafe {
+            ConvertInterfaceIndexToLuid(self.index, &mut observed)
+        })?;
+        if self.index == 0 || unsafe { self.luid.Value == 0 || self.luid.Value != observed.Value } {
+            return Err(io::Error::other("Wintun interface identity changed"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn configure(&mut self) -> io::Result<()> {
+        let mut config = MIB_IPINTERFACE_ROW {
+            Family: AF_INET,
+            InterfaceLuid: self.luid,
+            InterfaceIndex: self.index,
+            ..Default::default()
+        };
+        status("GetIpInterfaceEntry", unsafe {
+            GetIpInterfaceEntry(&mut config)
+        })?;
+        if config.InterfaceIndex != self.index
+            || unsafe { config.InterfaceLuid.Value != self.luid.Value }
+        {
+            return Err(io::Error::other("Unexpected IPv4 interface"));
+        }
+        // SetIpInterfaceEntry requires SitePrefixLength=0 for IPv4.
+        config.SitePrefixLength = 0;
+        config.NlMtu = MTU as u32;
+        status("SetIpInterfaceEntry", unsafe {
+            SetIpInterfaceEntry(&mut config)
+        })?;
+        status("Read back Wintun MTU", unsafe {
+            GetIpInterfaceEntry(&mut config)
+        })?;
+        if config.NlMtu != MTU as u32 {
+            return Err(io::Error::other("Wintun MTU not applied"));
+        }
+        check_address()?;
+        let mut row = MIB_UNICASTIPADDRESS_ROW::default();
+        unsafe { InitializeUnicastIpAddressEntry(&mut row) };
+        row.InterfaceLuid = self.luid;
+        row.InterfaceIndex = self.index;
+        row.Address = ipv4(ADDRESS);
+        row.OnLinkPrefixLength = 32;
+        row.SkipAsSource = false;
+        row.DadState = IpDadStatePreferred;
+        status("CreateUnicastIpAddressEntry", unsafe {
+            CreateUnicastIpAddressEntry(&row)
+        })?;
+        self.address = Some(row);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let mut observed = row;
+            status("GetUnicastIpAddressEntry", unsafe {
+                GetUnicastIpAddressEntry(&mut observed)
+            })?;
+            if !self.matches_address(observed) {
+                return Err(io::Error::other("Wintun address changed"));
+            }
+            if observed.DadState == IpDadStatePreferred {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Wintun address not ready",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn matches_address(&self, row: MIB_UNICASTIPADDRESS_ROW) -> bool {
+        row.InterfaceIndex == self.index
+            && unsafe { row.InterfaceLuid.Value == self.luid.Value }
+            && matches_ipv4(row.Address, ADDRESS)
+            && row.OnLinkPrefixLength == 32
+            && !row.SkipAsSource
+    }
+
+    pub(super) fn add_route(&mut self, network: Ipv4Addr, length: u8) -> io::Result<()> {
+        if !valid_prefix(network, length) || self.routes.len() >= 256 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid or excessive Wintun prefixes",
+            ));
+        }
+        self.check_identity()?;
+        if table_any!(GetIpForwardTable2(AF_INET), |row: &MIB_IPFORWARD_ROW2| row
+            .DestinationPrefix
+            .PrefixLength
+            == length
+            && matches_ipv4(row.DestinationPrefix.Prefix, network))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "capture prefix already routed",
+            ));
+        }
+        let mut row = MIB_IPFORWARD_ROW2::default();
+        unsafe { InitializeIpForwardEntry(&mut row) };
+        row.InterfaceLuid = self.luid;
+        row.InterfaceIndex = self.index;
+        row.DestinationPrefix.Prefix = ipv4(network);
+        row.DestinationPrefix.PrefixLength = length;
+        row.SitePrefixLength = length;
+        row.NextHop = ipv4(Ipv4Addr::UNSPECIFIED);
+        row.Protocol = MIB_IPPROTO_NETMGMT;
+        row.Metric = 5;
+        row.Loopback = false;
+        row.AutoconfigureAddress = false;
+        row.Publish = false;
+        row.Immortal = false;
+        status("CreateIpForwardEntry2", unsafe {
+            CreateIpForwardEntry2(&row)
+        })?;
+        self.routes.push(row);
+        let mut observed = row;
+        status("GetIpForwardEntry2", unsafe {
+            GetIpForwardEntry2(&mut observed)
+        })?;
+        match_route(row, observed)
+    }
+
+    pub(super) fn remove(&mut self) -> io::Result<()> {
+        self.check_identity()?;
+        let mut result = Ok(());
+        for row in self.routes.drain(..).rev() {
+            if let Err(e) = remove_route(row) {
+                result = result.and(Err(e));
+            }
+        }
+        if let Some(row) = self.address.take() {
+            let mut observed = row;
+            let code = unsafe { GetUnicastIpAddressEntry(&mut observed) };
+            if !absent(code) {
+                status("GetUnicastIpAddressEntry at close", code)?;
+                if !self.matches_address(observed) {
+                    return Err(io::Error::other(
+                        "refusing to remove changed Wintun address",
+                    ));
+                }
+                let code = unsafe { DeleteUnicastIpAddressEntry(&row) };
+                if !absent(code) {
+                    status("DeleteUnicastIpAddressEntry", code)?;
+                }
+            }
+        }
+        result
+    }
+}
+
+fn valid_prefix(network: Ipv4Addr, length: u8) -> bool {
+    use std::sync::OnceLock;
+    // Both endpoints can be public while the range encloses a LAN.
+    // Require containment in a single non-reserved block of the plan.
+    static PUBLIC: OnceLock<Vec<crate::routes::Net>> = OnceLock::new();
+    (1..=32).contains(&length)
+        && network.to_bits().trailing_zeros() >= u32::from(32 - length)
+        && PUBLIC
+            .get_or_init(|| crate::routes::plan(&[]))
+            .iter()
+            .any(|block| block.1 <= length && block.contains(network))
+}
+
+fn match_route(row: MIB_IPFORWARD_ROW2, observed: MIB_IPFORWARD_ROW2) -> io::Result<()> {
+    // SAFETY: all rows in the owner ledger have an IPv4 destination.
+    let network = Ipv4Addr::from(
+        unsafe { row.DestinationPrefix.Prefix.Ipv4.sin_addr.S_un.S_addr }.to_ne_bytes(),
+    );
+    if observed.InterfaceIndex != row.InterfaceIndex
+        || unsafe { observed.InterfaceLuid.Value != row.InterfaceLuid.Value }
+        || !matches_ipv4(observed.DestinationPrefix.Prefix, network)
+        || observed.DestinationPrefix.PrefixLength != row.DestinationPrefix.PrefixLength
+        || !matches_ipv4(observed.NextHop, Ipv4Addr::UNSPECIFIED)
+        || observed.Metric != row.Metric
+        || observed.Protocol != row.Protocol
+    {
+        return Err(io::Error::other("Wintun route identity changed"));
+    }
+    Ok(())
+}
+
+fn remove_route(row: MIB_IPFORWARD_ROW2) -> io::Result<()> {
+    let mut observed = row;
+    let code = unsafe { GetIpForwardEntry2(&mut observed) };
+    if absent(code) {
+        return Ok(());
+    }
+    status("GetIpForwardEntry2 at close", code)?;
+    match_route(row, observed)?;
+    let code = unsafe { DeleteIpForwardEntry2(&row) };
+    if !absent(code) {
+        status("DeleteIpForwardEntry2", code)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_aligned_non_default_prefixes() {
+        let host = Ipv4Addr::new(1, 2, 3, 4);
+        assert!(valid_prefix(host, 32));
+        assert!(valid_prefix(Ipv4Addr::new(1, 2, 3, 0), 24));
+        assert!(!valid_prefix(host, 24));
+        assert!(!valid_prefix(host, 33));
+        assert!(!valid_prefix(Ipv4Addr::UNSPECIFIED, 0));
+        assert!(!valid_prefix(Ipv4Addr::new(8, 0, 0, 0), 5));
+        assert!(!valid_prefix(ADDRESS, 32));
+        for network in crate::routes::plan(&[]) {
+            assert!(valid_prefix(network.0, network.1));
+        }
+    }
+    #[test]
+    fn different_luid_or_metric_refuses_route_removal() {
+        let row = MIB_IPFORWARD_ROW2 {
+            NextHop: ipv4(Ipv4Addr::UNSPECIFIED),
+            InterfaceIndex: 12,
+            InterfaceLuid: NET_LUID_LH { Value: 65 },
+            ..Default::default()
+        };
+        let mut row = row;
+        row.DestinationPrefix.Prefix = ipv4(Ipv4Addr::new(8, 8, 8, 8));
+        row.DestinationPrefix.PrefixLength = 32;
+        assert!(match_route(row, row).is_ok());
+        let mut other = row;
+        other.InterfaceLuid.Value = 66;
+        assert!(match_route(row, other).is_err());
+        other = row;
+        other.Metric = 9;
+        assert!(match_route(row, other).is_err());
+    }
+}

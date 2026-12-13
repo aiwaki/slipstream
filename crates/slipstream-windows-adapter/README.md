@@ -1,5 +1,69 @@
 # Slipstream Windows Adapter
 
+## System Preview
+
+Use the **System Preview** ZIP to test a desktop app such as Discord.
+The [Browser Preview](#browser-preview) installer below runs a separate
+browser profile and leaves other apps alone. Neither preview runs as a
+Windows service.
+
+Choose `Slipstream-System-Preview-arm64.zip` for Windows on ARM, including
+Apple silicon VMs, or `Slipstream-System-Preview-x64.zip` for Intel and AMD.
+Extract **all** files to one local folder. Keep the Wintun archive, DLL
+and license beside the unsigned Slipstream executable. Open PowerShell in
+that folder and check the package and uplink without changing any routes.
+
+```powershell
+.\slipstream-windows-system.exe --check
+```
+
+Activation temporarily changes Windows routes and can interrupt existing
+connections. Use a test machine with a single IPv4 uplink. In an
+administrator PowerShell window in the same folder, run a timed trial.
+
+```powershell
+.\slipstream-windows-system.exe --trial 90
+```
+
+Once routing is active, open the desktop app to establish fresh connections.
+The trial stops automatically after 90 seconds. For a longer session, use
+`--start` instead and press **Ctrl+C** to stop. Wait for
+`Adapter removed. Original IPv4 routes verified.` before closing the window.
+The shared Wintun driver may remain installed.
+
+Only outbound TCP and UDP to public IPv4 destinations are supported.
+Private networks, IPv6 and existing more-specific routes keep their normal
+paths. The preview leaves DNS and proxy settings unchanged. It handles up
+to 256 TCP and 256 UDP flows, with UDP payloads up to 4,068 bytes. Check
+audio in both directions and actual stream playback separately. Packet
+counters cannot confirm either.
+
+Discord, YouTube and all UDP stay local. Geph is off by default. For
+reviewed geo-exit sites on TCP 443, `--start` accepts
+`--geph-exe ABSOLUTE_PATH --geph-socks-port PORT` for an already running
+loopback client. The timed trial runs without Geph.
+
+The optional [system smoke test](../../scripts/windows-preview/system-smoke.ps1)
+accepts `-Directory` and `-ExpectedSha256` (the hash of the built EXE).
+By default it runs only preflight. In a test VM, add `-Trial` to request
+elevation for the 90-second client, check HTTPS to example.com and UDP
+to stun.cloudflare.com, then compare the IPv4 routes, DNS servers, user
+proxy settings and preview adapter count with their starting values.
+The test does not launch Discord or need a user account for any site.
+
+### Build the ZIP
+
+From the repository root, use Rust 1.91 or later for the optional packet
+stack, the native MSVC target and the original
+[pinned Wintun archive](../../vendor/wintun/SOURCE.json). For x64, change
+the target to `x86_64-pc-windows-msvc` and the package architecture to `x64`.
+
+```powershell
+$manifest = "crates/slipstream-windows-adapter/Cargo.toml"
+cargo build --locked --release --manifest-path $manifest --target aarch64-pc-windows-msvc --features system-preview --bin slipstream-windows-system
+python scripts/windows-preview/build_system.py --arch arm64 --wintun .\wintun-0.14.1.zip --out-dir crates/slipstream-windows-adapter/target/dist/system-preview
+```
+
 ## Browser Preview
 
 Use the **arm64** installer on a Windows ARM PC or Windows 11 on Apple

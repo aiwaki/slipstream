@@ -1,0 +1,283 @@
+//! Single-owner foreground Wintun session. Never opens an existing adapter,
+//! removes the shared driver, changes DNS or mutates a physical interface.
+mod api;
+mod interface;
+
+use api::{Api, Handle};
+use interface::Interface;
+use std::io;
+use std::net::Ipv4Addr;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
+use std::ptr;
+use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NO_MORE_ITEMS};
+use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
+
+const ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
+const MTU: usize = 1420;
+const RING_CAPACITY: u32 = 4 * 1024 * 1024;
+const INSTANCE: &str = r"Global\SlipstreamSystemPreview";
+
+fn require_elevation() -> io::Result<()> {
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let mut raw = ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: OpenProcessToken returned a live handle. The query fills a
+    // single TOKEN_ELEVATION structure and returns its size.
+    let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut elevation = TOKEN_ELEVATION::default();
+    let size = size_of::<TOKEN_ELEVATION>() as u32;
+    let mut returned = 0;
+    if unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenElevation,
+            ptr::from_mut(&mut elevation).cast(),
+            size,
+            &mut returned,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if returned != size || elevation.TokenIsElevated == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Run the system preview from an elevated administrator console",
+        ));
+    }
+    Ok(())
+}
+
+fn acquire(name: &str) -> io::Result<OwnedHandle> {
+    use windows_sys::Win32::Foundation::{GetLastError, SetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    let name: Vec<_> = name.encode_utf16().chain([0]).collect();
+    // Only the creator may proceed. Never wait on or trust a pre-created
+    // mutex. Retaining its non-inheritable handle reserves the name until
+    // adapter teardown, without thread ownership or ReleaseMutex.
+    let (raw, error) = unsafe {
+        SetLastError(0);
+        let raw = CreateMutexW(ptr::null(), 0, name.as_ptr());
+        (raw, GetLastError())
+    };
+    if raw.is_null() {
+        return Err(io::Error::from_raw_os_error(error as i32));
+    }
+    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+    if error == ERROR_ALREADY_EXISTS {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "Slipstream system preview is already active or the instance name is occupied",
+        ));
+    }
+    Ok(handle)
+}
+
+pub(super) struct Tun {
+    api: Api,
+    adapter: Handle,
+    session: Handle,
+    luid: NET_LUID_LH,
+    interface: Option<Interface>,
+    _instance: OwnedHandle,
+}
+
+impl Tun {
+    // Preflight performs signature and hash checks without loading a DLL,
+    // creating a device or mutating any row.
+    pub(super) fn verify(artifacts: &Path) -> io::Result<()> {
+        api::admit(artifacts)?;
+        interface::check_address()
+    }
+
+    pub(super) fn open(artifacts: &Path) -> io::Result<Self> {
+        require_elevation()?;
+        let instance = acquire(INSTANCE)?;
+        let pinned = api::admit(artifacts)?;
+        interface::check_address()?;
+        let api = Api::load(pinned)?;
+        let nonce =
+            getrandom::u64().map_err(|_| io::Error::other("adapter randomness unavailable"))?;
+        let name: Vec<_> = format!("Slipstream-{nonce:016x}\0")
+            .encode_utf16()
+            .collect();
+        let kind: Vec<_> = "Slipstream\0".encode_utf16().collect();
+        // SAFETY: name and tunnel type are NUL-terminated. Wintun chooses
+        // a new adapter GUID. A failed create never falls back to open.
+        let adapter = unsafe { (api.create)(name.as_ptr(), kind.as_ptr(), ptr::null()) };
+        if adapter.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let mut tun = Self {
+            api,
+            adapter,
+            session: ptr::null_mut(),
+            luid: NET_LUID_LH::default(),
+            interface: None,
+            _instance: instance,
+        };
+        if let Err(e) = tun.start() {
+            if let Err(cleanup) = tun.close() {
+                return Err(io::Error::other(format!("{e}. Wintun cleanup: {cleanup}")));
+            }
+            return Err(e);
+        }
+        Ok(tun)
+    }
+
+    fn start(&mut self) -> io::Result<()> {
+        // SAFETY: the unique adapter is open and remains owned by this Tun.
+        unsafe { (self.api.luid)(self.adapter, &mut self.luid) };
+        if unsafe { self.luid.Value } == 0 {
+            return Err(io::Error::other("missing Wintun interface identity"));
+        }
+        self.session = unsafe { (self.api.start)(self.adapter, RING_CAPACITY) };
+        if self.session.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        self.interface
+            .insert(Interface::new(self.luid)?)
+            .configure()
+    }
+
+    pub(super) fn index(&self) -> u32 {
+        self.interface.as_ref().expect("active Wintun").index
+    }
+
+    pub(super) fn add_route(&mut self, network: Ipv4Addr, length: u8) -> io::Result<()> {
+        self.interface
+            .as_mut()
+            .expect("active Wintun")
+            .add_route(network, length)
+    }
+
+    pub(super) fn recv(&mut self) -> io::Result<Option<Vec<u8>>> {
+        let mut size = 0;
+        // SAFETY: session has a single reader. Copy the accepted portion
+        // before releasing the ring slot on both accepted and discarded data.
+        let data = unsafe { (self.api.receive)(self.session, &mut size) };
+        if data.is_null() {
+            let error = io::Error::last_os_error();
+            return if error.raw_os_error() == Some(ERROR_NO_MORE_ITEMS as i32) {
+                Ok(None)
+            } else {
+                Err(error)
+            };
+        }
+        let packet = if (20..=MTU).contains(&(size as usize)) {
+            let bytes = unsafe { std::slice::from_raw_parts(data, size as usize) };
+            for_adapter(bytes, 12).then(|| bytes.to_vec())
+        } else {
+            None
+        };
+        unsafe { (self.api.release)(self.session, data) };
+        Ok(packet)
+    }
+
+    pub(super) fn send(&mut self, packet: &[u8]) -> io::Result<()> {
+        if !for_adapter(packet, 16) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected IPv4 packet for Wintun",
+            ));
+        }
+        let data = unsafe { (self.api.allocate)(self.session, packet.len() as u32) };
+        if data.is_null() {
+            let error = io::Error::last_os_error();
+            return if error.raw_os_error() == Some(ERROR_BUFFER_OVERFLOW as i32) {
+                Err(io::ErrorKind::WouldBlock.into())
+            } else {
+                Err(error)
+            };
+        }
+        // SAFETY: exactly packet.len() bytes were allocated in the ring.
+        // No fallible operation may intervene before the matching send.
+        unsafe {
+            ptr::copy_nonoverlapping(packet.as_ptr(), data, packet.len());
+            (self.api.send)(self.session, data);
+        }
+        Ok(())
+    }
+
+    pub(super) fn close(mut self) -> io::Result<()> {
+        self.shutdown()
+    }
+
+    fn shutdown(&mut self) -> io::Result<()> {
+        if self.adapter.is_null() {
+            return Ok(());
+        }
+        // Even when a row was modified externally or an IP Helper call
+        // fails, always end our session and release our creation handle.
+        let rows = self
+            .interface
+            .take()
+            .map_or(Ok(()), |mut iface| iface.remove());
+        if !self.session.is_null() {
+            unsafe { (self.api.end)(self.session) };
+            self.session = ptr::null_mut();
+        }
+        unsafe { (self.api.close)(self.adapter) };
+        self.adapter = ptr::null_mut();
+        if unsafe { self.luid.Value } != 0 {
+            interface::wait_for_removal(self.luid)?;
+        }
+        rows
+    }
+}
+
+impl Drop for Tun {
+    fn drop(&mut self) {
+        if let Err(e) = self.shutdown() {
+            eprintln!("Wintun cleanup: {e}");
+        }
+    }
+}
+
+fn for_adapter(bytes: &[u8], offset: usize) -> bool {
+    (20..=MTU).contains(&bytes.len())
+        && bytes[0] >> 4 == 4
+        && (20..=bytes.len()).contains(&(usize::from(bytes[0] & 15) * 4))
+        && usize::from(u16::from_be_bytes([bytes[2], bytes[3]])) == bytes.len()
+        && bytes[offset..offset + 4] == ADDRESS.octets()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn refuses_concurrent_preview_until_owner_exits() {
+        let name = format!(r"Local\Slipstream-Test-{:016x}", getrandom::u64().unwrap());
+        let owner = acquire(&name).unwrap();
+        assert_eq!(
+            acquire(&name).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        drop(owner);
+        drop(acquire(&name).unwrap());
+    }
+
+    #[test]
+    fn ring_packets_require_local_endpoint_and_exact_ipv4_length() {
+        let mut frame = vec![0; MTU];
+        frame[0] = 0x45;
+        frame[2..4].copy_from_slice(&(MTU as u16).to_be_bytes());
+        frame[12..16].copy_from_slice(&ADDRESS.octets());
+        assert!(for_adapter(&frame, 12));
+        assert!(!for_adapter(&frame, 16));
+        assert!(!for_adapter(&frame[..19], 12));
+        assert!(!for_adapter(&frame[..MTU - 1], 12));
+        frame[0] = 0x60;
+        assert!(!for_adapter(&frame, 12));
+        frame[0] = 0x45;
+        frame.push(0);
+        frame[2..4].copy_from_slice(&((MTU + 1) as u16).to_be_bytes());
+        assert!(!for_adapter(&frame, 12));
+    }
+}

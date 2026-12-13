@@ -4,11 +4,17 @@ Slipstream does not build or sign a Windows kernel driver. This directory pins
 the official Wintun 0.14.1 package that is being evaluated for the Windows
 packet-adapter boundary.
 
-No Wintun binary is vendored here. A future Windows packaging workflow must
-download the exact archive recorded in `SOURCE.json`, verify its archive and
-architecture-specific DLL hashes, verify Authenticode and the recorded signer,
-and preserve the package's `LICENSE.txt`. It must distribute the unmodified
-official `wintun.dll` beside software that uses only the permitted Wintun API.
+No Wintun binary is vendored here. The [System Preview packager](../../scripts/windows-preview/build_system.py)
+checks the exact archive recorded in `SOURCE.json`, the native DLL and the
+license. It includes the original archive, unmodified `wintun.dll` and
+`LICENSE.txt` alongside the foreground executable. The executable verifies
+the package and Authenticode signer before activation. Only the permitted
+Wintun API may be used.
+
+The [foreground preview](../../crates/slipstream-windows-adapter/README.md#system-preview)
+can create temporary public IPv4 routes on explicit administrator request.
+It is separate from the service host, the disposable fixtures below and
+production release qualification.
 
 The source record is not permission to activate a production TUN adapter. A
 feature-gated disposable-CI fixture may load only the already-admitted DLL,

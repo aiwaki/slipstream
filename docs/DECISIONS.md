@@ -1,5 +1,43 @@
 # Decisions
 
+### 2026-12-13 — Foreground Windows System Preview
+
+The `system-preview` binary is a separate, optional user-initiated test
+path. It runs in the foreground with elevation for `--trial 90` or
+`--start`. The no-argument command and `--check` only verify artifacts
+and inspect the uplink. No activation by the service, at login, during
+installation, or after a crash. Never open an existing adapter or remove
+the shared driver. Require one native image of the right architecture,
+the pinned Wintun archive, DLL, publisher and license, and a single owner.
+
+On an unambiguous IPv4 uplink install only temporary, disjoint public
+prefixes. Keep existing more-specific routes, exclude nonpublic space and
+leave proxy, resolver, VPN configuration and IPv6 alone. Bind local TCP
+and UDP sockets to the original source and interface. Check the constrained
+route and watch for routing changes. Close on drift. Remove owned rows by
+identity, close the adapter and verify its disappearance and the baseline.
+This preview supports outbound TCP and UDP only. It is not a full VPN.
+
+For TLS on TCP 443, inspect only the first ClientHello record. No certificates,
+TLS termination, decrypted traffic, account material, or application replay.
+Unknown or opaque traffic keeps the numeric destination. Only consider
+alternative Discord addresses when a fresh public answer contains that
+destination. For protected local services always exclude Geph. UDP keeps
+its original peer including port 443. A separately enabled, verified
+loopback Geph may serve a reviewed GeoExit host on TCP 443 only with a
+matching address. Unlike CONNECT, a system socket already has an IP.
+Do not treat this mode as DNS privacy or as a kill switch.
+
+For both previews, spread concurrent cold Discord connections over current
+validated candidates. If a download stalls inside a TLS record in the first
+32 KiB of a Discord session, stop waiting after three seconds of silence.
+This shorter deadline never applies at a complete record boundary.
+Retain the normal timeout for large transfers and other services.
+Only on `updates.discord.com` in the initial Discord mode, write the
+first record header separately and wait 100 ms before the rest. The
+comparison for this origin did not generalize to the web login page.
+Keep the application's handshake bytes and never replay a request.
+
 ### 2026-12-13 — Windows Browser Preview 0.1.1
 
 This changes admission and resolution **only for the optional browser

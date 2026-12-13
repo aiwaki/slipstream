@@ -54,6 +54,60 @@ fn only_public_https_names_on_supported_routes() {
 }
 
 #[test]
+fn transparent_classification_never_assumes_geph_is_enabled() {
+    let s = session();
+    assert_eq!(
+        s.classify("ChatGPT.com"),
+        Some(classify_route_policy("chatgpt.com", &s.tables))
+    );
+    assert_eq!(s.route("chatgpt.com:443"), Request::Reject("geph_off"));
+    for invalid in [
+        "localhost",
+        "127.0.0.1",
+        "discord.com:443",
+        "discord.com/",
+        "x.home.arpa",
+    ] {
+        assert!(s.classify(invalid).is_none());
+    }
+}
+
+#[tokio::test]
+async fn transparent_client_starts_at_tls_and_receives_no_proxy_headers() {
+    let s = session();
+    let policy = s.classify("discord.com").unwrap();
+    let (mut client, inbound) = tokio::io::duplex(1024);
+    let (outbound, mut server) = pair().await;
+    let mut hello = vec![22, 3, 1, 0, 100, 1, 0, 0, 96];
+    hello.resize(105, 0);
+    let reply = [22, 3, 3, 0, 2, 2, 1];
+    timeout(Duration::from_secs(3), async {
+        tokio::join!(
+            s.relay_tls(inbound, outbound, &policy),
+            async {
+                client.write_all(&hello).await.unwrap();
+                client.shutdown().await.unwrap();
+                let mut bytes = Vec::new();
+                client.read_to_end(&mut bytes).await.unwrap();
+                assert_eq!(bytes, reply);
+            },
+            async {
+                let mut bytes = Vec::new();
+                server.read_to_end(&mut bytes).await.unwrap();
+                assert_eq!(bytes.len(), hello.len() + 10);
+                assert_eq!(&bytes[..5], &[22, 3, 1, 0, 5]);
+                server.write_all(&reply).await.unwrap();
+                server.shutdown().await.unwrap();
+            }
+        );
+    })
+    .await
+    .unwrap();
+    let stats = s.stats.lock().unwrap();
+    assert_eq!((stats.opened, stats.local, stats.geph), (1, 1, 0));
+}
+
+#[test]
 fn rejects_ambiguous_or_extra_input() {
     let s = session();
     let start = "CONNECT EXAMPLE.com:443 HTTP/1.1\r\n";
@@ -231,18 +285,25 @@ const MEDIA: &[(&str, &str)] = &[
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "renders the public Discord sign-in form in a fresh headless browser"]
 async fn public_discord_render() {
-    assert!(check_discord(1).await);
+    assert!(check_discord(1, false).await);
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "public updater origin in Edge, no installation identifiers or manifest requests"]
+async fn public_discord_update_origin() {
+    assert!(check_discord(1, true).await);
 }
 
 #[cfg(windows)]
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "up to three fresh renders reusing only the relay's in-memory route history"]
 async fn public_discord_recovery() {
-    assert!(check_discord(3).await);
+    assert!(check_discord(3, false).await);
 }
 
 #[cfg(windows)]
-async fn check_discord(limit: usize) -> bool {
+async fn check_discord(limit: usize, updater: bool) -> bool {
     use std::sync::Arc;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let local = listener.local_addr().unwrap();
@@ -250,7 +311,7 @@ async fn check_discord(limit: usize) -> bool {
     for pass in 1..=limit {
         println!("render {pass}/{limit}");
         *session.stats.lock().unwrap() = Stats::default();
-        if render_discord(&listener, &session).await {
+        if render_discord(&listener, &session, updater).await {
             return true;
         }
         if session.stats.lock().unwrap().switches == 0 {
@@ -261,11 +322,15 @@ async fn check_discord(limit: usize) -> bool {
 }
 
 #[cfg(windows)]
-async fn render_discord(listener: &TcpListener, session: &std::sync::Arc<Session>) -> bool {
+async fn render_discord(
+    listener: &TcpListener,
+    session: &std::sync::Arc<Session>,
+    updater: bool,
+) -> bool {
     use std::io::Read;
     use tokio::task::JoinSet;
     let local = listener.local_addr().unwrap();
-    let mut browser = crate::browser::discord_render(local.port()).unwrap();
+    let mut browser = crate::browser::discord_render(local.port(), updater).unwrap();
     let pid = browser.child.id();
     let mut tasks = JoinSet::new();
     let stdout = browser.child.stdout.take().unwrap();
@@ -279,6 +344,9 @@ async fn render_discord(listener: &TcpListener, session: &std::sync::Arc<Session
         (
             bytes.len(),
             html.contains("<input") && html.contains("type=\"password\"") && html.contains("<form"),
+            // This public root currently returns a nine-byte text/plain 404.
+            // An Edge error page also contains text, but not the expected body.
+            html.contains(">Not Found</pre>"),
         )
     });
     let mut tick = tokio::time::interval(Duration::from_millis(100));
@@ -308,8 +376,15 @@ async fn render_discord(listener: &TcpListener, session: &std::sync::Arc<Session
     };
     tasks.shutdown().await;
     browser.cleanup().unwrap();
-    let (size, form) = read.await.unwrap();
+    let (size, form, origin) = read.await.unwrap();
     let s = session.stats.lock().unwrap();
+    if updater {
+        println!(
+            "updater_origin={origin} exit_ok={status} dom_bytes={size} local={} geph={} error={:?}",
+            s.local, s.geph, s.last_error
+        );
+        return status && origin && s.local > 0 && s.geph == 0;
+    }
     println!("exit_ok={status} dom_bytes={size} form={form} relay={} opened={} local={} geph={} switches={} error={:?}",s.received,s.opened,s.local,s.geph,s.switches,s.last_error);
     status && form && s.local > 0 && s.geph == 0
 }
@@ -511,9 +586,47 @@ async fn cancelled_browser_preconnection_does_not_demote_the_host() {
     assert_eq!((stats.switches, stats.failed, stats.active), (0, 0, 0));
 }
 
+#[test]
+fn short_record_gap_only_during_early_discord_download() {
+    let s = session();
+    let discord = s.classify("discord.com").unwrap();
+    let mut data = records::Downstream::default();
+    assert_eq!(record_gap(&discord, &data), None);
+    // First record occupies 16 KiB including its header. The second
+    // needs two more bytes when the total crosses the 32 KiB limit.
+    let mut record = vec![23, 3, 3, 0x3f, 0xfb];
+    record.resize(16 * 1024, 0);
+    data.record(&record);
+    assert_eq!(record_gap(&discord, &data), None);
+    record[4] += 2;
+    data.record(&record);
+    assert_eq!(data.bytes, 32 * 1024);
+    assert_eq!(record_gap(&discord, &data), Some(Duration::from_secs(3)));
+    for host in ["www.youtube.com", "example.org", "chatgpt.com"] {
+        assert_eq!(
+            record_gap(&s.classify(host).unwrap(), &data),
+            Some(RECORD_GAP)
+        );
+    }
+    data.record(&[0]);
+    assert_eq!(record_gap(&discord, &data), Some(RECORD_GAP));
+    data.record(&[0]);
+    assert_eq!(record_gap(&discord, &data), None);
+}
+
+#[tokio::test]
+async fn discord_stalled_record_expires_but_idle_websocket_survives() {
+    check_record_stall("discord.com", DISCORD_START_RECORD_GAP).await;
+}
+
 #[tokio::test]
 #[ignore = "waits for the actual 12-second partial-record deadline"]
 async fn stalled_record_expires_but_idle_websocket_survives() {
+    check_record_stall("www.youtube.com", RECORD_GAP).await;
+}
+
+async fn check_record_stall(host: &str, gap: Duration) {
+    let policy = session().classify(host).unwrap();
     let (a, mut a_peer) = pair().await;
     let (b, mut b_peer) = pair().await;
     let mut partial = records::Downstream::default();
@@ -525,7 +638,7 @@ async fn stalled_record_expires_but_idle_websocket_survives() {
         tokio::io::sink(),
         |data| {
             partial.record(data);
-            partial.truncated()
+            record_gap(&policy, &partial)
         },
         |failed| assert!(failed),
     );
@@ -534,14 +647,16 @@ async fn stalled_record_expires_but_idle_websocket_survives() {
         tokio::io::sink(),
         |data| {
             complete.record(data);
-            complete.truncated()
+            record_gap(&policy, &complete)
         },
         |failed| assert!(!failed),
     );
     tokio::pin!(b_pump);
+    let start = Instant::now();
     tokio::select! {
-        result=timeout(RECORD_GAP+Duration::from_secs(3), a_pump)=>{
+        result=timeout(gap+Duration::from_secs(3), a_pump)=>{
             assert_eq!(result.unwrap().unwrap_err().kind(),io::ErrorKind::TimedOut);
+            assert!(start.elapsed() >= gap);
         },
         _=&mut b_pump => panic!("a complete record must allow idle time"),
     }

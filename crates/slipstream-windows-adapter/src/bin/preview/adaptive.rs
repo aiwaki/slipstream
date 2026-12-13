@@ -13,6 +13,7 @@ use tokio::time::{Duration, Instant};
 const CAPACITY: usize = 256;
 const MEMORY: Duration = Duration::from_secs(300);
 const DIRECT_RECHECK: Duration = Duration::from_secs(60);
+const MAX_PEERS: usize = 16;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Mode {
@@ -57,36 +58,46 @@ struct Entry {
     peers: Peers,
 }
 
-#[derive(Clone, Default)]
-pub(super) struct Peers {
+#[derive(Default)]
+struct Peers {
     good: Option<SocketAddr>,
     failed: Vec<SocketAddr>,
+    // Least recently selected first. A speculative CONNECT is not a
+    // failure, but the next one needn't bet on that same unproven address.
+    recent: Vec<SocketAddr>,
 }
 
 impl Peers {
     // Neither promote an address absent from the current answer nor
     // filter out a legitimate answer when all choices have failed.
-    pub(super) fn rank(&self, endpoints: &mut [SocketAddr]) {
+    fn rank(&self, endpoints: &mut [SocketAddr]) {
         endpoints.sort_by_key(|addr| {
             if self.good == Some(*addr) {
-                return 0;
+                return (0, 0);
             }
-            self.failed
+            if let Some(i) = self.failed.iter().position(|old| old == addr) {
+                return (3, i);
+            }
+            self.recent
                 .iter()
                 .position(|old| old == addr)
-                .map_or(1, |i| i + 2)
+                .map_or((1, 0), |i| (2, i))
         });
+    }
+
+    fn remember(list: &mut Vec<SocketAddr>, peer: SocketAddr) {
+        list.retain(|p| *p != peer);
+        if list.len() >= MAX_PEERS {
+            list.remove(0);
+        }
+        list.push(peer);
     }
 
     fn demote(&mut self, peer: SocketAddr) {
         if self.good == Some(peer) {
             self.good = None;
         }
-        self.failed.retain(|p| *p != peer);
-        if self.failed.len() >= 16 {
-            self.failed.remove(0);
-        }
-        self.failed.push(peer);
+        Self::remember(&mut self.failed, peer);
     }
 }
 
@@ -165,12 +176,32 @@ impl Learning {
         Some(attempt)
     }
 
-    pub(super) fn peers(&self, policy: &RoutePolicyResult, now: Instant) -> Peers {
-        self.entries
-            .get(&policy.host)
-            .filter(|entry| now < entry.expires && entry.direct_retry.is_none_or(|t| now < t))
-            .map(|entry| entry.peers.clone())
-            .unwrap_or_default()
+    // Called after validating DNS, before starting the TCP race. Select and
+    // remember atomically. Parallel requests often finish DNS together
+    // well before the first TLS tunnel has delivered a usable response.
+    pub(super) fn rank(
+        &mut self,
+        policy: &RoutePolicyResult,
+        now: Instant,
+        endpoints: &mut [SocketAddr],
+    ) {
+        if endpoints.is_empty() || self.begin(policy, now).is_none() {
+            return;
+        }
+        let entry = self.entries.get_mut(&policy.host).unwrap();
+        if entry
+            .peers
+            .good
+            .is_some_and(|peer| !endpoints.contains(&peer))
+        {
+            entry.peers.good = None;
+        }
+        entry.peers.rank(endpoints);
+        if policy.service_group == ServiceGroup::Discord
+            && policy.route_class == RouteClass::LocalBypass
+        {
+            Peers::remember(&mut entry.peers.recent, endpoints[0]);
+        }
     }
 
     pub(super) fn progressing(
@@ -239,12 +270,12 @@ impl Learning {
         if let Some(peer) = transport.peer {
             peers.demote(peer);
         }
-        // A reply that stalls after a completed handshake merits trying
-        // another address with the same framing once. Then change framing.
-        let next = if first_address_failure
+        // A failure on one candidate must not change the framing that
+        // another candidate is already using for a substantial download.
+        // Otherwise retry the same framing once after a truncated response.
+        let next = if policy.route_class == RouteClass::LocalBypass
             && transport.peer.is_some()
-            && transport.received >= 4096
-            && policy.route_class == RouteClass::LocalBypass
+            && (peers.good.is_some() || (first_address_failure && transport.received >= 4096))
         {
             attempt.mode
         } else {
@@ -329,6 +360,57 @@ mod tests {
     }
 
     #[test]
+    fn parallel_discord_attempts_share_learning_but_spread_unproven_peers() {
+        let now = Instant::now();
+        let policy = route("discord.com");
+        let [a, b, c] = [1, 2, 3].map(|n| SocketAddr::from(([1, 1, 1, n], 443)));
+        let mut book = Learning::default();
+        let rank =
+            |book: &mut Learning, policy: &RoutePolicyResult, now, mut answer: [SocketAddr; 3]| {
+                book.rank(policy, now, &mut answer);
+                answer
+            };
+        // The resolver keeps returning the same list. No TLS data has
+        // arrived yet, so all connections share a strategy generation.
+        let dns = [a, b, c];
+        assert_eq!(rank(&mut book, &policy, now, dns), dns);
+        let first = book.begin(&policy, now).unwrap();
+        assert_eq!(rank(&mut book, &policy, now, dns), [b, c, a]);
+        assert_eq!(rank(&mut book, &policy, now, [b, a, c]), [c, a, b]);
+        assert_eq!(rank(&mut book, &policy, now, dns), dns);
+        assert_eq!(book.begin(&policy, now), Some(first));
+        // A separate hostname sharing the same addresses starts independently.
+        assert_eq!(rank(&mut book, &route("gateway.discord.gg"), now, dns), dns);
+        for _ in 0..2 {
+            assert_eq!(rank(&mut book, &route("www.youtube.com"), now, dns), dns);
+        }
+        book.progressing(&policy, first, now, c);
+        for peer in [a, b] {
+            let current = book.begin(&policy, now).unwrap();
+            assert!(book.finish(
+                &policy,
+                current,
+                Outcome::Failure,
+                now,
+                Transport {
+                    peer: Some(peer),
+                    ..Default::default()
+                },
+            ));
+            assert_eq!(book.begin(&policy, now).unwrap().mode, first.mode);
+            assert_eq!(rank(&mut book, &policy, now, dns)[0], c);
+        }
+        // A stale event can't undo success. DNS turnover cannot restore a
+        // missing IP, and expiry clears all hints for the next window.
+        book.progressing(&policy, first, now, a);
+        assert_eq!(rank(&mut book, &policy, now, dns)[0], c);
+        let mut changed = [a, b];
+        book.rank(&policy, now, &mut changed);
+        assert_eq!(changed, [a, b]);
+        assert_eq!(rank(&mut book, &policy, now + MEMORY, dns), dns);
+    }
+
+    #[test]
     fn failed_peer_only_affects_the_same_host_during_the_cooldown() {
         let now = Instant::now();
         let mut book = Learning::default();
@@ -348,20 +430,23 @@ mod tests {
         ));
         let b = "1.1.1.2:443".parse().unwrap();
         let c = "1.1.1.3:443".parse().unwrap();
-        let ranked = |book: &Learning, host: &RoutePolicyResult, time: Instant| {
+        let ranked = |book: &mut Learning, host: &RoutePolicyResult, time: Instant| {
             let mut list = [a, b, c];
-            book.peers(host, time).rank(&mut list);
+            book.rank(host, time, &mut list);
             list
         };
-        assert_eq!(ranked(&book, &policy, now), [b, c, a]);
-        assert_eq!(ranked(&book, &route("r2.googlevideo.com"), now), [a, b, c]);
+        assert_eq!(ranked(&mut book, &policy, now), [b, c, a]);
+        assert_eq!(
+            ranked(&mut book, &route("r2.googlevideo.com"), now),
+            [a, b, c]
+        );
         book.progressing(&policy, attempt, now, a);
-        assert_eq!(ranked(&book, &policy, now), [b, c, a]);
+        assert_eq!(ranked(&mut book, &policy, now), [b, c, a]);
         let current = book.begin(&policy, now).unwrap();
         book.progressing(&policy, current, now, c);
-        assert_eq!(ranked(&book, &policy, now), [c, b, a]);
+        assert_eq!(ranked(&mut book, &policy, now), [c, b, a]);
         let mut changed = [b];
-        book.peers(&policy, now).rank(&mut changed);
+        book.rank(&policy, now, &mut changed);
         assert_eq!(changed, [b]);
         assert!(book.finish(
             &policy,
@@ -373,8 +458,8 @@ mod tests {
                 ..Default::default()
             }
         ));
-        assert_eq!(ranked(&book, &policy, now), [b, a, c]);
-        assert_eq!(ranked(&book, &policy, now + DIRECT_RECHECK), [a, b, c]);
+        assert_eq!(ranked(&mut book, &policy, now), [b, a, c]);
+        assert_eq!(ranked(&mut book, &policy, now + DIRECT_RECHECK), [a, b, c]);
     }
 
     #[test]

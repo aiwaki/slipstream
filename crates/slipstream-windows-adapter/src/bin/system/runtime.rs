@@ -1,0 +1,263 @@
+//! Single owner runs the packet loop. Tasks own only the in-memory TCP half
+//! and explicitly bound upstream socket. No adapter handle escapes the loop.
+use crate::{
+    connect,
+    datagrams::Datagrams,
+    geph::Geph,
+    relay::Session,
+    stack::Stack,
+    tls,
+    uplink::{Baseline, Uplink},
+    wintun::Tun,
+    Mode, Options, ADDRESS,
+};
+use slipstream_core::routing_policy::{RouteClass, ServiceGroup};
+use std::io::{self, Write};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+    Arc,
+};
+use std::time::{Duration, Instant};
+use tokio::{
+    io::{copy_bidirectional, DuplexStream},
+    task::JoinSet,
+    time::timeout,
+};
+use windows_sys::Win32::System::Console::{
+    SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT, CTRL_C_EVENT,
+};
+
+static CANCEL: AtomicBool = AtomicBool::new(false);
+static CLOSED: AtomicBool = AtomicBool::new(false);
+unsafe extern "system" fn cancel(kind: u32) -> i32 {
+    if !matches!(kind, CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT) {
+        return 0;
+    }
+    CANCEL.store(true, Relaxed);
+    // Windows terminates a closing console process when the handler returns.
+    if kind == CTRL_CLOSE_EVENT {
+        for _ in 0..180 {
+            if CLOSED.load(Relaxed) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    1
+}
+
+#[derive(Default)]
+struct Count {
+    connected: AtomicU64,
+    failed: AtomicU64,
+    local: AtomicU64,
+    discord: AtomicU64,
+    geo: AtomicU64,
+}
+
+struct Gateway {
+    session: Session,
+    uplink: Uplink,
+    geph: bool,
+    count: Count,
+}
+impl Gateway {
+    async fn relay(&self, mut client: DuplexStream, original: SocketAddrV4) -> io::Result<()> {
+        if original.port() != 443 {
+            let mut remote = timeout(Duration::from_secs(8), self.uplink.tcp(original)).await??;
+            self.count.connected.fetch_add(1, Relaxed);
+            copy_bidirectional(&mut client, &mut remote).await?;
+            return Ok(());
+        }
+        let (name, mut client) = tls::inspect(client).await?;
+        let policy = name.as_deref().and_then(|host| self.session.classify(host));
+        let mut dest = original;
+        if let Some(p) = policy.as_ref() {
+            let protected = p.service_group.is_protected_local_bypass();
+            let geo = self.geph && !protected && p.route_class == RouteClass::GeoExit;
+            if geo || p.service_group == ServiceGroup::Discord {
+                // Outer SNI alone is never permission to redirect a socket.
+                // All endpoints must be public, with the original IP included.
+                let answer = timeout(
+                    Duration::from_millis(500),
+                    connect::resolve(format!("{}.", p.host), protected),
+                )
+                .await;
+                let peers = answer
+                    .ok()
+                    .and_then(Result::ok)
+                    .filter(|a| a.contains(&SocketAddr::V4(original)));
+                if geo {
+                    if peers.is_none() {
+                        return Err(io::Error::other("geo address mismatch"));
+                    }
+                    let remote = self
+                        .session
+                        .geo_stream(&p.host)
+                        .await
+                        .map_err(io::Error::other)?;
+                    self.count.geo.fetch_add(1, Relaxed);
+                    self.count.connected.fetch_add(1, Relaxed);
+                    self.session.relay_tls(client, remote, p).await;
+                    return Ok(());
+                }
+                if let Some(mut peers) = peers {
+                    peers.retain(SocketAddr::is_ipv4);
+                    self.session.peer_order(p, &mut peers);
+                    if let Some(SocketAddr::V4(peer)) = peers.first() {
+                        dest = *peer;
+                    }
+                }
+            }
+        }
+        // May retry a failed TCP open. Never resend a single client byte.
+        let mut remote = if dest != original {
+            match timeout(Duration::from_secs(2), self.uplink.tcp(dest)).await {
+                Ok(Ok(stream)) => stream,
+                _ => timeout(Duration::from_secs(6), self.uplink.tcp(original)).await??,
+            }
+        } else {
+            timeout(Duration::from_secs(8), self.uplink.tcp(original)).await??
+        };
+        self.count.connected.fetch_add(1, Relaxed);
+        if let Some(p) = policy.filter(|p| p.service_group.is_protected_local_bypass()) {
+            self.count.local.fetch_add(1, Relaxed);
+            if p.service_group == ServiceGroup::Discord {
+                self.count.discord.fetch_add(1, Relaxed);
+            }
+            self.session.relay_tls(client, remote, &p).await;
+        } else {
+            copy_bidirectional(&mut client, &mut remote).await?;
+        }
+        Ok(())
+    }
+}
+
+fn done(stop: Option<Instant>) -> bool {
+    CANCEL.load(Relaxed) || stop.is_some_and(|s| Instant::now() >= s)
+}
+
+async fn pump(
+    tun: &mut Tun,
+    base: &Baseline,
+    gateway: Arc<Gateway>,
+    stop: Option<Instant>,
+) -> io::Result<()> {
+    let mut flows = JoinSet::new();
+    let mut stack = Stack::new(ADDRESS);
+    let mut udp = Datagrams::default();
+    let mut check = Instant::now();
+    let mut print = check;
+    let (mut packets, mut drops) = (0u64, 0u64);
+    while !done(stop) {
+        let now = Instant::now();
+        if now >= check {
+            base.unchanged(Some(tun.index()))?;
+            check = now + Duration::from_secs(1);
+        }
+        while let Some(joined) = flows.try_join_next() {
+            joined.map_err(io::Error::other)?;
+        }
+        let mut busy = false;
+        for i in 0..128 {
+            let Some(data) = tun.recv()? else { break };
+            stack.ingest(&data);
+            packets += 1;
+            busy = i == 127;
+        }
+        let now = Instant::now();
+        for packet in stack.tick(now) {
+            if let Err(e) = tun.send(&packet) {
+                if e.kind() != io::ErrorKind::WouldBlock {
+                    return Err(e);
+                }
+                drops += 1;
+            }
+        }
+        udp.pump(&mut stack, now, |dst| base.uplink.udp(dst))?;
+        for (dest, client) in stack.take_open() {
+            if flows.len() >= 256 {
+                drops += 1;
+                continue;
+            }
+            let gw = gateway.clone();
+            flows.spawn(async move {
+                if gw.relay(client, dest).await.is_err() {
+                    gw.count.failed.fetch_add(1, Relaxed);
+                }
+            });
+        }
+        if now >= print {
+            let c = &gateway.count;
+            let _=writeln!(io::stdout(),"IPv4 active | packets {packets} drops {drops} | TCP {} errors {} local {} Discord {} Geph {} | UDP sent {} received {} drops {}",
+                c.connected.load(Relaxed),c.failed.load(Relaxed),c.local.load(Relaxed),c.discord.load(Relaxed),c.geo.load(Relaxed),udp.sent,udp.received,udp.dropped);
+            print = now + Duration::from_secs(5);
+        }
+        if busy {
+            tokio::task::yield_now().await
+        } else {
+            tokio::time::sleep(Duration::from_millis(1)).await
+        }
+    }
+    flows.shutdown().await;
+    Ok(())
+}
+
+pub(super) fn run(opts: Options) -> io::Result<()> {
+    let exe = std::env::current_exe()?;
+    let dir = exe
+        .parent()
+        .ok_or_else(|| io::Error::other("missing binary directory"))?;
+    Tun::verify(dir)?;
+    let base = Baseline::read()?;
+    let geph = opts
+        .geph
+        .map(|(port, exe)| Geph::verify(port, &exe))
+        .transpose()?;
+    let _ = writeln!(
+        io::stdout(),
+        "Preflight passed. {} IPv4 prefixes, Geph {}. No routes changed.",
+        base.prefixes.len(),
+        geph.is_some()
+    );
+    if opts.mode == Mode::Check {
+        return Ok(());
+    }
+    let gateway = Arc::new(Gateway {
+        geph: geph.is_some(),
+        uplink: base.uplink,
+        count: Count::default(),
+        session: Session::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), "", geph),
+    });
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(connect::BLOCKING_WORKERS)
+        .build()?;
+    // SAFETY: static handler, installed once for this foreground process.
+    if unsafe { SetConsoleCtrlHandler(Some(cancel), 1) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut tun = Tun::open(dir)?;
+    let stop = (opts.mode == Mode::Trial).then(|| Instant::now() + Duration::from_secs(90));
+    let result = runtime.block_on(async {
+        base.before_routes(tun.index())?;
+        for &crate::routes::Net(ip, len) in &base.prefixes {
+            if done(stop) {
+                return Ok(());
+            }
+            tun.add_route(ip, len)?;
+        }
+        pump(&mut tun, &base, gateway, stop).await
+    });
+    let cleanup = tun.close();
+    CLOSED.store(true, Relaxed);
+    runtime.shutdown_timeout(Duration::from_secs(2));
+    cleanup?;
+    base.unchanged(None)?;
+    let _ = writeln!(
+        io::stdout(),
+        "Adapter removed. Original IPv4 routes verified."
+    );
+    result
+}

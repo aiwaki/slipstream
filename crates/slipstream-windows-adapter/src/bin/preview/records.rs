@@ -51,7 +51,19 @@ pub(super) async fn write_flight(
     writer: &mut (impl AsyncWrite + Unpin),
     flight: &[u8],
     cap: usize,
+    discord_updater: bool,
 ) -> io::Result<()> {
+    // Only the updater origin demonstrated a benefit from this delay.
+    // Short updater hellos stalled when all three records left together.
+    // A socket write need not correspond to a packet on the wire.
+    if discord_updater && cap == 5 {
+        let (header, rest) = flight
+            .split_at_checked(HEADER)
+            .ok_or(io::ErrorKind::InvalidData)?;
+        writer.write_all(header).await?;
+        sleep(Duration::from_millis(100)).await;
+        return writer.write_all(rest).await;
+    }
     let gap = match cap {
         64 => Duration::from_millis(12),
         16 => Duration::from_millis(35),
@@ -131,7 +143,7 @@ mod tests {
                 let mut input = wire.as_slice();
                 let output = first_record(&mut input, host, cap).await.unwrap().unwrap();
                 let mut sent = Vec::new();
-                write_flight(&mut sent, &output, cap).await.unwrap();
+                write_flight(&mut sent, &output, cap, false).await.unwrap();
                 assert_eq!(sent, output);
                 assert_eq!(input, &wire[5 + body.len()..]);
                 assert_eq!(output.len(), body.len() + 15);
@@ -153,6 +165,46 @@ mod tests {
                 assert!(!records.truncated());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn discord_updater_separates_header_and_preserves_wire_bytes() {
+        // A recorder avoids timing assertions on overloaded Windows hosts.
+        #[derive(Default)]
+        struct Writes(Vec<Vec<u8>>);
+        use std::{
+            pin::Pin,
+            task::{Context, Poll},
+        };
+        impl AsyncWrite for Writes {
+            fn poll_write(
+                mut self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                self.0.push(buf.to_vec());
+                Poll::Ready(Ok(buf.len()))
+            }
+            fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+            fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+        let mut bytes = &[22, 3, 1, 0, 9, 1, 0, 0, 5, 0, 1, 2, 3, 4][..];
+        let wire = first_record(&mut bytes, "discord.com", 5)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut writer = Writes::default();
+        write_flight(&mut writer, &wire, 5, true).await.unwrap();
+        assert_eq!(writer.0, [&wire[..HEADER], &wire[HEADER..]]);
+        let mut other = Writes::default();
+        write_flight(&mut other, &wire, 5, false).await.unwrap();
+        assert_eq!(other.0, [wire]);
+        assert!(write_flight(&mut writer, &[22], 5, true).await.is_err());
+        assert_eq!(writer.0.len(), 2);
     }
 
     #[tokio::test]

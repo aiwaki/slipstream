@@ -1,5 +1,43 @@
 # Routing Research Notes
 
+## Windows 11 System Preview and Discord, 2026-12-13
+
+The ARM64 guest ran two separate 90-second Wintun trials. Each had
+an HTTPS 200 on the temporary IPv4 address, two matched STUN responses
+from `stun.cloudflare.com:3478` and an established TCP socket owned by
+Discord on that address. Both runs exited 0 with no Slipstream adapter
+left and identical IPv4 route rows, IPv4 DNS server lists and user proxy
+settings before and after. Neither run tested actual audio or video.
+
+The desktop updater initially saw repeated TLS EOFs. A standalone client
+with certificate verification stalled on all five returned IPv4 peers.
+On the same peer, sending the first record header separately produced
+an HTTP response in 268 and 294 ms in two comparisons. Writing all three
+records together stalled for seven seconds each time. With the new write
+all five peers returned the expected 404 for the bare updater origin.
+This only established TLS and HTTP reachability. The stock client also
+received a manifest outside the tunnel between trials, so the change
+alone does not explain every recovery.
+
+During the second trial the installed client requested its manifest at
+14:52:20 and processed it at 14:52:24 local time. It then reported
+`InconsistentInstallerState` (current host also selected for install).
+That error occurred both from launching the versioned binary and via
+the normal launcher. Keep it separate from a connection failure.
+Reinstalling with the signed ARM64 installer in ordinary interactive mode
+reinitialized the installer database. Without the adapter, the client
+again stalled fetching the manifest (Windows connection reset 10054).
+The repaired client has not yet been tested over the adapter.
+
+In Edge, applying the updater delay across Discord failed all three fresh
+renders. Restricted it to the updater. On the final 0.1.2 relay test the
+first Edge process exited successfully but had no form. One TLS record
+stalled after 21,257 bytes and another connection closed after 4,065.
+The relay received 402,795 bytes overall. A new Edge profile with the
+same in-memory learning rendered the login form on attempt two
+(8,427,065 bytes, zero Geph tunnels). A load after learning does not
+establish reliable cold starts. See the earlier three-attempt case below.
+
 ## Windows 11 browser preview, 2026-12-13
 
 The original preview rejected the protected service groups before lookup.

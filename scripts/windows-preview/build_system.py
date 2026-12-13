@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Package one prebuilt system preview with the pinned, unmodified Wintun files."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+from pathlib import Path
+import struct
+import tempfile
+import zipfile
+
+from build import ADAPTER, ARCHES, ROOT, check_client
+
+SOURCE = ROOT / "vendor" / "wintun" / "SOURCE.json"
+ARCHIVE = "wintun-0.14.1.zip"
+CLIENT = "slipstream-windows-system.exe"
+
+README = r"""Slipstream System Preview
+
+Тестовая сборка для Windows. Распакуй все файлы в одну локальную папку.
+Открой в ней PowerShell. Не запускай программу прямо из ZIP.
+
+.\slipstream-windows-system.exe --check
+Проверка без изменений в системе. Это же действие выполняется без аргументов.
+
+Для следующих двух команд открой PowerShell от имени администратора.
+Они временно меняют маршруты Windows и могут прервать текущие соединения.
+Обрабатывается только TCP и UDP к публичным адресам IPv4. Системные
+настройки прокси и DNS сохраняются. По умолчанию Geph выключен.
+
+.\slipstream-windows-system.exe --trial 90
+Проверка на 90 секунд с автоматической остановкой.
+
+.\slipstream-windows-system.exe --start
+Работа до нажатия Ctrl+C. Дождись завершения программы.
+
+После остановки драйвер Wintun может остаться в Windows. Эта сборка его
+не удаляет. Сохрани рядом исходный архив Wintun, DLL и LICENSE.txt.
+
+English
+
+Local Windows test build. Extract all files into the same local folder.
+Open PowerShell there. Do not run the program from inside the ZIP.
+
+.\slipstream-windows-system.exe --check
+Read-only check. Running without arguments does the same thing.
+
+The next two commands require an elevated PowerShell window. They temporarily
+change Windows routes and may interrupt existing connections. Only TCP and UDP
+to public IPv4 addresses are covered. System proxy and DNS settings stay
+unchanged. Geph is off by default.
+
+.\slipstream-windows-system.exe --trial 90
+Run for 90 seconds and stop automatically.
+
+.\slipstream-windows-system.exe --start
+Run until you press Ctrl+C. Wait for the process to exit.
+
+The Wintun driver may remain installed. This build does not uninstall it.
+Keep the original Wintun archive, DLL and LICENSE.txt beside the executable.
+"""
+
+
+def verify(data: bytes, length: int, digest: str, name: str) -> None:
+    if len(data) != length or hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError(f"{name} does not match the Wintun source record")
+
+
+def wintun_files(path: Path, cpu: str, machine: int) -> dict[str, bytes]:
+    pins = json.loads(SOURCE.read_text(encoding="utf-8"))
+    dll = pins["architectures"][cpu]
+    license_pin = pins["license"]
+    if (pins["schema_version"] != 1 or pins["name"] != "Wintun"
+            or f"wintun-{pins['version']}.zip" != ARCHIVE or dll["pe_machine"] != machine):
+        raise ValueError("unexpected Wintun source record")
+    # Bind extraction and distribution to the same verified byte snapshot.
+    with path.open("rb") as stream:
+        raw = stream.read(pins["archive_length"] + 1)
+    verify(raw, pins["archive_length"], pins["archive_sha256"], ARCHIVE)
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        binary = z.read(dll["path"])
+        verify(binary, dll["length"], dll["sha256"], "wintun.dll")
+        info = z.getinfo(license_pin["path"])
+        license_data = z.read(info)
+        verify(license_data, info.file_size, license_pin["sha256"], "LICENSE.txt")
+
+    if len(binary) < 64 or binary[:2] != b"MZ":
+        raise ValueError("invalid Wintun DOS header")
+    pe = struct.unpack_from("<I", binary, 60)[0]
+    if pe + 26 > len(binary) or binary[pe:pe + 4] != b"PE\0\0":
+        raise ValueError("invalid Wintun PE header")
+    target, flags, magic = struct.unpack_from("<H16xHH", binary, pe + 4)
+    if target != machine or flags & 0x2002 != 0x2002 or magic != 0x20B:
+        raise ValueError(f"expected a PE32+ Wintun DLL for {cpu}")
+    return {ARCHIVE: raw, "wintun.dll": binary, "LICENSE.txt": license_data}
+
+
+def build(arch: str, out_dir: Path, wintun: Path) -> Path:
+    cpu, machine = ARCHES[arch]
+    release = ADAPTER / "target" / f"{cpu}-pc-windows-msvc" / "release"
+    files = wintun_files(wintun, cpu, machine)
+    files[CLIENT] = (release / CLIENT).read_bytes()
+    files["README.txt"] = README.replace("\n", "\r\n").encode("utf-8-sig")
+    out_dir.mkdir(exist_ok=True, parents=True)
+    output = out_dir / f"Slipstream-System-Preview-{arch}.zip"
+    with tempfile.TemporaryDirectory(prefix=".system-", dir=out_dir) as tmp:
+        stage = Path(tmp)
+        (stage / CLIENT).write_bytes(files[CLIENT])
+        check_client(stage / CLIENT, machine)
+        package = stage / output.name
+        with zipfile.ZipFile(package, "w") as z:
+            for name, data in files.items():
+                z.writestr(zipfile.ZipInfo(name), data, compress_type=zipfile.ZIP_DEFLATED)
+        package.replace(output)
+    return output
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--arch", choices=ARCHES, required=True)
+    parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument("--wintun", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        output = build(args.arch, args.out_dir.resolve(), args.wintun)
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
+        parser.exit(1, f"Packaging failed: {exc}\n")
+    print(f"{hashlib.sha256(output.read_bytes()).hexdigest()}  {output}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,6 +1,6 @@
 [package]
 name = "slipstream-windows-adapter"
-version = "0.1.1"
+version = "0.1.2"
 description = "Effect-injected Windows adapter contracts for Slipstream"
 edition = "2021"
 rust-version = "1.85"
@@ -8,6 +8,12 @@ license = "MIT"
 publish = false
 
 [features]
+system-preview = [
+  "browser-preview",
+  "dep:smoltcp",
+  "dep:socket2",
+  "windows-sys/Win32_System_Console",
+]
 browser-preview = [
   "dep:tokio",
   "dep:httparse",
@@ -23,6 +29,12 @@ disposable-windows-packet-fixture = []
 name = "slipstream-windows-service"
 path = "src/bin/slipstream_windows_service.rs"
 test = false
+bench = false
+
+[[bin]]
+name = "slipstream-windows-system"
+path = "src/bin/system/main.rs"
+required-features = ["system-preview"]
 bench = false
 
 [[bin]]
@@ -51,6 +63,13 @@ test = false
 bench = false
 
 [dependencies]
+socket2 = { version = "=0.6.4", optional = true }
+smoltcp = { version = "=0.13.1", optional = true, default-features = false, features = [
+  "std", "medium-ip", "proto-ipv4", "proto-ipv6",
+  "proto-ipv4-fragmentation", "proto-ipv6-fragmentation",
+  "socket-tcp", "socket-udp", "fragmentation-buffer-size-4096",
+  "reassembly-buffer-size-4096", "reassembly-buffer-count-2",
+] }
 httparse = { version = "=1.10.1", optional = true }
 tokio = { version = "=1.53.2", optional = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 serde = { version = "1", features = ["derive"] }

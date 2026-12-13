@@ -35,7 +35,7 @@ fn with_tcp_recovery(
     }
 }
 
-async fn resolve(fqdn: String, protected: bool) -> Result<Vec<SocketAddr>, &'static str> {
+pub(super) async fn resolve(fqdn: String, protected: bool) -> Result<Vec<SocketAddr>, &'static str> {
     let deadline = Instant::now() + DNS_TIMEOUT;
     let permit = DNS_SLOTS.acquire().await.map_err(|_| "busy")?;
     tokio::task::spawn_blocking(move || {
@@ -63,7 +63,7 @@ async fn resolve(fqdn: String, protected: bool) -> Result<Vec<SocketAddr>, &'sta
 
 pub(super) async fn connect(
     policy: &RoutePolicyResult,
-    peers: super::adaptive::Peers,
+    session: &super::relay::Session,
 ) -> Result<TcpStream, &'static str> {
     // Absolute DNS names prevent resolver search suffixes from changing the host.
     let fqdn = format!("{}.", policy.host);
@@ -73,7 +73,7 @@ pub(super) async fn connect(
     )
     .await
     .map_err(|_| "timeout")??;
-    peers.rank(&mut endpoints);
+    session.peer_order(policy, &mut endpoints);
     race(&endpoints, CONNECT_DEADLINE_MS, TcpStream::connect).await
 }
 

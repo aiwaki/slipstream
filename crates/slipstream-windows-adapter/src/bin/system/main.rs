@@ -1,0 +1,133 @@
+//! Foreground system preview. No SCM, persistence, system proxy or DNS edits.
+#[cfg(any(windows, test))]
+mod datagrams;
+#[cfg(any(windows, test))]
+mod routes;
+#[cfg(all(windows, not(test)))]
+mod runtime;
+#[cfg(any(windows, test))]
+mod stack;
+#[cfg(any(windows, test))]
+mod tls;
+#[cfg(windows)]
+mod uplink;
+#[cfg(windows)]
+mod wintun;
+
+// Reuse the browser's policy, resolver, peer learning, Geph admission and
+// record relay. No HTTP listener, browser launch or process management here.
+#[cfg(all(windows, not(test)))]
+#[allow(dead_code)]
+#[path = "../preview/adaptive.rs"]
+mod adaptive;
+#[cfg(all(windows, not(test)))]
+#[allow(dead_code)]
+#[path = "../preview/connect.rs"]
+mod connect;
+#[cfg(all(windows, not(test)))]
+#[allow(dead_code)]
+#[path = "../preview/dns_tcp.rs"]
+mod dns_tcp;
+#[cfg(all(windows, not(test)))]
+#[allow(dead_code)]
+#[path = "../preview/geph.rs"]
+mod geph;
+#[cfg(all(windows, not(test)))]
+#[allow(dead_code)]
+#[path = "../preview/owner.rs"]
+mod owner;
+#[cfg(all(windows, not(test)))]
+#[allow(dead_code)]
+#[path = "../preview/records.rs"]
+mod records;
+#[cfg(all(windows, not(test)))]
+#[allow(dead_code)]
+#[path = "../preview/relay.rs"]
+mod relay;
+
+#[cfg(windows)]
+const ADDRESS: std::net::Ipv4Addr = std::net::Ipv4Addr::new(192, 0, 2, 1);
+
+#[cfg(any(windows, test))]
+fn public_ip(ip: std::net::Ipv4Addr) -> bool {
+    slipstream_windows_adapter::packet_egress::is_safe_public_destination(ip.into())
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq, Eq)]
+enum Mode {
+    Check,
+    Trial,
+    Start,
+}
+
+#[cfg(any(windows, test))]
+struct Options {
+    mode: Mode,
+    geph: Option<(u16, std::path::PathBuf)>,
+}
+
+#[cfg(any(windows, test))]
+fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Result<Options> {
+    let usage = || {
+        std::io::Error::other("Usage: --check | --trial 90 | --start [--geph-exe ABSOLUTE_PATH --geph-socks-port PORT]")
+    };
+    let mode = match args.next().as_deref().map(std::ffi::OsStr::to_str) {
+        None | Some(Some("--check")) => Mode::Check,
+        Some(Some("--trial")) if args.next().as_deref() == Some(std::ffi::OsStr::new("90")) => {
+            Mode::Trial
+        }
+        Some(Some("--start")) => Mode::Start,
+        _ => return Err(usage()),
+    };
+    let mut geph = None;
+    if let Some(flag) = args.next() {
+        if mode == Mode::Trial || flag != "--geph-exe" {
+            return Err(usage());
+        }
+        let exe = std::path::PathBuf::from(args.next().ok_or_else(usage)?);
+        if !exe.is_absolute()
+            || args.next().as_deref() != Some(std::ffi::OsStr::new("--geph-socks-port"))
+        {
+            return Err(usage());
+        }
+        let port = args
+            .next()
+            .and_then(|a| a.to_str()?.parse::<u16>().ok())
+            .filter(|p| *p != 0)
+            .ok_or_else(usage)?;
+        if args.next().is_some() {
+            return Err(usage());
+        }
+        geph = Some((port, exe));
+    }
+    Ok(Options { mode, geph })
+}
+
+#[cfg(test)]
+#[test]
+fn no_implicit_activation_or_unbounded_trial() {
+    let parse = |s: &str| options(s.split_whitespace().map(Into::into));
+    assert_eq!(parse("").unwrap().mode, Mode::Check);
+    assert_eq!(parse("--check").unwrap().mode, Mode::Check);
+    assert_eq!(parse("--trial 90").unwrap().mode, Mode::Trial);
+    assert_eq!(parse("--start").unwrap().mode, Mode::Start);
+    for args in [
+        "--trial",
+        "--trial 0",
+        "--trial 900",
+        "--trial 90 --start",
+        "--start --trial 90",
+        "--check --start",
+        "--start --geph-exe relative --geph-socks-port 8080",
+    ] {
+        assert!(parse(args).is_err());
+    }
+}
+
+fn main() -> std::io::Result<()> {
+    #[cfg(all(windows, not(test)))]
+    return runtime::run(options(std::env::args_os().skip(1))?);
+    #[cfg(any(not(windows), test))]
+    Err(std::io::Error::other("Requires native 64-bit Windows."))
+}

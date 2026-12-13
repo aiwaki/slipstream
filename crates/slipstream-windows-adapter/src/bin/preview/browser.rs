@@ -243,7 +243,7 @@ mod native {
     }
 
     #[cfg(test)]
-    pub(crate) fn discord_render(port: u16) -> io::Result<Browser> {
+    pub(crate) fn discord_render(port: u16, updater: bool) -> io::Result<Browser> {
         let exe = installed_browser()?;
         let path = known_folder(&FOLDERID_LocalAppData)?
             .join(format!("Slipstream-Preview-{}", crate::random_id()?));
@@ -256,7 +256,11 @@ mod native {
                 "--dump-dom",
                 "--virtual-time-budget=12000",
                 "--timeout=24000",
-                "https://discord.com/login",
+                if updater {
+                    "https://updates.discord.com/"
+                } else {
+                    "https://discord.com/login"
+                },
             ])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
