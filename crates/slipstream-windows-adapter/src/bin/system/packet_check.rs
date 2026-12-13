@@ -4,7 +4,7 @@
 mod child;
 #[cfg(not(test))]
 mod driver;
-#[cfg(not(test))]
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod stage;
 
 use std::io;

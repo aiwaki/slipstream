@@ -3,7 +3,7 @@
 mod api;
 mod interface;
 
-#[cfg(all(feature = "packet-check", target_arch = "x86_64", not(test)))]
+#[cfg(all(feature = "packet-check", target_arch = "x86_64"))]
 pub(super) use api::pin_directories;
 
 use api::{Api, Handle};

@@ -176,3 +176,43 @@ impl Drop for Stage {
         }
     }
 }
+
+// Only reads pinned fixtures next to this test binary. The driver module
+// is not linked in tests, and none of the copied executables are launched.
+#[cfg(test)]
+#[test]
+#[ignore = "requires a disposable Windows guest and the pinned packet-lab folder"]
+fn stage_and_release_verified_files_without_activation() -> io::Result<()> {
+    let exe = std::env::current_exe()?;
+    let dir = exe.parent().unwrap();
+    for explicit_close in [true, false] {
+        let stage = Stage::new(dir)?;
+        let path = stage.dir().to_owned();
+        assert_eq!(fs::read_dir(&path)?.count(), FILES.len());
+        if explicit_close {
+            stage.close()?;
+        } else {
+            drop(stage);
+        }
+        assert!(!path.try_exists()?);
+    }
+
+    // Exercise rollback after the first four files were staged. Modify
+    // only a disposable copy of the last file and preserve its length.
+    let scratch = dir.join(format!("test-input-{:016x}", getrandom::u64().unwrap()));
+    fs::create_dir(&scratch)?;
+    let rejected = (|| -> io::Result<bool> {
+        let input = scratch.join("packet-lab");
+        fs::create_dir(&input)?;
+        for (name, _, _) in FILES {
+            fs::copy(dir.join("packet-lab").join(name), input.join(name))?;
+        }
+        let (last, length, _) = FILES.last().unwrap();
+        fs::write(input.join(last), vec![0; *length as usize])?;
+        Ok(matches!(Stage::new(&scratch), Err(e)
+            if e.to_string() == "Unexpected lab dependency hash or length"))
+    })();
+    fs::remove_dir_all(&scratch)?;
+    assert!(rejected?);
+    Ok(())
+}

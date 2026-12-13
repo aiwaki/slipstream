@@ -2,22 +2,21 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 14
 
+**[Physical x64 sticker check](ROUTING_RESEARCH.md#windows-discord-isolated-x64-check-2026-12-14).**
+The installed reference winws.exe SHA-256 matches the diagnostic copy.
+At 00:48 local both zapret and WinDivert were running. No service changes.
+The original x64 ZIP from `3c88e4911` is on the PC, SHA-256 verified.
+Offline staging, cancellation and job tests passed on the guest. VM suspended.
+Await owner approval for one elevated test with zapret briefly stopped.
+If WinDivert remains registered or active, leave it alone and restore zapret.
+Restore zapret on every exit. Require 471,047 verified bytes with no external
+service, then test Discord Desktop. Voice and streams remain open.
+
 **[Windows TCP shutdown](ROUTING_RESEARCH.md#windows-tcp-shutdown-2026-12-14).**
 Fixed buffer loss in both directions, stranded workers after reset and
 misreported EOF. Host system 49 passed, browser 60 passed and 4 skipped.
 On the ARM64 Windows guest 14 focused checks passed natively and 14 under
-x64 emulation. Temporary files removed, VM suspended. No install or
-change to the isolated archive below. The CDN timeout remains open.
-
-**[Physical x64 sticker check](ROUTING_RESEARCH.md#windows-discord-isolated-x64-check-2026-12-14).**
-Windows App transferred the new diagnostic folder. PowerShell 7 confirmed
-the entire ZIP SHA-256 on the PC. No driver activation or service changes.
-The next step needs the owner's approval for a brief interruption of the
-reference service and an elevated, single-socket test. Restore its original
-state even on failure. Require 471,047 verified bytes with the external
-service stopped, then test Discord Desktop. Voice and streams remain open.
-At `3c88e4911` system tests 46 passed, packaging 6 passed, host and x64 Clippy passed.
-The ordinary x64 packager rejected the lab PE and accepted the clean rebuild.
+x64 emulation. No install or change to the isolated archive above.
 
 **[Windows media, matched peer](ROUTING_RESEARCH.md#windows-discord-physical-pc-2026-12-13).**
 On physical x64 with the user's `zapret` service active (ALT11), the

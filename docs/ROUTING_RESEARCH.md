@@ -35,9 +35,16 @@ The x64 winws, WinDivert DLL, driver and Cygwin DLL in the pinned
 [zapret v72.9](https://github.com/bol-van/zapret/releases/tag/v72.9)
 and [Flowseal 1.9.6](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/1.9.6)
 archives matched byte for byte. Only the 664-byte fixture comes from
-the latter alone. This comparison does not authenticate any executable
-installed on the PC. Archive pins and extraction checks are in
+the latter alone. Archive pins and extraction checks are in
 [`prepare_packet_check.py`](../scripts/windows-preview/prepare_packet_check.py).
+
+On the physical PC, PowerShell 7 reported SHA-256
+`affb4f69d2ea302a7abccd5325d81826e140ddae014f1e070bc4a6c0dd555188`
+for `zapret-discord-youtube\bin\winws.exe` at 00:47 local on December 14.
+This matches the pinned x64 binary. It does not prove a match for every
+installed dependency or runtime rule. At 00:48 both the reference service
+and WinDivert were running. Neither was stopped. An existing driver
+registration prevents this standalone check even if the driver is idle.
 
 The experiment keeps the test client's TLS handshake intact. It covers
 one reserved local socket and the selected public CDN peer. The child
@@ -51,7 +58,9 @@ without loading a driver. The first run exposed delayed image release.
 The second left no test processes or directories. Windows reported a
 valid driver signature. Later changes added cancellation during waits,
 rechecking child exit and checking driver absence even after a stop error.
-Only host tests and cross-compilation cover those changes so far.
+Follow-up tests on Windows 11 ARM64 exercised the x64 stand-in again,
+including the child exit check and cancellation of pending work.
+Driver stop and removal remain untested.
 Windows [marks a service for deletion](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-deleteservice)
 before it disappears. Forced process termination remains unqualified.
 
@@ -71,6 +80,19 @@ include `guest2.log`, `tests.log`, `python.log`, `check.log`, `build.log`
 and `clean-build.log`. Only the internal ZIP under `standalone-test/`
 contains the lab dependencies. The release packager also checks a
 stable marker because the optimized PE may split a command-line string.
+
+For the offline Windows test, use the x64 `packet-check` test executable
+with the verified `packet-lab` folder next to it in a disposable guest.
+Run `--ignored --exact packet_check::stage::stage_and_release_verified_files_without_activation`.
+This exercised the production file and signature checks with the five
+dependencies from the transferred ZIP, explicit cleanup and cleanup on drop.
+A changed last file with the same length failed after four copies. The
+guest had zero staging directories before and after the test. No bundled
+program was run and no network driver was loaded by these checks.
+Receipts are in `media018/stage-check/{guest,child-guest}.log`. The x64
+runtime passed strict Clippy. An additional strict Windows test-target
+check still reports 27 existing dead-code warnings because the test
+binary excludes the runtime. No new warnings against the saved build.
 
 ## Windows Discord write failures after progress, 2026-12-13
 
