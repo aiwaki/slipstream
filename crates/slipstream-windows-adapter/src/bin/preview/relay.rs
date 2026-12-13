@@ -414,6 +414,8 @@ impl Session {
         };
         if cap.is_some() {
             let _ = remote.set_nodelay(true);
+            #[cfg(windows)]
+            configure_media_retransmission(&remote, policy);
         }
         let (mut cr, cw) = tokio::io::split(client);
         let peer = remote.peer_addr().ok();
@@ -670,6 +672,32 @@ async fn watch(progress: &Mutex<Progress>) {
             return;
         }
         tokio::time::sleep_until(deadline.min(Instant::now() + LOCAL_HELLO_TIMEOUT)).await;
+    }
+}
+
+// A reused CDN connection can stop acknowledging the next upload at a
+// complete TLS record boundary. Let Winsock report that loss to the client,
+// which alone knows whether it can retry. An idle socket with no outstanding
+// bytes has no retransmission timer. Never impose a four-second read timeout.
+#[cfg(windows)]
+fn configure_media_retransmission(socket: &TcpStream, policy: &RoutePolicyResult) {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{setsockopt, IPPROTO_TCP, TCP_MAXRT};
+
+    if !discord_asset(policy) {
+        return;
+    }
+    let seconds = 4u32;
+    // SAFETY: the connected socket and DWORD live for the synchronous call.
+    // If the provider doesn't support TCP_MAXRT, retain its existing policy.
+    unsafe {
+        let _ = setsockopt(
+            socket.as_raw_socket() as _,
+            IPPROTO_TCP,
+            TCP_MAXRT,
+            std::ptr::from_ref(&seconds).cast(),
+            std::mem::size_of_val(&seconds) as i32,
+        );
     }
 }
 

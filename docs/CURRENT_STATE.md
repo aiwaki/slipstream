@@ -2,15 +2,25 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 13
 
+**[Reused media connections](ROUTING_RESEARCH.md#windows-discord-reused-connections-2026-12-13).**
+Windows kept retransmitting an unacknowledged write after three WebPs.
+Bound retransmission on the two local asset hosts. Sequential HTTP/1.1
+recovered some GETs, but default Edge still rendered 2/12. Standalone
+APNG stalled at 23,612/471,047 bytes on ARM64 and 20,896 on emulated
+x64. Host relay tests 27 passed, 4 skipped, native Windows 3 passed.
+Clippy, builds and preflight passed for both architectures. Unsigned
+artifacts and logs in `media018/reuse/`. No installation. Test files
+removed from the guest, zero preview processes or adapters, VM suspended.
+
 **[Single sticker still incomplete](ROUTING_RESEARCH.md#windows-discord-parallel-downloads-2026-12-13).**
 Windows 11 on the affected uplink received 23,262/471,047 bytes on ARM64
 and 23,589 on emulated x64 after the parallel learning fixes. Unsigned
 packages and receipts in `media018/parallel/final/`. Host tests passed
 (57 preview and 39 system, 4 skipped). Five native ARM64 tests passed.
 VM suspended after cleanup. No install or change to routing.
-Next compare the same public file on the physical PC while its reported
-working service is active. The service and process were not visible at
-inspection. The VM-tested `parallel/final/Slipstream-Compare-x64.zip`
+The physical PC returned SCM 1060 for `zapret`, `WinDivert` and
+`WinDivert14`. Compare the public file if the reference service becomes
+available. The VM-tested `parallel/final/Slipstream-Compare-x64.zip`
 includes Compare.cmd. The [PowerShell comparison](TROUBLESHOOTING.md#windows-opens-discord-but-fails-to-load-stickers)
 is also available from source. Neither starts the reference service.
 Require independent success without that service before a desktop trial.

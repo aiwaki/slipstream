@@ -1,13 +1,63 @@
 # Routing Research Notes
 
+## Windows Discord reused connections, 2026-12-13
+
+The loopback relay delivered all seven synthetic records matching the
+earlier WebP payload sizes (37,547 bytes including record headers), both
+on one stream and on separate streams. This passed on macOS and native
+Windows 11 ARM64. The real CDN comparison used the same Windows uplink,
+one IPv4 address from the current answer and verified TLS with HTTP/1.1.
+The first three WebPs completed. The fourth write completed locally, but
+no response byte arrived in seven seconds. When that WebP went first it
+completed (7,146 bytes) and a different request stalled. Each of the
+seven files arrived intact when requested on a fresh connection.
+
+On a further controlled transfer, Windows
+[TCP_INFO_v0](https://learn.microsoft.com/en-us/windows/win32/api/mstcpip/ns-mstcpip-tcp_info_v0)
+showed 134 bytes in flight from 0.88 s to 11.72 s after connect.
+Retransmitted bytes rose from 134 to 804. Received bytes stayed at
+22,841 and the receive window stayed open at 65,535. This was silence
+between records, so the existing partial-record timer did not apply.
+The OS saw no acknowledgement for that write. This cannot identify
+where data or acknowledgements were lost.
+
+With the per-socket retransmission limit, Windows reported an upstream
+failure in time for curl to open a new connection on three reused GETs.
+Those completed in 4.39–4.43 s. Slipstream never retried a request.
+The native socket test verified that five seconds of idle time still
+allowed a reply. All counts below are individual trials, not rates.
+
+| Public WebP comparison | Previous | Four-second TCP_MAXRT |
+|---|---:|---:|
+| Schannel, 7 sequential compressed requests | 6/7 | 6/7 |
+| Schannel, 12 sequential identity requests | 8/12 | 11/12 in the experiment, 9/12 in the final relay |
+| Edge, default protocol negotiation | 2/12 | 2/12 |
+| Edge, HTTP/2 disabled for this test only | 12/12 | 12/12 |
+
+Each Edge cell used a fresh profile and a separate loopback gateway.
+Excluded the earlier shared-gateway run because one arm reached its
+15-connection fixture cap. The default Edge result still fails. A
+partial response can fail even with every request byte acknowledged.
+The packaged animation check still timed out inside a record at
+23,612/471,047 on ARM64 and 20,896/471,047 on emulated x64.
+No Wintun activation, Geph, Windows service changes or Discord account.
+
+Evidence under `crates/slipstream-windows-adapter/target/dist/system-preview/media018/reuse/`
+includes `series.log`, `socket.log`, `pair/`, `grid/`, `edge-fair/`,
+`final-grid/`, `win-final.log`, `packaged-*.log` and `zip/SHA256SUMS`.
+
 ## Windows Discord parallel downloads, 2026-12-13
 
 The physical PC had multiple profiles on its Desktop. The user normally
 runs a service. At inspection time a Windows service search for `zap` and
-process search for `winws` showed no matches. This leaves both the active
-profile and its ability to finish the public APNG unconfirmed. The
+process search for `winws` showed no matches. On the physical PC,
+Service Control Manager returned 1060 (no installed service with that
+name) for each of `zapret`, `WinDivert` and `WinDivert14`. This does
+not rule out another name or a portable process. The active profile
+and its ability to finish the public APNG remain unconfirmed. The
 [upstream 2.0.0 change](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/2.0.0)
-concerns a separate implementation. Slipstream's Windows relay has no
+uses winws2, but the [service installer](https://github.com/Flowseal/zapret-discord-youtube/blob/2.0.0/service.bat#L310-L313)
+still names the service `zapret`. Slipstream's Windows relay has no
 bundled winws binary to upgrade. No third-party service was run or changed.
 
 Two local failures were reproducible without the CDN. A partial TLS

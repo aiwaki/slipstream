@@ -833,6 +833,113 @@ fn delivery_stall_inside_a_record_never_demotes_the_upstream() {
     assert_eq!(p.outcome(true), Outcome::Failure);
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn media_retransmission_limit_is_per_socket_and_allows_idle_reuse() {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{getsockopt, IPPROTO_TCP, TCP_MAXRT};
+    fn seconds(socket: &TcpStream) -> u32 {
+        let mut value = 0u32;
+        let mut len = std::mem::size_of_val(&value) as i32;
+        // SAFETY: both output pointers refer to live, writable values.
+        let rc = unsafe {
+            getsockopt(
+                socket.as_raw_socket() as _,
+                IPPROTO_TCP,
+                TCP_MAXRT,
+                std::ptr::from_mut(&mut value).cast(),
+                &mut len,
+            )
+        };
+        assert_eq!(rc, 0);
+        assert_eq!(len, 4);
+        value
+    }
+    let s = session();
+    let (mut asset, mut peer) = pair().await;
+    let original = seconds(&peer);
+    for host in [
+        "discord.com",
+        "gateway.discord.gg",
+        "www.youtube.com",
+        "cdn.discordapp.com.example.org",
+    ] {
+        configure_media_retransmission(&peer, &s.classify(host).unwrap());
+        assert_eq!(seconds(&peer), original, "{host}");
+    }
+    for host in ["media.discordapp.net", "cdn.discordapp.com"] {
+        let mut policy = s.classify(host).unwrap();
+        configure_media_retransmission(&asset, &policy);
+        assert_eq!(seconds(&asset), 4, "{host}");
+        policy.route_class = RouteClass::DirectFirst;
+        configure_media_retransmission(&peer, &policy);
+        assert_eq!(seconds(&peer), original);
+    }
+    asset.write_all(&[1]).await.unwrap();
+    assert_eq!(peer.read_u8().await.unwrap(), 1);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    peer.write_all(&[2]).await.unwrap();
+    assert_eq!(
+        timeout(Duration::from_secs(2), asset.read_u8())
+            .await
+            .unwrap()
+            .unwrap(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn media_reuse_delivers_the_same_seven_replies_as_separate_connections() {
+    // Payload sizes from the HTTP/1.1 WebP comparison. Use synthetic TLS
+    // records on loopback so an upstream stall cannot mask a relay bug.
+    let sizes = [6114u16, 4730, 4864, 7146, 4480, 3256, 6922];
+    for per_connection in [sizes.len(), 1] {
+        let s = session();
+        let policy = s.classify("cdn.discordapp.com").unwrap();
+        for batch in sizes.chunks(per_connection) {
+            let (mut client, inbound) = tokio::io::duplex(1024);
+            let (outbound, mut server) = pair().await;
+            server.set_nodelay(true).unwrap();
+            let mut hello = [0; 105];
+            hello[..9].copy_from_slice(&[22, 3, 1, 0, 100, 1, 0, 0, 96]);
+            timeout(Duration::from_secs(5), async {
+                tokio::join!(s.relay_tls(inbound, outbound, &policy), async {
+                    client.write_all(&hello).await.unwrap();
+                    server.read_exact(&mut [0; 115]).await.unwrap();
+                    for &size in batch {
+                        let [high, low] = size.to_be_bytes();
+                        let request = [23, 3, 3, 0, 2, high, low];
+                        client.write_all(&request).await.unwrap();
+                        let mut seen = [0; 7];
+                        server.read_exact(&mut seen).await.unwrap();
+                        assert_eq!(seen, request);
+                        let mut reply = vec![low; 5 + usize::from(size)];
+                        reply[..5].copy_from_slice(&[23, 3, 3, high, low]);
+                        let mut received = vec![0; reply.len()];
+                        server.write_all(&reply[..3]).await.unwrap();
+                        client.read_exact(&mut received[..3]).await.unwrap();
+                        server.write_all(&reply[3..]).await.unwrap();
+                        client.read_exact(&mut received[3..]).await.unwrap();
+                        assert_eq!(received, reply);
+                    }
+                    client.shutdown().await.unwrap();
+                    server.shutdown().await.unwrap();
+                });
+            })
+            .await
+            .unwrap();
+        }
+        assert_eq!(s.relay_ends(), RelayEnds::default());
+        let stats = s.stats.lock().unwrap();
+        assert_eq!(
+            stats.received,
+            sizes.iter().map(|n| u64::from(*n) + 5).sum::<u64>()
+        );
+        assert_eq!(stats.local, (sizes.len() / per_connection) as u64);
+        assert_eq!((stats.failed, stats.geph, stats.active), (0, 0, 0));
+    }
+}
+
 #[tokio::test]
 async fn media_first_read_stops_the_hello_clock_before_delivery() {
     let s = session();

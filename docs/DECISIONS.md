@@ -1,5 +1,17 @@
 # Decisions
 
+### 2026-12-13 — Unacknowledged writes on Windows Discord media sockets
+
+Only for local Discord routes to `cdn.discordapp.com` and
+`media.discordapp.net`, request a four-second
+[TCP_MAXRT](https://learn.microsoft.com/en-us/windows/win32/winsock/ipproto-tcp-socket-options)
+on the upstream TCP socket in both Windows previews. A provider that rejects
+the option keeps its default. This bounds TCP retransmission after a write
+loses acknowledgements. Leave healthy idle connections, the first-byte
+timer and incomplete-record deadlines alone. Only the client can decide
+whether to retry. Do not force a protocol or add keepalive traffic.
+See the [Windows measurements](ROUTING_RESEARCH.md#windows-discord-reused-connections-2026-12-13).
+
 ### 2026-12-13 — Windows public media recovery
 
 Keep the single-response Discord check and its exit status independent
