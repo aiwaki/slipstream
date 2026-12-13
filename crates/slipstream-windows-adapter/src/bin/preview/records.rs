@@ -124,6 +124,21 @@ impl Downstream {
     pub fn truncated(&self) -> bool {
         !self.invalid && (self.used != 0 || self.left != 0)
     }
+
+    // Transport hints require complete records delivered to the client.
+    // Keep counting raw bytes separately for diagnostics and gap deadlines.
+    pub fn progress_bytes(&self) -> u64 {
+        if self.invalid || self.alert_first {
+            return 0;
+        }
+        let pending = if self.left == 0 {
+            self.used
+        } else {
+            let size = usize::from(u16::from_be_bytes([self.head[3], self.head[4]]));
+            HEADER + size - self.left
+        };
+        self.bytes - pending as u64
+    }
 }
 
 #[cfg(test)]
@@ -235,14 +250,20 @@ mod tests {
         let mut r = Downstream::default();
         r.record(&[22, 3, 3, 0, 1, 2, 23, 3]);
         assert!(r.truncated());
+        assert_eq!(r.progress_bytes(), 6);
         r.record(&[3, 0, 2, 1]);
         assert!(r.truncated());
+        assert_eq!(r.progress_bytes(), 6);
         r.record(&[2]);
         assert!(!r.truncated());
+        assert_eq!(r.progress_bytes(), 13);
         let mut alert = Downstream::default();
         alert.record(&[21, 3, 3]);
         alert.record(&[0, 2, 2, 40]);
         assert!(alert.alert_first);
         assert!(!alert.truncated());
+        assert_eq!(alert.progress_bytes(), 0);
+        r.record(&[23, 3, 3, 255, 255]);
+        assert_eq!(r.progress_bytes(), 0);
     }
 }

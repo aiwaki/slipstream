@@ -478,12 +478,12 @@ impl Session {
                 let mut p = progress.lock().unwrap();
                 p.record(true);
                 if let Some(attempt) = attempt {
-                    let before = p.downstream.bytes;
+                    let before = p.downstream.progress_bytes();
                     p.downstream.record(bytes);
                     // Remember a live large transfer before an HTTP/2 session
                     // closes. No HTTP or application result is inferred.
                     const PROGRESS: u64 = 256 * 1024;
-                    if before < PROGRESS && p.downstream.bytes >= PROGRESS {
+                    if before < PROGRESS && p.downstream.progress_bytes() >= PROGRESS {
                         #[cfg(test)]
                         if let Some(id) = label {
                             eprintln!("discord peer={id} received >=256 KiB");
@@ -634,7 +634,11 @@ impl Progress {
             return Outcome::Ignore;
         }
         if self.downstream.bytes >= 32768 {
-            return Outcome::Progress;
+            return if self.downstream.progress_bytes() >= 32768 {
+                Outcome::Progress
+            } else {
+                Outcome::Ignore
+            };
         }
         if self.server_first {
             Outcome::ShortClose

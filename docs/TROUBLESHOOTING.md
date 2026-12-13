@@ -9,6 +9,22 @@ From the extracted System Preview directory, run
 public animation. No login, administrator access or route changes are
 needed. Use this same command on each network being compared.
 
+To compare Windows curl with the local relay, run the following from the
+repository in PowerShell. Supply the extracted directory and the expected
+SHA-256 of the **executable** from the build record. The ZIP hash differs.
+
+```powershell
+./scripts/windows-preview/system-smoke.ps1 -Directory $folder -ExpectedSha256 $exeHash -DiscordComparison
+```
+
+This mode runs once without `-Trial`. It reads the state of the `zapret`
+service before and after the two downloads and prints a recognised profile
+label when available. It never starts or stops the service. An unknown
+label gives no evidence about the profile in use. Both clients must verify
+the entire file by SHA-256, and the reported service state must stay stable.
+If another service is running, its effect may reach both clients. Run a
+separate check with Slipstream alone to establish independent success.
+
 | Result | What to check next |
 |---|---|
 | No `Preflight passed` line | Check the unpacked files and the Windows IPv4 route table before investigating the CDN. |

@@ -302,6 +302,17 @@ impl Learning {
             }
             return false;
         }
+        // Parallel downloads may share both the strategy ticket and the
+        // address. A newer Discord hint on that address supersedes ours.
+        // A short transfer without its own hint still reports a real failure.
+        if outcome == Outcome::Failure
+            && transport.peer == entry.peers.good
+            && transport.hint_id.is_some()
+            && entry.peers.hint_id.is_some()
+            && transport.hint_id != entry.peers.hint_id
+        {
+            return false;
+        }
         match outcome {
             Outcome::Ignore => return false,
             Outcome::Progress => {
@@ -593,6 +604,76 @@ mod tests {
         assert_ne!(book.begin(&policy, now).unwrap().mode, first.mode);
         book.progressing(&policy, second, now, c);
         assert_eq!(book.entries[&policy.host].peers.good, None);
+    }
+
+    #[test]
+    fn same_ticket_late_failure_preserves_newer_discord_progress_on_the_same_peer() {
+        let now = Instant::now();
+        let [a, b] = [1, 2].map(|n| SocketAddr::from(([1, 1, 1, n], 443)));
+        for host in ["cdn.discordapp.com", "media.discordapp.net"] {
+            let policy = route(host);
+            let mut book = Learning::default();
+            let ticket = book.begin(&policy, now).unwrap();
+            let old = book.progressing(&policy, ticket, now, a).unwrap();
+            let owner = book.progressing(&policy, ticket, now, a).unwrap();
+            assert_ne!(old, owner);
+            let failed = |id| Transport {
+                peer: Some(a),
+                hint_id: Some(id),
+                received: 300 * 1024,
+                ..Transport::default()
+            };
+            assert!(!book.finish(&policy, ticket, Outcome::Failure, now, failed(old)));
+            let entry = &book.entries[&policy.host];
+            assert_eq!(entry.attempt, ticket);
+            assert_eq!(entry.peers.hint_id, Some(owner));
+            let mut answer = [b, a];
+            book.rank(&policy, now, &mut answer);
+            assert_eq!(answer, [a, b]);
+            assert!(book.finish(&policy, ticket, Outcome::Failure, now, failed(owner)));
+            assert_eq!(book.entries[&policy.host].peers.failed, [a]);
+            book.rank(&policy, now, &mut answer);
+            assert_eq!(answer, [b, a]);
+        }
+    }
+
+    #[test]
+    fn current_discord_failure_still_demotes_a_distinct_peer_or_a_short_transfer() {
+        let now = Instant::now();
+        let policy = route("cdn.discordapp.com");
+        let [a, b] = [1, 2].map(|n| SocketAddr::from(([1, 1, 1, n], 443)));
+        let mut book = Learning::default();
+        let ticket = book.begin(&policy, now).unwrap();
+        let first = book.progressing(&policy, ticket, now, a).unwrap();
+        let owner = book.progressing(&policy, ticket, now, b).unwrap();
+        let failure = |peer, hint_id, received| Transport {
+            peer: Some(peer),
+            hint_id,
+            received,
+            ..Transport::default()
+        };
+        assert!(book.finish(
+            &policy,
+            ticket,
+            Outcome::Failure,
+            now,
+            failure(a, Some(first), 300 * 1024),
+        ));
+        let entry = &book.entries[&policy.host];
+        assert_eq!(entry.peers.hint_id, Some(owner));
+        assert_eq!(entry.peers.good, Some(b));
+        assert_eq!(entry.peers.failed, [a]);
+        let next = book.begin(&policy, now).unwrap();
+        assert!(book.finish(
+            &policy,
+            next,
+            Outcome::Failure,
+            now,
+            failure(b, None, 23_601)
+        ));
+        let peers = &book.entries[&policy.host].peers;
+        assert_eq!(peers.good, None);
+        assert_eq!(peers.failed, [a, b]);
     }
 
     #[test]

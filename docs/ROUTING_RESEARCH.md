@@ -1,5 +1,38 @@
 # Routing Research Notes
 
+## Windows Discord parallel downloads, 2026-12-13
+
+The physical PC had multiple profiles on its Desktop. The user normally
+runs a service. At inspection time a Windows service search for `zap` and
+process search for `winws` showed no matches. This leaves both the active
+profile and its ability to finish the public APNG unconfirmed. The
+[upstream 2.0.0 change](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/2.0.0)
+concerns a separate implementation. Slipstream's Windows relay has no
+bundled winws binary to upgrade. No third-party service was run or changed.
+
+Two local failures were reproducible without the CDN. A partial TLS
+record could cross the progress threshold with 80 bytes still missing.
+Only complete records now contribute to learning. A delayed failure on
+the same peer and strategy ticket could also revoke a newer concurrent
+transfer's hint. The owner can still revoke its own hint, and a short
+failed transfer without a hint still reports failure. Neither fix explains
+the earlier stall below the 32 KiB terminal progress threshold.
+
+On the same uplink the final Windows 11 preflights passed. Windows curl
+timed out before HTTP. The independent single GET checks failed as follows.
+
+| Windows 11 client | Body received out of 471,047 bytes | First reported failure |
+|---|---:|---|
+| ARM64 | 23,262 | Upstream read timed out inside a TLS record |
+| Emulated x64 | 23,589 | Overall check deadline |
+
+The total deadline now preserves body progress after validated headers.
+The byte count excludes headers and ciphertext. Neither the affected
+network component nor a successful independent desktop path is established.
+Evidence under `crates/slipstream-windows-adapter/target/dist/system-preview/media018/parallel/`
+includes `before.log`, `after.log`, `native-tests.log`, `compare-tests.log`,
+`final/arm-comparison.log`, `final/x64-check.log` and `final/zip/SHA256SUMS`.
+
 ## Windows Discord explicit image save, 2026-12-13
 
 Kept the current connection. On Wi-Fi five tests preserving the original

@@ -929,6 +929,58 @@ async fn media_read_timeout_after_client_fin_is_counted_once() {
 }
 
 #[test]
+fn malformed_reply_never_counts_as_download_progress() {
+    let mut p = Progress::default();
+    p.record(false);
+    p.record(true);
+    p.downstream.record(&[0xa7; 32768]);
+    p.server_eof = true;
+    assert_eq!(p.outcome(false), Outcome::Ignore);
+}
+
+#[tokio::test]
+async fn live_discord_hint_requires_complete_records_across_the_threshold() {
+    let s = session();
+    let policy = s.classify("cdn.discordapp.com").unwrap();
+    let (mut client, inbound) = tokio::io::duplex(8192);
+    let (outbound, mut server) = pair().await;
+    let mut hello = [0; 105];
+    hello[..9].copy_from_slice(&[22, 3, 1, 0, 100, 1, 0, 0, 96]);
+    let cold = || {
+        s.learning
+            .lock()
+            .unwrap()
+            .cold_attempt(&policy, Instant::now())
+            .is_some()
+    };
+    let mut record = vec![0; 16389];
+    record[..5].copy_from_slice(&[23, 3, 3, 64, 0]);
+    let reply = record.repeat(16);
+    let cut = 256 * 1024;
+    let mut received = vec![0; reply.len()];
+    timeout(Duration::from_secs(5), async {
+        tokio::join!(s.relay_tls(inbound, outbound, &policy), async {
+            client.write_all(&hello).await.unwrap();
+            server.read_exact(&mut [0; 115]).await.unwrap();
+            tokio::try_join!(
+                server.write_all(&reply[..cut]),
+                client.read_exact(&mut received[..cut]),
+            )
+            .unwrap();
+            assert!(cold(), "the last record is still missing 80 bytes");
+            server.write_all(&reply[cut..]).await.unwrap();
+            client.read_exact(&mut received[cut..]).await.unwrap();
+            assert_eq!(received, reply);
+            assert!(!cold(), "the final record is now complete");
+            client.shutdown().await.unwrap();
+            server.shutdown().await.unwrap();
+        });
+    })
+    .await
+    .unwrap();
+}
+
+#[test]
 fn upstream_reset_at_record_boundary_after_client_fin_is_a_failure() {
     let mut p = Progress::default();
     p.record(false);

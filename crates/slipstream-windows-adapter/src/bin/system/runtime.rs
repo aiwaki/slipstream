@@ -291,8 +291,14 @@ async fn media_request<T>(
 }
 
 // This gate always requires a single full HTTP 200 response.
-async fn check_media(gateway: &Gateway) -> io::Result<()> {
-    media_request(gateway, media_target().await?, crate::media_check::fetch).await?;
+async fn check_media(
+    gateway: &Gateway,
+    progress: &mut crate::media_check::CheckProgress,
+) -> io::Result<()> {
+    media_request(gateway, media_target().await?, async |client| {
+        crate::media_check::fetch(client, progress).await
+    })
+    .await?;
     if gateway.count.discord.load(Relaxed) != 1 || gateway.count.geo.load(Relaxed) != 0 {
         return Err(io::Error::other("Discord local relay not confirmed"));
     }
@@ -356,12 +362,16 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         return image.save(&transfer?);
     }
     if opts.mode == Mode::CheckDiscordMedia {
-        let result = runtime
-            .block_on(async { timeout(Duration::from_secs(18), check_media(&gateway)).await });
+        let mut progress = crate::media_check::CheckProgress::default();
+        let result = runtime.block_on(async {
+            timeout(
+                Duration::from_secs(18),
+                check_media(&gateway, &mut progress),
+            )
+            .await
+        });
         runtime.shutdown_background();
-        let transfer = result.map_err(|_| {
-            io::Error::new(io::ErrorKind::TimedOut, "Discord media check timed out")
-        })?;
+        let transfer = result.map_err(|_| progress.deadline_error())?;
         // This session has exactly one request. A closed duplex stream can
         // look like EOF to Rustls even when the upstream reader timed out.
         // Only use a recorded relay outcome, never infer it from body size.

@@ -1,4 +1,4 @@
-# Offline PowerShell checks. Load the thumbnail function only. No browser,
+# Offline PowerShell checks. Load individual functions only. No browser,
 # adapter, elevation, filesystem mutation or network access is required.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -42,3 +42,21 @@ foreach ($case in 'complete','partial','comparison','timeout') {
     }
 }
 'Offline Edge thumbnail comparisons passed.'
+
+$reference = $ast.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -eq 'Get-SlipstreamReferenceState'
+}, $false).Body.GetScriptBlock()
+function Get-Service { [pscustomobject]@{ Status = 'Running' } }
+function Get-ItemPropertyValue {
+    if ($null -eq $profileValue) { throw 'unavailable' }
+    return $profileValue
+}
+foreach ($profileValue in 'general', 'general (ALT11)', 'general (ALT 2).bat', 'C:\private\general.bat', "general`n", $null) {
+    $expected = if ($profileValue -in 'general', 'general (ALT11)', 'general (ALT 2).bat') {
+        $profileValue
+    } else { 'unknown' }
+    if ((& $reference) -ne "Running profile=$expected") { throw 'Unexpected reference label.' }
+}
+'Offline service profile checks passed.'

@@ -6,11 +6,13 @@ param(
     [switch]$Trial,
     [switch]$DiscordMedia,
     [switch]$DiscordEdge,
-    [switch]$DiscordThumbnails
+    [switch]$DiscordThumbnails,
+    [switch]$DiscordComparison
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Requires Windows.' }
+if ($DiscordComparison -and $Trial) { throw 'Run the comparison outside any routing trial.' }
 if (($DiscordMedia -or $DiscordEdge -or $DiscordThumbnails) -and !$Trial) { throw 'Discord checks require -Trial.' }
 if ($DiscordThumbnails -and ($DiscordMedia -or $DiscordEdge)) {
     throw 'Run -DiscordThumbnails in its own 90-second trial.'
@@ -22,11 +24,58 @@ if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $ExpectedSha256)
 }
 & $exe --check
 if ($LASTEXITCODE -ne 0) { throw 'Preflight failed.' }
-if (!$Trial) { return }
 
 # Public Cheerful Choco animation. A small avatar and compressed Wave can
 # both succeed while this 25-frame APNG ends mid-transfer after HTTP 200.
 $packSticker = 'stickers/781291131828699156.png'
+
+function Get-SlipstreamReferenceState {
+    # Flowseal's installer records a profile label. Never run its batch
+    # files, inspect service arguments, or print an arbitrary registry value.
+    try { $service = Get-Service -Name zapret -ErrorAction Stop }
+    catch {
+        if ($_.FullyQualifiedErrorId -like 'NoServiceFoundForGivenName*') { return 'absent' }
+        return 'unknown'
+    }
+    try {
+        $name = Get-ItemPropertyValue -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\zapret' `
+            -Name 'zapret-discord-youtube' -ErrorAction Stop
+    } catch { $name = $null }
+    if ($name -isnot [string] -or $name -notmatch '\Ageneral( \([a-z0-9 _-]{1,40}\))?(\.bat)?\z') {
+        $name = 'unknown'
+    }
+    return "$($service.Status) profile=$name"
+}
+
+if ($DiscordComparison) {
+    # Compare one ordinary download and one local relay download. Different
+    # TLS clients and possibly different peers. Neither changes routing.
+    # Check both exit codes explicitly even with PowerShell 7 native errors enabled.
+    $PSNativeCommandUseErrorActionPreference = $false
+    $before = Get-SlipstreamReferenceState
+    Write-Output "zapret service before: $before"
+    $file = [IO.Path]::GetTempFileName()
+    try {
+        $http = & "$env:SystemRoot\System32\curl.exe" -q -4 -s --noproxy '*' `
+            --max-time 15 --max-filesize 1048576 --header 'Accept-Encoding: identity' `
+            --output $file --write-out '%{http_code}' "https://cdn.discordapp.com/$packSticker"
+        $rc = $LASTEXITCODE
+        $bytes = (Get-Item -LiteralPath $file).Length
+        $verified = $rc -eq 0 -and $http -eq '200' -and $bytes -eq 471047 -and
+            (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -eq
+            '3e8aec79eb0b30189b134dda40c227b64eb18cc0663e70dd9057c11885eebf4c'
+        Write-Output "Windows curl: HTTP $http, bytes=$bytes, verified=$verified, exit=$rc"
+    } finally { Remove-Item -LiteralPath $file -Force }
+    & $exe --check-discord-media
+    $result = $LASTEXITCODE
+    $after = Get-SlipstreamReferenceState
+    Write-Output "zapret service after: $after"
+    if ($before -ne $after) { throw 'Service state changed during the comparison.' }
+    if ($result -ne 0) { throw 'Slipstream did not verify the entire sticker.' }
+    if (!$verified) { throw 'Windows curl did not verify the entire sticker.' }
+    return
+}
+if (!$Trial) { return }
 
 function Test-SlipstreamDiscordMedia {
     # Public fixtures only. Do not fetch a private attachment, inherit curl

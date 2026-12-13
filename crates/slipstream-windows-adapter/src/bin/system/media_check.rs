@@ -5,6 +5,25 @@ use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 pub(super) const HOST: &str = "cdn.discordapp.com";
+const SIZE: usize = 471_047;
+
+// Keep this outside the timed future. Only report body bytes after all
+// framing checks, never TLS bytes or a count inferred from the relay.
+#[derive(Default)]
+pub(super) struct CheckProgress(Option<usize>);
+
+impl CheckProgress {
+    pub(super) fn deadline_error(&self) -> io::Error {
+        let message = match self.0 {
+            Some(n) => format!(
+                "Incomplete Discord sticker: {n}/{SIZE} bytes (Discord media check timed out)"
+            ),
+            None => "Discord media check timed out before validated response headers".into(),
+        };
+        io::Error::new(io::ErrorKind::TimedOut, message)
+    }
+}
+
 #[cfg(all(windows, not(test)))]
 pub(super) async fn open(
     client: tokio::io::DuplexStream,
@@ -29,20 +48,29 @@ pub(super) async fn open(
 }
 
 #[cfg(all(windows, not(test)))]
-pub(super) async fn fetch(client: tokio::io::DuplexStream) -> io::Result<()> {
+pub(super) async fn fetch(
+    client: tokio::io::DuplexStream,
+    progress: &mut CheckProgress,
+) -> io::Result<()> {
     use tokio::io::AsyncWriteExt;
     let mut tls = open(client).await?;
     tls.write_all(b"GET /stickers/781291131828699156.png HTTP/1.1\r\nHost: cdn.discordapp.com\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n").await?;
     tls.flush().await?;
-    verify(
+    verify_with_progress(
         tls,
-        471_047,
+        SIZE,
         "3e8aec79eb0b30189b134dda40c227b64eb18cc0663e70dd9057c11885eebf4c",
+        progress,
     )
     .await
 }
 
-async fn verify(mut stream: impl AsyncRead + Unpin, length: usize, sha: &str) -> io::Result<()> {
+async fn verify_with_progress(
+    mut stream: impl AsyncRead + Unpin,
+    length: usize,
+    sha: &str,
+    progress: &mut CheckProgress,
+) -> io::Result<()> {
     let mut buf = [0; 16 * 1024];
     let mut used = 0;
     let offset = loop {
@@ -91,6 +119,7 @@ async fn verify(mut stream: impl AsyncRead + Unpin, length: usize, sha: &str) ->
     let mut hash = Sha256::new();
     hash.update(&buf[offset..used]);
     let mut received = used - offset;
+    progress.0 = Some(received);
     while received < length {
         let incomplete = |kind| {
             io::Error::new(
@@ -107,6 +136,7 @@ async fn verify(mut stream: impl AsyncRead + Unpin, length: usize, sha: &str) ->
         }
         hash.update(&buf[..n]);
         received += n;
+        progress.0 = Some(received);
     }
     if received != length || format!("{:x}", hash.finalize()) != sha {
         return Err(io::Error::other("Public Discord sticker SHA-256 mismatch"));
@@ -118,6 +148,36 @@ async fn verify(mut stream: impl AsyncRead + Unpin, length: usize, sha: &str) ->
 mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
+
+    #[tokio::test]
+    async fn deadline_counts_only_body_bytes_after_validated_headers() {
+        let header = b"HTTP/1.1 200 OK\r\nContent-Length: 471047\r\n\r\n";
+        for expected in [None, Some(0), Some(23_601)] {
+            let (mut writer, reader) = tokio::io::duplex(32768);
+            if let Some(size) = expected {
+                writer.write_all(header).await.unwrap();
+                writer.write_all(&vec![0; size]).await.unwrap();
+            } else {
+                writer.write_all(&header[..header.len() - 1]).await.unwrap();
+            }
+            let mut progress = CheckProgress::default();
+            assert!(tokio::time::timeout(
+                std::time::Duration::from_millis(30),
+                verify_with_progress(reader, SIZE, "", &mut progress)
+            )
+            .await
+            .is_err());
+            assert_eq!(progress.0, expected);
+            let err = progress.deadline_error();
+            assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+            assert_eq!(err.to_string().contains("/471047"), expected.is_some());
+        }
+    }
+
+    async fn verify(stream: impl AsyncRead + Unpin, length: usize, sha: &str) -> io::Result<()> {
+        verify_with_progress(stream, length, sha, &mut CheckProgress::default()).await
+    }
+
     #[tokio::test]
     async fn media_check_requires_a_complete_single_verified_body() {
         let payload = vec![0x42; 471_047];

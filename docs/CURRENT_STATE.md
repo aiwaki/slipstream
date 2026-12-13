@@ -2,6 +2,17 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 13
 
+**[Single sticker still incomplete](ROUTING_RESEARCH.md#windows-discord-parallel-downloads-2026-12-13).**
+Windows 11 on the affected uplink received 23,262/471,047 bytes on ARM64
+and 23,589 on emulated x64 after the parallel learning fixes. Unsigned
+packages and receipts in `media018/parallel/final/`. Host tests passed
+(57 preview and 39 system, 4 skipped). Five native ARM64 tests passed.
+VM suspended after cleanup. No install or change to routing.
+Next compare the same public file on the physical PC while its reported
+working service is active. The service and process were not visible at
+inspection. Use the [read-only comparison](TROUBLESHOOTING.md#windows-opens-discord-but-fails-to-load-stickers).
+Require independent success without that service before a desktop trial.
+
 **Same connection, partial recovery only.** [Windows comparison](ROUTING_RESEARCH.md#windows-discord-explicit-image-save-2026-12-13)
 on ARM64 and emulated x64 saved the full public sticker, thumbnail and
 avatar. The separate x64 single-response check still failed at 23,251
@@ -9,8 +20,8 @@ bytes. This does not fix automatic loading in Discord Desktop. Keep the
 same uplink. An alternative for the desktop must preserve end-to-end TLS,
 avoid replay and respect the local-only rule. No Geph exception approved.
 
-Local changes on 9750e8a62 also correct upstream reset feedback after
-client FIN. Both unsigned System Preview ZIPs are in
+Commits f820f7d3d and 30f282a48 cover upstream reset feedback after
+client FIN and explicit image save. Both earlier System Preview ZIPs are in
 `crates/slipstream-windows-adapter/target/dist/system-preview/media018/recovery/zip/`.
 53 preview + 38 system tests passed on macOS, 4 skipped, both packaging
 tests passed, format and host/ARM64 Clippy clean. VM suspended after
