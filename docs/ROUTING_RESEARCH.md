@@ -1,5 +1,68 @@
 # Routing Research Notes
 
+## Windows Discord explicit image save, 2026-12-13
+
+Kept the current connection. On Wi-Fi five tests preserving the original
+TLS record failed to complete the handshake. Seven other record/write
+layouts returned HTTP 200 but stalled between 14,051 and 20,524 bytes.
+Changing receive pacing also failed. An independent HTTP/3 client
+received zero UDP replies from the CDN and a full response from the
+control. The earlier packet counter sum of 25 was not invariant in
+these observations. These results do not identify the upstream component.
+
+An independent 16 KiB range sometimes stalled. The [public sticker](https://cdn.discordapp.com/stickers/781291131828699156.png)
+completed with 8 KiB ranges over Wi-Fi in 8.20 s. The separate
+`--save-discord-media` command now uses this technique for requests
+it owns. Both commands entered the same local Windows gateway.
+
+| Windows 11 on the same connection | Ordinary single response | Explicit public save |
+|---|---|---|
+| ARM64 | 23,601/471,047 in the initial comparison | 471,047 in 6.836 s in final ZIP |
+| x64 under ARM64 emulation, final ZIP | 23,251/471,047, upstream record timeout, exit 1 | 471,047 in 7.531 s |
+
+PowerShell verified the animation independently against SHA-256
+`3e8aec79eb0b30189b134dda40c227b64eb18cc0663e70dd9057c11885eebf4c`.
+Windows decoded a 320×320 image and the 256×256 default avatar PNG.
+The WebP with `?size=160` was 6,114 bytes with matching digests across
+architectures. No visual animation, desktop picker, voice or video test.
+No new trial, account, tunnel or Windows route changes. Removed the test
+folders, verified zero preview processes or adapters and suspended the VM.
+
+Under `crates/slipstream-windows-adapter/target/dist/system-preview/media018/recovery/`
+see `trial-arm64-both.log` (initial), `trial-arm64-final.log`,
+`trial-x64-both.log` and `zip/SHA256SUMS`. The two final archives
+contain binaries with SHA-256 prefixes `b8de99dedef3` and `74e2460e2861`.
+The sibling `direct-control/` folder holds the Wi-Fi measurements.
+
+A separate regression test showed that an upstream reset between complete
+TLS records after client FIN could leave a failed address preferred.
+The relay now treats the upstream read error as a failure while a client
+write failure remains neutral. This does not explain the mid-record stall.
+Slipstream cannot issue byte ranges inside Discord's encrypted stream.
+
+## Windows Discord physical PC, 2026-12-13
+
+Ran the standalone x64 build from `9750e8a62` on a physical Windows PC
+via Windows App. Compared the SHA-256 of the transferred archive, launcher
+and executable with the build outputs before running `Check.cmd`. The
+executable hash was `26fa0d7582fdf60859ce3ddc82d36919b4b5f9ef53fe8c6b86c1eea78e0f40c8`.
+The original report is `Slipstream-result-20261213-202753-593.txt` under
+`Desktop\Slipstream-Check-x64` on that PC.
+
+| Same public Discord APNG, expected 471,047 bytes | One request per client |
+|---|---|
+| Windows curl, IPv4, no HTTP proxy | Timed out at 15 s, exit 28, no HTTP status or body |
+| Slipstream `--check-discord-media`, local gateway | HTTP 200, 23,601 bytes, upstream read timed out inside a TLS record, exit 1 |
+
+The second request passed the status and length checks before the read
+stalled. Its byte count matches one of the [earlier controls](#windows-discord-same-uplink-comparison-2026-12-13).
+The failure can occur outside Parallels and without Wintun. Neither the
+specific network component nor a fixed byte limit is established. The
+clients use different TLS stacks and the comparison did not hold the CDN
+peer constant. The user wants recovery on the existing connection.
+No Geph, driver installation, routing changes, Discord login,
+picker, call or stream was part of this test.
+
 ## Windows Discord same uplink comparison, 2026-12-13
 
 The [public APNG](https://cdn.discordapp.com/stickers/781291131828699156.png)

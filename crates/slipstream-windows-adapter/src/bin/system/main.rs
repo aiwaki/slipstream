@@ -4,6 +4,8 @@ mod datagrams;
 #[cfg(any(windows, test))]
 mod media_check;
 #[cfg(any(windows, test))]
+mod media_save;
+#[cfg(any(windows, test))]
 mod routes;
 #[cfg(all(windows, not(test)))]
 mod runtime;
@@ -60,6 +62,7 @@ fn public_ip(ip: std::net::Ipv4Addr) -> bool {
 enum Mode {
     Check,
     CheckDiscordMedia,
+    SaveDiscordMedia(media_save::Image),
     Trial,
     Start,
 }
@@ -73,11 +76,16 @@ struct Options {
 #[cfg(any(windows, test))]
 fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Result<Options> {
     let usage = || {
-        std::io::Error::other("Usage: --check | --check-discord-media | --trial 90 | --start [--geph-exe ABSOLUTE_PATH --geph-socks-port PORT]")
+        std::io::Error::other("Usage: --check | --check-discord-media | --save-discord-media PUBLIC_URL | --trial 90 | --start [--geph-exe ABSOLUTE_PATH --geph-socks-port PORT]")
     };
     let mode = match args.next().as_deref().map(std::ffi::OsStr::to_str) {
         None | Some(Some("--check")) => Mode::Check,
         Some(Some("--check-discord-media")) => Mode::CheckDiscordMedia,
+        Some(Some("--save-discord-media")) => Mode::SaveDiscordMedia(
+            args.next()
+                .and_then(|v| media_save::Image::parse(v.to_str()?))
+                .ok_or_else(usage)?,
+        ),
         Some(Some("--trial")) if args.next().as_deref() == Some(std::ffi::OsStr::new("90")) => {
             Mode::Trial
         }
@@ -86,7 +94,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
     };
     let mut geph = None;
     if let Some(flag) = args.next() {
-        if matches!(mode, Mode::Trial | Mode::CheckDiscordMedia) || flag != "--geph-exe" {
+        if !matches!(mode, Mode::Check | Mode::Start) || flag != "--geph-exe" {
             return Err(usage());
         }
         let exe = std::path::PathBuf::from(args.next().ok_or_else(usage)?);
@@ -129,6 +137,9 @@ fn no_implicit_activation_or_unbounded_trial() {
         "--trial 90 --start",
         "--start --trial 90",
         "--check --start",
+        "--save-discord-media",
+        "--save-discord-media https://cdn.discordapp.com/stickers/1.png --start",
+        "--save-discord-media https://cdn.discordapp.com/stickers/1.png --geph-exe C:\\test.exe --geph-socks-port 8080",
         "--check-discord-media --start",
         "--check-discord-media https://example.com/",
         "--check-discord-media --geph-exe C:\\test.exe --geph-socks-port 8080",

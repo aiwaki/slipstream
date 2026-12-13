@@ -2,11 +2,29 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 13
 
-**Large stickers still stall on the original connection.**
+**Same connection, partial recovery only.** [Windows comparison](ROUTING_RESEARCH.md#windows-discord-explicit-image-save-2026-12-13)
+on ARM64 and emulated x64 saved the full public sticker, thumbnail and
+avatar. The separate x64 single-response check still failed at 23,251
+bytes. This does not fix automatic loading in Discord Desktop. Keep the
+same uplink. An alternative for the desktop must preserve end-to-end TLS,
+avoid replay and respect the local-only rule. No Geph exception approved.
+
+Local changes on 9750e8a62 also correct upstream reset feedback after
+client FIN. Both unsigned System Preview ZIPs are in
+`crates/slipstream-windows-adapter/target/dist/system-preview/media018/recovery/zip/`.
+53 preview + 38 system tests passed on macOS, 4 skipped, both packaging
+tests passed, format and host/ARM64 Clippy clean. VM suspended after
+cleanup. No physical PC install or release. Desktop, calls and streams open.
+
+**Large sticker failure reproduced on a physical Windows PC.**
+The [x64 check at 9750e8a62](ROUTING_RESEARCH.md#windows-discord-physical-pc-2026-12-13)
+received 23,601 of 471,047 bytes before an upstream TLS record timeout.
+Direct curl timed out before HTTP. This also happens outside Parallels.
+Keep this uplink for the fix and avoid changes that interrupt remote control.
+
 [Same uplink comparison](ROUTING_RESEARCH.md#windows-discord-same-uplink-comparison-2026-12-13)
 reproduced the truncation with and without Windows interface binding and
 on the Mac's physical Wi-Fi. The earlier full Mac download used a tunnel.
-Keep the staged binary intact for the second network test below.
 
 Local diagnostics based on 81bf2dcea preserve read error kinds and distinguish
 upstream TLS timeouts from a close. Three focused tests passed on Windows
@@ -38,9 +56,8 @@ ARM64 Clippy, both package tests and both preflights passed.
 [Native x64 comparison](https://github.com/aiwaki/slipstream/actions/runs/49119310901/job/151096723272)
 passed at 555a1b484, attempt 1. Direct Schannel and the packaged local
 relay both verified all 471,047 bytes. The OS, build and network differed
-from the affected VM. Next compare the same installed ARM64 executable
-on a second uplink in that VM. Keep Discord local-only. Require the
-complete APNG there before a fresh picker trial, then check voice and streams.
+from the affected VM. Keep Discord local-only. Require a complete APNG
+on the target machine before a fresh picker trial, then check voice and streams.
 
 ## Windows — System Preview 0.1.7 candidate, December 13
 

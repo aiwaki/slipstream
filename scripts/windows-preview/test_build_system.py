@@ -63,6 +63,8 @@ class SystemPackageTests(unittest.TestCase):
                 self.assertEqual(z.read("LICENSE.txt"), b"license\r\n")
                 self.assertEqual(z.read(package.CLIENT), self.clients[arch].read_bytes())
                 guide = z.read("README.txt").decode("utf-8-sig")
+                self.assertEqual(guide.count("--save-discord-media "), 2)
+                self.assertEqual(guide.count("--check-discord-media"), 2)
                 for word in ("Проверка", "English", "--check", "--start", "--trial 90", "Ctrl+C"):
                     self.assertIn(word, guide)
 

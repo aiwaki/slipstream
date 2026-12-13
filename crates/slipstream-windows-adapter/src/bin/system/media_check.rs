@@ -4,11 +4,11 @@ use sha2::{Digest, Sha256};
 use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-#[cfg(all(windows, not(test)))]
 pub(super) const HOST: &str = "cdn.discordapp.com";
 #[cfg(all(windows, not(test)))]
-pub(super) async fn fetch(client: tokio::io::DuplexStream) -> io::Result<()> {
-    use tokio::io::AsyncWriteExt;
+pub(super) async fn open(
+    client: tokio::io::DuplexStream,
+) -> io::Result<tokio_rustls::client::TlsStream<tokio::io::DuplexStream>> {
     use tokio_rustls::{rustls, TlsConnector};
     let mut config = rustls::ClientConfig::builder_with_provider(
         rustls::crypto::ring::default_provider().into(),
@@ -22,10 +22,16 @@ pub(super) async fn fetch(client: tokio::io::DuplexStream) -> io::Result<()> {
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     let connector = TlsConnector::from(std::sync::Arc::new(config));
     let name = HOST.try_into().map_err(|_| io::ErrorKind::InvalidInput)?;
-    let mut tls = connector
+    connector
         .connect(name, client)
         .await
-        .map_err(|e| io::Error::other(format!("Discord CDN TLS failed ({:?})", e.kind())))?;
+        .map_err(|e| io::Error::other(format!("Discord CDN TLS failed ({:?})", e.kind())))
+}
+
+#[cfg(all(windows, not(test)))]
+pub(super) async fn fetch(client: tokio::io::DuplexStream) -> io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut tls = open(client).await?;
     tls.write_all(b"GET /stickers/781291131828699156.png HTTP/1.1\r\nHost: cdn.discordapp.com\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n").await?;
     tls.flush().await?;
     verify(

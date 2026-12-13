@@ -258,10 +258,8 @@ async fn pump(
     Ok(())
 }
 
-// Run exactly one public request through the regular gateway. Neither
-// the TLS client nor the relay listens on a port or reads app traffic.
-async fn check_media(gateway: &Gateway) -> io::Result<()> {
-    let dest = connect::resolve(format!("{}.", crate::media_check::HOST), true)
+async fn media_target() -> io::Result<SocketAddrV4> {
+    connect::resolve(format!("{}.", crate::media_check::HOST), true)
         .await
         .map_err(io::Error::other)?
         .into_iter()
@@ -269,18 +267,32 @@ async fn check_media(gateway: &Gateway) -> io::Result<()> {
             SocketAddr::V4(v4) => Some(v4),
             _ => None,
         })
-        .ok_or_else(|| io::Error::other("No public IPv4 address for Discord CDN"))?;
+        .ok_or_else(|| io::Error::other("No public IPv4 address for Discord CDN"))
+}
+
+// A separate in-memory stream for each app-owned request. Never read or
+// replay Discord traffic, start Wintun, or open a local listening port.
+async fn media_request<T>(
+    gateway: &Gateway,
+    dest: SocketAddrV4,
+    fetch: impl AsyncFnOnce(DuplexStream) -> io::Result<T>,
+) -> io::Result<T> {
     let (client, stream) = tokio::io::duplex(32768);
-    let get = crate::media_check::fetch(client);
+    let get = fetch(client);
     tokio::pin!(get);
     tokio::select! {
-        status = &mut get => status?,
+        status = &mut get => status,
         result = gateway.relay(stream, dest) => {
             result?;
             // The final records may already be buffered in the duplex.
-            get.await?;
+            get.await
         }
     }
+}
+
+// This gate always requires a single full HTTP 200 response.
+async fn check_media(gateway: &Gateway) -> io::Result<()> {
+    media_request(gateway, media_target().await?, crate::media_check::fetch).await?;
     if gateway.count.discord.load(Relaxed) != 1 || gateway.count.geo.load(Relaxed) != 0 {
         return Err(io::Error::other("Discord local relay not confirmed"));
     }
@@ -288,6 +300,24 @@ async fn check_media(gateway: &Gateway) -> io::Result<()> {
         "Discord CDN: complete public sticker, 471047 bytes, SHA-256 verified. Local relay only."
     );
     Ok(())
+}
+
+async fn timeout_media(gateway: &Gateway, image: &crate::media_save::Image) -> io::Result<Vec<u8>> {
+    timeout(Duration::from_secs(65), async {
+        let dest = media_target().await?;
+        crate::media_save::download(image, async |request: String, start: usize, end: usize| {
+            media_request(gateway, dest, async |client| {
+                let mut tls = crate::media_check::open(client).await?;
+                use tokio::io::AsyncWriteExt;
+                tls.write_all(request.as_bytes()).await?;
+                tls.flush().await?;
+                image.read_part(tls, start, end).await
+            })
+            .await
+        })
+        .await
+    })
+    .await?
 }
 
 pub(super) fn run(opts: Options) -> io::Result<()> {
@@ -320,6 +350,11 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         .enable_all()
         .max_blocking_threads(connect::BLOCKING_WORKERS)
         .build()?;
+    if let Mode::SaveDiscordMedia(image) = &opts.mode {
+        let transfer = runtime.block_on(timeout_media(&gateway, image));
+        runtime.shutdown_background();
+        return image.save(&transfer?);
+    }
     if opts.mode == Mode::CheckDiscordMedia {
         let result = runtime
             .block_on(async { timeout(Duration::from_secs(18), check_media(&gateway)).await });

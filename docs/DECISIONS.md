@@ -1,5 +1,19 @@
 # Decisions
 
+### 2026-12-13 — Windows public media recovery
+
+Keep the single-response Discord check and its exit status independent
+from the opt-in `--save-discord-media` command. Only the latter owns
+range requests. It uses the same local-only HTTPS gateway. No account,
+application replay, listener, Geph or changes to network state.
+Accept only public sticker and emoji IDs or built-in avatars on the exact
+CDN host. For multiple responses require a consistent strong ETag,
+If-Range, exact byte boundaries, type, length and total. Accept a full
+200 only if the first request can hold the entire small image.
+Use three concurrent reads at most, one retry per transient short read,
+8 KiB ranges, a 2 MiB total limit and a 65-second network deadline.
+Never use a saved image as evidence for desktop or direct download success.
+
 ### 2026-12-13 — Windows Preview 0.1.8, preconnections and parallel transfers
 
 Only a nonempty server greeting takes precedence over a delayed client.

@@ -24,6 +24,24 @@ that folder and check the package and uplink without changing any routes.
 .\slipstream-windows-system.exe --check
 ```
 
+To check the usual local relay, run `--check-discord-media`. It must
+receive one complete public sticker in a single HTTPS response and
+match its SHA-256. If the connection stalls, the following separate
+command can save the same public sticker in parts.
+
+```powershell
+.\slipstream-windows-system.exe --save-discord-media https://cdn.discordapp.com/stickers/781291131828699156.png
+```
+
+Run it without elevation from a writable folder. It creates a new file
+in the current directory and prints the size and SHA-256. It accepts
+public numeric sticker and emoji URLs at `https://cdn.discordapp.com`
+(PNG, WebP and GIF emoji), a single optional `?size=` parameter and
+the six built-in avatar PNGs. The limit is 2 MiB. Private attachments,
+redirects, changed versions and overwrites are rejected. Both commands
+leave Windows routes alone and use no Geph or Discord account.
+The save command cannot resume downloads inside Discord Desktop.
+
 Activation temporarily changes Windows routes and can interrupt existing
 connections. Use a test machine with a single IPv4 uplink. In an
 administrator PowerShell window in the same folder, run a timed trial.

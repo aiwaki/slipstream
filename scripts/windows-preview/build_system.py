@@ -30,6 +30,12 @@ README = r"""Slipstream System Preview
 через свой сетевой код и сверяет весь файл. Права администратора и вход
 в Discord не нужны. Маршруты Windows не меняются.
 
+.\slipstream-windows-system.exe --save-discord-media https://cdn.discordapp.com/stickers/781291131828699156.png
+Сохранить публичный стикер в текущей папке по частям. Поддерживаются
+прямые ссылки на стикеры и эмодзи Discord до 2 МиБ. Существующий файл
+не перезаписывается. Загрузка работает отдельно от приложения Discord.
+Запускай из обычной папки с правом записи, без прав администратора.
+
 Для следующих двух команд открой PowerShell от имени администратора.
 Они временно меняют маршруты Windows и могут прервать текущие соединения.
 Обрабатывается только TCP и UDP к публичным адресам IPv4. Системные
@@ -55,6 +61,11 @@ Read-only check. Running without arguments does the same thing.
 .\slipstream-windows-system.exe --check-discord-media
 Fetch one public Discord sticker through the local relay and verify the
 entire file. No administrator rights, Discord account or route changes.
+
+.\slipstream-windows-system.exe --save-discord-media https://cdn.discordapp.com/stickers/781291131828699156.png
+Save a public Discord sticker or emoji in parts, up to 2 MiB. Run in a
+writable folder without elevation. This creates a new file in the current
+folder, never overwrites an existing file and runs separately from Discord.
 
 The next two commands require an elevated PowerShell window. They temporarily
 change Windows routes and may interrupt existing connections. Only TCP and UDP
