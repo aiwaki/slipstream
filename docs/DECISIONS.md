@@ -2,6 +2,12 @@
 
 ### 2026-12-14 — Windows Discord asset retries
 
+If two asset transfers passed 256 KiB and the preferred one fails,
+the other can [regain preference](ROUTING_RESEARCH.md#x64-media-parallel-hint)
+only after delivering another complete record. Use the existing one-ticket
+window for parallel progress. No replacement of a newer hint, promotion of
+a failed peer, change of strategy or extension of the original expiry.
+
 For local `cdn.discordapp.com` and `media.discordapp.net` only, rotate
 parallel selections when every address in the fresh answer has failed.
 Keep actual failures in order. A fresh address or live download retains

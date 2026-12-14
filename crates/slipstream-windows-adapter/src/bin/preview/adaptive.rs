@@ -323,6 +323,22 @@ impl Learning {
         entry.peers.hint_id
     }
 
+    // A media transfer can have crossed the hint threshold before a
+    // competing peer won and then failed. Only the single parallel ticket
+    // admitted by finish() may reclaim a vacancy on fresh progress.
+    pub(super) fn resume_progress(
+        &mut self,
+        policy: &RoutePolicyResult,
+        attempt: Attempt,
+        now: Instant,
+        peer: SocketAddr,
+    ) -> Option<u64> {
+        if self.entries.get(&policy.host)?.parallel_progress != Some(attempt) {
+            return None;
+        }
+        self.progressing(policy, attempt, now, peer)
+    }
+
     pub(super) fn finish(
         &mut self,
         policy: &RoutePolicyResult,

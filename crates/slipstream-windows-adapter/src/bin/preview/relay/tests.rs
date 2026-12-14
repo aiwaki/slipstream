@@ -1568,6 +1568,81 @@ async fn media_cancel_during_final_delivery_keeps_upstream_failure() {
 }
 
 #[tokio::test]
+async fn media_live_download_reclaims_a_vacant_hint_only_after_another_record() {
+    let s = session();
+    let policy = s.classify("cdn.discordapp.com").unwrap();
+    let (mut client, inbound) = tokio::io::duplex(8192);
+    let (outbound, mut server) = pair().await;
+    let a = outbound.peer_addr().unwrap();
+    let (mut second, inbound_b) = tokio::io::duplex(8192);
+    let (outbound_b, mut server_b) = pair().await;
+    let b = outbound_b.peer_addr().unwrap();
+    let c = "127.0.0.3:443".parse().unwrap();
+    let rank = || {
+        let mut peers = [c, a, b];
+        let id = s
+            .learning
+            .lock()
+            .unwrap()
+            .rank(&policy, Instant::now(), &mut peers);
+        (peers[0], id)
+    };
+    let mut hello = [0; 105];
+    hello[..9].copy_from_slice(&[22, 3, 1, 0, 100, 1, 0, 0, 96]);
+    let mut large = vec![0; 16_389];
+    large[..5].copy_from_slice(&[23, 3, 3, 64, 0]);
+    let prefix = large.repeat(16);
+    let record = [23, 3, 3, 0, 1, 7];
+    timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            s.relay_tls(inbound, outbound, &policy),
+            s.relay_tls(inbound_b, outbound_b, &policy),
+            async {
+                client.write_all(&hello).await.unwrap();
+                second.write_all(&hello).await.unwrap();
+                server.read_exact(&mut [0; 115]).await.unwrap();
+                server_b.read_exact(&mut [0; 115]).await.unwrap();
+                let mut first = vec![0; prefix.len()];
+                tokio::try_join!(server.write_all(&prefix), client.read_exact(&mut first)).unwrap();
+                assert_eq!(first, prefix);
+                let (selected, original) = rank();
+                assert_eq!(selected, a);
+                assert!(original.is_some());
+                tokio::try_join!(server_b.write_all(&prefix), second.read_exact(&mut first))
+                    .unwrap();
+                let (selected, hint) = rank();
+                assert_eq!(selected, b);
+                assert!(hint.is_some());
+                server.write_all(&record).await.unwrap();
+                client.read_exact(&mut [0; 6]).await.unwrap();
+                assert_eq!(rank(), (b, hint));
+                server_b.write_all(&record[..5]).await.unwrap();
+                server_b.shutdown().await.unwrap();
+                second.read_to_end(&mut Vec::new()).await.unwrap();
+                server.write_all(&record[..5]).await.unwrap();
+                client.read_exact(&mut [0; 5]).await.unwrap();
+                assert_eq!(rank(), (c, None));
+                server.write_all(&record[5..]).await.unwrap();
+                client.read_exact(&mut [0; 1]).await.unwrap();
+                let (selected, restored) = rank();
+                assert_eq!(selected, a);
+                assert!(restored.is_some());
+                assert_ne!(restored, original);
+                // A subsequent truncation can withdraw only this restored hint.
+                server.write_all(&record[..5]).await.unwrap();
+                server.shutdown().await.unwrap();
+                client.read_to_end(&mut Vec::new()).await.unwrap();
+                assert_eq!(rank().1, None);
+            }
+        );
+    })
+    .await
+    .unwrap();
+    let stats = s.stats.lock().unwrap();
+    assert_eq!((stats.ends.partial_eof, stats.switches), (2, 1));
+}
+
+#[tokio::test]
 async fn media_upstream_write_error_preserves_pending_client_delivery() {
     let s = session();
     let policy = s.classify("cdn.discordapp.com").unwrap();

@@ -585,26 +585,32 @@ impl Session {
                 );
             }
         };
+        // A parallel ticket can only become eligible after finish() advances
+        // a strategy ticket. Avoid locking the host table on every record.
+        let mut seen_switches = 0;
         let download = pump(
             sr,
             &mut cw,
             PumpStart::Reply(progress),
             |bytes| {
-                self.stats.lock().unwrap().received += bytes.len() as u64;
+                let switches = {
+                    let mut stats = self.stats.lock().unwrap();
+                    stats.received += bytes.len() as u64;
+                    stats.switches
+                };
                 let mut p = progress.lock().unwrap();
                 p.record(true);
                 if let Some(attempt) = attempt {
                     let before = p.downstream.progress_bytes();
                     p.downstream.record(bytes);
+                    let after = p.downstream.progress_bytes();
                     // Remember a live large transfer before an HTTP/2 session
                     // closes. No HTTP or application result is inferred.
                     const PROGRESS: u64 = 256 * 1024;
                     // A final drain after an upload error cannot replace
                     // a healthy parallel transfer's address preference.
-                    if !p.upload_failed
-                        && before < PROGRESS
-                        && p.downstream.progress_bytes() >= PROGRESS
-                    {
+                    if !p.upload_failed && before < PROGRESS && after >= PROGRESS {
+                        seen_switches = switches;
                         #[cfg(test)]
                         if let Some(id) = label {
                             eprintln!("discord peer={id} received >=256 KiB");
@@ -616,6 +622,22 @@ impl Session {
                                 Instant::now(),
                                 peer,
                             );
+                        }
+                    } else if !p.upload_failed
+                        && after > before
+                        && p.hint_id.is_some()
+                        && seen_switches != switches
+                        && discord_asset(policy)
+                    {
+                        seen_switches = switches;
+                        if let Some(peer) = peer {
+                            let restored = self.learning.lock().unwrap().resume_progress(
+                                policy,
+                                attempt,
+                                Instant::now(),
+                                peer,
+                            );
+                            p.hint_id = restored.or(p.hint_id);
                         }
                     }
                 }

@@ -1,5 +1,41 @@
 # Routing Research Notes
 
+<a id="x64-media-parallel-hint"></a>
+## Windows Discord · Parallel transfers and the external socket, December 14
+
+Two concurrent transfers crossed 256 KiB. B replaced A as the preferred
+address, then B ended mid-record. A kept delivering complete records, but
+the relay checked progress only at the first threshold crossing. A local
+regression reproduced the lost hint. The final test uses two loopback TCP
+connections. An extra record on A cannot displace B. After B fails, a
+partial record still gives A no preference. Completing it restores A with
+a fresh ID. A later truncation on A withdraws only that ID. A session
+counter avoids another table lookup on every record. The host, ticket,
+expiry and peer checks in `Learning` still decide eligibility.
+
+At 20:51 native x64 over SSH passed all 17 selected tests, including
+the two-socket case. Local tests and Windows Clippy also passed.
+The release-mode binary with SHA-256
+`87270256df641e25b8eb9ad0a3dc3b4cc47e5e0993838885d31d04621dcd009a`
+failed its single public GET at **23,623/471,047** bytes, below the
+preference threshold. Windows delivered 29,191 encrypted bytes by 243 ms.
+At 5,253 ms all 29,191 had been forwarded, with zero queued bytes and no
+observed socket close. The application deadline expired inside a record.
+No zapret, WinDivert or winws detected before or after. Geph routing was
+off. No installation or network changes. Verified Windows scratch removal.
+Logs under `crates/slipstream-windows-adapter/target/dist/system-preview/media018/parallel-hint-x64/`
+include `before.log`, `after.log`, `native-parallel.log`, `system-check.log`
+and `remote-SHA256SUMS`.
+
+The [Wintun trial](#x64-wintun-media) and the driver-free gateway check
+share the outbound Windows TCP path. In the adapter's `src/bin/system/`,
+`runtime.rs` passes the client stream to `Gateway::relay` and opens
+the upstream through `Uplink::tcp` or `tcp_socket` in `uplink.rs`.
+Wintun carries the client side. The management primitives in
+`src/wfp_session/windows.rs` do not supply a production kernel callout.
+The SSH account is non-elevated in session 0. No Discord desktop session
+was tested. The transport observations do not identify a filtering device.
+
 <a id="x64-media-path-controls"></a>
 ## Windows Discord · Same-client controls on the physical PC, December 14
 

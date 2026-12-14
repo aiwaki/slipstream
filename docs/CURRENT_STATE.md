@@ -3,6 +3,15 @@
 ## Windows — System Preview 0.1.8 candidate, December 14
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
+[20:51, overlapping downloads](ROUTING_RESEARCH.md#x64-media-parallel-hint).
+Fixed lost peer preference after a parallel download failed. Native x64
+passed 17/17 selected tests over SSH without zapret. The release-mode GET
+still stalled at 23,623/471,047 bytes. All 29,191 encrypted bytes read
+were forwarded. No install or route changes. Next evidence needed is a
+complete response on the physical uplink without a reference service.
+Keep the gallery and interactive desktop gates open. The non-elevated
+SSH session cannot test the logged-in Discord desktop.
+
 [20:35–20:44, path controls](ROUTING_RESEARCH.md#x64-media-path-controls).
 The animation stalled at 24,970/471,047 bytes even after a confirmed
 TLS 1.3 resumption. All six transfers from GitHub and cdnjs passed
