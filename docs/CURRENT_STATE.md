@@ -3,31 +3,26 @@
 ## Windows — System Preview 0.1.8 candidate, December 14
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
-[22:04, HTTP/3](ROUTING_RESEARCH.md#x64-current-http3) reached the control
-in 251 ms. The client reported QUIC `ConnectionIdle` after about 10 s
-for each of the five CDN IPv4 entries. No default IPv6 route or preferred
-global IPv6 address at the check.
+[22:37–22:51, standalone engine](ROUTING_RESEARCH.md#x64-media-engine).
+Six B–D–D–B series over SSH without zapret. Neither the existing relay
+nor the candidate completed any of 12 transfers each. At 22:51 both
+connections showed the expected selective ACK without a retransmission.
+Inbound driver totals matched Windows TCP at 30,039 and 29,804 encrypted
+bytes. One body stopped at 24,472/471,047, the other lacked validated
+HTTP headers. No user installation or routing changes. Test files removed.
 
-At [21:57](ROUTING_RESEARCH.md#x64-media-delivery) the release binary
-failed the single GET at 23,601 of 471,047 bytes. The socket delivered
-29,066 encrypted bytes, all forwarded. Only the separate range save
-verified the entire PNG on disk. Fixed the partial-write counter and
-publication of incomplete files. Native x64 passed 41 selected tests.
-Elevated SSH is available outside the interactive desktop. No zapret,
-Geph, user deployment or route changes in these trials.
+**Next** — the [internal x64 engine](DECISIONS.md#windows-media-engine)
+is ineligible for system use. Require a different standalone transport
+with a full single GET and SHA-256 in both orders on this uplink.
+Keep the same driver vs TCP measurements. Do not retry the same split
+or ACK delay. Wintun integration, Edge, Discord Desktop, voice and
+streams remain open.
 
-**Windows x64 engine** — [isolated driver cleanup](https://github.com/aiwaki/slipstream/actions/runs/49349421800)
-passed on `f3e656896`. On the physical PC the initial variant reset twice.
-Returning the two original segments in reverse order reached the response
-but stalled at 23,601 and 23,111 bytes. Keeping the record header separate
-reset twice. [Internal only](DECISIONS.md#windows-media-engine).
-Requalify cleanup and compare inbound and socket counters for the
-two-segment variant. Keep the system preview unchanged.
-
-**Next** — require a complete single HTTPS response on this uplink
-in both orders with a new standalone approach. Wintun, the Edge gallery,
-Discord Desktop, voice and streams remain open. No automatic replay.
-
+- [22:04, HTTP/3](ROUTING_RESEARCH.md#x64-current-http3). The control
+  passed. QUIC idled on all five public CDN peers. No global IPv6.
+- [21:57, file delivery](ROUTING_RESEARCH.md#x64-media-delivery).
+  Corrected partial write accounting and publishing incomplete files.
+  Only the separate range save verified the full PNG on disk.
 - [21:46–21:51](ROUTING_RESEARCH.md#x64-media-data-segments). All eight
   samples stopped at 25 TCP data segments across directions. The file
   offsets varied from 5,306 to 24,959. Peer and mode rotation worked.

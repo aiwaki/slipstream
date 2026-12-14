@@ -76,6 +76,7 @@ struct Segment {
 pub(super) struct Observer {
     raw: HANDLE,
     passive: HANDLE,
+    expected: Option<super::Tail>,
     shutdown: Shutdown,
     recv: Receive,
     resume: Resume,
@@ -133,6 +134,7 @@ impl Observer {
         let mut observer = Self {
             raw,
             passive: ptr::null_mut(),
+            expected: None,
             shutdown,
             recv,
             resume,
@@ -255,7 +257,7 @@ impl Observer {
     }
 
     pub(super) async fn deliver(
-        &self,
+        &mut self,
         flow: &Flow,
         socket: &mut tokio::net::TcpStream,
         record: &[u8],
@@ -272,6 +274,13 @@ impl Observer {
         if !super::adjacent(a.sequence, first.len(), b.sequence) {
             return Err(io::Error::other("Non-contiguous ClientHello segments"));
         }
+        // Observe SACKs passively. Waiting here perturbs Windows' own
+        // retransmission timing and cannot certify a complete response.
+        self.expected = Some(super::Tail {
+            missing: a.sequence,
+            left: b.sequence,
+            right: b.sequence.wrapping_add(last.len() as u32),
+        });
         self.release(b)?;
         self.release(a)
     }
@@ -283,7 +292,10 @@ impl Observer {
         if unsafe { (self.shutdown)(self.passive, SHUTDOWN_RECV) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        let mut ingress = Ingress::default();
+        let mut ingress = Ingress {
+            expected: self.expected,
+            ..Default::default()
+        };
         let mut packet = vec![0u8; 65535];
         for _ in 0..1024 {
             let mut addr = Address::default();

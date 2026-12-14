@@ -19,7 +19,8 @@ against the generated ClientHello and requires adjacent sequence numbers.
 It returns those original segments in reverse order with completed checksums.
 Close that handle before the HTTP request. A separate receive-only handle
 counts inbound bytes, gaps and overlaps for comparison with Windows TCP
-counters. These are bounded observations, not proof of network loss.
+counters. Check for an exact selective acknowledgment passively, without
+delaying delivery. These are bounded observations, not proof of network loss.
 
 No URLs, account access, packet logs, retries, Geph or live adapter. Fail
 the experiment on a missing delivery or cleanup error. Require both

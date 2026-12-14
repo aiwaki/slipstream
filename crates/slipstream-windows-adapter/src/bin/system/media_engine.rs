@@ -93,10 +93,57 @@ impl Flow {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Tail {
+    missing: u32,
+    left: u32,
+    right: u32,
+}
+
+// RFC 2018 section 3. Only the exact out-of-order range in the first
+// SACK block counts. A plain duplicate ACK alone proves no delivery.
+fn confirms_tail(tcp: &[u8], missing: u32, left: u32, right: u32) -> bool {
+    if tcp.len() < 20
+        || usize::from(tcp[12] >> 4) * 4 != tcp.len()
+        || tcp[13] & 0x17 != 0x10
+        || tcp[8..12] != missing.to_be_bytes()
+    {
+        return false;
+    }
+    let mut options = &tcp[20..];
+    while let Some(&kind) = options.first() {
+        match kind {
+            0 => return false,
+            1 => {
+                options = &options[1..];
+                continue;
+            }
+            _ => {}
+        }
+        let Some(&len) = options.get(1) else {
+            return false;
+        };
+        let len = usize::from(len);
+        if len < 2 || len > options.len() {
+            return false;
+        }
+        if kind == 5 {
+            return len >= 10
+                && (len - 2) % 8 == 0
+                && options[2..6] == left.to_be_bytes()
+                && options[6..10] == right.to_be_bytes();
+        }
+        options = &options[len..];
+    }
+    false
+}
+
 // Store sequence intervals only, never packet contents. Arrival order can
 // differ from TCP order and the sequence number can wrap during a transfer.
 #[derive(Default)]
 struct Ingress {
+    expected: Option<Tail>,
+    tail_sack: bool,
     controls: usize,
     rst: bool,
     fin: bool,
@@ -111,6 +158,9 @@ impl Ingress {
         self.fin |= tcp[13] & 1 != 0;
         if payload.is_empty() {
             self.controls += 1;
+            if let Some(tail) = self.expected {
+                self.tail_sack |= confirms_tail(tcp, tail.missing, tail.left, tail.right);
+            }
         } else {
             let seq = u32::from_be_bytes(tcp[4..8].try_into().unwrap());
             self.data.push((seq, payload.len() as u32));
@@ -137,7 +187,7 @@ impl Ingress {
             unique += (hi - end.max(lo)).max(0);
             end = end.max(hi);
         }
-        format!("Inbound data={} control={} unique_bytes={unique} overlap_bytes={overlap} gap_bytes={gaps} fin={} rst={}",self.data.len(),self.controls,self.fin,self.rst)
+        format!("Inbound data={} control={} unique_bytes={unique} overlap_bytes={overlap} gap_bytes={gaps} fin={} rst={} tail_sack={}",self.data.len(),self.controls,self.fin,self.rst,self.tail_sack)
     }
 }
 
@@ -173,6 +223,60 @@ mod tests {
     const LOCAL: SocketAddrV4 = SocketAddrV4::new(SRC, 52102);
     const PEER: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), 443);
     #[test]
+    fn exact_tail_receipt_checks_ack_and_sack_edges() {
+        let mut h = [0u8; 32];
+        h[12] = 0x80;
+        h[13] = 0x10;
+        h[8..12].copy_from_slice(&17u32.to_be_bytes());
+        h[20..24].copy_from_slice(&[1, 1, 5, 10]);
+        h[24..28].copy_from_slice(&80u32.to_be_bytes());
+        h[28..].copy_from_slice(&275u32.to_be_bytes());
+        assert!(confirms_tail(&h, 17, 80, 275));
+        let flow = Flow::new(9, SRC, LOCAL, PEER).unwrap();
+        let mut rx = Ingress {
+            expected: Some(Tail {
+                missing: 17,
+                left: 80,
+                right: 275,
+            }),
+            ..Default::default()
+        };
+        let mut p = [0u8; 52];
+        p[0] = 0x45;
+        p[3] = 52;
+        p[9] = 6;
+        p[12..16].copy_from_slice(&PEER.ip().octets());
+        p[16..20].copy_from_slice(&SRC.octets());
+        p[20..].copy_from_slice(&h);
+        p[20..22].copy_from_slice(&443u16.to_be_bytes());
+        p[22..24].copy_from_slice(&LOCAL.port().to_be_bytes());
+        rx.observe(&flow, 9, &p).unwrap();
+        p[31] = 18;
+        rx.observe(&flow, 9, &p).unwrap();
+        assert!(rx.tail_sack);
+        assert!(rx.summary().ends_with("tail_sack=true"));
+        for n in 0..32 {
+            assert!(!confirms_tail(&h[..n], 17, 80, 275));
+        }
+        for (i, v) in [
+            (13, 0x14),
+            (13, 0x12),
+            (11, 19),
+            (20, 0),
+            (22, 4),
+            (23, 1),
+            (23, 9),
+            (23, 11),
+            (27, 81),
+            (31, 20),
+        ] {
+            let mut bad = h;
+            bad[i] = v;
+            assert!(!confirms_tail(&bad, 17, 80, 275));
+        }
+    }
+
+    #[test]
     fn only_observe_inbound_from_the_reserved_peer() {
         let flow = Flow::new(9, SRC, LOCAL, PEER).unwrap();
         assert_eq!(flow.inbound_filter(),"inbound and !loopback and !impostor and ip and tcp and ifIdx == 9 and ip.SrcAddr == 1.1.1.1 and tcp.SrcPort == 443 and ip.DstAddr == 192.168.0.9 and tcp.DstPort == 52102");
@@ -199,7 +303,7 @@ mod tests {
         p[3] = 40;
         p[33] = 4;
         rx.observe(&flow, 9, &p[..40]).unwrap();
-        assert_eq!(rx.summary(),"Inbound data=5 control=1 unique_bytes=11 overlap_bytes=4 gap_bytes=3 fin=false rst=true");
+        assert_eq!(rx.summary(),"Inbound data=5 control=1 unique_bytes=11 overlap_bytes=4 gap_bytes=3 fin=false rst=true tail_sack=false");
     }
 
     #[test]

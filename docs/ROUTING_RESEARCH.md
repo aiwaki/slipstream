@@ -1,5 +1,69 @@
 # Routing Research Notes
 
+<a id="x64-media-engine"></a>
+## Windows Discord · Standalone x64 engine, December 14
+
+Ran the [internal comparison](DECISIONS.md#windows-media-engine) over SSH
+on the physical x64 PC. Each row uses one current public CDN peer, four
+fresh TCP and TLS sessions, the same Rustls verifier and one GET per
+established TLS session. The first and last transfers use the existing
+relay (B). The middle pair use the candidate (D). A complete response
+must verify the full [471,047-byte animation](#x64-sticker-reuse).
+Rows may use different peers. No input from Discord Desktop.
+
+| Local time | Candidate | B, body bytes | D, body bytes or failure | D, body bytes or failure | B, body bytes |
+|---|---|---:|---:|---:|---:|
+| 22:37 | `f3e656896`, observe first TCP write before the next write | 23,623 | TLS reset | TLS reset | 23,623 |
+| 22:39 | Return the original two segments in reverse order | 23,601 | 23,601 | 23,111 | 23,635 |
+| 22:40 | Return the original TLS header separately first | 23,601 | TLS reset | TLS reset | 23,601 |
+| 22:48 | `de7d2ffc5`, two segments and independent incoming counters | 24,482 | 23,601 | TLS reset | 23,590 |
+| 22:50 | Wait up to 180 ms for the first reply | 24,470 | 22,232 | No validated HTTP header | 23,601 |
+| 22:51 | Observe acknowledgments passively | 23,589 | 24,472 | No validated HTTP header | 24,970 |
+
+The 22:39 candidate received valid HTTP headers but both reads stalled
+inside a TLS record for almost 18 seconds. The 22:40 variant was discarded.
+The initial [isolated Windows lifecycle test](https://github.com/aiwaki/slipstream/actions/runs/49349421800)
+covered normal shutdown and killing the parent process while its owner
+could still run. It made no network requests to the CDN.
+
+The [second lifecycle check](https://github.com/aiwaki/slipstream/actions/runs/49351671851)
+passed 88 native tests plus both owner cleanup cases. On the physical
+PC at 22:48 the first D transfer had 22 inbound data segments. The
+read-only driver handle saw 29,030 unique encrypted bytes with no
+internal gaps, overlaps, FIN or RST. Windows TCP reported 29,030 bytes
+in, zero queued, zero unacknowledged and no retransmission. The eight-second
+deadline fired with a partial TLS record. The second D session
+had zero observed ingress and 260 retransmitted bytes. Winsock reported
+a reset, which does not establish that an RST packet was received.
+
+At 22:50 both D sessions received a [selective acknowledgment](https://www.rfc-editor.org/rfc/rfc2018#section-3)
+for exactly the second segment before releasing the first. Windows
+reported 260 retransmitted bytes in each. The two inbound totals matched
+TCP at 27,736 and 22,519 bytes. In the second sample the observed ranges
+had an internal gap of 6,095 bytes. That observation alone cannot locate a
+loss. Discarded the wait. The retained diagnostic counts SACKs passively
+and never uses them to qualify delivery. A missing matching SACK does
+not prove the peer received data in order.
+
+At 22:51 both D transfers showed the expected SACK with no Windows
+retransmissions. The driver and TCP again agreed on unique encrypted
+bytes (30,039 and 29,804). The second capture had a 465-byte internal
+gap. Both receive queues were empty at the deadline. The observed
+reordering was real, but insufficient. None of the 12 candidate or 12
+baseline transfers verified the complete PNG. No evidence that extending
+the relay timeout, retrying this split or enabling Wintun would fix it.
+
+All six series checked file hashes and absence of zapret, winws/2,
+WinDivert services and driver staging before and after the test.
+The digest of IPv4 routes, DNS servers and the SSH user's proxy values
+was unchanged. No Geph route, installation or activation of Wintun.
+Verified removal of the temporary Windows directory. No media test with
+the logged-in client, voice or video. The physical x64 test executable
+in the last row had SHA-256
+`8c898788f3315d8d395cba72c966678fcb4c18ba5e2cf65e3f2d6575d4d02552`.
+Adapter-local receipts in `target/dist/system-preview/media018/engine-native/`
+include `compare-{1,2,4,5,6,7}.log`, `cleanup7.log` and `tests7.log`.
+
 <a id="x64-current-http3"></a>
 ## Windows Discord · HTTP/3 across the current CDN answer, December 14
 
