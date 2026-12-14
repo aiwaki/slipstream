@@ -433,7 +433,10 @@ impl Session {
             #[cfg(windows)]
             configure_media_retransmission(&remote, policy);
         }
-        let (mut cr, cw) = tokio::io::split(client);
+        // Keep the client writer alive until report() publishes the result.
+        // After upload FIN this is the last handle: dropping it in pump()
+        // on a read timeout could expose EOF before updating peer order.
+        let (mut cr, mut cw) = tokio::io::split(client);
         let peer = remote.peer_addr().ok();
         #[cfg(test)]
         let label = self.discord_test_peer(&policy.host, peer);
@@ -543,7 +546,7 @@ impl Session {
         };
         let download = pump(
             sr,
-            cw,
+            &mut cw,
             PumpStart::Reply(progress),
             |bytes| {
                 self.stats.lock().unwrap().received += bytes.len() as u64;

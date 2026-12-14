@@ -19,11 +19,13 @@ repeat the fixed, driver-free `Desktop\d1214\Check.exe` on this physical PC.
 Keep this separate from the driver lab, which requires an unregistered
 driver. Standalone media, Discord Desktop, voice and streams remain open.
 
-[First reply timeout after FIN](ROUTING_RESEARCH.md#media-fin-first-byte)
-now demotes a silent server. Before/after checked on loopback. Host relay
-suite 66 passed plus the 12 s idle test, three public checks skipped.
-Strict x64 Clippy and System Preview release build passed. No PC install.
-This fix applies only before the first byte of a reply.
+[Silent first reply](ROUTING_RESEARCH.md#media-fin-first-byte) and
+[timeout before client close](ROUTING_RESEARCH.md#media-timeout-close-order)
+fixed after upload FIN. In a controlled TLS 1.3 test the client's second
+GET moved to B and verified 471,047 bytes instead of stalling again at
+23,589 on A. This is separate from the first request on the PC. Host
+preview suite 67 passed, four ignored. Strict x64 Clippy passed. System
+Preview x64 ZIP built and checked locally, no PC install.
 
 **[Confirmed EOF before client cancellation](ROUTING_RESEARCH.md#windows-eof-before-a-retry-2026-12-14).**
 Retries now deprioritize the failed address before the client sees EOF.

@@ -279,6 +279,43 @@ It did not install a driver, open a listener or change Windows routes.
 | `d1214.zip` | `7920f78035976de675271e4237e9dd28aa36a4e3f1e57ecc01f7c3c8b1c700cc` |
 | `Check.exe` | `b9f4edd648508423672d716d41a13afa5b503c1d1616d6f7c4b2bd9b777fb317` |
 
+<a id="media-timeout-close-order"></a>
+### An immediate retry after an incomplete record, December 14
+
+After a client FIN, the download pump can own the last handle to the
+client connection. A read timeout dropped that handle before the relay
+reported the failed peer. In [the regression test](../crates/slipstream-windows-adapter/src/bin/preview/relay/tests.rs),
+`media_retry_on_close_observes_a_mid_record_timeout` ranks two peers at
+the moment the client stream drops. With a preferred server A, the old
+code still ranked A first. The [relay](../crates/slipstream-windows-adapter/src/bin/preview/relay.rs)
+now lends the writer to the pump and retains ownership through failure
+reporting. The order changes to B, A before the client handle drops.
+Explicit EOF still shuts down the writer after recording a confirmed
+short response. Neither path retries a request on the client's behalf.
+
+The second check used two TLS 1.3 servers on macOS loopback and the
+saved public APNG. A paused for 5.7 seconds inside a TLS record after
+23,589 complete HTTP body bytes. B served the whole file. The client
+sent one GET, closed its write half and read until close. On close the
+test captured the next ranking, then waited for the client to issue a
+fresh GET on a new connection. Both attempts shared one relay session.
+
+| Build | First body | Next body | Record timeouts |
+|---|---|---|---|
+| `0b35f77f` | A, 23,589 bytes | A, 23,589 bytes | 2 |
+| Writer held through feedback | A, 23,589 bytes | B, 471,047 bytes, SHA-256 verified | 1 |
+
+This proves recovery for that ordering when a healthy second address
+exists. The test deliberately chose the cut and scheduled an immediate
+retry. It does not show that the Discord client chose this ordering or
+that another CDN address works on the [physical PC](#x64-relay-isolation).
+The original interruption and one-request success remain open.
+
+Receipts under `media018/record-close-order/` include `seeded.log`,
+`after.log`, `fixture.py`, `immediate.rs`, `result.json` and `pack.log`.
+The locally built x64 System Preview ZIP has SHA-256
+`3939de9ae9454874e229b8e340638daf5aab51a4d5ea131d761fc7cb3927bd79`.
+
 <a id="media-fin-first-byte"></a>
 ### A silent server after client FIN, December 14
 

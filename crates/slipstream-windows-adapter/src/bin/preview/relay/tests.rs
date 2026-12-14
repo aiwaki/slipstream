@@ -1080,17 +1080,8 @@ async fn media_silent_peer_after_client_fin_loses_preference() {
     let (mut client, inbound) = tokio::io::duplex(128);
     let (outbound, mut server) = pair().await;
     let silent = outbound.peer_addr().unwrap();
-    let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let other = other.local_addr().unwrap();
-    let mut peers = [other, silent];
-    {
-        let mut book = s.learning.lock().unwrap();
-        let now = Instant::now();
-        let ticket = book.begin(&policy, now).unwrap();
-        book.progressing(&policy, ticket, now, silent);
-        book.rank(&policy, now, &mut peers);
-        assert_eq!(peers, [silent, other]);
-    }
+    let mut peers = preferred_pair(&s, &policy, silent);
+    let other = peers[1];
 
     let mut hello = [0; 105];
     hello[..9].copy_from_slice(&[22, 3, 1, 0, 100, 1, 0, 0, 96]);
@@ -1115,6 +1106,80 @@ async fn media_silent_peer_after_client_fin_loses_preference() {
     assert_eq!(peers, [other, silent]);
     let stats = s.stats.lock().unwrap();
     assert_eq!((stats.active, stats.failed, stats.switches), (0, 1, 1));
+}
+
+fn preferred_pair(s: &Session, policy: &RoutePolicyResult, peer: SocketAddr) -> [SocketAddr; 2] {
+    let mut book = s.learning.lock().unwrap();
+    let now = Instant::now();
+    let ticket = book.begin(policy, now).unwrap();
+    book.progressing(policy, ticket, now, peer);
+    let other = "127.0.0.2:443".parse().unwrap();
+    let mut peers = [other, peer];
+    book.rank(policy, now, &mut peers);
+    assert_eq!(peers, [peer, other]);
+    peers
+}
+
+#[tokio::test]
+async fn media_retry_on_close_observes_a_mid_record_timeout() {
+    // Sample the next connection's ranking at the instant the client
+    // stream is dropped, rather than after relay_tls returns.
+    struct ObserveClose<'a> {
+        session: &'a Session,
+        policy: &'a RoutePolicyResult,
+        peers: &'a mut [SocketAddr; 2],
+    }
+    impl AsyncRead for ObserveClose<'_> {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+    impl Drop for ObserveClose<'_> {
+        fn drop(&mut self) {
+            self.session
+                .learning
+                .lock()
+                .unwrap()
+                .rank(self.policy, Instant::now(), self.peers);
+        }
+    }
+    let s = session();
+    let policy = s.classify("cdn.discordapp.com").unwrap();
+    let (outbound, mut server) = pair().await;
+    let peer = outbound.peer_addr().unwrap();
+    let mut peers = preferred_pair(&s, &policy, peer);
+    let other = peers[1];
+    let mut hello = [0; 105];
+    hello[..9].copy_from_slice(&[22, 3, 1, 0, 100, 1, 0, 0, 96]);
+    let mut reply = vec![1; 23_634];
+    for offset in [0, 16_389] {
+        reply[offset..offset + 5].copy_from_slice(&[23, 3, 3, 64, 0]);
+    }
+    let mut received = Vec::new();
+    let reader = hello.as_slice().chain(ObserveClose {
+        session: &s,
+        policy: &policy,
+        peers: &mut peers,
+    });
+    let client = tokio::io::join(reader, &mut received);
+    timeout(MEDIA_PROGRESS_GAP + Duration::from_secs(3), async {
+        tokio::join!(s.relay_tls(client, outbound, &policy), async {
+            let mut request = Vec::new();
+            server.read_to_end(&mut request).await.unwrap();
+            assert_eq!(request.len(), hello.len() + 10);
+            server.write_all(&reply).await.unwrap();
+        });
+    })
+    .await
+    .unwrap();
+    assert_eq!(received, reply);
+    assert_eq!(s.relay_ends().record_timeout, 1);
+    assert_eq!(peers, [other, peer]);
+    assert_eq!(s.stats.lock().unwrap().switches, 1);
 }
 
 #[tokio::test]
