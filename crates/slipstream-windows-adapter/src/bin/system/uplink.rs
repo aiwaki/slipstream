@@ -217,7 +217,8 @@ impl Baseline {
 
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     pub(super) fn for_stickers(&self, peers: &[SocketAddrV4]) -> io::Result<Self> {
-        if !(1..=8).contains(&peers.len()) {
+        // The two fixed names can each supply at most eight public addresses.
+        if !(1..=16).contains(&peers.len()) {
             return Err(io::Error::other("Invalid desktop sticker peer count"));
         }
         let mut prefixes = Vec::with_capacity(peers.len());

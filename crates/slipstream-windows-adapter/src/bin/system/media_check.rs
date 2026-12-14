@@ -21,7 +21,7 @@ pub(super) const AVATAR_SIZE: usize = 1_268;
 
 // Only the public sticker has a second approved endpoint. The caller
 // selects a site, never a request, certificate name or URL.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Site {
     Cdn,
     #[cfg(all(

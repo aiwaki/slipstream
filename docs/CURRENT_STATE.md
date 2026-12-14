@@ -3,6 +3,13 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
+[01:40–01:41, five CDN addresses](ROUTING_RESEARCH.md#x64-edge-set).
+[11081b0f5](https://github.com/aiwaki/slipstream/actions/runs/49387046750)
+passed 123 Windows tests and both cleanup checks. All five independent
+probes passed, Edge decoded 9/16. Six exact names, seven different outer
+ECH names and seven relay errors. SSH reset after route restoration.
+Rechecked identical settings and removed the verified test folder at 01:51.
+
 [01:29–01:31, default Edge DNS](ROUTING_RESEARCH.md#x64-edge-hosts).
 [000daf2e7](https://github.com/aiwaki/slipstream/actions/runs/49384883908)
 passed 120 native tests and both driver cleanup checks. With one /32
@@ -47,9 +54,9 @@ The combined TCP/TLS experiment still failed 0/2 on each path.
 A second HTTP/3 client timed out on Discord with QUIC v1, v2 and ECH.
 No zapret, Geph, install or route changes. Remote test files removed.
 
-**Next** — qualify every IPv4 in the current DNS answer separately,
-then check each host in Edge with ordinary DNS. Compare delivered byte
-counts and complete browser results. No Discord Desktop or release result.
+**Next** — check the two exact names in one browser session and
+distinguish opaque connections from eligible transfers on the same
+route. Keep unknown names separate. No Discord Desktop or release result.
 
 - [23:41, segmented TLS](ROUTING_RESEARCH.md#x64-media-fragments).
   The avatar passed. Sticker 23,589/471,047 bytes, all 29,095 TLS bytes

@@ -60,6 +60,66 @@ fn desktop_dns_requires_the_whole_valid_set_independent_of_order() {
     }
 }
 
+pub(crate) type Endpoint = (Site, SocketAddrV4);
+
+// Only the route table can collapse two sites on the same address.
+// Keep each site's DNS validation and transfer evidence independent.
+pub(crate) fn routes_for(endpoints: &[Endpoint]) -> io::Result<Vec<SocketAddrV4>> {
+    if !(1..=16).contains(&endpoints.len()) || endpoints.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err(io::Error::other("Unexpected Discord media endpoint set"));
+    }
+    let mut routes = Vec::with_capacity(endpoints.len());
+    for site in endpoints.chunk_by(|a, b| a.0 == b.0) {
+        routes.extend(peers(site.iter().map(|&(_, peer)| peer).collect())?);
+    }
+    routes.sort_unstable();
+    routes.dedup();
+    Ok(routes)
+}
+
+// A failed qualification still requires every owner's post-check.
+// Preserve a concrete error from either leg, including cleanup failures.
+fn finish_batch<T>(results: Vec<io::Result<T>>, checked: io::Result<()>) -> io::Result<Vec<T>> {
+    let mut values = Vec::new();
+    let mut failures = Vec::new();
+    for result in results {
+        match result {
+            Ok(value) => values.push(value),
+            Err(error) => failures.push(error),
+        }
+    }
+    if let Err(error) = checked {
+        failures.push(error);
+    }
+    match failures.len() {
+        0 => Ok(values),
+        1 => Err(failures.remove(0)),
+        _ => Err(io::Error::new(
+            failures[0].kind(),
+            failures
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", "),
+        )),
+    }
+}
+
+#[test]
+fn qualification_retains_sibling_and_cleanup_errors() {
+    let error = finish_batch::<()>(
+        vec![Err(io::Error::other("A")), Err(io::Error::other("B"))],
+        Err(io::Error::other("cleanup")),
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "A, B, cleanup");
+    assert!(finish_batch(vec![Ok(1)], Err(io::Error::other("cleanup"))).is_err());
+    assert_eq!(
+        finish_batch(vec![Ok(1), Ok(2)], Ok(())).unwrap(),
+        vec![1, 2]
+    );
+}
+
 // A successful ordinary transfer is a decision, not a missing entry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Decision {
@@ -68,24 +128,23 @@ enum Decision {
 }
 
 #[derive(Default)]
-struct Strategies(std::collections::BTreeMap<SocketAddrV4, Decision>);
+struct Strategies(std::collections::BTreeMap<Endpoint, Decision>);
 
 impl Strategies {
-    fn record(&mut self, peer: SocketAddrV4, selected: Option<Trial>) {
+    fn record(&mut self, endpoint: Endpoint, selected: Option<Trial>) {
         self.0
-            .insert(peer, selected.map_or(Decision::Relay, Decision::Engine));
+            .insert(endpoint, selected.map_or(Decision::Relay, Decision::Engine));
     }
 
-    fn trial(&self, peer: SocketAddrV4) -> Option<Trial> {
-        match self.0.get(&peer) {
+    fn trial(&self, endpoint: Endpoint) -> Option<Trial> {
+        match self.0.get(&endpoint) {
             Some(Decision::Engine(trial)) => Some(*trial),
             Some(Decision::Relay) | None => None,
         }
     }
 
-    fn all_relay(&self, peers: &[SocketAddrV4]) -> io::Result<bool> {
-        // The expected DNS set is sorted and deduplicated by peers().
-        if peers.is_empty() || !self.0.keys().eq(peers) {
+    fn all_relay(&self, endpoints: &[Endpoint]) -> io::Result<bool> {
+        if endpoints.is_empty() || !self.0.keys().eq(endpoints) {
             return Err(io::Error::other("Incomplete public media selection"));
         }
         Ok(self.0.values().all(|d| *d == Decision::Relay))
@@ -402,10 +461,51 @@ async fn wait_idle(
 mod tests {
     use super::*;
 
+    fn address(last: u8) -> SocketAddrV4 {
+        SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, last), 443)
+    }
+
+    #[test]
+    fn media_routes_require_ordered_unique_public_endpoints() {
+        let a = (Site::Cdn, address(2));
+        let b = (Site::Mirror, address(1));
+        let shared = (Site::Mirror, a.1);
+        assert_eq!(routes_for(&[a]).unwrap(), vec![a.1]);
+        assert_eq!(routes_for(&[b]).unwrap(), vec![b.1]);
+        assert_eq!(routes_for(&[a, b, shared]).unwrap(), vec![b.1, a.1]);
+        for invalid in [
+            vec![],
+            vec![a, a],
+            vec![b, a],
+            vec![a, shared, b],
+            vec![a, b, b],
+            vec![(Site::Cdn, SocketAddrV4::new(Ipv4Addr::LOCALHOST, 443)), b],
+            vec![a, (Site::Mirror, SocketAddrV4::new(*b.1.ip(), 8443))],
+        ] {
+            assert!(routes_for(&invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn media_route_limit_applies_per_site_before_union() {
+        let set = |cdn: u8, mirror: u8| {
+            (1..=cdn)
+                .map(|n| (Site::Cdn, address(n)))
+                .chain((1..=mirror).map(|n| (Site::Mirror, address(n + 8))))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            routes_for(&set(8, 8)).unwrap(),
+            (1..=16).map(address).collect::<Vec<_>>()
+        );
+        for invalid in [set(9, 1), set(1, 9), set(8, 9)] {
+            assert!(routes_for(&invalid).is_err());
+        }
+    }
+
     #[test]
     fn media_selection_is_per_peer_and_requires_positive_relay_evidence() {
-        let address = |last| SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, last), 443);
-        let [a, b, c, other] = [1, 2, 3, 4].map(address);
+        let [a, b, c, other] = [1, 2, 3, 4].map(|n| (Site::Cdn, address(n)));
         let mut choices = Strategies::default();
         assert!(choices.all_relay(&[]).is_err());
         assert!(choices.all_relay(&[a]).is_err());
@@ -420,7 +520,29 @@ mod tests {
         assert_eq!(choices.trial(b), None);
         assert_eq!(choices.trial(c), Some(Trial::Original));
         assert_eq!(choices.trial(other), None);
-        assert_eq!(choices.trial(SocketAddrV4::new(*a.ip(), 8443)), None);
+        assert_eq!(
+            choices.trial((a.0, SocketAddrV4::new(*a.1.ip(), 8443))),
+            None
+        );
+    }
+
+    #[test]
+    fn shared_ip_never_reuses_another_sites_decision() {
+        let cdn = (Site::Cdn, address(1));
+        let mirror = (Site::Mirror, address(1));
+        let mut choices = Strategies::default();
+        choices.record(cdn, Some(Trial::Flight));
+        assert_eq!(choices.trial(mirror), None);
+        assert!(choices.all_relay(&[cdn, mirror]).is_err());
+        choices.record(mirror, Some(Trial::Original));
+        assert_eq!(choices.trial(cdn), Some(Trial::Flight));
+        assert_eq!(choices.trial(mirror), Some(Trial::Original));
+        assert!(!choices.all_relay(&[cdn, mirror]).unwrap());
+        choices.record(mirror, None);
+        assert_eq!(choices.trial(mirror), None);
+        assert_eq!(choices.trial(cdn), Some(Trial::Flight));
+        choices.record(cdn, None);
+        assert!(choices.all_relay(&[cdn, mirror]).unwrap());
     }
 
     #[tokio::test]

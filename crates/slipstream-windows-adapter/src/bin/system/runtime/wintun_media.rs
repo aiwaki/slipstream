@@ -177,7 +177,16 @@ async fn gallery_wave(sockets: Vec<Reserved>, peer: SocketAddrV4) -> Vec<(Fixtur
 }
 
 #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-pub(super) async fn addresses(site: Site) -> io::Result<Vec<SocketAddrV4>> {
+pub(super) async fn endpoints(sites: &[Site]) -> io::Result<Vec<crate::media_engine::Endpoint>> {
+    let mut result = Vec::new();
+    for &site in sites {
+        result.extend(addresses(site).await?.into_iter().map(|peer| (site, peer)));
+    }
+    Ok(result)
+}
+
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+async fn addresses(site: Site) -> io::Result<Vec<SocketAddrV4>> {
     let all = timeout(
         MEDIA_CONNECT,
         connect::resolve(format!("{}.", site.host()), true),
@@ -206,9 +215,10 @@ pub(super) async fn desktop(
     tun: &mut Tun,
     base: &Baseline,
     mut gateway: Gateway,
-    peers: Vec<SocketAddrV4>,
-    site: Site,
+    scoped: Vec<crate::media_engine::Endpoint>,
+    sites: &[Site],
 ) -> io::Result<String> {
+    let peers = crate::media_engine::routes_for(&scoped)?;
     let window = Duration::from_secs(26);
     if gateway.geph
         || gateway.media_scope.is_some()
@@ -217,7 +227,7 @@ pub(super) async fn desktop(
             .iter()
             .copied()
             .eq(peers.iter().map(|p| crate::routes::Net(*p.ip(), 32)))
-        || addresses(site).await? != peers
+        || endpoints(sites).await? != scoped
         || gateway
             .verified
             .as_ref()
@@ -229,8 +239,7 @@ pub(super) async fn desktop(
     }
     let peer = *peers.first().ok_or(io::ErrorKind::InvalidInput)?;
     gateway.desktop = Some(Desktop {
-        site,
-        peers: peers.into_iter().map(|p| (p, Arc::default())).collect(),
+        peers: scoped.into_iter().map(|p| (p, Arc::default())).collect(),
         hellos: Default::default(),
     });
     let gateway = Arc::new(gateway);
@@ -267,9 +276,25 @@ pub(super) async fn desktop(
         "Desktop encrypted delivery by peer {totals:?}"
     );
     let _=writeln!(io::stderr(), "Desktop TLS exact {exact} different outer ECH {other_ech} other name {other_name} unknown {unknown}");
+    let mut delivery = String::new();
+    let mut enough = true;
+    for site in sites {
+        let delivered: u64 = desktop
+            .peers
+            .iter()
+            .filter(|((s, _), _)| s == site)
+            .map(|(_, n)| n.load(Relaxed))
+            .sum();
+        enough &= delivered >= media_check::SIZE as u64;
+        let label = match site {
+            Site::Cdn => "CDN",
+            Site::Mirror => "Mirror",
+        };
+        delivery.push_str(&format!("Adaptive desktop delivery {label} {delivered}\n"));
+    }
     let errors = gateway.count.failed.load(Relaxed);
-    let report = format!("Adaptive desktop TCP {tcp} local {local} Discord {discord} Geph {geo} relay errors {errors}");
-    if discord == 0 || local < discord || tcp < local || geo != 0 {
+    let report = format!("{delivery}Adaptive desktop TCP {tcp} local {local} Discord {discord} Geph {geo} relay errors {errors}");
+    if discord == 0 || local < discord || tcp < local || geo != 0 || !enough || errors != 0 {
         return Err(io::Error::other(report));
     }
     Ok(report)

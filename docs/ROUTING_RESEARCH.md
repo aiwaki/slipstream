@@ -1,5 +1,28 @@
 # Routing Research Notes
 
+<a id="x64-edge-set"></a>
+## Windows x64 · Every system IPv4 answer, December 15
+
+[11081b0f5](https://github.com/aiwaki/slipstream/actions/runs/49387046750)
+passed 123 native tests and both cleanup checks. Internal x64 SHA-256
+`9f36005672046cb8025ee06e0017498edcbb3cca0f880b891fe87d298d46dfa3`.
+
+At 01:40 each of the five CDN IPv4 addresses passed its own public sticker
+check with Flight. Edge used its own DNS in an empty profile and displayed
+9/12 thumbnails, no avatars and no full APNG. Of 13 TCP connections, six
+had the exact name and seven carried a different outer name with ECH.
+Seven relay errors, 84,247 encrypted reply bytes admitted on one peer,
+49 outbound and 18 inbound datagrams. Counts alone cannot identify
+private inner names, map the seven errors to particular assets or prove
+that all Edge connections used system DNS.
+
+The test reported adapter removal and route restoration. The next SSH
+sessions reset after authentication. At 01:51 SSH was available again.
+The seven files and settings digest matched, background driver checks
+passed and the owned temporary folder was removed. Evidence under
+`target/dist/system-preview/media018/engine-native/continuity/` in
+`compare-edge25.log` and `cleanup-edge25-retry.log`.
+
 <a id="x64-edge-hosts"></a>
 ## Windows x64 · One route with ordinary browser DNS, December 15
 

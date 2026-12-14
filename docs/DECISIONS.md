@@ -89,6 +89,15 @@ reply bytes per peer on admitted connections. The browser check defaults
 to ordinary resolution. A disposable single-answer run is a control.
 Compare all 25 APNG frames and the file digest in both modes.
 
+The internal `--trial-adaptive-pair` runs the same check for both fixed
+names together. Qualify each (site, address) once, allowing two ordinary
+probes to overlap. Serialize access to the driver, join both probes and
+check cleanup even on error. Use each distinct /32 only once and recheck
+each name against its own DNS set. No shared decisions. Require at least
+471,047 encrypted reply bytes per name, zero relay errors and separate
+browser proofs for the two original files. The byte counts alone cannot
+establish completeness. No additional domains or global settings.
+
 <a id="windows-adapter-pressure"></a>
 ### 2026-12-15 — Windows Wintun send capacity
 

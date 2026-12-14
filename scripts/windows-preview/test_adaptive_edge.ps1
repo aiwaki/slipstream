@@ -1,18 +1,25 @@
 #Requires -Version 5.1
 # Run once from the internal x64 bundle directory. The trial owns its cleanup.
-param([switch]$PinCurrentAnswer, [switch]$MediaMirror)
+param([switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites)
 $ErrorActionPreference = 'Stop'
+if ($BothSites -and ($PinCurrentAnswer -or $MediaMirror)) {
+    throw 'Use -BothSites alone for the two-site test with default DNS.'
+}
 $exe = Get-Item -LiteralPath '.\slipstream-windows-system.exe'
 $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
 if (!(Test-Path -LiteralPath $edge -PathType Leaf)) { throw 'Microsoft Edge is missing.' }
 
 # The media mirror serves stickers but does not support embed avatars.
-if ($MediaMirror) {
-    $assetHost = 'media.discordapp.net'
+$cdn = 'cdn.discordapp.com'
+$mirror = 'media.discordapp.net'
+if ($BothSites) {
+    $trial = '--trial-adaptive-pair'
+} elseif ($MediaMirror) {
+    $assetHost = $mirror
     $trial = '--trial-adaptive-mirror'
     $expectedAvatars = 0
 } else {
-    $assetHost = 'cdn.discordapp.com'
+    $assetHost = $cdn
     $trial = '--trial-adaptive-desktop'
     $expectedAvatars = 3
 }
@@ -24,19 +31,32 @@ $stickers = @(
     '781321970301796372', '781322427820277791', '781322566060343296',
     '781322673527193620', '781322765641973770', '781322967127818240'
 )
-$html = '<!doctype html><body data-proof="pending">'
-$measure = 'onload="this.alt=this.naturalWidth+&quot;x&quot;+this.naturalHeight" onerror="this.alt=&quot;failed&quot;"'
-for ($n = 0; $n -lt $expectedAvatars; $n++) {
-    $html += "<img $measure src='https://$assetHost/embed/avatars/$n.png'>"
+function New-SiteImages([string]$SiteHost, [int]$AvatarCount, [string]$PackId) {
+    $measure = 'onload="this.alt=this.naturalWidth+&quot;x&quot;+this.naturalHeight" onerror="this.alt=&quot;failed&quot;"'
+    $images = ''
+    for ($n = 0; $n -lt $AvatarCount; $n++) {
+        $images += "<img $measure src='https://$SiteHost/embed/avatars/$n.png'>"
+    }
+    foreach ($id in $stickers) {
+        $images += "<img $measure src='https://$SiteHost/stickers/$id.webp?size=160'>"
+    }
+    return $images + "<img $measure id='$PackId' data-src='https://$SiteHost/stickers/781291131828699156.png'>"
 }
-foreach ($id in $stickers) {
-    $html += "<img $measure src='https://$assetHost/stickers/$id.webp?size=160'>"
+
+if ($BothSites) {
+    # Keep both sets of results in the top-level DOM captured by --dump-dom.
+    $html = '<!doctype html><body><section id="CDN" data-proof="pending">'
+    $html += New-SiteImages $cdn 3 'cdn-pack'
+    $html += '</section><section id="Mirror" data-proof="pending">'
+    $html += New-SiteImages $mirror 0 'mirror-pack'
+    $html += '</section>'
+} else {
+    $html = '<!doctype html><body data-proof="pending">'
+    $html += New-SiteImages $assetHost $expectedAvatars 'pack'
 }
-$html += "<img $measure id='pack' data-src='https://$assetHost/stickers/781291131828699156.png'>"
 $html += @'
 <script>
-async function verifyAnimation(bytes) {
-    const result = document.body.dataset;
+async function verifyAnimation(bytes, result) {
     result.frames = "pending";
     const decoder = new ImageDecoder({type:"image/png", data:bytes, preferAnimation:true});
     try {
@@ -70,28 +90,27 @@ async function verifyAnimation(bytes) {
     } finally { decoder.close(); }
 }
 
-// --dump-dom takes its snapshot at load. Keep the document loading
-// only while the browser is decoding, without re-requesting any media.
-function untilDecoded(task) {
+// --dump-dom takes its snapshot at load. In paired mode this barrier
+// also covers the two concurrent XHRs, without re-requesting any media.
+function untilDecoded(task, paired = false) {
     let pending = true;
     let steps = 0;
+    const deadline = performance.now() + 12500;
     const barrier = new Image();
     const tick = () => {
-        if (pending && ++steps <= 4096) barrier.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==#" + steps;
+        if (pending && (paired ? performance.now() < deadline : steps < 4096)) {
+            barrier.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==#" + (++steps);
+        }
     };
     barrier.onload = tick;
     tick();
     task.finally(() => { pending = false; });
 }
 
-// Keep the load event behind this one XHR. A partial APNG may fire onload.
-const png = new XMLHttpRequest();
-png.open("GET", document.getElementById("pack").dataset.src, false);
-png.overrideMimeType("text/plain; charset=x-user-defined");
-png.send();
-const proof = document.body.dataset;
-proof.proof = "http-" + png.status + "-bytes-" + png.responseText.length;
-if (png.status === 200 && png.responseText.length === 471047) {
+// A partial APNG may fire onload. Both proofs must use the rendered bytes.
+function verifyPack(png, pack, proof) {
+    proof.proof = "http-" + png.status + "-bytes-" + png.responseText.length;
+    if (png.status !== 200 || png.responseText.length !== 471047) return;
     const bytes = Uint8Array.from(png.responseText, c => c.charCodeAt(0));
     const end = [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130];
     if (end.every((byte, i) => byte === bytes[bytes.length - end.length + i])) {
@@ -101,17 +120,68 @@ if (png.status === 200 && png.responseText.length === 471047) {
             proof.proof = hex === "3e8aec79eb0b30189b134dda40c227b64eb18cc0663e70dd9057c11885eebf4c"
                 ? "verified" : "hash-mismatch";
         });
-        untilDecoded(Promise.all([fullHash,verifyAnimation(bytes)]).catch(() => {proof.frames = "error";}));
-        document.getElementById("pack").src = URL.createObjectURL(new Blob([bytes], {type:"image/png"}));
+        untilDecoded(Promise.all([fullHash,verifyAnimation(bytes,proof)]).catch(() => {proof.frames = "error";}));
+        pack.src = URL.createObjectURL(new Blob([bytes], {type:"image/png"}));
     }
+}
+
+const sites = document.querySelectorAll("section[data-proof]");
+if (sites.length) {
+    const transfers = Array.from(sites, async site => {
+        const pack = site.querySelector("img[data-src]");
+        const png = new XMLHttpRequest();
+        png.open("GET", pack.dataset.src, true);
+        png.overrideMimeType("text/plain; charset=x-user-defined");
+        png.timeout = 12000;
+        await new Promise(resolve => { png.onloadend = resolve; png.send(); });
+        verifyPack(png, pack, site.dataset);
+    });
+    untilDecoded(Promise.allSettled(transfers), true);
+} else {
+    const pack = document.getElementById("pack");
+    const png = new XMLHttpRequest();
+    png.open("GET", pack.dataset.src, false);
+    png.overrideMimeType("text/plain; charset=x-user-defined");
+    png.send();
+    verifyPack(png, pack, document.body.dataset);
 }
 </script></body>
 '@
 
+function Test-SiteDom([string]$Dom, [int]$AvatarCount, [string]$Site = '') {
+    $tag = '<body'
+    $prefix = 'Edge'
+    if ($Site) {
+        $prefix += " $Site"
+        $tag = '<section id="' + $Site + '"'
+        $Dom = [regex]::Match($Dom, ('(?s)' + $tag + ' [^>]*>.*?</section>')).Value
+    }
+    $avatars = [regex]::Matches($Dom, 'alt="256x256"').Count
+    $thumbs = [regex]::Matches($Dom, 'alt="160x160"').Count
+    $pack = [regex]::Matches($Dom, 'alt="320x320"').Count
+    $proof = [regex]::Match($Dom, ($tag + ' data-proof="([a-z0-9-]+)"')).Groups[1].Value
+    $frames = [regex]::Match($Dom, ($tag + ' [^>]*data-frames="([a-z0-9-]+)"')).Groups[1].Value
+    Write-Host "$prefix APNG frame alpha $frames"
+    $avatarReport = if ($AvatarCount) { "avatars $avatars/3, " } else { '' }
+    Write-Host "$prefix decoded ${avatarReport}thumbnails $thumbs/12, APNG $pack/1, SHA-256 $proof."
+    return ($avatars -eq $AvatarCount -and $thumbs -eq 12 -and $pack -eq 1 -and
+        $proof -ceq 'verified' -and $frames -ceq 'verified-25')
+}
+
 function Invoke-AdaptiveEdge([string]$Peer, [Diagnostics.Process]$Owner) {
-    $lookup = [Net.Dns]::GetHostAddressesAsync($assetHost)
-    if (!$lookup.Wait(3000) -or $lookup.Result.IPAddressToString -cnotcontains $Peer) {
-        throw 'Reported CDN IPv4 missing from current system DNS.'
+    if ($BothSites) {
+        $first = [Net.Dns]::GetHostAddressesAsync($cdn)
+        $second = [Net.Dns]::GetHostAddressesAsync($mirror)
+        if (![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($first, $second), 3000)) {
+            throw 'Timed out checking the two media DNS answers.'
+        }
+        $answers = @($first.Result.IPAddressToString) + @($second.Result.IPAddressToString)
+        if ($answers -cnotcontains $Peer) { throw 'Reported IPv4 missing from both media DNS answers.' }
+    } else {
+        $lookup = [Net.Dns]::GetHostAddressesAsync($assetHost)
+        if (!$lookup.Wait(3000) -or $lookup.Result.IPAddressToString -cnotcontains $Peer) {
+            throw 'Reported CDN IPv4 missing from current system DNS.'
+        }
     }
     $root = Join-Path ([IO.Path]::GetTempPath()) ('Slipstream-Edge-' + [guid]::NewGuid().ToString('N'))
     $null = New-Item -ItemType Directory -Path $root
@@ -143,15 +213,11 @@ function Invoke-AdaptiveEdge([string]$Peer, [Diagnostics.Process]$Owner) {
                 throw "Edge did not finish its DOM dump (exit $($browser.ExitCode))."
             }
             $dom = $output.Result
-            $avatars = [regex]::Matches($dom, 'alt="256x256"').Count
-            $thumbs = [regex]::Matches($dom, 'alt="160x160"').Count
-            $pack = [regex]::Matches($dom, 'alt="320x320"').Count
-            $proof = [regex]::Match($dom, '<body data-proof="([a-z0-9-]+)"').Groups[1].Value
-            $frames = [regex]::Match($dom, '<body [^>]*data-frames="([a-z0-9-]+)"').Groups[1].Value
-            Write-Host "Edge APNG frame alpha $frames"
-            $avatarReport = if ($MediaMirror) { '' } else { "avatars $avatars/3, " }
-            Write-Host "Edge decoded ${avatarReport}thumbnails $thumbs/12, APNG $pack/1, SHA-256 $proof."
-            if ($avatars -ne $expectedAvatars -or $thumbs -ne 12 -or $pack -ne 1 -or $proof -cne 'verified' -or $frames -cne 'verified-25') {
+            if ($BothSites) {
+                $cdnOk = Test-SiteDom $dom 3 'CDN'
+                $mirrorOk = Test-SiteDom $dom 0 'Mirror'
+                if (!$cdnOk -or !$mirrorOk) { throw 'Edge did not verify both public media galleries.' }
+            } elseif (!(Test-SiteDom $dom $expectedAvatars)) {
                 throw "Edge did not verify all $($expectedAvatars + 13) public images."
             }
         } finally {
@@ -220,6 +286,16 @@ try {
         $discord = [uint64]$Matches[3]
         if ($discord -lt 1 -or [uint64]$Matches[1] -lt $discord -or [uint64]$Matches[2] -lt $discord) {
             throw 'Unexpected adaptive desktop connection counts.'
+        }
+        if ($BothSites) {
+            if ($reports[0] -cnotmatch ' relay errors 0$') { throw 'Paired test reported relay errors.' }
+            foreach ($site in 'CDN', 'Mirror') {
+                $delivery = @($lines -clike "Adaptive desktop delivery $site *")
+                if ($delivery.Count -ne 1 -or $delivery[0] -cnotmatch "^Adaptive desktop delivery $site ([0-9]+)$" -or
+                    [uint64]$Matches[1] -lt 471047) {
+                    throw "Missing or insufficient adaptive desktop delivery for $site."
+                }
+            }
         }
     }
 } finally {
