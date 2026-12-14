@@ -13,7 +13,7 @@ and [zapret v72.9](https://github.com/bol-van/zapret/releases/tag/v72.9).
 The earlier [PC checks](#windows-discord-isolated-x64-check-2026-12-14)
 matched the executable and driver digests. The [installer](https://github.com/Flowseal/zapret-discord-youtube/blob/1.9.6/service.bat#L318-L324)
 stores the profile name separately from the launch parameters. The
-[smoke check](../scripts/windows-preview/system-smoke.ps1#L33-L48)
+[smoke check](../scripts/windows-preview/system-smoke.ps1#L36-L52)
 reads the label and service status. Neither proves which rule handled a
 specific connection. Keep user service arguments and traffic out of logs.
 

@@ -62,3 +62,86 @@ foreach ($profileValue in ($labels + $invalid)) {
     if ((& $reference) -ne "Running profile=$expected") { throw 'Unexpected reference label.' }
 }
 'Offline service profile checks passed.'
+
+# Run the real standalone check with an in-memory client and CIM responses.
+foreach ($name in 'Get-SlipstreamMediaBaseline','Test-SlipstreamStandaloneMedia') {
+    $definition = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -eq $name
+    }, $false)
+    Set-Item -Path "Function:$name" -Value $definition.Body.GetScriptBlock()
+}
+function Get-CimInstance {
+    param($ClassName, $Filter, $Property, $ErrorAction)
+    if ($ErrorAction -ne 'Stop') { throw 'Query must fail on errors.' }
+    if ($calls.Count -gt 0) { $state = $endState } else { $state = $startState }
+    if ($state -eq 'denied') { throw 'Access denied.' }
+    switch ($ClassName) {
+        'Win32_Service' {
+            $snapshots.Add($calls.Count)
+            if ($Filter -ne "Name='zapret'" -or $Property -ne 'State') { throw 'Unexpected service query.' }
+            if ($state -ne 'absent') { [pscustomobject]@{ State = $state } }
+        }
+        'Win32_SystemDriver' {
+            if ($Filter -ne "Name='WinDivert'" -or $Property -ne 'State') { throw 'Unexpected driver query.' }
+            if ($driver) { [pscustomobject]@{ State = 'Running' } }
+        }
+        'Win32_Process' {
+            if ($Filter -ne "Name='winws.exe' OR Name='winws2.exe'" -or $Property -ne 'Name') {
+                throw 'Unexpected process query.'
+            }
+            if ($processName -and $calls.Count -eq $processAt) {
+                [pscustomobject]@{ Name = $processName }
+            }
+        }
+        default { throw 'Unexpected query.' }
+    }
+}
+$exe = {
+    if ($args.Count -ne 1 -or $args[0] -ne '--check-discord-media') { throw 'Unexpected command.' }
+    $calls.Add($args[0])
+    if ($case -eq 'throws') { throw 'Simulated native error.' }
+    $label
+    if ($receipt) { $receipt }
+}
+foreach ($case in 'absent','stopped','active','pending','unknown','denied','driver','winws','winws2',
+                  'late','changed','postDenied','nonzero','partial','missing','emulated','geph','arm64','throws') {
+    $calls = [Collections.Generic.List[string]]::new()
+    $snapshots = [Collections.Generic.List[int]]::new()
+    $startState = $endState = 'Stopped'
+    $driver = $case -eq 'driver'
+    $processName = $null
+    $processAt = 0
+    $LASTEXITCODE = 0
+    $label = 'Preflight passed. Native x64. 8 IPv4 prefixes, Geph false. No routes changed.'
+    $receipt = 'Discord CDN: complete public sticker, 471047 bytes, SHA-256 verified. Local relay only.'
+    switch ($case) {
+        'absent' { $startState = $endState = 'absent' }
+        'active' { $startState = 'Running' }
+        'pending' { $startState = 'Stop Pending' }
+        'unknown' { $startState = 'Unknown' }
+        'denied' { $startState = 'denied' }
+        'winws' { $processName = 'winws.exe' }
+        'winws2' { $processName = 'winws2.exe' }
+        'late' { $processName = 'winws.exe'; $processAt = 1 }
+        'changed' { $endState = 'absent' }
+        'postDenied' { $endState = 'denied' }
+        'nonzero' { $LASTEXITCODE = 1 }
+        'partial' { $receipt = 'Incomplete Discord sticker: 23634/471047 bytes' }
+        'missing' { $receipt = $null }
+        'emulated' { $label = 'Emulated x64 on Windows ARM64. Diagnostics only.' }
+        'arm64' { $label = $label.Replace('Native x64', 'Native ARM64') }
+        'geph' { $label = $label.Replace('Geph false', 'Geph true') }
+    }
+    $failed = $false
+    try { $null = Test-SlipstreamStandaloneMedia } catch { $failed = $true }
+    $blocked = $case -in 'active','pending','unknown','denied','driver','winws','winws2'
+    if ($failed -ne ($case -notin 'absent','stopped','arm64') -or $calls.Count -ne [int](!$blocked)) {
+        throw "Unexpected standalone result for $case. Failed=$failed, media invocations=$($calls.Count)."
+    }
+    if (!$blocked -and $case -ne 'postDenied' -and ($snapshots -join ',') -ne '0,1') {
+        throw "Missing or out-of-order service checks for $case."
+    }
+}
+'Offline standalone sticker checks passed.'

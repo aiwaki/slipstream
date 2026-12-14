@@ -1,4 +1,4 @@
-# Run in a Windows test VM. Default is read-only. -Trial temporarily changes routes.
+# Default and comparison checks are read-only. Reserve -Trial for a test VM.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Directory,
@@ -7,11 +7,15 @@ param(
     [switch]$DiscordMedia,
     [switch]$DiscordEdge,
     [switch]$DiscordThumbnails,
-    [switch]$DiscordComparison
+    [switch]$DiscordComparison,
+    [switch]$DiscordStandalone
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Requires Windows.' }
+if ($DiscordStandalone -and ($Trial -or $DiscordComparison)) {
+    throw 'Run -DiscordStandalone by itself, outside any routing trial.'
+}
 if ($DiscordComparison -and $Trial) { throw 'Run the comparison outside any routing trial.' }
 if (($DiscordMedia -or $DiscordEdge -or $DiscordThumbnails) -and !$Trial) { throw 'Discord checks require -Trial.' }
 if ($DiscordThumbnails -and ($DiscordMedia -or $DiscordEdge)) {
@@ -45,6 +49,51 @@ function Get-SlipstreamReferenceState {
         $name = 'unknown'
     }
     return "$($service.Status) profile=$name"
+}
+
+function Get-SlipstreamMediaBaseline {
+    # The reference can run outside its service. Read only the names and
+    # status needed for this check, never process arguments or registry data.
+    $snapshot = foreach ($class in 'Win32_Service','Win32_SystemDriver') {
+        $name = if ($class -eq 'Win32_Service') { 'zapret' } else { 'WinDivert' }
+        $matchesFound = @(Get-CimInstance -ClassName $class -Filter "Name='$name'" `
+            -Property State -ErrorAction Stop)
+        if ($matchesFound.Count -eq 0) { "$name absent" }
+        elseif ($matchesFound.Count -eq 1 -and $matchesFound[0].State -eq 'Stopped') { "$name stopped" }
+        else { throw "Cannot isolate the media check. $name is active or its state is unknown." }
+    }
+    $external = @(Get-CimInstance -ClassName Win32_Process `
+        -Filter "Name='winws.exe' OR Name='winws2.exe'" -Property Name -ErrorAction Stop)
+    if ($external.Count) { throw 'Cannot isolate the media check. A reference process is running.' }
+    return ($snapshot -join ', ')
+}
+
+function Test-SlipstreamStandaloneMedia {
+    # Exactly one request through the packaged gateway. A direct download
+    # need not succeed on the affected connection.
+    $PSNativeCommandUseErrorActionPreference = $false
+    $before = Get-SlipstreamMediaBaseline
+    try {
+        $lines = @(& $exe --check-discord-media 2>&1)
+        $result = $LASTEXITCODE
+    } finally {
+        # Windows PowerShell may raise on native stderr before returning an exit code.
+        $after = Get-SlipstreamMediaBaseline
+    }
+    if ($before -cne $after) { throw 'Service state changed during the standalone check.' }
+    $lines | Write-Output
+    $expected = 'Discord CDN: complete public sticker, 471047 bytes, SHA-256 verified. Local relay only.'
+    if ($result -ne 0 -or $lines.Count -ne 2 -or
+        $lines[0] -cnotmatch '^Preflight passed\. Native (x64|ARM64)\. [0-9]+ IPv4 prefixes, Geph false\. No routes changed\.$' -or
+        $lines[1] -cne $expected) {
+        throw 'A single complete sticker on a native local relay was not verified.'
+    }
+    "Before and after the sticker request, $before, no winws or winws2 process."
+}
+
+if ($DiscordStandalone) {
+    Test-SlipstreamStandaloneMedia
+    return
 }
 
 if ($DiscordComparison) {

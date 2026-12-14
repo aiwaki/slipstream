@@ -85,7 +85,11 @@ loopback client. The timed trial runs without Geph.
 
 The optional [system smoke test](../../scripts/windows-preview/system-smoke.ps1)
 accepts `-Directory` and `-ExpectedSha256` (the hash of the built EXE).
-By default it runs only preflight. In a test VM, add `-Trial` to request
+By default it runs only preflight. For one [public sticker check](../../docs/TROUBLESHOOTING.md#windows-opens-discord-but-fails-to-load-stickers)
+without elevation or a routing change, use `-DiscordStandalone` alone.
+It checks for active zapret, WinDivert and winws before and after the attempt.
+
+In a test VM, add `-Trial` to request
 elevation for the 90-second client, check HTTPS to example.com and UDP
 to stun.cloudflare.com, then compare the IPv4 routes, DNS servers, user
 proxy settings and preview adapter count with their starting values.

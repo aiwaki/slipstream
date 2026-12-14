@@ -13,11 +13,16 @@ works, but longer waits did not restore these transfers. System tests
 in all six requests, only one unmodified write passed twice (277/354 ms).
 The original TLS record with the header pause failed during TLS twice.
 Production framing stopped at 23,634/23,273 bytes. Both series ran with
-zapret and WinDivert active. No system changes. Keep both services intact.
-Next, when the owner pauses zapret, verify service/process state and
-repeat the fixed, driver-free `Desktop\d1214\Check.exe` on this physical PC.
-Keep this separate from the driver lab, which requires an unregistered
-driver. Standalone media, Discord Desktop, voice and streams remain open.
+zapret and WinDivert active. Both still Running at 16:48. No system changes.
+Next, when the owner pauses zapret, check for remaining workers, record
+driver state and repeat the driver-free `Desktop\d1214\Check.exe` on this
+physical PC. Leave the owner's services intact. No driver lab here.
+
+The [single sticker gate](TROUBLESHOOTING.md#windows-opens-discord-but-fails-to-load-stickers)
+for the packaged EXE checks the reference service, driver and processes
+before and after. An active driver leaves independence inconclusive.
+PowerShell 7.7.1 passed 19 offline cases and eight simulated script
+runs on macOS. No live pass yet. Desktop media, voice and streams remain open.
 
 [Silent first reply](ROUTING_RESEARCH.md#media-fin-first-byte) and
 [timeout before client close](ROUTING_RESEARCH.md#media-timeout-close-order)

@@ -32,6 +32,22 @@ the entire file by SHA-256, and the reported service state must stay stable.
 If another service is running, its effect may reach both clients. Run a
 separate check with Slipstream alone to establish independent success.
 
+For one attempt through the packaged relay on the affected PC, use the
+same directory and executable hash with this switch alone.
+
+```powershell
+./scripts/windows-preview/system-smoke.ps1 -Directory $folder -ExpectedSha256 $exeHash -DiscordStandalone
+```
+
+The script checks the zapret service, WinDivert driver and both winws
+process names before and after the attempt. The service and driver must
+be stopped or absent, with no worker running. A failed query or a change
+between samples makes the result inconclusive. The script leaves them
+untouched. It skips the direct comparison and requires a native build,
+Geph off and one complete, hash-verified sticker through the local relay.
+These two samples cannot rule out activity between them. Test Discord
+Desktop separately to verify that its own requests take the same path.
+
 | Result | What to check next |
 |---|---|
 | No `Preflight passed` line | Check the unpacked files and the Windows IPv4 route table before investigating the CDN. |
