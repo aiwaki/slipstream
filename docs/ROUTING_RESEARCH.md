@@ -279,6 +279,27 @@ It did not install a driver, open a listener or change Windows routes.
 | `d1214.zip` | `7920f78035976de675271e4237e9dd28aa36a4e3f1e57ecc01f7c3c8b1c700cc` |
 | `Check.exe` | `b9f4edd648508423672d716d41a13afa5b503c1d1616d6f7c4b2bd9b777fb317` |
 
+<a id="media-fin-first-byte"></a>
+### A silent server after client FIN, December 14
+
+The [relay](../crates/slipstream-windows-adapter/src/bin/preview/relay.rs)
+used one flag for an orderly end of the upload and a client read error.
+When the server received the request after a clean client FIN and sent
+nothing, the relay counted the first-byte timeout but ignored it when
+ranking addresses.
+
+The [loopback test](../crates/slipstream-windows-adapter/src/bin/preview/relay/tests.rs)
+`media_silent_peer_after_client_fin_loses_preference` starts with a preferred
+address. The client sends one request, closes its write half and waits.
+The server reads through FIN and holds its write half open. Before the
+fix the preferred address stayed first after 5,003 ms. After the fix the
+other candidate ranked first after 5,000 ms. A client-side read error
+still leaves the ranking alone. The relay never replays the request.
+
+Host logs in `media018/fin-timeout/{before,after,host,idle}.log`.
+This concerns **zero** reply bytes. The [partial sticker](#x64-relay-isolation)
+had already received HTTP data, so it remains a separate issue.
+
 <a id="media-tcp-open"></a>
 ### Windows media TCP opens, December 14
 

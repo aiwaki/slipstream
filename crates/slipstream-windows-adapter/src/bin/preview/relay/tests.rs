@@ -1074,6 +1074,50 @@ async fn media_partial_eof_after_client_fin_still_demotes_the_peer() {
 }
 
 #[tokio::test]
+async fn media_silent_peer_after_client_fin_loses_preference() {
+    let s = session();
+    let policy = s.classify("cdn.discordapp.com").unwrap();
+    let (mut client, inbound) = tokio::io::duplex(128);
+    let (outbound, mut server) = pair().await;
+    let silent = outbound.peer_addr().unwrap();
+    let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let other = other.local_addr().unwrap();
+    let mut peers = [other, silent];
+    {
+        let mut book = s.learning.lock().unwrap();
+        let now = Instant::now();
+        let ticket = book.begin(&policy, now).unwrap();
+        book.progressing(&policy, ticket, now, silent);
+        book.rank(&policy, now, &mut peers);
+        assert_eq!(peers, [silent, other]);
+    }
+
+    let mut hello = [0; 105];
+    hello[..9].copy_from_slice(&[22, 3, 1, 0, 100, 1, 0, 0, 96]);
+    client.write_all(&hello).await.unwrap();
+    client.shutdown().await.unwrap();
+    timeout(LOCAL_HELLO_TIMEOUT * 2 + Duration::from_secs(2), async {
+        tokio::join!(s.relay_tls(inbound, outbound, &policy), async {
+            let mut request = Vec::new();
+            server.read_to_end(&mut request).await.unwrap();
+            assert_eq!(request.len(), hello.len() + 10);
+            // Hold the server writer open until the relay times out.
+            assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+        });
+    })
+    .await
+    .unwrap();
+    assert_eq!(s.relay_ends().other_timeout, 1);
+    s.learning
+        .lock()
+        .unwrap()
+        .rank(&policy, Instant::now(), &mut peers);
+    assert_eq!(peers, [other, silent]);
+    let stats = s.stats.lock().unwrap();
+    assert_eq!((stats.active, stats.failed, stats.switches), (0, 1, 1));
+}
+
+#[tokio::test]
 async fn media_read_timeout_after_client_fin_is_counted_once() {
     let s = session();
     let policy = s.classify("cdn.discordapp.com").unwrap();
@@ -1207,6 +1251,10 @@ fn transport_feedback_separates_upload_failure_and_client_cancel() {
     assert_eq!(p.outcome(false), Outcome::Failure);
     p.upload_failed = false;
     p.client_done = true;
+    assert_eq!(p.outcome(false), Outcome::Ignore);
+    assert_eq!(p.outcome(true), Outcome::Failure);
+    p.client_read_failed = true;
+    assert_eq!(p.outcome(true), Outcome::Ignore);
     assert_eq!(p.outcome(false), Outcome::Ignore);
 }
 

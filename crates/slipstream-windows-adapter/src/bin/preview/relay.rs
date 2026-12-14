@@ -468,7 +468,6 @@ impl Session {
                     return result;
                 }
             }
-            let mut client_read_failed = false;
             let result = pump(
                 cr,
                 sw,
@@ -478,15 +477,17 @@ impl Session {
                     None
                 },
                 |failed| {
-                    client_read_failed = failed;
-                    progress.lock().unwrap().client_done = true;
+                    let mut p = progress.lock().unwrap();
+                    p.client_done = true;
+                    p.client_read_failed = failed;
                 },
             )
             .await;
-            if result.is_err() && !client_read_failed {
+            if result.is_err() {
                 // A clean client FIN leaves the client able to read.
                 // Failure to shut down the upstream writer still needs a drain.
-                progress.lock().unwrap().upload_failed = true;
+                let mut p = progress.lock().unwrap();
+                p.upload_failed = !p.client_read_failed;
             }
             result
         };
@@ -626,6 +627,7 @@ struct Progress {
     waiting: Option<Instant>,
     replied: bool,
     client_done: bool,
+    client_read_failed: bool,
     upload_failed: bool,
     server_first: bool,
     server_eof: bool,
@@ -644,6 +646,7 @@ impl Default for Progress {
             waiting: None,
             replied: false,
             client_done: false,
+            client_read_failed: false,
             upload_failed: false,
             server_first: false,
             server_eof: false,
@@ -675,8 +678,10 @@ impl Progress {
         if self.download_failed && !self.server_first {
             return Outcome::Ignore;
         }
+        // A clean upload FIN leaves the first-reply deadline in force.
+        // A TimedOut from the client's read side isn't evidence against the peer.
         if self.upload_failed
-            || (timed_out && self.waiting.is_some() && !self.client_done)
+            || (timed_out && self.waiting.is_some() && !self.client_read_failed)
             || (self.server_first && (self.downstream.truncated() || !self.replied))
             || self.downstream.alert_first
         {
