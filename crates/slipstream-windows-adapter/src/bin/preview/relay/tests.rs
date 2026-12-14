@@ -727,7 +727,6 @@ fn relay_ends_count_one_signal_without_promoting_a_record_boundary() {
     drop(ActiveRelay {
         stats: &s.stats,
         progress: Mutex::new(pending),
-        finished: false,
     });
     assert_eq!(
         s.relay_ends(),
@@ -986,39 +985,39 @@ async fn media_fetch_ending_before_upload_keeps_confirmed_eof() {
         (complete.as_slice(), 0, 0, 1),
     ] {
         let s = session();
+        let policy = s.classify("cdn.discordapp.com").unwrap();
         let (mut client, stream) = tokio::io::duplex(128);
-        let (mut upload, download) = tokio::io::split(stream);
-        let relay = async {
-            s.stats.lock().unwrap().active += 1;
-            let active = ActiveRelay {
-                stats: &s.stats,
-                progress: Mutex::default(),
-                finished: false,
-            };
-            let progress = &active.progress;
-            progress.lock().unwrap().record(false);
-            pump(
-                response,
-                download,
-                PumpStart::Reply(progress),
-                |bytes| {
-                    progress.lock().unwrap().downstream.record(bytes);
-                    None
-                },
-                |failed| progress.lock().unwrap().server_eof = !failed,
-            )
-            .await
-            .unwrap();
-            upload.read_u8().await.unwrap();
-        };
-        // As in media_exchange, the consumer returns on EOF without first
-        // closing its own write half. The upload is still pending at drop.
-        let mut reply = Vec::new();
+        let (outbound, mut server) = pair().await;
+        let peer = outbound.peer_addr().unwrap();
+        let other = "127.0.0.2:443".parse().unwrap();
+        let mut hello = [0; 105];
+        hello[..9].copy_from_slice(&[22, 3, 1, 0, 100, 1, 0, 0, 96]);
+        client.write_all(&hello).await.unwrap();
+        // A consumer can return on EOF before it closes its upload. A
+        // new request can pick a peer even before the old relay drops.
+        let mut peers = [peer, other];
         tokio::select! {
-            result = client.read_to_end(&mut reply) => result.unwrap(),
-            _ = relay => panic!("upload finished before the client closed"),
-        };
-        assert_eq!(reply, response);
+            _ = s.relay_tls(stream, outbound, &policy) => panic!("upload finished before the client closed"),
+            _ = async {
+                server.read_exact(&mut [0; 115]).await.unwrap();
+                server.write_all(response).await.unwrap();
+                server.shutdown().await.unwrap();
+                let mut reply = Vec::new();
+                client.read_to_end(&mut reply).await.unwrap();
+                assert_eq!(reply, response);
+                s.learning.lock().unwrap().rank(&policy, Instant::now(), &mut peers);
+            } => {}
+            _ = tokio::time::sleep(Duration::from_secs(3)) => panic!("no EOF"),
+        }
+        let failure = partial_eof + empty_eof;
+        assert_eq!(
+            peers,
+            if failure == 1 {
+                [other, peer]
+            } else {
+                [peer, other]
+            }
+        );
         assert_eq!(
             s.relay_ends(),
             RelayEnds {
@@ -1028,7 +1027,11 @@ async fn media_fetch_ending_before_upload_keeps_confirmed_eof() {
                 ..Default::default()
             }
         );
-        assert_eq!(s.stats.lock().unwrap().active, 0);
+        let stats = s.stats.lock().unwrap();
+        assert_eq!(
+            (stats.active, stats.failed, stats.switches),
+            (0, failure, failure)
+        );
     }
 }
 

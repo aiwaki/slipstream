@@ -2,10 +2,17 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 14
 
+**[Confirmed EOF before client cancellation](ROUTING_RESEARCH.md#windows-eof-before-a-retry-2026-12-14).**
+Retries now deprioritize the failed address before the client sees EOF.
+Host relay 34 passed, four live tests skipped. Strict host and x64 Clippy
+passed. Seven Windows regressions per architecture and both preflights
+passed. The ARM64 ZIP still timed out upstream at 23,590/471,047 bytes.
+No install. Guest clean and suspended. See `media018/confirmed-eof/`.
+
 **Windows test target.** Separated Wintun runtime effects from the unit
 test build. Strict local x64 Clippy passed for all targets with all
 features and separately with system-preview. Five focused tests passed
-on native ARM64 and five on emulated x64. Final ARM64 ZIP passed
+on native ARM64 and five on emulated x64. That ARM64 ZIP passed
 preflight, then stalled inside an upstream TLS record at 23,601 of
 471,047 bytes. No install or route changes. Guest cleaned and suspended.
 Logs and unsigned ZIPs in `media018/relay-final/win-scope/`.

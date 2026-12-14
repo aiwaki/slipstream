@@ -1,5 +1,28 @@
 # Routing Research Notes
 
+## Windows EOF before a retry, 2026-12-14
+
+The client can see EOF and immediately start another connection while the
+old upload is still open. On the old path a cancelled relay counted the
+partial response but skipped address feedback. A loopback TCP server sent
+six bytes of an incomplete TLS record and closed its write half. The next
+peer selection still put that server first, even though a second candidate
+was available.
+
+Record a confirmed partial or empty response once, before notifying the
+client. Leave the upload open. The retry selected the other address on
+both failures. A complete record preserved the original order. Client
+cancellation alone never qualified. The two-FIN regression confirmed a
+single failure and a single switch.
+
+Host relay tests passed 34 with four live tests skipped. Seven focused
+tests passed on Windows ARM64 and seven under x64 emulation. Both new ZIPs
+passed offline preflight. The independent ARM64 sticker check timed out
+inside a TLS record at 23,590 of 471,047 bytes. No upstream EOF in that
+transfer. No reference service, Geph, adapter activation or route changes.
+Local evidence in `crates/slipstream-windows-adapter/target/dist/system-preview/media018/confirmed-eof/`
+includes `red.log`, `green.log`, `windows.log`, `cleanup.log` and `zip/SHA256SUMS`.
+
 ## Windows Discord HTTP/2 reuse, 2026-12-14
 
 The same Windows client fetched the twelve public 160 px WebPs from

@@ -60,19 +60,13 @@ pub(crate) struct RelayEnds {
 impl RelayEnds {
     // A later failure or cancellation of the other half cannot undo a
     // confirmed upstream EOF. A complete record boundary is inconclusive.
-    fn observe_eof(&mut self, p: &Progress) -> bool {
-        if p.server_eof && p.downstream.truncated() {
-            self.partial_eof += 1;
-        } else if p.server_eof && !p.replied && p.waiting.is_some() {
-            self.empty_eof += 1;
-        } else {
-            return false;
-        }
-        true
-    }
-
     fn observe(&mut self, p: &Progress, error: Option<io::ErrorKind>) {
-        if self.observe_eof(p) {
+        if p.failed_eof() {
+            if p.downstream.truncated() {
+                self.partial_eof += 1;
+            } else {
+                self.empty_eof += 1;
+            }
             return;
         }
         // A failed download pump can be a socket read or a write to the
@@ -98,19 +92,14 @@ impl RelayEnds {
 struct ActiveRelay<'a> {
     stats: &'a Mutex<Stats>,
     progress: Mutex<Progress>,
-    finished: bool,
 }
 impl Drop for ActiveRelay<'_> {
     fn drop(&mut self) {
         let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.active -= 1;
-        if !self.finished {
-            // A consumer can return on EOF while try_join! still awaits
-            // the upload. Preserve that observation without waiting for FIN.
-            let p = self.progress.get_mut().unwrap_or_else(|e| e.into_inner());
-            if !stats.ends.observe_eof(p) {
-                stats.ends.cancelled += 1;
-            }
+        let p = self.progress.get_mut().unwrap_or_else(|e| e.into_inner());
+        if !p.reported {
+            stats.ends.cancelled += 1;
         }
     }
 }
@@ -427,7 +416,7 @@ impl Session {
                 stats.local += 1;
             }
         }
-        let mut active = ActiveRelay {
+        let active = ActiveRelay {
             stats: &self.stats,
             progress: Mutex::new(Progress {
                 first_byte: if policy.route_class == RouteClass::LocalBypass {
@@ -437,7 +426,6 @@ impl Session {
                 },
                 ..Progress::default()
             }),
-            finished: false,
         };
         if cap.is_some() {
             let _ = remote.set_nodelay(true);
@@ -501,6 +489,56 @@ impl Session {
             }
             result
         };
+        let report = |p: &mut Progress, error: Option<io::ErrorKind>| {
+            if p.reported {
+                return;
+            }
+            p.reported = true;
+            self.stats.lock().unwrap().ends.observe(p, error);
+            let timed_out = error == Some(io::ErrorKind::TimedOut);
+            let outcome = p.outcome(timed_out);
+            #[cfg(test)]
+            if let Some(id) = label {
+                eprintln!(
+                    "discord peer={id} end bytes={} partial_record={} elapsed_ms={} feedback={outcome:?}",
+                    p.downstream.bytes,
+                    p.downstream.truncated(),
+                    started.elapsed().as_millis()
+                );
+            }
+            if let Some(attempt) = attempt {
+                if self.learning.lock().unwrap().finish(
+                    policy,
+                    attempt,
+                    outcome,
+                    Instant::now(),
+                    Transport {
+                        received: p.downstream.bytes,
+                        elapsed: started.elapsed(),
+                        peer,
+                        hint_id: p.hint_id,
+                    },
+                ) {
+                    self.stats.lock().unwrap().switches += 1;
+                }
+            }
+            // Keep a client cancellation separate from an upstream failure. In
+            // particular a failed write to the browser must not train a bad route.
+            if timed_out {
+                self.error("timeout");
+            } else if outcome == Outcome::Failure
+                || (error.is_some() && !p.client_done && p.server_first)
+            {
+                self.error("transfer");
+            }
+            #[cfg(test)]
+            if let Some(kind) = error {
+                eprintln!(
+                    "tunnel ended: {:?}, server_first={} client_done={} feedback={outcome:?}",
+                    kind, p.server_first, p.client_done
+                );
+            }
+        };
         let download = pump(
             sr,
             cw,
@@ -542,6 +580,11 @@ impl Session {
                 p.server_first = !p.client_done;
                 p.server_eof = !failed;
                 p.server_failed = failed;
+                // The client can retry or reset the flow the instant it
+                // sees EOF, even while the upload is still open.
+                if p.failed_eof() {
+                    report(&mut p, None);
+                }
             },
         );
         let download = async {
@@ -562,60 +605,8 @@ impl Session {
         // Record a confirmed upstream failure before waiting on a slow client.
         // Cancellation during the final write cannot erase that evidence.
         let drain = {
-            let p = progress.lock().unwrap();
-            self.stats
-                .lock()
-                .unwrap()
-                .ends
-                .observe(&p, result.as_ref().err().map(io::Error::kind));
-            active.finished = true;
-            let timed_out = result
-                .as_ref()
-                .is_err_and(|e| e.kind() == io::ErrorKind::TimedOut);
-            let outcome = p.outcome(timed_out);
-            #[cfg(test)]
-            if let Some(id) = label {
-                eprintln!(
-                "discord peer={id} end bytes={} partial_record={} elapsed_ms={} feedback={outcome:?}",
-                p.downstream.bytes,
-                p.downstream.truncated(),
-                started.elapsed().as_millis()
-            );
-            }
-            if let Some(attempt) = attempt {
-                if self.learning.lock().unwrap().finish(
-                    policy,
-                    attempt,
-                    outcome,
-                    Instant::now(),
-                    Transport {
-                        received: p.downstream.bytes,
-                        elapsed: started.elapsed(),
-                        peer,
-                        hint_id: p.hint_id,
-                    },
-                ) {
-                    self.stats.lock().unwrap().switches += 1;
-                }
-            }
-            // Keep a client cancellation separate from an upstream failure. In
-            // particular a failed write to the browser must not train a bad route.
-            if timed_out {
-                self.error("timeout");
-            } else if outcome == Outcome::Failure
-                || (result.is_err() && !p.client_done && p.server_first)
-            {
-                self.error("transfer");
-            }
-            #[cfg(test)]
-            if let Err(e) = result {
-                eprintln!(
-                    "tunnel ended: {:?}, server_first={} client_done={} feedback={outcome:?}",
-                    e.kind(),
-                    p.server_first,
-                    p.client_done
-                );
-            }
+            let mut p = progress.lock().unwrap();
+            report(&mut p, result.as_ref().err().map(io::Error::kind));
             p.upload_failed && p.delivering
         };
         if drain {
@@ -628,6 +619,7 @@ impl Session {
 // Limit time waiting for the first downstream byte, then expire only when
 // both directions go idle. A large download need not keep uploading bytes.
 struct Progress {
+    reported: bool,
     first_byte: Duration,
     last: Instant,
     waiting: Option<Instant>,
@@ -645,6 +637,7 @@ struct Progress {
 impl Default for Progress {
     fn default() -> Self {
         Self {
+            reported: false,
             first_byte: RECORD_GAP,
             last: Instant::now(),
             waiting: None,
@@ -662,14 +655,18 @@ impl Default for Progress {
     }
 }
 impl Progress {
+    fn failed_eof(&self) -> bool {
+        self.server_eof
+            && (self.downstream.truncated() || (!self.replied && self.waiting.is_some()))
+    }
+
     fn outcome(&self, timed_out: bool) -> Outcome {
         if !self.replied && self.waiting.is_none() {
             return Outcome::Ignore;
         }
         // A client FIN only ends the upload. A subsequent upstream read
         // error still fails the transfer, even between complete records.
-        if self.server_failed || (self.server_eof && (self.downstream.truncated() || !self.replied))
-        {
+        if self.server_failed || self.failed_eof() {
             return Outcome::Failure;
         }
         // The last *delivered* chunk can end mid-record while the next
