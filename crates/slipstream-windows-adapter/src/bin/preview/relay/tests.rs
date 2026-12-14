@@ -1210,6 +1210,44 @@ impl AsyncRead for ReadFault {
 }
 
 #[tokio::test]
+async fn media_cancel_during_final_delivery_keeps_upstream_failure() {
+    let s = session();
+    let policy = s.classify("cdn.discordapp.com").unwrap();
+    let (mut client, inbound) = tokio::io::duplex(128);
+    let (outbound, mut server) = pair().await;
+    let control = outbound.into_std().unwrap();
+    let outbound = TcpStream::from_std(control.try_clone().unwrap()).unwrap();
+    let mut hello = [0; 105];
+    hello[..9].copy_from_slice(&[22, 3, 1, 0, 100, 1, 0, 0, 96]);
+    let mut reply = [7; 1029];
+    reply[..5].copy_from_slice(&[23, 3, 3, 4, 0]);
+    {
+        let relay = s.relay_tls(inbound, outbound, &policy);
+        tokio::select! {
+            _ = relay => panic!("relay finished with a pending client write"),
+            _ = async {
+                client.write_all(&hello).await.unwrap();
+                server.read_exact(&mut [0; 115]).await.unwrap();
+                server.write_all(&reply).await.unwrap();
+                assert_eq!(client.read_u8().await.unwrap(), reply[0]);
+                control.shutdown(std::net::Shutdown::Write).unwrap();
+                client.write_all(b"next").await.unwrap();
+                // The client stops reading. Cancel while the write is pending.
+                while s.relay_ends().upload_error == 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                assert_eq!(s.stats.lock().unwrap().active, 1);
+            } => {}
+            _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+        }
+    }
+    let stats = s.stats.lock().unwrap();
+    assert_eq!(stats.ends.upload_error, 1);
+    assert_eq!(stats.ends.cancelled, 0);
+    assert_eq!((stats.active, stats.failed, stats.switches), (0, 1, 1));
+}
+
+#[tokio::test]
 async fn media_upstream_write_error_preserves_pending_client_delivery() {
     let s = session();
     let policy = s.classify("cdn.discordapp.com").unwrap();

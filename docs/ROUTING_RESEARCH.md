@@ -1,5 +1,44 @@
 # Routing Research Notes
 
+## Windows Discord HTTP/2 reuse, 2026-12-14
+
+The same Windows client fetched the twelve public 160 px WebPs from
+`Test-SlipstreamDiscordThumbnails`. A temporary native ARM64 program used
+Rustls with normal certificate verification, negotiated h2, and issued
+the public requests through the System Preview gateway. It checked the
+status, end of stream, declared length when present and WebP container
+length. No login, persistent cache, adapter activation, Geph, host proxy,
+winws, zapret or WinDivert. There was no interactive Windows user, so
+these are transfer results only. The client never decoded the images.
+
+The final pair used one Slipstream session, the same bridged uplink and
+one IPv4 address from the CDN's current answer. The fixture restricted
+peer selection to that address and checked every connected peer. Both
+arms submitted all twelve requests concurrently.
+
+| HTTP/2 connections | Streams per connection | Complete bodies | Last result |
+|---:|---:|---:|---:|
+| 6 | 2 | 12/12 | 338 ms |
+| 1 | 12 | 2/12 | 3,377 ms, timeout inside a TLS record |
+
+All seven connections used the Discord local path. The six successful
+clients returned after consuming their bodies and cancelled the relay
+without waiting for a peer FIN. The earlier unpinned pool comparison
+rejected peer changes and was excluded. A separate serial check on one
+connection logged two complete responses before its ten-second deadline.
+The aggregate for that arm was lost at cancellation. The two per-response
+events remain in the log. Reusing one connection two streams at a time
+also returned just two complete bodies. A single full PNG over h2 stopped
+at 19,472 of 471,047 bytes.
+
+Lower concurrency alone did not recover the transfers. The test owns its
+HTTP/2 client and chooses the connection pool. Slipstream cannot assign
+streams from Discord's existing encrypted connection to fresh sockets.
+No new protocol setting, connection limit or application retry shipped.
+Keep the single large sticker and the real desktop picker as distinct gates.
+Local evidence in `media018/h2-grid/` includes `pool-receipt.log`,
+`pool-windows.txt`, `arm64-native.log`, `reuse-native.log` and the test source.
+
 ## Windows pending reply on upload failure, 2026-12-14
 
 On a reused connection, an upstream write error cancelled the other
@@ -25,6 +64,19 @@ Local evidence in `crates/slipstream-windows-adapter/target/dist/system-preview/
 includes `red.log`, `red-hint.log`, `green-relay.log`,
 `{arm64,x64}-windows.log`, `cleanup.log`, `arm64-product-vm.log` and
 the two uninstalled test ZIPs in `zip/`.
+
+Follow-up after `793b34b63`. Cancelling a blocked drain erased the already
+confirmed upstream error and skipped address feedback. The regression
+observed zero upload errors. Finish accounting before draining so the
+error and one strategy switch survive cancellation. Distinguish an
+upstream shutdown error following a clean client FIN from a client read
+failure. The client can still read after FIN.
+
+Focused host relay tests passed 34 with four live tests skipped. Native
+ARM64 and emulated x64 passed 10 each. The new ARM64 package passed
+preflight and timed out inside a TLS record at 23,623/471,047. Receipts in
+`media018/relay-final/` include `red.log`, `green.log`,
+`{arm64,x64}-windows.log` and `arm64-product-vm.log`.
 
 ## Windows Discord socket controls, 2026-12-14
 

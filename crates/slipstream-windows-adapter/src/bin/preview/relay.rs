@@ -479,6 +479,7 @@ impl Session {
                     return result;
                 }
             }
+            let mut client_read_failed = false;
             let result = pump(
                 cr,
                 sw,
@@ -487,19 +488,19 @@ impl Session {
                     progress.lock().unwrap().record(false);
                     None
                 },
-                |_| progress.lock().unwrap().client_done = true,
+                |failed| {
+                    client_read_failed = failed;
+                    progress.lock().unwrap().client_done = true;
+                },
             )
             .await;
-            if result.is_err() {
-                // pump signals input_closed before returning a client read
-                // error or shutting down after FIN. A failure with input
-                // still open is an upstream write, even on a reused socket.
-                let mut p = progress.lock().unwrap();
-                p.upload_failed = !p.client_done;
+            if result.is_err() && !client_read_failed {
+                // A clean client FIN leaves the client able to read.
+                // Failure to shut down the upstream writer still needs a drain.
+                progress.lock().unwrap().upload_failed = true;
             }
             result
         };
-        let mut hint_id = None;
         let download = pump(
             sr,
             cw,
@@ -525,7 +526,7 @@ impl Session {
                             eprintln!("discord peer={id} received >=256 KiB");
                         }
                         if let Some(peer) = peer {
-                            hint_id = self.learning.lock().unwrap().progressing(
+                            p.hint_id = self.learning.lock().unwrap().progressing(
                                 policy,
                                 attempt,
                                 Instant::now(),
@@ -553,77 +554,73 @@ impl Session {
             }
             result
         };
-        let result = {
-            tokio::pin!(download);
-            let result = tokio::select! {
-                result = async { tokio::try_join!(upload, &mut download) } => result.map(|_| ()),
-                _ = watch(progress) => Err(io::ErrorKind::TimedOut.into()),
-            };
-            // A reused socket can fail an upload while a previous reply is
-            // blocked on the client. Resume only that in-flight write, with
-            // its original timeout and cursor. Keep the upload error above.
-            let drain = {
-                let p = progress.lock().unwrap();
-                p.upload_failed && p.delivering
-            };
-            if drain {
-                let _ = download.await;
-            }
-            result
+        tokio::pin!(download);
+        let result = tokio::select! {
+            result = async { tokio::try_join!(upload, &mut download) } => result.map(|_| ()),
+            _ = watch(progress) => Err(io::ErrorKind::TimedOut.into()),
         };
-        let p = progress.lock().unwrap();
-        self.stats
-            .lock()
-            .unwrap()
-            .ends
-            .observe(&p, result.as_ref().err().map(io::Error::kind));
-        active.finished = true;
-        let timed_out = result
-            .as_ref()
-            .is_err_and(|e| e.kind() == io::ErrorKind::TimedOut);
-        let outcome = p.outcome(timed_out);
-        #[cfg(test)]
-        if let Some(id) = label {
-            eprintln!(
+        // Record a confirmed upstream failure before waiting on a slow client.
+        // Cancellation during the final write cannot erase that evidence.
+        let drain = {
+            let p = progress.lock().unwrap();
+            self.stats
+                .lock()
+                .unwrap()
+                .ends
+                .observe(&p, result.as_ref().err().map(io::Error::kind));
+            active.finished = true;
+            let timed_out = result
+                .as_ref()
+                .is_err_and(|e| e.kind() == io::ErrorKind::TimedOut);
+            let outcome = p.outcome(timed_out);
+            #[cfg(test)]
+            if let Some(id) = label {
+                eprintln!(
                 "discord peer={id} end bytes={} partial_record={} elapsed_ms={} feedback={outcome:?}",
                 p.downstream.bytes,
                 p.downstream.truncated(),
                 started.elapsed().as_millis()
             );
-        }
-        if let Some(attempt) = attempt {
-            if self.learning.lock().unwrap().finish(
-                policy,
-                attempt,
-                outcome,
-                Instant::now(),
-                Transport {
-                    received: p.downstream.bytes,
-                    elapsed: started.elapsed(),
-                    peer,
-                    hint_id,
-                },
-            ) {
-                self.stats.lock().unwrap().switches += 1;
             }
-        }
-        // Keep a client cancellation separate from an upstream failure. In
-        // particular a failed write to the browser must not train a bad route.
-        if timed_out {
-            self.error("timeout");
-        } else if outcome == Outcome::Failure
-            || (result.is_err() && !p.client_done && p.server_first)
-        {
-            self.error("transfer");
-        }
-        #[cfg(test)]
-        if let Err(e) = result {
-            eprintln!(
-                "tunnel ended: {:?}, server_first={} client_done={} feedback={outcome:?}",
-                e.kind(),
-                p.server_first,
-                p.client_done
-            );
+            if let Some(attempt) = attempt {
+                if self.learning.lock().unwrap().finish(
+                    policy,
+                    attempt,
+                    outcome,
+                    Instant::now(),
+                    Transport {
+                        received: p.downstream.bytes,
+                        elapsed: started.elapsed(),
+                        peer,
+                        hint_id: p.hint_id,
+                    },
+                ) {
+                    self.stats.lock().unwrap().switches += 1;
+                }
+            }
+            // Keep a client cancellation separate from an upstream failure. In
+            // particular a failed write to the browser must not train a bad route.
+            if timed_out {
+                self.error("timeout");
+            } else if outcome == Outcome::Failure
+                || (result.is_err() && !p.client_done && p.server_first)
+            {
+                self.error("transfer");
+            }
+            #[cfg(test)]
+            if let Err(e) = result {
+                eprintln!(
+                    "tunnel ended: {:?}, server_first={} client_done={} feedback={outcome:?}",
+                    e.kind(),
+                    p.server_first,
+                    p.client_done
+                );
+            }
+            p.upload_failed && p.delivering
+        };
+        if drain {
+            // Resume only the in-flight write with its original timeout and cursor.
+            let _ = download.await;
         }
     }
 }
@@ -641,6 +638,7 @@ struct Progress {
     server_eof: bool,
     server_failed: bool,
     delivering: bool,
+    hint_id: Option<u64>,
     download_failed: bool,
     downstream: records::Downstream,
 }
@@ -657,6 +655,7 @@ impl Default for Progress {
             server_eof: false,
             server_failed: false,
             delivering: false,
+            hint_id: None,
             download_failed: false,
             downstream: records::Downstream::default(),
         }

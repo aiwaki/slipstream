@@ -2,23 +2,30 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 14
 
+**[Discord HTTP/2 on a fixed peer](ROUTING_RESEARCH.md#windows-discord-http2-reuse-2026-12-14).**
+On bridged Windows ARM64 without zapret or Geph, 12 concurrent thumbnail
+requests delivered 12/12 on six connections and 2/12 on one. Sequential
+requests on one connection also stalled after two. The test owns the
+HTTP/2 client. It cannot change how Discord pools encrypted requests.
+No user session in the VM for Edge or the desktop picker. Next, require
+a full local transfer on one connection before testing desktop media,
+calls and streams. Keep the physical PC's external services untouched.
+
 **[Pending reply fix](ROUTING_RESEARCH.md#windows-pending-reply-on-upload-failure-2026-12-14).**
 On a concurrent upload error, finish the in-flight write once. The
-regression now delivers 1,029/1,029 bytes instead of 129. Host relay
-30 passed, 4 skipped. Windows ARM64 and emulated x64 passed 9 each.
-The rebuilt ARM64 package still timed out upstream at 23,240/471,047.
+regression delivers 1,029/1,029 bytes instead of 129. Cancelling the
+drain preserves the upstream failure. Host relay 34 passed, 4 skipped.
+Windows ARM64 and emulated x64 passed 10 each. The rebuilt ARM64
+package still timed out upstream at 23,623/471,047.
 [Socket experiments](ROUTING_RESEARCH.md#windows-discord-socket-controls-2026-12-14)
-also failed. No driver activation or installation. Next, isolate the
-upstream stall before testing the desktop picker, voice and streams.
+also failed. No driver activation or installation.
 
 **[Standalone Discord media](ROUTING_RESEARCH.md#windows-standalone-media-2026-12-14).**
 Native ARM64, bridged Windows 11, no zapret, WinDivert, Geph or preview
 adapter. Same CDN peer, six single GET attempts. The current relay stopped
 at 23,612/471,047 bytes. One alternative stopped at 24,609, four failed
 during TLS. No new layout shipped. Guest cleaned up and suspended.
-Next, test an independent local transport in Slipstream. Require the full
-verified GET before the desktop picker, voice and stream checks. A helper
-download or a working external service cannot pass the standalone gate.
+A helper download or a working external service cannot pass the standalone gate.
 
 **[Physical x64 sticker check](ROUTING_RESEARCH.md#windows-discord-isolated-x64-check-2026-12-14).**
 At 11:53 local the approved test stopped zapret briefly. WinDivert
