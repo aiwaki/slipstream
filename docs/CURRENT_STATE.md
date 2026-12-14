@@ -3,6 +3,16 @@
 ## Windows — System Preview 0.1.8 candidate, December 14
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
+[20:35–20:44, path controls](ROUTING_RESEARCH.md#x64-media-path-controls).
+The animation stalled at 24,970/471,047 bytes even after a confirmed
+TLS 1.3 resumption. All six transfers from GitHub and cdnjs passed
+SHA-256 with the same client and three initial write patterns. No
+general 24 KiB cap in those tests. The socket MTU readback did not
+change the advertised MSS. No transport variant qualified.
+The owner requires a standalone PC test over SSH without zapret.
+Keep the reference driver out of this run. The current standard SSH
+session has no interactive desktop. No deployment or network changes.
+
 [20:29–20:34, late socket close](ROUTING_RESEARCH.md#x64-media-late-close).
 Fixed an earlier failure in System Preview. A speculative socket can
 close during ClientHello assembly. The patched handoff dropped it and

@@ -1,5 +1,59 @@
 # Routing Research Notes
 
+<a id="x64-media-path-controls"></a>
+## Windows Discord · Same-client controls on the physical PC, December 14
+
+20:35–20:44 via SSH. Temporary x64 test clients used only public assets
+and their own TLS connections. Each series verified a stable interface
+and a current public IPv4 peer per host. No zapret, winws, winws2,
+WinDivert or WinDivert14. No driver activation, Geph route, installation
+or changes to the user's network. Verified deletion of the Windows test
+files and directories. No experiment below shipped.
+
+**Does TLS resumption change the result?** An app-owned Rustls client
+shared its in-memory configuration between connections to the same CDN
+peer. Early data stayed off. On the first pair both handshakes were
+full. On a second series the avatar and 160 px WebP verified at 1,268
+and 6,114 bytes. The next connection negotiated TLS 1.3 with
+`HandshakeKind::Resumed`. The client sent a single GET after the
+handshake. It received 24,970 of 471,047 body bytes. The relay passed
+on all 27,937 encrypted bytes read. No more bytes reached the reader
+between 242 ms and 5,255 ms. A separate [record fragmentation](https://www.rfc-editor.org/rfc/rfc8446#section-5.1)
+check kept the handshake bytes identical after reassembly. None of the
+three fragment sizes delivered the file.
+
+**Does the initial write pattern impose a universal cap?** The same
+Rustls HTTP/1.1 client downloaded two public controls. Each connection
+used the same direct copy loop after the first flight. Both controls
+passed length and SHA-256 checks in all three cases.
+
+| Response | Original | Reformatted records, one write | Existing media write schedule |
+|---|---:|---:|---:|
+| [GitHub](https://raw.githubusercontent.com/aiwaki/slipstream/81bf2dcea7e9fa840c2c0380650ffeb9585b31ab/docs/ROUTING_RESEARCH.md), 415,386 bytes | 643 ms | 380 ms | 455 ms |
+| [cdnjs](https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.1/jquery.min.js), 87,533 bytes | 134 ms | 132 ms | 247 ms |
+
+The initial cdnjs control rejected chunked encoding. The table uses
+the second, test-only client which decoded chunks before hashing.
+The Discord verifier still requires its original exact HTTP 200,
+Content-Length and digest. These controls narrow the fault to specific
+connections. They cannot identify which network element interrupts
+delivery or prove every asset on either control host works.
+
+**Did the per-socket MTU affect the receiving side?** The IP Helper
+[SYN options](https://learn.microsoft.com/en-us/windows/win32/api/tcpestats/ns-tcpestats-tcp_estats_syn_opts_ros_v0)
+reported an advertised MSS of 1,460 from Windows and 1,400 from the
+peer. The values were unchanged even after `IP_USER_MTU` read back
+1,280 on a fresh test socket. Winsock rejected `TCP_MAXSEG` with
+10042. Neither case qualified for an HTTP request. The read-only
+checks found collection disabled for the path, data, observed receive
+and receive statistics. Never treat missing values as zero drops.
+The current SSH account is non-elevated and non-interactive.
+
+Local receipts are `result.log` under
+`crates/slipstream-windows-adapter/target/dist/system-preview/media018/`
+in `resumption-x64`, `warm-x64`, `uniform-x64`, `control-x64`, `cdnjs-x64`,
+`metrics-x64` and `mss-x64`.
+
 <a id="x64-media-late-close"></a>
 ## Windows Discord · Peer closes while the client starts TLS, December 14
 
