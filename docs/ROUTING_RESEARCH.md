@@ -1,5 +1,26 @@
 # Routing Research Notes
 
+<a id="x64-fresh-wins"></a>
+## Windows x64 · Changing winners during selection, December 15
+
+A deterministic two-pair fixture reproduced a stale preference. After
+two 100 ms wins the leader failed on two more peers. Its replacement
+verified both in 300 ms, but the old speed record still won the tie
+for peer five. The same issue persisted with a historical majority.
+Both regression tests failed before the change. Two distinct recent
+peers now affect the order on the next peer of that site. Repeating
+one address cannot manufacture a streak. An ordinary delivery breaks
+it. A different site cannot affect it. No proof is inherited by a
+new peer and earlier verified peers keep their own decisions. Validate
+the oldest timestamp of the entire joined pair before admitting either.
+Both directions of a change in winner have been simulated. This does
+not demonstrate a change in network conditions on the physical PC.
+
+[Readiness build d2e20a8bd](https://github.com/aiwaki/slipstream/actions/runs/49396778272)
+passed the offline Windows PowerShell checks, 135 native tests and both
+driver cleanup checks. The version with updated ranking also passed
+131 local tests, x64 clippy, the normal system check and the internal build.
+
 <a id="x64-edge-readiness"></a>
 ## Windows x64 · Simultaneous cold starts and native resolution, December 15
 

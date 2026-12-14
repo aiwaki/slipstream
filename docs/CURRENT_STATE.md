@@ -3,6 +3,11 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
+[Selection order](ROUTING_RESEARCH.md#x64-fresh-wins) now accounts for
+two fresh wins even when an older peer was faster. Two regression tests
+reproduced the issue. Both now pass. [d2e20a8bd](https://github.com/aiwaki/slipstream/actions/runs/49396778272)
+passed the PowerShell checks, 135 native tests and both cleanup checks.
+
 [02:16–02:21, physical PC](ROUTING_RESEARCH.md#x64-edge-readiness).
 [33681d345](https://github.com/aiwaki/slipstream/actions/runs/49394144555)
 passed 133 native tests and both driver cleanup checks. Windows curl

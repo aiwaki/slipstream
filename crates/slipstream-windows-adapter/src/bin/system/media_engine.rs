@@ -220,23 +220,29 @@ impl Default for ProbePlan {
 }
 
 #[derive(Default)]
-struct Strategies(std::collections::BTreeMap<Endpoint, (Decision, Duration)>);
+struct Strategies {
+    // At most eight peers per site. Keep qualification order, independent
+    // of IP sorting, and retain at most one observation per endpoint.
+    verified: Vec<(Endpoint, Decision, Duration)>,
+}
 
 impl Strategies {
     fn record(&mut self, endpoint: Endpoint, selected: Option<Trial>, elapsed: Duration) {
-        self.0.insert(
+        self.verified.retain(|(peer, _, _)| *peer != endpoint);
+        self.verified.push((
             endpoint,
-            (selected.map_or(Decision::Relay, Decision::Engine), elapsed),
-        );
+            selected.map_or(Decision::Relay, Decision::Engine),
+            elapsed,
+        ));
     }
 
     // Only durations of successful transfers participate. Ties prefer
     // ordinary delivery, then a stable peer regardless of resolver order.
     fn preferred(&self, site: Site) -> Option<SocketAddrV4> {
-        self.0
+        self.verified
             .iter()
-            .filter(|((s, _), _)| *s == site)
-            .map(|((_, addr), (decision, elapsed))| (*elapsed, *decision != Decision::Relay, *addr))
+            .filter(|((s, _), _, _)| *s == site)
+            .map(|((_, addr), decision, elapsed)| (*elapsed, *decision != Decision::Relay, *addr))
             .min()
             .map(|(_, _, peer)| peer)
     }
@@ -249,10 +255,12 @@ impl Strategies {
         let mut votes = [0usize; 2];
         let mut ordinary = false;
         let mut fastest = [Duration::MAX; 2];
-        for (&(s, _), &(decision, elapsed)) in &self.0 {
+        let mut recent = [Decision::Relay; 2];
+        for &((s, _), decision, elapsed) in &self.verified {
             if s != site {
                 continue;
             }
+            recent = [recent[1], decision];
             let slot = match decision {
                 Decision::Relay => {
                     ordinary = true;
@@ -265,7 +273,13 @@ impl Strategies {
             fastest[slot] = fastest[slot].min(elapsed);
         }
         let score = |i: usize| (votes[i], std::cmp::Reverse(fastest[i]));
-        if score(1) > score(0) {
+        // Two fresh complete transfers on distinct peers outweigh even
+        // a faster historical majority. A relay win breaks the streak.
+        let original_first = match recent {
+            [Decision::Engine(a), Decision::Engine(b)] if a == b => a == Trial::Original,
+            _ => score(1) > score(0),
+        };
+        if original_first {
             plan.trials.reverse();
         }
         // Only accelerate when two different addresses agree and no
@@ -279,17 +293,23 @@ impl Strategies {
     }
 
     fn trial(&self, endpoint: Endpoint) -> Option<Trial> {
-        match self.0.get(&endpoint) {
-            Some((Decision::Engine(trial), _)) => Some(*trial),
-            Some((Decision::Relay, _)) | None => None,
+        let (_, decision, _) = self
+            .verified
+            .iter()
+            .find(|(peer, _, _)| *peer == endpoint)?;
+        match decision {
+            Decision::Engine(trial) => Some(*trial),
+            Decision::Relay => None,
         }
     }
 
     fn all_relay(&self, endpoints: &[Endpoint]) -> io::Result<bool> {
-        if endpoints.is_empty() || !self.0.keys().eq(endpoints) {
+        let mut peers: Vec<_> = self.verified.iter().map(|(peer, _, _)| *peer).collect();
+        peers.sort_unstable();
+        if peers.is_empty() || peers != endpoints {
             return Err(io::Error::other("Incomplete public media selection"));
         }
-        Ok(self.0.values().all(|(d, _)| *d == Decision::Relay))
+        Ok(self.verified.iter().all(|(_, d, _)| *d == Decision::Relay))
     }
 }
 
@@ -902,6 +922,103 @@ mod tests {
         .await
         .is_err());
         assert_eq!(Strategies::default().plan(site), ProbePlan::default());
+    }
+
+    #[tokio::test]
+    async fn two_current_verified_peers_displace_an_older_faster_method() {
+        for [early, late] in [
+            [Trial::Flight, Trial::Original],
+            [Trial::Original, Trial::Flight],
+        ] {
+            let site = Site::Cdn;
+            let mut history = Strategies::default();
+            let gate = tokio::sync::Mutex::new(true);
+            let mut attempts = Vec::new();
+            // The first two peers are quick but their method fails for
+            // both peers in the next batch. Never inherit a peer's verdict.
+            for (batch, winner) in [([5, 4], early), ([2, 1], late)] {
+                let plan = history.plan(site);
+                let mut results = Vec::new();
+                for n in batch {
+                    results.push(
+                        choose_with_gate(
+                            async { sample(false) },
+                            async |trial| {
+                                attempts.push((n, trial));
+                                let mut v = sample(trial == winner)?;
+                                v.elapsed =
+                                    Duration::from_millis(if winner == early { 100 } else { 300 });
+                                Ok(v)
+                            },
+                            plan,
+                            &gate,
+                        )
+                        .await,
+                    );
+                }
+                for (n, (pick, time)) in batch
+                    .into_iter()
+                    .zip(finish_batch(results, Ok(())).unwrap())
+                {
+                    history.record((site, address(n)), pick, time);
+                }
+                history.record(
+                    (Site::Mirror, address(batch[0])),
+                    Some(early),
+                    Duration::from_millis(10),
+                );
+            }
+            assert!(attempts.ends_with(&[(2, early), (2, late), (1, early), (1, late)]));
+            let plan = history.plan(site);
+            assert_eq!(plan.trials, [late, early]);
+            assert_eq!(plan.head_start, ProbePlan::default().head_start);
+            assert_eq!(history.plan(Site::Mirror).trials[0], early);
+            assert_eq!(history.trial((site, address(4))), Some(early));
+            assert_eq!(history.trial((site, address(3))), None);
+            let mut tried = Vec::new();
+            let (selected, _) = choose_with_gate(
+                async { sample(false) },
+                async |trial| {
+                    tried.push(trial);
+                    sample(trial == late)
+                },
+                plan,
+                &gate,
+            )
+            .await
+            .unwrap();
+            assert_eq!(tried, [late]);
+            assert_eq!(selected, Some(late));
+        }
+    }
+
+    #[test]
+    fn one_peer_cannot_build_a_streak_and_ordinary_interrupts_one() {
+        let mut history = Strategies::default();
+        let site = Site::Mirror;
+        for n in [1, 2, 3] {
+            history.record(
+                (site, address(n)),
+                Some(Trial::Flight),
+                Duration::from_millis(50),
+            );
+        }
+        for _ in 0..2 {
+            history.record(
+                (site, address(4)),
+                Some(Trial::Original),
+                Duration::from_millis(90),
+            );
+        }
+        assert_eq!(history.plan(site).trials[0], Trial::Flight);
+        history.record(
+            (site, address(5)),
+            Some(Trial::Original),
+            Duration::from_millis(90),
+        );
+        assert_eq!(history.plan(site).trials[0], Trial::Original);
+        history.record((site, address(6)), None, Duration::from_millis(100));
+        assert_eq!(history.plan(site), ProbePlan::default());
     }
 
     #[tokio::test]

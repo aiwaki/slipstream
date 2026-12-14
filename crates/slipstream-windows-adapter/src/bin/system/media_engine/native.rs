@@ -386,12 +386,17 @@ pub(crate) async fn select(
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         };
         let results = super::finish_batch(results, check())?;
-        for (&endpoint, (selected, elapsed, verified)) in batch.iter().zip(results) {
-            let first = first_verified.get_or_insert(verified);
-            *first = (*first).min(verified);
-            if first.elapsed() >= Duration::from_secs(9) {
-                return Err(io::Error::other("Stale public media selection"));
-            }
+        let earliest = results
+            .iter()
+            .map(|(_, _, instant)| *instant)
+            .min()
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let first = first_verified.get_or_insert(earliest);
+        *first = (*first).min(earliest);
+        if first.elapsed() >= Duration::from_secs(9) {
+            return Err(io::Error::other("Stale public media selection"));
+        }
+        for (&endpoint, (selected, elapsed, _)) in batch.iter().zip(results) {
             let name = match selected {
                 None => "Relay",
                 Some(super::Trial::Flight) => "Flight",

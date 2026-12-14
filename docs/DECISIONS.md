@@ -100,9 +100,11 @@ establish completeness. No additional domains or global settings.
 
 For a multi-address trial, use completed batches to order subsequent
 probes on the same host and uplink. Each distinct verified peer has one
-vote. Order the two alternatives by wins, then by shortest successful
-transfer, keeping the initial order on ties. The ordinary request always
-starts first. When at least two addresses agree on an alternative and
+vote. If the last two distinct peers agree on a fallback, try it first
+among the alternatives, even if an older method was faster or had more
+wins. An ordinary win breaks that streak. Otherwise order alternatives
+by wins, then by shortest successful transfer, keeping the initial order
+on ties. The ordinary request always starts first. When at least two addresses agree on an alternative and
 no other method has won, give the ordinary request the fastest observed
 transfer time bounded to 125–650 ms before overlapping probes. Restore
 650 ms on disagreement or an ordinary win. Keep all probes and verdicts
