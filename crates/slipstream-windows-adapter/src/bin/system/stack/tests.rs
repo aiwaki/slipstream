@@ -947,3 +947,76 @@ async fn large_download_drains_before_fin_even_when_client_stops_reading() {
         received.len()
     );
 }
+
+#[tokio::test]
+async fn lost_last_segment_is_retransmitted_after_client_fin() {
+    const RESPONSE_LEN: usize = 471_047;
+    let (mut client, mut server, handle, relay) = handshake_relay();
+    let (worker, mut peer) = copy_worker(relay, 8192);
+    let sock = client.sockets.get_mut::<tcp::Socket>(handle);
+    assert_eq!(sock.send_slice(b"request").unwrap(), 7);
+    sock.close();
+
+    let writer = tokio::spawn(async move {
+        let mut request = vec![];
+        peer.read_to_end(&mut request).await.unwrap();
+        assert_eq!(request, b"request");
+        // Mark only the last byte so the loss is independent of segmentation.
+        let mut data: Vec<u8> = (0..RESPONSE_LEN - 1).map(|i| (i % 251) as u8).collect();
+        data.push(0xff);
+        peer.write_all(&data).await.unwrap();
+        peer.shutdown().await.unwrap();
+        data
+    });
+
+    let mut tails = 0;
+    let mut received = vec![];
+    let mut chunk = [0; 4079];
+    for step in 0..5000 {
+        client.step(&mut server);
+        // Drop one adapter write. Deliver any separate FIN normally.
+        client.link.inbound.retain(|packet| {
+            let ip = Ipv4Packet::new_checked(packet.as_slice()).unwrap();
+            let tcp = TcpPacket::new_checked(ip.payload()).unwrap();
+            if tcp.payload().last() == Some(&0xff) {
+                tails += 1;
+                return tails != 1;
+            }
+            true
+        });
+        tokio::task::yield_now().await;
+
+        let sock = client.sockets.get_mut::<tcp::Socket>(handle);
+        if step < 100 {
+            continue;
+        }
+        if step == 100 {
+            assert!(sock.recv_queue() >= TCP_BUFFER - MTU);
+            assert!(
+                !writer.is_finished(),
+                "full receive window must stall writer"
+            );
+        }
+        if sock.can_recv() {
+            let n = sock.recv_slice(&mut chunk).unwrap();
+            received.extend_from_slice(&chunk[..n]);
+        }
+        if !sock.may_recv() {
+            assert_eq!(sock.state(), tcp::State::TimeWait);
+            assert!(tails >= 2, "missing retransmission of the last data byte");
+            assert_eq!(received.len(), RESPONSE_LEN);
+            assert!(received == writer.await.unwrap());
+            assert!(server.tcp.is_empty());
+            tokio::time::timeout(Duration::from_secs(1), worker)
+                .await
+                .expect("relay did not exit after both FINs")
+                .unwrap()
+                .unwrap();
+            return;
+        }
+    }
+    panic!(
+        "missing FIN: {} bytes, {tails} copies of last byte",
+        received.len()
+    );
+}

@@ -138,6 +138,58 @@ executable. No external service, Geph, test adapter or route before or
 after. Removed guest scratch files and suspended the VM. Local logs and
 hashes are in `crates/slipstream-windows-adapter/target/dist/system-preview/media018/same-peer/{trial4.log,sha256.txt}`.
 
+<a id="media-record-resume"></a>
+### Windows Discord media read timeout, December 14
+
+At 15:58 local on the physical Windows x64 PC via Windows App, repeated
+the [December 13 comparison](#windows-discord-physical-pc-2026-12-13)
+with the **old** `Pair.cmd` and its pinned `8616338d…` executable. The
+unchanged Rustls control verified 471,047 bytes and SHA-256. The relay
+received 23,589 HTTP body bytes, down from 24,473 in the previous pair.
+Both legs used the same peer within each pair. The service reported
+Running before and after the test, Geph was off and no routes changed.
+This reproduces the symptom with the external service present. That
+binary did not report the last read time or record state.
+
+The [relay test](../crates/slipstream-windows-adapter/src/bin/preview/relay/tests.rs)
+inserts a 3.5 s pause into 29 synthetic TLS records. The sender then
+resumes on the same connection. Counts here are **wire bytes**, including
+record headers. The body cut is a chosen test input. It cannot be mapped
+directly to the HTTP body count on the PC.
+
+| Pause position | Original three-second timer | With media allowance |
+|---|---:|---:|
+| At a record boundary | 475,281 | 475,281 |
+| Two bytes into the next header | 16,391 | 475,281 |
+| Inside the next payload | 24,473 | 475,281 |
+
+The [shared relay](../crates/slipstream-windows-adapter/src/bin/preview/relay.rs)
+now allows a five-second read gap inside an early, incomplete media
+record after 16 KiB in completed records. The test checks the entire
+byte sequence. Permanent stalls still expire and an idle connection
+between records survives. In a separate [in-memory TCP test](../crates/slipstream-windows-adapter/src/bin/system/stack/tests.rs),
+after a client FIN, backpressure and a dropped final segment, all
+471,047 synthetic bytes arrived exactly once. No Wintun or CDN was
+involved in either test. A [15 s wait on ARM64](#windows-discord-upstream-reads-2026-12-13)
+also stalled. If the x64 read now simply expires after five seconds,
+investigate the missing upstream data instead of increasing the timeout.
+
+Host tests passed 65 in each preview plus the separate 12 s deadline
+case. Three live browser tests remained skipped. Both previews passed
+strict x64 cross-Clippy. Receipts in
+`crates/slipstream-windows-adapter/target/dist/system-preview/media018/record-delay/`
+include `before.log`, `*-tests.log`, `general-gap.log` and `sha256.txt`.
+Checked the ZIPs, x64 executable and private helper's embedded pin.
+At 15:58 RDP accepted input but File Explorer still offered no file
+paste. The new build has no PC result yet.
+
+| File in the record-delay directory | SHA-256 |
+|---|---|
+| `zip/Slipstream-System-Preview-x64.zip` | `d37cbb2531930f91bbd7dc4360caa243889c9dffd05b32e2da9520b385b1ff3e` |
+| `Slipstream-Media-PC-x64/Slipstream-Media-x64.zip` (private comparison) | `3c8b48d99e5bf5dd9ac9366c05734ddca46123ddd287bb9e5ebd160f369d7f94` |
+| `Check.exe` (private ZIP only) | `2c0bd6d72061190e5754b15254395e69b45a538f93b6f8669d3816a6feeaf5ab` |
+| `slipstream-windows-system.exe` (both) | `12027c7f58adbdf409c04041863159960d6f4a657882032e140bd7125db5dcd7` |
+
 <a id="media-tcp-open"></a>
 ### Windows media TCP opens, December 14
 

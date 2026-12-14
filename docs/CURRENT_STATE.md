@@ -8,15 +8,18 @@ on one peer with zapret active, control 471,047 bytes verified, relay
 24,473 bytes. [December 14, 15:16–15:27](ROUTING_RESEARCH.md#alt11-pc-files)
 confirmed X64, zapret and WinDivert running. The general list differs
 from Flowseal 1.9.6 but contains both Discord parent domains. Rule unknown.
-The [23,601-byte result](ROUTING_RESEARCH.md#media-deadlines) is a
-separate Windows ARM64 guest experiment, including x64 emulation.
+Both the [earlier PC run](ROUTING_RESEARCH.md#windows-discord-physical-pc-2026-12-13)
+and a [separate ARM64 guest test](ROUTING_RESEARCH.md#media-deadlines)
+reported 23,601 bytes. Only the guest ran x64 under emulation.
 
-[New x64 ZIP and tests](ROUTING_RESEARCH.md#media-tcp-open) cover a
-refused TCP open before TLS. The mid-transfer stall remains open.
-RDP paste showed stale output, then window input returned −10005.
-No transfer. A private `Slipstream-Media-x64.zip` on Mac wraps the
-unchanged build. Next on this PC, verify ZIP, extract and run `Check.exe`
-for native preflight, `--compare-discord-media --ab` and `--ba`.
+[At 15:58 on the same PC](ROUTING_RESEARCH.md#media-record-resume) the
+old x64 pair verified the 471,047-byte control again. The relay stopped
+at 23,589 bytes with zapret still running. The new build fixes an early
+close on a 3.5 s mid-record pause in a local test. No PC result yet.
+RDP input works again, file paste unavailable. Next, transfer the new
+`record-delay/Slipstream-Media-PC-x64/Slipstream-Media-x64.zip` from Mac,
+verify, extract and run `Check.exe` for native x64 preflight and both
+orders. Compare the last read times and full response digests.
 Keep external services intact. These runs can only test coexistence.
 Standalone media, Discord Desktop, voice and streams remain unverified.
 

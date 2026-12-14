@@ -23,6 +23,7 @@ const MAX_HEADER: usize = 16 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 const RECORD_GAP: Duration = Duration::from_secs(12);
 const DISCORD_START_RECORD_GAP: Duration = Duration::from_secs(3);
+const MEDIA_PROGRESS_GAP: Duration = Duration::from_secs(5);
 const LOCAL_HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Default, serde::Serialize)]
@@ -763,9 +764,10 @@ fn pace_header(policy: &RoutePolicyResult, cap: usize) -> bool {
             ))
 }
 
-// Discord cold loads can stall mid-record around 23 KiB. Give the
-// client time to open a fresh stream. Never cut short silence between
-// records (including on a WebSocket), or replay any application bytes.
+// Cold Discord connections should fail fast. After a full record's worth
+// of delivered data, allow a little more time for a media read to resume.
+// A partial record alone never earns this allowance. There is no gap
+// timer between records, including on an idle WebSocket.
 fn record_gap(policy: &RoutePolicyResult, data: &records::Downstream) -> Option<Duration> {
     if !data.truncated() {
         return None;
@@ -774,6 +776,9 @@ fn record_gap(policy: &RoutePolicyResult, data: &records::Downstream) -> Option<
         && policy.service_group == ServiceGroup::Discord
         && data.bytes <= 32 * 1024
     {
+        if discord_asset(policy) && data.progress_bytes() >= 16 * 1024 {
+            return Some(MEDIA_PROGRESS_GAP);
+        }
         return Some(DISCORD_START_RECORD_GAP);
     }
     Some(RECORD_GAP)

@@ -770,21 +770,30 @@ fn short_record_gap_only_during_early_discord_download() {
 
 #[tokio::test]
 async fn discord_stalled_record_expires_but_idle_websocket_survives() {
-    check_record_stall("discord.com", DISCORD_START_RECORD_GAP).await;
+    check_record_stall("discord.com", DISCORD_START_RECORD_GAP, &[]).await;
+}
+
+#[tokio::test]
+async fn media_read_still_expires_inside_a_record_after_progress() {
+    let mut record = vec![23, 3, 3, 0x3f, 0xfb];
+    record.resize(16 * 1024, 0);
+    check_record_stall("media.discordapp.net", MEDIA_PROGRESS_GAP, &record).await;
 }
 
 #[tokio::test]
 #[ignore = "waits for the actual 12-second partial-record deadline"]
 async fn stalled_record_expires_but_idle_websocket_survives() {
-    check_record_stall("www.youtube.com", RECORD_GAP).await;
+    check_record_stall("www.youtube.com", RECORD_GAP, &[]).await;
 }
 
-async fn check_record_stall(host: &str, gap: Duration) {
+async fn check_record_stall(host: &str, gap: Duration, delivered: &[u8]) {
     let policy = session().classify(host).unwrap();
     let (a, mut a_peer) = pair().await;
     let (b, mut b_peer) = pair().await;
     let mut partial = records::Downstream::default();
     let mut complete = records::Downstream::default();
+    partial.record(delivered);
+    complete.record(delivered);
     a_peer.write_all(&[23, 3, 3, 0, 2, 1]).await.unwrap();
     b_peer.write_all(&[23, 3, 3, 0, 1, 1]).await.unwrap();
     let a_pump = pump(
@@ -1466,4 +1475,76 @@ async fn media_batch_delivers_buffered_data_before_a_read_error() {
     assert_eq!(err.kind(), io::ErrorKind::ConnectionReset);
     assert!(closed);
     assert_eq!(bytes, b"first");
+}
+
+#[test]
+fn media_grace_requires_completed_records_and_the_local_asset_policy() {
+    let s = session();
+    let mut data = records::Downstream::default();
+    let mut record = vec![23, 3, 3, 0x40, 0];
+    record.resize(16 * 1024, 0);
+    data.record(&record); // still missing the final five bytes of this record
+    for host in ["cdn.discordapp.com", "media.discordapp.net"] {
+        assert_eq!(
+            record_gap(&s.classify(host).unwrap(), &data),
+            Some(DISCORD_START_RECORD_GAP)
+        );
+    }
+    data.record(&[0; 5]);
+    assert_eq!(
+        record_gap(&s.classify("cdn.discordapp.com").unwrap(), &data),
+        None
+    );
+    data.record(&[23]);
+    for host in ["cdn.discordapp.com", "media.discordapp.net"] {
+        let mut policy = s.classify(host).unwrap();
+        assert_eq!(record_gap(&policy, &data), Some(MEDIA_PROGRESS_GAP));
+        policy.route_class = RouteClass::DirectFirst;
+        assert_eq!(record_gap(&policy, &data), Some(RECORD_GAP));
+    }
+    for host in ["discord.com", "gateway.discord.gg", "updates.discord.com"] {
+        assert_eq!(
+            record_gap(&s.classify(host).unwrap(), &data),
+            Some(DISCORD_START_RECORD_GAP)
+        );
+    }
+}
+
+// A TLS record split by an ordinary network pause can resume without
+// a second connection. Compare the same bytes across a record boundary.
+#[tokio::test]
+async fn discord_media_resumes_after_a_brief_gap_in_a_large_reply() {
+    async fn receive(cut: usize) -> (usize, bool) {
+        let policy = session().classify("cdn.discordapp.com").unwrap();
+        let mut frame = vec![23, 3, 3, 0x40, 0];
+        frame.resize(16389, 0x76);
+        let wire = frame.repeat(29);
+        let (mut upstream, reader) = tokio::io::duplex(32768);
+        let mut received = Vec::new();
+        let mut progress = records::Downstream::default();
+        let relay = pump(
+            reader,
+            &mut received,
+            PumpStart::Immediate,
+            |chunk| {
+                progress.record(chunk);
+                record_gap(&policy, &progress)
+            },
+            |_| {},
+        );
+        let server = async {
+            upstream.write_all(&wire[..cut]).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(3500)).await;
+            if upstream.write_all(&wire[cut..]).await.is_ok() {
+                let _ = upstream.shutdown().await;
+            }
+        };
+        let (result, _) = tokio::join!(relay, server);
+        assert_eq!(received, wire[..received.len()]);
+        (received.len(), result.is_ok())
+    }
+    let (boundary, header, body) = tokio::join!(receive(16389), receive(16391), receive(24473));
+    assert_eq!(boundary, (16389 * 29, true));
+    assert_eq!(header, boundary);
+    assert_eq!(body, boundary);
 }

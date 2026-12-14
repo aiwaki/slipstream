@@ -1,5 +1,17 @@
 # Decisions
 
+### 2026-12-14 — Windows Discord media read timeout
+
+Both Windows previews use the [tested read timeout](ROUTING_RESEARCH.md#media-record-resume)
+on the local paths for `cdn.discordapp.com` and `media.discordapp.net`.
+Within the first 32 KiB of a reply, allow five seconds of silence inside
+a partial record once the client has accepted at least 16 KiB of complete
+TLS records. This count includes TLS overhead. Other early Discord reads
+still get three seconds. Beyond 32 KiB the existing twelve seconds apply.
+The timer starts on the next read after a successful write. It never runs
+at a complete record boundary. A genuine stall in this narrow interval
+can now take two seconds longer to report. No request is replayed.
+
 ### 2026-12-14 — Windows Discord media TCP opens
 
 In System Preview, if the original IPv4 address ranks first for a local
@@ -221,7 +233,8 @@ Do not treat this mode as DNS privacy or as a kill switch.
 
 For both previews, spread concurrent cold Discord connections over current
 validated candidates. If a download stalls inside a TLS record in the first
-32 KiB of a Discord session, stop waiting after three seconds of silence.
+32 KiB of a Discord session, stop waiting after three seconds of silence,
+subject to the [December 14 media exception](#2026-12-14--windows-discord-media-read-timeout).
 This shorter deadline never applies at a complete record boundary.
 Retain the normal timeout for large transfers and other services.
 Only on `updates.discord.com` in the initial Discord mode, write the
