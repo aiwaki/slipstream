@@ -1,5 +1,15 @@
 # Decisions
 
+### 2026-12-14 — Windows Discord comparison in both orders
+
+Use [`--compare-discord-media --both-orders`](ROUTING_RESEARCH.md#x64-both-orders)
+to compare control, relay, relay and control in one process. Resolve the
+public sticker host once and pin one validated CDN address and uplink for
+all four sequential requests. Separate `--ab` and `--ba` invocations can
+choose different addresses. Use fresh TCP and TLS sessions for each request
+and check routes before and after each. A pass requires four complete
+HTTP 200 responses of 471,047 bytes with the expected SHA-256.
+
 ### 2026-12-14 — Windows Discord media read timeout
 
 Both Windows previews use the [tested read timeout](ROUTING_RESEARCH.md#media-record-resume)

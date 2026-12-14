@@ -3,26 +3,21 @@
 ## Windows — System Preview 0.1.8 candidate, December 14
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC via Windows App (RDP).**
-[December 13, 23:16](ROUTING_RESEARCH.md#windows-discord-physical-pc-2026-12-13)
-on one peer with zapret active, control 471,047 bytes verified, relay
-24,473 bytes. [December 14, 15:16–15:27](ROUTING_RESEARCH.md#alt11-pc-files)
-confirmed X64, zapret and WinDivert running. The general list differs
-from Flowseal 1.9.6 but contains both Discord parent domains. Rule unknown.
-Both the [earlier PC run](ROUTING_RESEARCH.md#windows-discord-physical-pc-2026-12-13)
-and a [separate ARM64 guest test](ROUTING_RESEARCH.md#media-deadlines)
-reported 23,601 bytes. Only the guest ran x64 under emulation.
+[At 16:30](ROUTING_RESEARCH.md#x64-both-orders) native x64, both orders on
+one CDN peer. Controls verified 471,047 bytes twice. Relay timed out at
+23,633 and 23,623 bytes. The [3.5 s loopback recovery](ROUTING_RESEARCH.md#media-record-resume)
+works, but longer waits did not restore these transfers. System tests
+66 passed, packaging 3, private launcher 3. Strict x64 Clippy passed.
 
-[At 15:58 on the same PC](ROUTING_RESEARCH.md#media-record-resume) the
-old x64 pair verified the 471,047-byte control again. The relay stopped
-at 23,589 bytes with zapret still running. With an imposed 3.5 s pause
-inside a TLS 1.3 record on loopback, `698306c89` verified the full file
-where `c03117566` closed early. New build on the PC still pending.
-RDP input works again, file paste unavailable. Next, transfer the new
-`record-delay/Slipstream-Media-PC-x64/Slipstream-Media-x64.zip` from Mac,
-verify, extract and run `Check.exe` for native x64 preflight and both
-orders. Compare the last read times and full response digests.
-Keep external services intact. These runs can only test coexistence.
-Standalone media, Discord Desktop, voice and streams remain unverified.
+[At 16:36](ROUTING_RESEARCH.md#x64-relay-isolation) using the same relay I/O
+in all six requests, only one unmodified write passed twice (277/354 ms).
+The original TLS record with the header pause failed during TLS twice.
+Production framing stopped at 23,634/23,273 bytes. Both series ran with
+zapret and WinDivert active. No system changes. Keep both services intact.
+Next, when the owner pauses zapret, verify service/process state and
+repeat the fixed, driver-free `Desktop\d1214\Check.exe` on this physical PC.
+Keep this separate from the driver lab, which requires an unregistered
+driver. Standalone media, Discord Desktop, voice and streams remain open.
 
 **[Confirmed EOF before client cancellation](ROUTING_RESEARCH.md#windows-eof-before-a-retry-2026-12-14).**
 Retries now deprioritize the failed address before the client sees EOF.

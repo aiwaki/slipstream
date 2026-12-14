@@ -41,10 +41,7 @@ pub(super) async fn ordinary_sample<T>(
         elapsed: start.elapsed(),
         response: Err(io::Error::new(
             error.kind(),
-            format!(
-                "TCP connect failed before TLS ({:?}): {error}",
-                error.kind()
-            ),
+            format!("TCP connect failed before TLS ({:?})", error.kind()),
         )),
     })
 }
@@ -142,6 +139,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn both_orders_share_one_peer_and_preserve_every_result() {
+        let expected = [Probe::Control, Probe::Relay, Probe::Relay, Probe::Control];
+        for fail in 0..=expected.len() {
+            let mut observed = Vec::new();
+            let mut checks = 0;
+            let result = compare(
+                DEST,
+                &expected,
+                || {
+                    checks += 1;
+                    Ok(())
+                },
+                async |probe, dest| {
+                    assert_eq!(dest, DEST);
+                    let mut sample = ok();
+                    if observed.len() == fail {
+                        sample.response = Err(io::Error::other("short body"));
+                    }
+                    observed.push(probe);
+                    Ok(sample)
+                },
+            )
+            .await;
+            assert_eq!(checks, 8);
+            assert_eq!(observed, expected);
+            if fail == expected.len() {
+                assert_eq!(result.unwrap().matches("SHA-256 verified").count(), 4);
+            } else {
+                let report = result.unwrap_err().to_string();
+                assert_eq!(report.matches("SHA-256 verified").count(), 3);
+                assert_eq!(report.matches("short body").count(), 1);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn failed_connect_does_not_skip_or_erase_the_other_sample() {
         for order in [
             [Probe::Control, Probe::Relay],
@@ -162,7 +195,7 @@ mod tests {
                             assert_eq!(dest, DEST);
                             observed.push(probe);
                             let result = if probe == failed {
-                                Err(io::Error::from(kind))
+                                Err(io::Error::new(kind, "private connect details"))
                             } else {
                                 Ok(())
                             };
@@ -180,6 +213,7 @@ mod tests {
                     assert_eq!(observed, order);
                     assert_eq!(report.matches("SHA-256 verified").count(), 1);
                     assert!(report.contains(&format!("TCP connect failed before TLS ({kind:?})")));
+                    assert!(!report.contains("private connect details"));
                     assert!(!report.contains("Incomplete Discord sticker"));
                 }
             }

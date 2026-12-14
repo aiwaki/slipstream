@@ -28,7 +28,7 @@ pub(super) async fn media_exchange<T>(
     match (get.await, transport) {
         (Err(response), Err(error)) => Err(io::Error::new(
             error.kind(),
-            format!("{response} (transport: {error})"),
+            format!("{response} (transport: {:?})", error.kind()),
         )),
         (status, _) => status,
     }
@@ -207,7 +207,10 @@ async fn verify_with_progress(
         if used == buf.len() {
             return Err(io::Error::other("Discord CDN headers too large"));
         }
-        let count = stream.read(&mut buf[used..]).await?;
+        let count = stream.read(&mut buf[used..]).await.map_err(|error| {
+            let kind = error.kind();
+            io::Error::new(kind, format!("Discord CDN header read: {kind:?}"))
+        })?;
         if count == 0 {
             return Err(io::Error::other(
                 "Discord CDN closed before response headers",
@@ -251,18 +254,20 @@ async fn verify_with_progress(
     let mut received = used - offset;
     *progress = Some((received, Instant::now()));
     while received < length {
-        let incomplete = |kind| {
+        // Reports display only the message. Distinguish a zero-length read
+        // from a TLS read error without copying arbitrary transport text.
+        let n = stream.read(&mut buf).await.map_err(|error| {
+            let kind = error.kind();
             io::Error::new(
                 kind,
-                format!("Incomplete Discord sticker: {received}/{length} bytes"),
+                format!("Incomplete Discord sticker: {received}/{length} bytes (HTTP body read: {kind:?})"),
             )
-        };
-        let n = stream
-            .read(&mut buf)
-            .await
-            .map_err(|error| incomplete(error.kind()))?;
+        })?;
         if n == 0 {
-            return Err(incomplete(io::ErrorKind::UnexpectedEof));
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("Incomplete Discord sticker: {received}/{length} bytes (HTTP body EOF)"),
+            ));
         }
         hash.update(&buf[..n]);
         received += n;
@@ -415,7 +420,8 @@ mod tests {
         body[SIZE - 1] ^= 1;
         let error = reset_after_body(&body, &sha).await.unwrap_err();
         assert!(error.to_string().contains("SHA-256 mismatch"));
-        assert!(error.to_string().contains("test RST"));
+        assert!(error.to_string().contains("transport: ConnectionReset"));
+        assert!(!error.to_string().contains("test RST"));
     }
 
     #[tokio::test]
@@ -423,7 +429,8 @@ mod tests {
         let error = reset_after_body(&[0x42; 23_623], "").await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
         assert!(error.to_string().contains("23623/471047"));
-        assert!(error.to_string().contains("test RST"));
+        assert!(error.to_string().contains("transport: ConnectionReset"));
+        assert!(!error.to_string().contains("test RST"));
     }
 
     #[tokio::test]
@@ -454,24 +461,63 @@ mod tests {
 
     #[tokio::test]
     async fn media_check_keeps_read_errors_distinct_from_a_short_body() {
-        // The relay can fail while a TLS record is only partially received.
-        // The last HTTP byte count and the reason are both useful.
+        use crate::media_series::{compare, Probe, Sample};
+        use io::ErrorKind::{ConnectionReset, TimedOut, UnexpectedEof};
         let response = b"HTTP/1.1 200 OK\r\nContent-Length: 471047\r\n\r\nabc";
-        struct Reset;
-        impl AsyncRead for Reset {
+        struct FailedRead(io::ErrorKind);
+        impl AsyncRead for FailedRead {
             fn poll_read(
                 self: std::pin::Pin<&mut Self>,
                 _: &mut std::task::Context<'_>,
                 _: &mut tokio::io::ReadBuf<'_>,
             ) -> std::task::Poll<io::Result<()>> {
-                std::task::Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()))
+                Poll::Ready(Err(io::Error::new(self.0, "private read details")))
             }
         }
-        let error = verify(response.as_slice().chain(Reset), 471_047, "")
+
+        for (read_error, expected, label) in [
+            (None, UnexpectedEof, "HTTP body EOF"),
+            (
+                Some(UnexpectedEof),
+                UnexpectedEof,
+                "HTTP body read: UnexpectedEof",
+            ),
+            (
+                Some(ConnectionReset),
+                ConnectionReset,
+                "HTTP body read: ConnectionReset",
+            ),
+            (Some(TimedOut), TimedOut, "HTTP body read: TimedOut"),
+        ] {
+            let read = async || match read_error {
+                None => verify(response.as_slice(), SIZE, "").await,
+                Some(kind) => verify(response.as_slice().chain(FailedRead(kind)), SIZE, "").await,
+            };
+            let failure = read().await.unwrap_err();
+            assert_eq!(failure.kind(), expected);
+            let pair = comparison_summary(Ok(()), Err(failure)).unwrap_err();
+            let series = compare(
+                std::net::SocketAddrV4::new([1, 1, 1, 1].into(), 443),
+                &[Probe::Control, Probe::Relay],
+                || Ok(()),
+                async |_, _| {
+                    Ok(Sample {
+                        elapsed: std::time::Duration::ZERO,
+                        response: read().await,
+                    })
+                },
+            )
             .await
             .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
-        assert!(error.to_string().contains("3/471047"));
+            for report in [pair, series] {
+                let report = report.to_string();
+                assert!(report.contains("3/471047"));
+                assert!(report.contains(label));
+                assert!(!report.contains("private read details"));
+            }
+        }
+        let error = verify(FailedRead(TimedOut), SIZE, "").await.unwrap_err();
+        assert_eq!(error.to_string(), "Discord CDN header read: TimedOut");
     }
 
     #[tokio::test]

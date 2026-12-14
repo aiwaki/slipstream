@@ -99,7 +99,7 @@ struct Options {
 #[cfg(any(windows, test))]
 fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Result<Options> {
     let usage = || {
-        std::io::Error::other("Usage: --check | --check-discord-media | --compare-discord-media | --save-discord-media PUBLIC_URL | --trial 90 | --start [--geph-exe ABSOLUTE_PATH --geph-socks-port PORT]")
+        std::io::Error::other("Usage: --check | --check-discord-media | --compare-discord-media [--ab | --ba | --both-orders] | --save-discord-media PUBLIC_URL | --trial 90 | --start [--geph-exe ABSOLUTE_PATH --geph-socks-port PORT]")
     };
     let mode = match args.next().as_deref().map(std::ffi::OsStr::to_str) {
         None | Some(Some("--check")) => Mode::Check,
@@ -109,6 +109,13 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
                 None => Mode::CompareDiscordMedia,
                 Some(Some("--ab")) => Mode::OrderedMedia(&[Probe::Control, Probe::Relay]),
                 Some(Some("--ba")) => Mode::OrderedMedia(&[Probe::Relay, Probe::Control]),
+                // Keep one validated peer and route baseline for both pairs.
+                Some(Some("--both-orders")) => Mode::OrderedMedia(&[
+                    Probe::Control,
+                    Probe::Relay,
+                    Probe::Relay,
+                    Probe::Control,
+                ]),
                 _ => return Err(usage()),
             }
         }
@@ -209,6 +216,12 @@ fn no_implicit_activation_or_unbounded_trial() {
         parse("--compare-discord-media --ba").unwrap().mode,
         Mode::OrderedMedia(&[Probe::Relay, Probe::Control])
     );
+    let both = parse("--compare-discord-media --both-orders").unwrap();
+    assert!(both.geph.is_none());
+    assert_eq!(
+        both.mode,
+        Mode::OrderedMedia(&[Probe::Control, Probe::Relay, Probe::Relay, Probe::Control])
+    );
     #[cfg(feature = "packet-check")]
     {
         assert_eq!(
@@ -249,6 +262,10 @@ fn no_implicit_activation_or_unbounded_trial() {
         "--check-driver-conflicts --check-discord-packets",
         "--compare-discord-media --abc",
         "--compare-discord-media --ab --ba",
+        "--compare-discord-media --both-orders --ab",
+        "--compare-discord-media --both-orders --start",
+        "--compare-discord-media --both-orders --geph-exe ABS --geph-socks-port 8080",
+        "--check-discord-packets --both-orders",
         "--compare-discord-media --ab --start",
         "--compare-discord-media --ba --geph-exe ABS --geph-socks-port 8080",
         "--check-discord-packets --ab",

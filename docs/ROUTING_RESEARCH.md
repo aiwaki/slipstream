@@ -206,7 +206,8 @@ strict x64 cross-Clippy. Receipts in
 include `before.log`, `*-tests.log`, `general-gap.log` and `sha256.txt`.
 Checked the ZIPs, x64 executable and private helper's embedded pin.
 At 15:58 RDP accepted input but File Explorer still offered no file
-paste. The new build has no PC result yet.
+paste. The [four-request build](#x64-both-orders) superseded this package
+before the next physical PC test.
 
 | File in the record-delay directory | SHA-256 |
 |---|---|
@@ -214,6 +215,69 @@ paste. The new build has no PC result yet.
 | `Slipstream-Media-PC-x64/Slipstream-Media-x64.zip` (private comparison) | `3c8b48d99e5bf5dd9ac9366c05734ddca46123ddd287bb9e5ebd160f369d7f94` |
 | `Check.exe` (private ZIP only) | `2c0bd6d72061190e5754b15254395e69b45a538f93b6f8669d3816a6feeaf5ab` |
 | `slipstream-windows-system.exe` (both) | `12027c7f58adbdf409c04041863159960d6f4a657882032e140bd7125db5dcd7` |
+
+<a id="x64-both-orders"></a>
+### Windows x64 sticker comparison, December 14, 2026
+
+At 16:30 local on the physical PC via Windows App, preflight reported
+native x64, 116 IPv4 prefixes and Geph off. One
+`--compare-discord-media --both-orders` run used a single validated CDN
+address. Each row used a fresh connection. Elapsed time excludes TCP setup.
+
+| Order | Elapsed | HTTP body bytes | Result | No HTTP progress |
+|---|---:|---:|---|---:|
+| 1. Control | 316 ms | 471,047 | SHA-256 verified | — |
+| 2. Relay | 5,270 ms | 23,633 | Upstream read timeout | 5,015 ms |
+| 3. Relay | 5,253 ms | 23,623 | Upstream read timeout | 5,016 ms |
+| 4. Control | 234 ms | 471,047 | SHA-256 verified | — |
+
+Both relay reads timed out inside a TLS record. The test client saw
+`UnexpectedEof` while reading the HTTP body and reported a partial TLS
+record. The five-second allowance did not restore either transfer.
+Both zapret and WinDivert reported Running before and after the test.
+No services, settings or routes changed. This leaves standalone operation
+and Discord Desktop unverified.
+
+The PC saved `Desktop\s1214\Slipstream-1797247802931.txt`. Before launch,
+the transferred `s1214.zip` and extracted `Check.exe` matched the hashes
+in `media018/both-orders/sha256.txt` for
+`Slipstream-Media-PC-x64/Slipstream-Media-x64.zip` and
+`slipstream-media-check.exe` respectively.
+
+<a id="x64-relay-isolation"></a>
+### Physical Windows x64, same relay in all six requests, December 14 at 16:36
+
+The [preceding control](#x64-both-orders) uses Tokio's bidirectional copy,
+so it also changed the I/O loops. A temporary native x64 test instead
+kept the same Slipstream upload and download loops, socket options,
+read deadlines and HTTPS verifier in all six requests. It selected a
+single CDN address and checked the uplink before and after each request.
+Only the first TLS record and its write schedule varied. The middle two
+rows each preserved the original record byte for byte.
+
+| First client record | First pass | Reverse pass |
+|---|---|---|
+| Current relay | 23,634 bytes, 5,267 ms | 23,273 bytes, 5,267 ms |
+| Original, existing header pause | TLS EOF at 4,167 ms | TLS EOF at 4,155 ms |
+| Original, one write without pause | 471,047 bytes, SHA-256 verified in 277 ms | 471,047 bytes, SHA-256 verified in 354 ms |
+
+Both short replies stopped inside a record with 5,010 and 5,014 ms of
+silence measured by the HTTP client. The relay can deliver the whole
+file. Preserving the record alone did not suffice. The external zapret
+and WinDivert services were running before and after. This comparison
+cannot attribute the result to a service rule or establish standalone
+success. The one-write control stays out of normal local routing.
+
+PC report `Desktop\d1214\Media-1797248176171.txt`. Local fixture under
+`media018/relay-isolation/`, including `prepare.py` and `src/trial.rs`.
+Checked the ZIP and extracted binary on both machines before launch.
+The helper takes no arguments and only requests the fixed public sticker.
+It did not install a driver, open a listener or change Windows routes.
+
+| Private artifact | SHA-256 |
+|---|---|
+| `d1214.zip` | `7920f78035976de675271e4237e9dd28aa36a4e3f1e57ecc01f7c3c8b1c700cc` |
+| `Check.exe` | `b9f4edd648508423672d716d41a13afa5b503c1d1616d6f7c4b2bd9b777fb317` |
 
 <a id="media-tcp-open"></a>
 ### Windows media TCP opens, December 14

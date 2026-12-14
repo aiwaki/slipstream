@@ -53,6 +53,9 @@ ARM64 сборка x64 под эмуляцией подходит только �
 считается после подключения TCP. Если сервер отказал в подключении,
 сбросил его или не ответил вовремя, отчёт покажет время до ошибки TCP.
 Вторая попытка в паре всё равно состоится. Ошибка останется в результате.
+С параметром --both-orders программа сделает четыре запроса к одному адресу
+CDN. Сначала напрямую, затем дважды через Slipstream и ещё раз напрямую.
+Для каждого запроса открывается новое соединение.
 
 .\slipstream-windows-system.exe --save-discord-media https://cdn.discordapp.com/stickers/781291131828699156.png
 Сохранить публичный стикер в текущей папке по частям. Поддерживаются
@@ -97,6 +100,9 @@ request first or --ba to start with Slipstream. Transfer timings start
 after TCP connects. If a TCP open is refused, reset or times out, the
 report shows time to that error. The other request still runs and the
 comparison fails.
+Use --both-orders for four fresh connections to a single CDN address.
+The first and last requests go directly, the middle two through Slipstream.
+All four must verify the whole file.
 
 .\slipstream-windows-system.exe --save-discord-media https://cdn.discordapp.com/stickers/781291131828699156.png
 Save a public Discord sticker or emoji in parts, up to 2 MiB. Run in a
