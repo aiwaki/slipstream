@@ -132,13 +132,7 @@ async fn measure(
     let response = timeout(Duration::from_secs(12), request)
         .await
         .unwrap_or_else(|_| Err(progress.deadline_error()));
-    (
-        fixture,
-        Sample {
-            elapsed: start.elapsed(),
-            response,
-        },
-    )
+    (fixture, Sample::new(start.elapsed(), response))
 }
 
 #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
@@ -219,7 +213,6 @@ pub(super) async fn desktop(
     sites: &[Site],
 ) -> io::Result<String> {
     let peers = crate::media_engine::routes_for(&scoped)?;
-    let window = Duration::from_secs(26);
     if gateway.geph
         || gateway.media_scope.is_some()
         || !base
@@ -228,10 +221,6 @@ pub(super) async fn desktop(
             .copied()
             .eq(peers.iter().map(|p| crate::routes::Net(*p.ip(), 32)))
         || endpoints(sites).await? != scoped
-        || gateway
-            .verified
-            .as_ref()
-            .is_some_and(|v| !v.covers_window(window))
     {
         return Err(io::Error::other(
             "Desktop media endpoints changed or expired",
@@ -244,7 +233,13 @@ pub(super) async fn desktop(
         hellos: Default::default(),
     });
     let gateway = Arc::new(gateway);
-    let stop = Some(Instant::now() + window);
+    let stop = Some(
+        gateway
+            .verified
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Missing desktop media selection"))?
+            .deadline(Instant::now())?,
+    );
     for (installed, &crate::routes::Net(ip, len)) in base.prefixes.iter().enumerate() {
         base.check_remaining_idle(installed)?;
         if done(stop) {
@@ -324,7 +319,14 @@ pub(super) async fn trial(
     if CANCEL.load(Relaxed) {
         return Err(io::ErrorKind::Interrupted.into());
     }
-    let stop = Some(Instant::now() + Duration::from_secs(26));
+    let now = Instant::now();
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let stop = Some(match gateway.verified.as_ref() {
+        Some(verified) => verified.deadline(now)?,
+        None => now + Duration::from_secs(26),
+    });
+    #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
+    let stop = Some(now + Duration::from_secs(26));
     tun.add_route(*peer.ip(), 32)?;
     base.unchanged(Some(index))?;
     // Emit only after the controlled route has been installed and verified.
@@ -394,7 +396,11 @@ pub(super) async fn trial(
         samples,
         expected: count as u64,
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-        ordinary_relay: gateway.verified.is_none(),
+        ordinary_relay: gateway
+            .verified
+            .as_ref()
+            .and_then(|v| v.strategy((Site::Cdn, peer)))
+            .is_none(),
         #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
         ordinary_relay: true,
         connected,

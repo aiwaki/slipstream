@@ -1,12 +1,10 @@
 //! A slow address must not hold up unrelated checks. Poll both lanes on
 //! the owning task so that a failure can drain its sibling before teardown.
-use super::{finish_batch, Endpoint, ProbePlan, Strategies, Trial};
+use super::{finish_batch, Endpoint, ProbePlan, Selection, Strategies};
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::io;
 use std::time::{Duration, Instant};
-
-type Selection = (Option<Trial>, Duration, Instant);
 
 pub(super) async fn qualify<F: Future<Output = io::Result<Selection>>>(
     endpoints: &[Endpoint],
@@ -59,6 +57,7 @@ pub(super) async fn qualify<F: Future<Output = io::Result<Selection>>>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::Trial;
     use super::*;
     use crate::media_check::Site;
     use std::{cell::Cell, net::SocketAddrV4};

@@ -2,15 +2,18 @@
 # Run once from the internal x64 bundle directory. The trial owns its cleanup.
 param(
     [switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles,
-    [switch]$WindowsCurl, [switch]$WindowsGallery, [switch]$PreviewGallery, [string]$ExpectedPreviewSha256
+    [switch]$WindowsCurl, [switch]$WindowsGallery, [switch]$PreviewGallery, [string]$ExpectedPreviewSha256,
+    [switch]$RepeatPreview
 )
 $ErrorActionPreference = 'Stop'
 
 function Get-AdaptiveProfileCount {
     param(
         [switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles,
-        [switch]$WindowsCurl, [switch]$WindowsGallery, [switch]$PreviewGallery, [string]$ExpectedPreviewSha256
+        [switch]$WindowsCurl, [switch]$WindowsGallery, [switch]$PreviewGallery, [string]$ExpectedPreviewSha256,
+        [switch]$RepeatPreview
     )
+    if ($RepeatPreview -and !$PreviewGallery) { throw '-RepeatPreview requires -PreviewGallery.' }
     if ($PreviewGallery) {
         if (!$BothSites -or $PinCurrentAnswer -or $MediaMirror -or $TwoProfiles -or $WindowsCurl -or $WindowsGallery) {
             throw 'Use -PreviewGallery only with -BothSites and ordinary Windows DNS.'
@@ -29,9 +32,8 @@ function Get-AdaptiveProfileCount {
     if ($WindowsCurl -and (!$BothSites -or $PinCurrentAnswer -or $TwoProfiles -or $MediaMirror)) {
         throw 'Use -WindowsCurl only with -BothSites and ordinary Windows DNS.'
     }
-    # Two sequential curl rounds and two concurrent Edge profiles both
-    # require delivery of two full animations per site.
-    if ($TwoProfiles -or $WindowsCurl) { return 2 }
+    # Every round or cold profile requires one full animation per site.
+    if ($TwoProfiles -or $WindowsCurl -or $RepeatPreview) { return 2 }
     return 1
 }
 $profileCount = Get-AdaptiveProfileCount @PSBoundParameters
@@ -67,6 +69,33 @@ function Get-PreviewGalleryProof {
         throw 'Missing or invalid preview gallery summary.'
     }
     return [pscustomobject]@{ Connections = [uint64]$Matches[1]; Summary = $summary[0]; Result = $result[0] }
+}
+
+function Invoke-PreviewGalleryTest {
+    # Each invocation runs one exact test in a new process. The test owns
+    # the fresh browser profile and finishes its cleanup before returning.
+    $previewArgs = @('--ignored', '--exact', 'relay::tests::public_discord_system_gallery', '--nocapture', '--test-threads=1')
+    $output = @(& $preview.FullName @previewArgs)
+    return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Lines = $output }
+}
+
+function Invoke-PreviewGallerySeries {
+    param($Owner, [int]$Count)
+    [uint64]$total = 0
+    for ($round = 1; $round -le $Count; $round++) {
+        if ($round -gt 1) {
+            if ($Owner.WaitForExit(6000)) { throw 'Adaptive desktop exited during the preview gallery pause.' }
+            Write-Host 'Desktop browser gallery idle 6000 ms'
+        }
+        if ($Owner.HasExited) { throw 'Adaptive desktop exited before preview gallery startup.' }
+        $run = Invoke-PreviewGalleryTest
+        if ($Owner.HasExited) { throw 'Adaptive desktop exited before the preview gallery finished.' }
+        $proof = Get-PreviewGalleryProof $run.ExitCode $run.Lines
+        $total += $proof.Connections
+        $label = if ($Count -gt 1) { " $round/$Count" } else { '' }
+        Write-Host "Desktop browser gallery$label rc=$($run.ExitCode) $($proof.Summary) $($proof.Result)"
+    }
+    return $total
 }
 
 function Assert-PreviewOwner {
@@ -516,7 +545,7 @@ $pending = $null
 $tail = $null
 $preferred = @()
 $winners = @{}
-$client = $previewFile = $previewProof = $null
+$client = $previewFile = $previewConnections = $null
 try {
     if ($PreviewGallery) {
         # The check binary is fixed beside the owner. Hold the same file
@@ -549,13 +578,7 @@ try {
         $peer = $Matches[1]
         $tail = $client.StandardOutput.ReadToEndAsync()
         if ($PreviewGallery) {
-            if ($client.HasExited) { throw 'Adaptive desktop exited before preview gallery startup.' }
-            $previewArgs = @('--ignored', '--exact', 'relay::tests::public_discord_system_gallery', '--nocapture', '--test-threads=1')
-            $output = @(& $preview.FullName @previewArgs)
-            $code = $LASTEXITCODE
-            if ($client.HasExited) { throw 'Adaptive desktop exited before the preview gallery finished.' }
-            $previewProof = Get-PreviewGalleryProof $code $output
-            Write-Host "Desktop browser gallery rc=$code $($previewProof.Summary) $($previewProof.Result)"
+            $previewConnections = Invoke-PreviewGallerySeries $client $profileCount
         } elseif ($WindowsGallery) {
             Invoke-WindowsGallery $client
         } elseif ($WindowsCurl) {
@@ -591,8 +614,8 @@ try {
         if ($discord -lt 1 -or [uint64]$Matches[1] -lt $discord -or [uint64]$Matches[2] -lt $discord) {
             throw 'Unexpected adaptive desktop connection counts.'
         }
-        if ($PreviewGallery -and $null -ne $previewProof) {
-            Assert-PreviewOwner $previewProof.Connections $reports[0]
+        if ($PreviewGallery -and $null -ne $previewConnections) {
+            Assert-PreviewOwner $previewConnections $reports[0]
         }
         if ($BothSites) {
             if ($PinCurrentAnswer -and ($lines -like 'Adaptive desktop preferred*')) {

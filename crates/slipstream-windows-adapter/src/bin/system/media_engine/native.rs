@@ -145,16 +145,23 @@ async fn measure(
             Ok(timeout(Duration::from_secs(8), exchange).await)
         })
         .await;
-        let elapsed = start.elapsed();
+        // Stamp the outcome now. Still finish the observer before
+        // propagating any failure, including cancellation.
+        let sample = result.map(|response| {
+            Sample::new(
+                start.elapsed(),
+                response.unwrap_or_else(|_| Err(progress.deadline_error())),
+            )
+        });
         let tcp = crate::relay::socket_observer::Snapshot::sample(start, &remote.split().0)
             .report("engine");
         observer.finish_transmit()?;
         let stats = observer.inbound(&flow);
         observer.close()?;
         let _ = writeln!(io::stderr(), "{} | {}", stats?, tcp);
-        let response = result?.unwrap_or_else(|_| Err(progress.deadline_error()));
+        let sample = sample?;
         seen?;
-        Ok(Sample { elapsed, response })
+        Ok(sample)
     };
     let transfer = async {
         base.unchanged(None)?;
@@ -278,7 +285,7 @@ async fn select_one(
     site: Site,
     active: &tokio::sync::Mutex<bool>,
     plan: super::ProbePlan,
-) -> io::Result<(Option<super::Trial>, Duration, Instant)> {
+) -> io::Result<super::Selection> {
     let check = || {
         let routes = base.unchanged(None);
         let stopped = driver::absent();
@@ -324,7 +331,7 @@ async fn select_one(
         active,
     )
     .await;
-    let (choice, elapsed) = result?;
+    let selection = result?;
     cancelled(cancel)?;
     let _ = writeln!(
         io::stderr(),
@@ -333,7 +340,7 @@ async fn select_one(
         plan.head_start.as_millis(),
         plan.trials[0]
     );
-    Ok((choice, elapsed, Instant::now()))
+    Ok(selection)
 }
 
 pub(crate) async fn select(
@@ -341,7 +348,7 @@ pub(crate) async fn select(
     base: &Baseline,
     endpoints: &[super::Endpoint],
     cancel: &AtomicBool,
-) -> io::Result<Option<(Verified, Lease)>> {
+) -> io::Result<(Verified, Option<Lease>)> {
     let peers = super::routes_for(endpoints)?;
     if !base
         .prefixes
@@ -407,15 +414,15 @@ pub(crate) async fn select(
             )?;
         }
     }
-    if ordinary_only {
-        return Ok(None);
-    }
-    if start.elapsed() >= Duration::from_secs(36) {
-        return Err(io::Error::other("Expired public media selection"));
-    }
-    let mut owner = Owner::start(dir)?;
-    owner.running()?;
-    Ok(Some((
+    super::window_deadline(start, Instant::now())?;
+    let lease = if ordinary_only {
+        None
+    } else {
+        let mut owner = Owner::start(dir)?;
+        owner.running()?;
+        Some(Lease(owner))
+    };
+    Ok((
         Verified {
             strategies,
             dir: dir.to_owned(),
@@ -423,8 +430,8 @@ pub(crate) async fn select(
             start,
             handshake: tokio::sync::Mutex::new(()),
         },
-        Lease(owner),
-    )))
+        lease,
+    ))
 }
 
 impl Verified {
@@ -432,9 +439,10 @@ impl Verified {
         self.strategies.trial(peer)
     }
 
-    pub(crate) fn covers_window(&self, window: Duration) -> bool {
-        self.start.elapsed().saturating_add(window) < Duration::from_secs(36)
+    pub(crate) fn deadline(&self, now: Instant) -> io::Result<Instant> {
+        super::window_deadline(self.start, now)
     }
+
     pub(crate) async fn relay(
         &self,
         uplink: &crate::uplink::Uplink,
@@ -445,7 +453,7 @@ impl Verified {
         let trial = self
             .strategy((site, peer))
             .ok_or_else(|| io::Error::other("Unverified Discord peer"))?;
-        if uplink.index() != self.index || self.start.elapsed() >= Duration::from_secs(36) {
+        if uplink.index() != self.index || self.start.elapsed() >= super::SELECTION_LIFETIME {
             return Err(io::Error::other("Expired or mismatched media result"));
         }
         // Never reuse the speculative connection. Only an exclusively
@@ -466,7 +474,7 @@ impl Verified {
         remote.set_nodelay(true)?;
         let record = timeout(Duration::from_secs(2), read_hello(&mut stream)).await??;
         let handshake = self.handshake.lock().await;
-        if self.start.elapsed() >= Duration::from_secs(36) {
+        if self.start.elapsed() >= super::SELECTION_LIFETIME {
             return Err(io::Error::other("Expired media result"));
         }
         let mut observer = Observer::open(&self.dir, Some(&flow))?;

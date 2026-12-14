@@ -25,7 +25,7 @@ pub(super) fn guard(dir: &std::path::Path) -> std::io::Result<()> {
 }
 
 use crate::{media_check::Site, media_series::Sample};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{
     io,
     net::{Ipv4Addr, SocketAddrV4},
@@ -542,6 +542,20 @@ impl ProbePurpose {
     }
 }
 
+type Selection = (Option<Trial>, Duration, Instant);
+
+const SELECTION_LIFETIME: Duration = Duration::from_secs(36);
+
+// A verified ordinary transfer and one using an alternative have the
+// same validity. Allow the full window only while every proof covers it.
+fn window_deadline(first: Instant, now: Instant) -> io::Result<Instant> {
+    let stop = now + Duration::from_secs(26);
+    if now < first || stop >= first + SELECTION_LIFETIME {
+        return Err(io::Error::other("Expired public media selection"));
+    }
+    Ok(stop)
+}
+
 // The ordinary relay gets a head start. Only app-owned, independent
 // public GETs may overlap. Once started, a driver probe must finish
 // cleanup, even when the ordinary socket subsequently wins.
@@ -550,14 +564,14 @@ async fn choose_with_gate(
     mut measure: impl AsyncFnMut(Trial) -> io::Result<Sample>,
     plan: ProbePlan,
     active: &tokio::sync::Mutex<bool>,
-) -> io::Result<(Option<Trial>, Duration)> {
+) -> io::Result<Selection> {
     let mut relay = std::pin::pin!(relay);
     let mut pending = true;
     if let Ok(result) = tokio::time::timeout(plan.head_start, &mut relay).await {
         pending = false;
         let sample = result?;
         if sample.response.is_ok() {
-            return Ok((None, sample.elapsed));
+            return Ok((None, sample.elapsed, sample.completed_at));
         }
     }
     for trial in plan.trials {
@@ -568,7 +582,7 @@ async fn choose_with_gate(
             ordinary = &mut relay, if pending => {
                 pending = false;
                 let sample = ordinary?;
-                if sample.response.is_ok() { return Ok((None, sample.elapsed)); }
+                if sample.response.is_ok() { return Ok((None, sample.elapsed, sample.completed_at)); }
                 active.lock().await
             }
             guard = active.lock() => guard,
@@ -587,7 +601,7 @@ async fn choose_with_gate(
                 let measured = candidate.await?;
                 *healthy = true;
                 let sample = ordinary?;
-                if sample.response.is_ok() { return Ok((None, sample.elapsed)); }
+                if sample.response.is_ok() { return Ok((None, sample.elapsed, sample.completed_at)); }
                 measured
             }
             result = &mut candidate => {
@@ -597,13 +611,13 @@ async fn choose_with_gate(
             }
         };
         if result.response.is_ok() {
-            return Ok((Some(trial), result.elapsed));
+            return Ok((Some(trial), result.elapsed, result.completed_at));
         }
     }
     if pending {
         let sample = relay.await?;
         if sample.response.is_ok() {
-            return Ok((None, sample.elapsed));
+            return Ok((None, sample.elapsed, sample.completed_at));
         }
     }
     Err(io::Error::other(
@@ -844,7 +858,7 @@ mod tests {
             &tokio::sync::Mutex::new(true),
         )
         .await
-        .map(|(trial, _)| trial)
+        .map(|(trial, _, _)| trial)
     }
 
     #[test]
@@ -884,7 +898,7 @@ mod tests {
                 plan.head_start,
                 Duration::from_millis(if ip == 3 { 330 } else { 650 })
             );
-            let (selected, time) = choose_with_gate(
+            let (selected, time, _) = choose_with_gate(
                 async { sample(false) },
                 async |trial| {
                     observed.push((ip, trial));
@@ -957,7 +971,7 @@ mod tests {
                         .await,
                     );
                 }
-                for (n, (pick, time)) in batch
+                for (n, (pick, time, _)) in batch
                     .into_iter()
                     .zip(finish_batch(results, Ok(())).unwrap())
                 {
@@ -977,7 +991,7 @@ mod tests {
             assert_eq!(history.trial((site, address(4))), Some(early));
             assert_eq!(history.trial((site, address(3))), None);
             let mut tried = Vec::new();
-            let (selected, _) = choose_with_gate(
+            let (selected, _, _) = choose_with_gate(
                 async { sample(false) },
                 async |trial| {
                     tried.push(trial);
@@ -1034,7 +1048,7 @@ mod tests {
         }
         let plan = history.plan(Site::Mirror);
         assert_eq!(plan.head_start, Duration::from_millis(125));
-        let (choice, elapsed) = choose_with_gate(
+        let (choice, elapsed, _) = choose_with_gate(
             async { sample(true) },
             async |_| panic!("unnecessary fallback"),
             plan,
@@ -1078,7 +1092,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(choice, (None, Duration::from_millis(74)));
+        assert_eq!((choice.0, choice.1), (None, Duration::from_millis(74)));
         assert!(*guard);
     }
 
@@ -1111,14 +1125,74 @@ mod tests {
     }
 
     fn sample(ok: bool) -> io::Result<crate::media_series::Sample> {
-        Ok(crate::media_series::Sample {
-            elapsed: std::time::Duration::ZERO,
-            response: if ok {
+        Ok(Sample::new(
+            Duration::ZERO,
+            if ok {
                 Ok(())
             } else {
                 Err(io::Error::other("short"))
             },
-        })
+        ))
+    }
+
+    #[tokio::test]
+    async fn late_ordinary_win_keeps_its_timestamp_through_driver_cleanup() {
+        let signal = tokio::sync::Notify::new();
+        let finished = Instant::now();
+        let closed = std::cell::Cell::new(false);
+        let selection = choose_with_gate(
+            async {
+                signal.notified().await;
+                let mut win = sample(true)?;
+                win.completed_at = finished;
+                Ok(win)
+            },
+            async |_| {
+                signal.notify_one();
+                tokio::task::yield_now().await;
+                closed.set(true);
+                sample(true)
+            },
+            ProbePlan {
+                head_start: Duration::ZERO,
+                ..Default::default()
+            },
+            &tokio::sync::Mutex::new(true),
+        )
+        .await
+        .unwrap();
+        assert!(closed.get());
+        assert_eq!(selection, (None, Duration::ZERO, finished));
+        let mut history = Strategies::default();
+        let peer = (Site::Cdn, address(1));
+        history.record(peer, selection.0, selection.1);
+        assert!(history.all_relay(&[peer]).unwrap());
+        let ready = finished + Duration::from_millis(9999);
+        assert_eq!(
+            window_deadline(selection.2, ready).unwrap(),
+            ready + Duration::from_secs(26)
+        );
+        assert!(window_deadline(selection.2, finished + Duration::from_secs(10)).is_err());
+    }
+
+    #[tokio::test]
+    async fn alternative_proof_age_includes_observer_shutdown() {
+        let finished = Instant::now();
+        let (choice, _, at) = choose_with_gate(
+            async { sample(false) },
+            async |_| {
+                let mut win = sample(true)?;
+                win.completed_at = finished;
+                Ok(win)
+            },
+            ProbePlan::default(),
+            &tokio::sync::Mutex::new(true),
+        )
+        .await
+        .unwrap();
+        assert_eq!(choice, Some(Trial::Flight));
+        assert_eq!(at, finished);
+        assert!(window_deadline(at, finished + Duration::from_secs(11)).is_err());
     }
 
     #[tokio::test]

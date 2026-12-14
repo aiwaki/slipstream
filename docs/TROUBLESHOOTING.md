@@ -140,7 +140,10 @@ Copy that file beside the verified system executable as
 
 The test uses one clean browser profile with ordinary address resolution.
 It requires 29 images, both file hashes and 25 decoded frames per animation.
-Compare the browser and owner connection counts. They must match with zero
+Add `-RepeatPreview` for two fresh profiles in one adapter window with a
+six-second idle interval after the first succeeds. Require both proofs and
+at least 942,094 encrypted reply bytes per site in that mode.
+Compare the sum of browser connection counts and the owner's count. They must match with zero
 Geph connections and zero relay errors. Confirm the adapter is gone and the
 original routes were restored. For a separate native control use
 `-BothSites -WindowsGallery` alone. It verifies 17 public files through

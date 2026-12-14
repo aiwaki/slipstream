@@ -3,6 +3,10 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
+The new selector retains response completion times through cleanup,
+including ordinary-only wins. Check native CI, then verify two separate
+[gallery loads](TROUBLESHOOTING.md#windows-paired-gallery) in one trial.
+Fresh DNS on the PC at 03:03 had 5+5 addresses with no overlap.
 [02:59, Windows x64](ROUTING_RESEARCH.md#x64-preview-rolling).
 [5c2aac505](https://github.com/aiwaki/slipstream/actions/runs/49402672255)
 passed 141 native and 97 browser tests, the gallery checks and both

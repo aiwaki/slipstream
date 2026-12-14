@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-# Parse the trial but load only pure functions. No browser, client or DNS.
+# Load only validation and sequencing helpers. No browser, client or DNS.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $file = Join-Path $PSScriptRoot 'test_adaptive_edge.ps1'
@@ -7,7 +7,8 @@ $tokens = $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
 foreach ($name in 'Get-AdaptiveProfileCount', 'Get-PairedDnsRules', 'Assert-PreferredDelivery',
-    'Get-WindowsGallery', 'Test-GalleryAsset', 'Assert-PreviewHash', 'Get-PreviewGalleryProof', 'Assert-PreviewOwner') {
+    'Get-WindowsGallery', 'Test-GalleryAsset', 'Assert-PreviewHash', 'Get-PreviewGalleryProof', 'Assert-PreviewOwner',
+    'Invoke-PreviewGallerySeries') {
     $definition = $ast.Find({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name
@@ -49,6 +50,10 @@ Assert-Rejected { Get-AdaptiveProfileCount -BothSites -WindowsGallery -MediaMirr
 $digest = 'ab' * 32
 $previewArgs = @{ BothSites = $true; PreviewGallery = $true; ExpectedPreviewSha256 = $digest }
 if ((Get-AdaptiveProfileCount @previewArgs) -ne 1) { throw 'Wrong preview gallery delivery threshold.' }
+if ((Get-AdaptiveProfileCount @previewArgs -RepeatPreview) -ne 2) { throw 'Expected two complete gallery transfers per site.' }
+Assert-Rejected { Get-AdaptiveProfileCount -BothSites -RepeatPreview } '*requires -PreviewGallery*'
+Assert-Rejected { Get-AdaptiveProfileCount -PreviewGallery -RepeatPreview } 'Use -PreviewGallery*'
+Assert-Rejected { Get-AdaptiveProfileCount -BothSites -PreviewGallery -RepeatPreview } '*requires -ExpectedPreviewSha256*'
 Assert-Rejected { Get-AdaptiveProfileCount -BothSites -PreviewGallery } '*requires -ExpectedPreviewSha256*'
 $hashArgs = @{ ExpectedPreviewSha256 = 'z' * 64 }
 Assert-Rejected { Get-AdaptiveProfileCount -BothSites -PreviewGallery @hashArgs } '*requires -ExpectedPreviewSha256*'
@@ -59,6 +64,7 @@ foreach ($option in 'PinCurrentAnswer', 'MediaMirror', 'TwoProfiles', 'WindowsCu
     $conflict = $previewArgs.Clone()
     $conflict[$option] = $true
     Assert-Rejected { Get-AdaptiveProfileCount @conflict } 'Use -PreviewGallery*'
+    Assert-Rejected { Get-AdaptiveProfileCount @conflict -RepeatPreview } 'Use -PreviewGallery*'
 }
 Assert-PreviewHash $digest $digest.ToUpperInvariant()
 Assert-Rejected { Assert-PreviewHash $digest ('ac' * 32) } 'Unexpected * SHA-256.'
@@ -93,6 +99,50 @@ foreach ($bad in $owner.Replace('TCP 14','TCP 15'), $owner.Replace('local 14','l
     Assert-Rejected { Assert-PreviewOwner $proof.Connections $bad } 'Preview gallery and system TCP*'
 }
 'Offline preview gallery hash, results and owner checks passed.'
+
+# The executable launcher is deliberately not loaded from the trial.
+# Simulate distinct socket counts and a process exit during each phase.
+function New-TestOwner([string]$Failure = '') {
+    $fake = [pscustomobject]@{
+        HasExited = ($Failure -eq 'before')
+        Failure = $Failure
+        Starts = 0
+        Steps = @()
+    }
+    $fake | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value {
+        param([int]$Delay)
+        $this.Steps += "wait $Delay"
+        $this.HasExited = $this.Failure -eq 'pause'
+        return $this.HasExited
+    }
+    return $fake
+}
+function Invoke-PreviewGalleryTest {
+    $model.Starts++
+    $model.Steps += "run $($model.Starts)"
+    $line = if ($model.Starts -eq 1) { $summary } else { $summary.Replace('14','12') }
+    if ($model.Failure -eq "bad$($model.Starts)") { $line = $line.Replace('local=', 'missing=') }
+    if ($model.Failure -eq "close$($model.Starts)") { $model.HasExited = $true }
+    return [pscustomobject]@{ ExitCode = 0; Lines = @($line, $result) }
+}
+$model = New-TestOwner
+$total = Invoke-PreviewGallerySeries $model 1 6>$null
+if ($total -ne 14 -or ($model.Steps -join ',') -cne 'run 1') { throw 'Single preview changed.' }
+$model = New-TestOwner
+$total = Invoke-PreviewGallerySeries $model 2 6>$null
+if ($total -ne 26 -or ($model.Steps -join ',') -cne 'run 1,wait 6000,run 2') {
+    throw 'Wrong preview order, delay or connection total.'
+}
+Assert-PreviewOwner $total $owner.Replace('14','26')
+Assert-Rejected { Assert-PreviewOwner $total $owner } 'Preview gallery and system TCP*'
+foreach ($failure in 'before','bad1','close1','pause','bad2','close2') {
+    $model = New-TestOwner $failure
+    $expected = if ($failure -like 'bad*') { 'Missing or invalid preview*' } else { 'Adaptive desktop exited*' }
+    Assert-Rejected { Invoke-PreviewGallerySeries $model 2 6>$null } $expected
+    $starts = if ($failure -eq 'before') { 0 } elseif ($failure -like '*2') { 2 } else { 1 }
+    if ($model.Starts -ne $starts) { throw "Unexpected preview launch count on $failure." }
+}
+'Offline repeat preview checks passed.'
 
 $cdn = 'cdn.discordapp.com'
 $mirror = 'media.discordapp.net'

@@ -583,10 +583,7 @@ pub(super) async fn sample_site(
     if probe == Probe::Relay {
         response = response.map_err(|error| local_media_error(&session, error));
     }
-    Ok(Sample {
-        elapsed: start.elapsed(),
-        response,
-    })
+    Ok(Sample::new(start.elapsed(), response))
 }
 
 async fn ordered_media(
@@ -949,13 +946,11 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
             }
             value
         }
-        let selected = runtime.block_on(checked_selector(crate::media_engine::select(
+        let (verified, lease) = runtime.block_on(checked_selector(crate::media_engine::select(
             dir, &base, endpoints, &CANCEL,
         )))?;
-        let lease = selected.map(|(verified, owner)| {
-            gateway.verified = Some(verified);
-            owner
-        });
+        // An ordinary-only win needs no driver, but still has a deadline.
+        gateway.verified = Some(verified);
         (gateway, lease, Some(instance))
     } else {
         (gateway, None, None)

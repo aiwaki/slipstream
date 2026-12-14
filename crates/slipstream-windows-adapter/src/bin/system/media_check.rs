@@ -692,12 +692,7 @@ mod tests {
                 std::net::SocketAddrV4::new([1, 1, 1, 1].into(), 443),
                 &[Probe::Control, Probe::Relay],
                 || Ok(()),
-                async |_, _| {
-                    Ok(Sample {
-                        elapsed: std::time::Duration::ZERO,
-                        response: read().await,
-                    })
-                },
+                async |_, _| Ok(Sample::new(std::time::Duration::ZERO, read().await)),
             )
             .await
             .unwrap_err();

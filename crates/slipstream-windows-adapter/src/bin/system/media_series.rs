@@ -31,6 +31,27 @@ pub(super) const ENGINE_ORDER: [Probe; 4] =
 pub(super) struct Sample {
     pub elapsed: Duration,
     pub response: io::Result<()>,
+    #[cfg(all(
+        feature = "media-engine",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    pub completed_at: std::time::Instant,
+}
+
+impl Sample {
+    // Capture completion at the response verifier, before any driver
+    // shutdown or wait for another connection. Only full successes vote.
+    pub(super) fn new(elapsed: Duration, response: io::Result<()>) -> Self {
+        Self {
+            elapsed,
+            response,
+            #[cfg(all(
+                feature = "media-engine",
+                any(test, all(windows, target_arch = "x86_64"))
+            ))]
+            completed_at: std::time::Instant::now(),
+        }
+    }
 }
 
 // Ordinary probes and automatic selection. Bind and route checks precede
@@ -50,13 +71,13 @@ pub(super) async fn ordinary_sample<T>(
     if !super::tcp_open::transient(&error) {
         return Err(error);
     }
-    Ok(Sample {
-        elapsed: start.elapsed(),
-        response: Err(io::Error::new(
+    Ok(Sample::new(
+        start.elapsed(),
+        Err(io::Error::new(
             error.kind(),
             format!("TCP connect failed before TLS ({:?})", error.kind()),
         )),
-    })
+    ))
 }
 
 pub(super) async fn compare(
@@ -79,7 +100,9 @@ pub(super) async fn compare(
     let mut verified = Vec::new();
     for &probe in order {
         validate()?;
-        let Sample { elapsed, response } = match (measure(probe, dest).await, validate()) {
+        let Sample {
+            elapsed, response, ..
+        } = match (measure(probe, dest).await, validate()) {
             (Err(error), Err(after)) => {
                 return Err(io::Error::new(
                     error.kind(),
@@ -143,10 +166,7 @@ mod tests {
     use super::*;
     const DEST: SocketAddrV4 = SocketAddrV4::new(std::net::Ipv4Addr::new(1, 1, 1, 1), 443);
     fn ok() -> Sample {
-        Sample {
-            elapsed: Duration::from_millis(17),
-            response: Ok(()),
-        }
+        Sample::new(Duration::from_millis(17), Ok(()))
     }
 
     #[tokio::test]

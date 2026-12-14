@@ -114,6 +114,15 @@ transfer time bounded to 125–650 ms before overlapping probes. Restore
 650 ms on disagreement or an ordinary win. Keep all probes and verdicts
 independent per address. Discard this history with the trial.
 
+Stamp each response at completion. Driver teardown or waiting for the
+other check must never renew a result. The oldest winning proof must
+still be less than nine seconds old after the final selection check.
+After waiting for idle peers and again immediately before route setup,
+require the entire 26-second window to fit strictly within 36 seconds
+of that proof. Preserve this condition for ordinary-only selections,
+which need no driver lease. The independent DNS and route checks still
+apply. An expired selection cannot authorize a shorter or renewed trial.
+
 For the diagnostic paired Edge control, rank complete verified transfers
 by measured transfer time within each site, preferring ordinary delivery
 on a tie. A pending probe waiting for the shared driver can leave the queue
