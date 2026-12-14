@@ -8,7 +8,7 @@ use crate::{
     media_check::media_exchange,
     media_series::{self, Probe, Sample},
     relay::Session,
-    stack::Stack,
+    stack::{flush_to_adapter, Stack},
     tls,
     uplink::{Baseline, Uplink},
     wintun::Tun,
@@ -270,7 +270,8 @@ async fn pump_packets(
     };
     let mut check = Instant::now();
     let mut print = check;
-    let (mut packets, mut drops) = (0u64, 0u64);
+    let (mut packets, mut flow_drops) = (0u64, 0u64);
+    let (mut ring_waits, mut ring_drops) = (0u64, 0u64);
     while !done(stop) {
         let now = Instant::now();
         if now >= check {
@@ -298,18 +299,23 @@ async fn pump_packets(
             busy = i == 127;
         }
         let now = Instant::now();
-        for packet in stack.tick(now) {
-            if let Err(e) = tun.send(&packet) {
-                if e.kind() != io::ErrorKind::WouldBlock {
-                    return Err(e);
-                }
-                drops += 1;
+        let waited = flush_to_adapter(
+            stack.tick(now),
+            |packet| tun.send(packet),
+            &mut ring_drops,
+            || done(stop),
+        )
+        .await?;
+        if waited {
+            ring_waits += 1;
+            if done(stop) {
+                break;
             }
         }
         udp.pump(&mut stack, now, |dst| base.uplink.udp(dst))?;
         for flow in stack.take_open() {
             if flows.len() >= 256 {
-                drops += 1;
+                flow_drops += 1;
                 continue;
             }
             let gw = gateway.clone();
@@ -325,13 +331,25 @@ async fn pump_packets(
         }
         if now >= print && gateway.media_scope.is_none() {
             let c = &gateway.count;
-            let _=writeln!(io::stdout(),"IPv4 active | packets {packets} drops {drops} | TCP {} errors {} local {} Discord {} Geph {} | UDP sent {} received {} drops {}",
-                c.connected.load(Relaxed),c.failed.load(Relaxed),c.local.load(Relaxed),c.discord.load(Relaxed),c.geo.load(Relaxed),udp.sent,udp.received,udp.dropped);
+            let drops = flow_drops + ring_drops;
+            let _ = writeln!(
+                io::stdout(),
+                "IPv4 active | packets {packets} drops {drops} | TCP {} errors {} local {} Discord {} Geph {} \
+                 | UDP sent {} received {} drops {} | Wintun waits {ring_waits} drops {ring_drops}",
+                c.connected.load(Relaxed),
+                c.failed.load(Relaxed),
+                c.local.load(Relaxed),
+                c.discord.load(Relaxed),
+                c.geo.load(Relaxed),
+                udp.sent,
+                udp.received,
+                udp.dropped
+            );
             report_discovery(&udp);
             report_tls();
             print = now + Duration::from_secs(5);
         }
-        if busy {
+        if busy || waited {
             tokio::task::yield_now().await
         } else {
             tokio::time::sleep(Duration::from_millis(1)).await

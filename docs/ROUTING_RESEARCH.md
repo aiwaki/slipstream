@@ -1,5 +1,31 @@
 # Routing Research Notes
 
+<a id="x64-tun-output"></a>
+## Windows x64 · Delivery to the adapter under pressure, December 15
+
+After the [UDP socket queue](#x64-media-queues) the packet loop could
+still drop a reply when Wintun refused to allocate a send buffer.
+[Wintun 0.14.1](https://git.zx2c4.com/wintun/tree/api/wintun.h?h=0.14.1)
+reports a full ring before allocation. The Windows wrapper returns
+`WouldBlock` there and has no failure path between allocation and send.
+
+Injected this result at the second of three actual IP fragments from the
+in-memory stack. The original loop delivered two fragments. With the
+[bounded wait](DECISIONS.md#windows-adapter-pressure), the sender tried
+frames 1, 2, 2, 3 and the receiver got 1, 2, 3. It reconstructed exactly
+one 4,068-byte UDP payload from the original peer. Persistent pressure
+on two frames counted two drops, with the remaining frame delivered.
+Device failure aborted delivery. Cancellation during the one-millisecond
+wait prevented both a retry and the rest of the batch.
+
+The physical x64 PC passed four native tests over SSH at 00:06. The
+shim simulated allocation failures. No live Wintun activation, call,
+stream or change to user routing. This loss cannot explain the earlier
+external TCP stall [without an adapter](#x64-media-fragments).
+The test executable was removed. Local receipts in
+`target/dist/system-preview/media018/engine-native/continuity/` include
+`ring-red.log`, `ring-green.log`, `native-t4.log` and `native-t4.out`.
+
 <a id="x64-media-queues"></a>
 ## Windows x64 · Shared UDP ports and TLS handoff, December 14
 

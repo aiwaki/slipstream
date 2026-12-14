@@ -1,5 +1,15 @@
 # Decisions
 
+<a id="windows-adapter-pressure"></a>
+### 2026-12-15 — Windows Wintun send capacity
+
+On a full [send ring](ROUTING_RESEARCH.md#x64-tun-output), wait once per
+existing batch before retrying only the unallocated packet. Stop on
+cancellation or device failure. After the wait, count exhausted allocations
+as drops and give later packets their normal turn. Track adapter waits
+and losses separately from TCP admission and UDP socket counters. No
+additional queue or change to packet contents, order, routes or uplink.
+
 <a id="windows-udp-capacity"></a>
 ### 2026-12-14 — Windows UDP capacity and preconnect handoff
 

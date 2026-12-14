@@ -1,8 +1,14 @@
 # Current Project State
 
-## Windows — System Preview 0.1.8 candidate, December 14
+## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
+[00:06, adapter output](ROUTING_RESEARCH.md#x64-tun-output).
+A transient full ring dropped a middle fragment in the fixture.
+All four native x64 checks passed after the repair. No live Wintun
+overflow was observed or induced. [CI for the preceding handoff fixes](https://github.com/aiwaki/slipstream/actions/runs/49367518015)
+passed 99 tests and both driver cleanup cases on `84c790562`.
+
 [23:48–23:53, queue and handoff fixes](ROUTING_RESEARCH.md#x64-media-queues).
 28/28 selected tests passed on this PC, including UDP queue pressure,
 fairness and closure during an unclassified ClientHello. No live call.

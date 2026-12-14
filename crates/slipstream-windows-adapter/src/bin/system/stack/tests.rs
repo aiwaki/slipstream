@@ -550,6 +550,112 @@ fn udp_fragment_round_trip_is_atomic() {
     assert_eq!(got, bytes);
 }
 
+#[tokio::test]
+async fn adapter_ring_busy_mid_udp_reply_preserves_fragments_once() -> io::Result<()> {
+    let mut server = Stack::new(SOURCE);
+    let mut client = Client::new();
+    let handle = client.udp(31200);
+    let src = SocketAddrV4::new(SOURCE, 31200);
+    let now = server.last_tick;
+    assert!(server.bind(REMOTE.port(), now));
+    server.pairs.insert((src, REMOTE), now);
+    let bytes: Vec<_> = (0..UDP_PAYLOAD).map(|i| i as u8).collect();
+    assert!(server.reply_udp(src, REMOTE, &bytes));
+    let batch: Vec<_> = (0..5).flat_map(|_| server.tick(now)).collect();
+    assert_eq!(batch.len(), 3);
+    let expected = batch.clone();
+    let mut calls = 0;
+    let mut drops = 0;
+    let waited = flush_to_adapter(
+        batch,
+        |packet| {
+            calls += 1;
+            if calls == 2 {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            client.link.inbound.push_back(packet.to_vec());
+            Ok(())
+        },
+        &mut drops,
+        || false,
+    )
+    .await?;
+    assert_eq!(client.link.inbound.len(), expected.len());
+    assert_eq!(client.link.inbound, expected);
+    assert!(waited);
+    assert_eq!((calls, drops), (4, 0));
+    client.send_to_stack(&mut server);
+    let socket = client.sockets.get_mut::<udp::Socket>(handle);
+    let (got, info) = socket.recv().unwrap();
+    assert_eq!(info.endpoint, REMOTE.into());
+    assert_eq!(got, bytes);
+    assert!(!socket.can_recv());
+    Ok(())
+}
+
+#[tokio::test]
+async fn adapter_ring_limits_waits_and_propagates_device_failure() -> io::Result<()> {
+    let mut attempts = Vec::new();
+    let mut drops = 0;
+    let waited = flush_to_adapter(
+        vec![vec![1], vec![2], vec![3]],
+        |packet| {
+            attempts.push(packet[0]);
+            if packet[0] == 3 {
+                Ok(())
+            } else {
+                Err(io::ErrorKind::WouldBlock.into())
+            }
+        },
+        &mut drops,
+        || false,
+    )
+    .await?;
+    assert_eq!(attempts, [1, 1, 2, 3]);
+    assert!(waited);
+    assert_eq!(drops, 2);
+
+    let mut calls = 0;
+    let error = flush_to_adapter(
+        vec![vec![1], vec![2]],
+        |_| {
+            calls += 1;
+            Err(if calls == 1 {
+                io::ErrorKind::WouldBlock
+            } else {
+                io::ErrorKind::BrokenPipe
+            }
+            .into())
+        },
+        &mut drops,
+        || false,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    assert_eq!((calls, drops), (2, 2));
+    Ok(())
+}
+
+#[tokio::test]
+async fn adapter_ring_stop_during_wait_skips_retry_and_tail() -> io::Result<()> {
+    let mut calls = 0;
+    let mut drops = 0;
+    let waited = flush_to_adapter(
+        vec![vec![1], vec![2]],
+        |_| {
+            calls += 1;
+            Err(io::ErrorKind::WouldBlock.into())
+        },
+        &mut drops,
+        || true,
+    )
+    .await?;
+    assert!(waited);
+    assert_eq!((calls, drops), (1, 0));
+    Ok(())
+}
+
 #[test]
 fn invalid_packets_and_wrong_source_do_not_open_flows() {
     let mut server = Stack::new(SOURCE);

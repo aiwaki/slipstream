@@ -34,6 +34,40 @@ pub(super) const UDP_PAYLOAD: usize = 4096 - 20 - 8;
 type Pair = (SocketAddrV4, SocketAddrV4); // original client, public peer
 type Datagram = (SocketAddrV4, SocketAddrV4, Vec<u8>);
 
+// Wintun reports WouldBlock before reserving space. Wait once per
+// bounded tick batch, retaining the current packet in order. Never
+// resubmit a packet the adapter accepted, even on a later error.
+pub(super) async fn flush_to_adapter(
+    batch: Vec<Vec<u8>>,
+    mut send: impl FnMut(&[u8]) -> io::Result<()>,
+    drops: &mut u64,
+    stopping: impl Fn() -> bool,
+) -> io::Result<bool> {
+    let mut waited = false;
+    for packet in batch {
+        let mut result = send(&packet);
+        if !waited
+            && result
+                .as_ref()
+                .is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock)
+        {
+            waited = true;
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            if stopping() {
+                break;
+            }
+            result = send(&packet);
+        }
+        if let Err(e) = result {
+            if e.kind() != io::ErrorKind::WouldBlock {
+                return Err(e);
+            }
+            *drops += 1;
+        }
+    }
+    Ok(waited)
+}
+
 #[derive(Default)]
 struct Link {
     inbound: VecDeque<Vec<u8>>,
