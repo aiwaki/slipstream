@@ -1,5 +1,48 @@
 # Routing Research Notes
 
+<a id="x64-receive-counters"></a>
+## Windows Discord · Receive counters on physical x64, December 14
+
+At 18:40 local time, PowerShell 7 on the physical PC verified the SHA-256
+of `native-socket/x20.zip` as
+`547b86d221d528640e801da0719bb73c7cc2cf57216a44b4fbf18faca3db730d`.
+The local wrapper in `Desktop\w20` verified the x64 System Preview EXE
+against `1457fbd8c0ad123a9826457297723015456971e10a29d34aedb78b5a56c2749a`.
+Preflight reported 116 IPv4 prefixes, native x64, Geph off. Before
+and after the request, checks found no zapret service, WinDivert or
+WinDivert14 driver service, or winws/2 process. No elevation, Wintun
+activation, routing changes or Discord account needed.
+
+One `--check-discord-media` request used the local gateway and the public
+animation. The [observer](../crates/slipstream-windows-adapter/src/bin/preview/relay/socket_observer.rs)
+samples the upstream socket after successful reads and before dropping
+the reader. Times start at reader creation. The last two samples cover
+the encrypted TCP stream, including TLS overhead.
+
+| Point | Elapsed | [BytesIn](https://learn.microsoft.com/en-us/windows/win32/api/mstcpip/ns-mstcpip-tcp_info_v0) | Unread | Receive window | Receive buffer | Reordered |
+|---|---:|---:|---:|---:|---:|---:|
+| Last nonempty read | 241 ms | 29,062 | 0 | 65,535 | 65,535 | 0 |
+| Reader exit | 5,259 ms | 29,062 | 0 | 65,535 | 65,535 | 0 |
+
+Slipstream read 29,062 bytes and completed writes for all 29,062 to the
+in-memory client. The client received 23,589 of 471,047 HTTP body bytes
+and reported a partial TLS record with no HTTP progress for 5,017 ms.
+Exit code 1. The relay's own deadline fired while awaiting more data.
+The client then observed EOF. The socket did not return a timeout.
+These observations rule out a backlog in the relay at the point of
+failure. They cannot distinguish a remote pause, path loss or filtering.
+This check does not exercise Discord Desktop or the adapter. Compare the
+[earlier Wintun trial](#x64-wintun-media) separately.
+
+Only the single fixture check collects these counters. The regular relay
+and Wintun trial distinguish the local deadline and a timeout returned by
+the socket without collecting snapshots. No timers or routes changed.
+Host tests passed for the relay (37, four skipped) and media verifier (10).
+Strict x64 Clippy passed for both previews and the test targets. The
+Windows-only loopback test was compiled but not executed. The ARM64
+system binary passed cross-checking. Local test artifacts live under
+`target/dist/system-preview/media018/native-socket/` in the adapter crate.
+
 <a id="x64-wintun-media"></a>
 ## Windows Discord · Wintun on the physical x64 PC, December 14
 

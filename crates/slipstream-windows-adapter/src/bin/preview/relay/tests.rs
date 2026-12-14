@@ -14,6 +14,30 @@ async fn pair() -> (TcpStream, TcpStream) {
     (client.unwrap(), server.unwrap().0)
 }
 
+#[cfg(all(windows, feature = "system-preview"))]
+#[tokio::test]
+async fn media_observer_preserves_the_stream_and_publishes_only_on_drop() {
+    let mut s = session();
+    assert!(s.media_trace.is_none());
+    s.media_trace = Some(Default::default());
+    let (mut client, mut peer) = pair().await;
+    let (reader, _writer) = client.split();
+    let mut reader = socket_observer::Observed::new(reader, s.media_trace.as_ref());
+    peer.write_all(b"fixture").await.unwrap();
+    peer.shutdown().await.unwrap();
+    let mut buf = vec![];
+    reader.read_to_end(&mut buf).await.unwrap();
+    assert_eq!(buf, b"fixture");
+    assert!(s.media_observation().is_none());
+    drop(reader);
+    let (trace, forwarded) = s.media_observation().unwrap();
+    assert!(trace.starts_with("TCP last_data "));
+    assert!(trace.contains("\nTCP reader_end "));
+    assert!(trace.ends_with(" read=7"));
+    assert!(!trace.contains("fixture"));
+    assert_eq!(forwarded, 0);
+}
+
 #[test]
 fn pace_only_the_verified_local_discord_origins() {
     let s = session();
@@ -698,6 +722,9 @@ fn relay_ends_count_one_signal_without_promoting_a_record_boundary() {
     p.download_failed = true;
     p.server_failed = true;
     ends.observe(&p, Some(io::ErrorKind::TimedOut));
+    p.read_gap_expired = true;
+    ends.observe(&p, Some(io::ErrorKind::TimedOut));
+    p.read_gap_expired = false;
     ends.observe(&p, Some(io::ErrorKind::ConnectionReset));
     p.server_failed = false;
     ends.observe(&p, Some(io::ErrorKind::TimedOut));
@@ -709,6 +736,7 @@ fn relay_ends_count_one_signal_without_promoting_a_record_boundary() {
         ends,
         RelayEnds {
             record_timeout: 1,
+            socket_record_timeout: 1,
             partial_eof: 1,
             empty_eof: 1,
             upstream_read: 1,
@@ -1183,6 +1211,46 @@ async fn media_retry_on_close_observes_a_mid_record_timeout() {
 }
 
 #[tokio::test]
+async fn media_read_distinguishes_socket_timeout_from_record_deadline() {
+    async fn classify(tail: impl AsyncRead + Unpin) -> RelayEnds {
+        let progress = Mutex::new(Progress::default());
+        let partial = [23, 3, 3, 0, 9, 1];
+        let error = pump(
+            partial.as_slice().chain(tail),
+            tokio::io::sink(),
+            PumpStart::Reply(&progress),
+            |bytes| {
+                progress.lock().unwrap().downstream.record(bytes);
+                Some(Duration::from_millis(10))
+            },
+            |failed| progress.lock().unwrap().server_failed = failed,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        let mut ends = RelayEnds::default();
+        ends.observe(&progress.into_inner().unwrap(), Some(error.kind()));
+        ends
+    }
+
+    let (silent, _keep_open) = tokio::io::duplex(1);
+    assert_eq!(
+        classify(silent).await,
+        RelayEnds {
+            record_timeout: 1,
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        classify(ReadFault(io::ErrorKind::TimedOut)).await,
+        RelayEnds {
+            socket_record_timeout: 1,
+            ..Default::default()
+        }
+    );
+}
+
+#[tokio::test]
 async fn media_read_timeout_after_client_fin_is_counted_once() {
     let s = session();
     let policy = s.classify("cdn.discordapp.com").unwrap();
@@ -1323,14 +1391,14 @@ fn transport_feedback_separates_upload_failure_and_client_cancel() {
     assert_eq!(p.outcome(false), Outcome::Ignore);
 }
 
-struct ReadFault;
+struct ReadFault(io::ErrorKind);
 impl AsyncRead for ReadFault {
     fn poll_read(
         self: std::pin::Pin<&mut Self>,
         _: &mut std::task::Context<'_>,
         _: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<io::Result<()>> {
-        std::task::Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()))
+        std::task::Poll::Ready(Err(self.0.into()))
     }
 }
 
@@ -1437,7 +1505,8 @@ async fn reused_media_write_error_withdraws_only_the_failed_peer() {
         let policy = s.classify("cdn.discordapp.com").unwrap();
         let (mut client, inbound) = tokio::io::duplex(8192);
         let (reader, writer) = tokio::io::split(inbound);
-        let inbound = tokio::io::join(reader.chain(ReadFault), writer);
+        let reset = ReadFault(io::ErrorKind::ConnectionReset);
+        let inbound = tokio::io::join(reader.chain(reset), writer);
         let (outbound, mut server) = pair().await;
         let peer = outbound.peer_addr().unwrap();
         let control = outbound.into_std().unwrap();
@@ -1573,7 +1642,8 @@ async fn media_batch_does_not_wait_for_a_second_chunk_or_eof() {
 
 #[tokio::test]
 async fn media_batch_delivers_buffered_data_before_a_read_error() {
-    let input = b"first".as_slice().chain(ReadFault);
+    let reset = ReadFault(io::ErrorKind::ConnectionReset);
+    let input = b"first".as_slice().chain(reset);
     let mut bytes = vec![];
     let mut closed = false;
     let err = pump(

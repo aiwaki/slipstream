@@ -3,13 +3,23 @@
 ## Windows — System Preview 0.1.8 candidate, December 14
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC via Windows App (RDP).**
+[18:40, native x64 socket check](ROUTING_RESEARCH.md#x64-receive-counters).
+One public sticker stalled at 23,589/471,047 body bytes. Windows received
+29,062 encrypted stream bytes and the relay forwarded all 29,062. No new
+bytes in 5,018 ms. Empty receive queue at both samples. Slipstream's
+read deadline fired. No zapret, WinDivert, Geph routing or Wintun activation.
+Next, investigate delivery to the upstream socket. Keep the [single full
+response gate](TROUBLESHOOTING.md#windows-opens-discord-but-fails-to-load-stickers)
+before desktop testing. Repeating the same adapter or timeout trial will
+not identify what stopped the incoming stream.
+
 At 18:16 the native x64 [Wintun media trial](ROUTING_RESEARCH.md#x64-wintun-media)
 failed on the sticker (23,240/471,047 bytes in 5,350 ms). The avatar
 passed SHA-256 (1,268 bytes in 363 ms). Both flows were local, Geph 0.
 One upstream TLS record timeout. No zapret, WinDivert, WinDivert14 or
 winws/2 detected before or after. Adapter removed and IPv4 routes restored.
-Next, isolate the stall on the separate upstream socket. Skip repeating
-this unchanged trial. Desktop media, voice and streams remain unverified.
+This earlier trial predates the timer split. Desktop media, voice and
+streams remain unverified.
 
 [17:14 and 17:17](ROUTING_RESEARCH.md#x64-no-reference) same binaries,
 no zapret or WinDivert service or winws/2 process found before or after.

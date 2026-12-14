@@ -12,14 +12,15 @@ pub(super) struct Report {
     local: u64,
     geo: u64,
     record_timeouts: u64,
+    socket_record_timeouts: u64,
     partial_eof: u64,
 }
 
 impl Report {
     pub(super) fn print(self) -> io::Result<()> {
         let mut out = io::stdout().lock();
-        writeln!(out, "Wintun /32 | TCP {} local {} Discord {} Geph {} | upstream TLS record timeout {} partial EOF {}",
-            self.connected, self.local, self.discord, self.geo, self.record_timeouts, self.partial_eof)?;
+        writeln!(out, "Wintun /32 | TCP {} local {} Discord {} Geph {} | TLS record deadline {} socket timeout {} partial EOF {}",
+            self.connected, self.local, self.discord, self.geo, self.record_timeouts, self.socket_record_timeouts, self.partial_eof)?;
         for (name, size, sample) in [
             ("Sticker", media_check::SIZE, &self.sticker),
             ("Avatar", media_check::AVATAR_SIZE, &self.avatar),
@@ -149,6 +150,7 @@ pub(super) async fn trial(
         local: gateway.count.local.load(Relaxed),
         geo: gateway.count.geo.load(Relaxed),
         record_timeouts: ends.record_timeout,
+        socket_record_timeouts: ends.socket_record_timeout,
         partial_eof: ends.partial_eof,
     })
 }

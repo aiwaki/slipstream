@@ -9,6 +9,16 @@ From the extracted System Preview directory, run
 public animation. No login, administrator access or route changes are
 needed. Use this same command on each network being compared.
 
+If a transfer fails after connecting, compare `TCP last_data` and
+`TCP reader_end` in the [failure report](ROUTING_RESEARCH.md#x64-receive-counters).
+Unchanged `bytes_in`, zero `queued`, an open receive window and equal
+`read` and `forwarded` counts mean no further data reached the reader
+between samples. Check for unread or undelivered bytes before attributing
+a stall to the upstream connection. A Windows error or short information
+buffer means that measurement is unavailable. TCP counts include TLS
+overhead, so compare only the HTTP body count to 471,047. A local read
+deadline and a timeout returned by the socket are reported separately.
+
 To include the Windows TCP stack and Wintun, use the native System Preview
 build in an elevated PowerShell window. Run
 `./slipstream-windows-system.exe --trial-discord-media` on its own. This

@@ -213,9 +213,10 @@ async fn pump(
         if e != last_ends {
             let _ = writeln!(
                 io::stdout(),
-                "TLS relay | timeout record {} delivery {} other {} | EOF partial {} empty {} \
+                "TLS relay | timeout record {} socket {} delivery {} other {} | EOF partial {} empty {} \
                  | errors read {} delivery {} upload {} | unused {} cancelled tasks {}",
                 e.record_timeout,
+                e.socket_record_timeout,
                 e.delivery_timeout,
                 e.other_timeout,
                 e.partial_eof,
@@ -336,7 +337,12 @@ fn local_media_error(session: &Session, error: io::Error) -> io::Error {
     if ends.record_timeout == 1 {
         io::Error::new(
             io::ErrorKind::TimedOut,
-            format!("{error} (upstream read timed out inside a TLS record)"),
+            format!("{error} (local read deadline expired inside a TLS record)"),
+        )
+    } else if ends.socket_record_timeout == 1 {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("{error} (upstream socket returned TimedOut inside a TLS record)"),
         )
     } else if ends.partial_eof == 1 {
         io::Error::new(
@@ -616,6 +622,8 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         return result;
     }
     if opts.mode == Mode::CheckDiscordMedia {
+        let mut gateway = gateway;
+        gateway.session.media_trace = Some(Default::default());
         let mut progress = crate::media_check::CheckProgress::default();
         let result = runtime.block_on(async {
             timeout(
@@ -625,8 +633,15 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
             .await
         });
         runtime.shutdown_background();
-        let transfer = result.map_err(|_| progress.deadline_error())?;
-        return transfer.map_err(|error| local_media_error(&gateway.session, error));
+        let transfer = result
+            .unwrap_or_else(|_| Err(progress.deadline_error()))
+            .map_err(|error| local_media_error(&gateway.session, error));
+        if transfer.is_err() {
+            if let Some((trace, forwarded)) = gateway.session.media_observation() {
+                let _ = writeln!(io::stderr(), "{trace} forwarded={forwarded}");
+            }
+        }
+        return transfer;
     }
     let (base, trial_peer) = if opts.mode == Mode::TrialDiscordMedia {
         let dest = runtime.block_on(async { timeout(MEDIA_CONNECT, media_target()).await? })?;

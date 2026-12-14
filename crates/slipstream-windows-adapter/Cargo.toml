@@ -15,6 +15,7 @@ system-preview = [
   "dep:smoltcp",
   "dep:socket2",
   "windows-sys/Win32_System_Console",
+  "windows-sys/Win32_System_IO",
 ]
 browser-preview = [
   "dep:tokio-rustls",

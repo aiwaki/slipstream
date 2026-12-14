@@ -12,6 +12,9 @@ use slipstream_core::routing_policy::{
 use slipstream_windows_adapter::packet_adapter::is_canonical_policy_host;
 #[path = "relay/cold.rs"]
 mod cold;
+#[cfg(all(windows, feature = "system-preview"))]
+#[path = "relay/socket_observer.rs"]
+mod socket_observer;
 use std::{io, net::SocketAddr, sync::Mutex, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -47,6 +50,7 @@ struct Stats {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RelayEnds {
     pub record_timeout: u64,
+    pub socket_record_timeout: u64,
     pub other_timeout: u64,
     pub partial_eof: u64,
     pub empty_eof: u64,
@@ -74,7 +78,11 @@ impl RelayEnds {
         // client. Only the former invokes input_closed(true).
         match error {
             Some(io::ErrorKind::TimedOut) if p.server_failed && p.downstream.truncated() => {
-                self.record_timeout += 1
+                if p.read_gap_expired {
+                    self.record_timeout += 1;
+                } else {
+                    self.socket_record_timeout += 1;
+                }
             }
             Some(io::ErrorKind::TimedOut) if p.download_failed && !p.server_failed => {
                 self.delivery_timeout += 1
@@ -110,6 +118,9 @@ pub(super) struct Session {
     prefix: String,
     tables: RoutingPolicyTables,
     stats: Mutex<Stats>,
+    // Only the single public sticker check owns this slot.
+    #[cfg(all(windows, feature = "system-preview"))]
+    pub(crate) media_trace: Option<std::sync::OnceLock<String>>,
     learning: Mutex<Learning>,
     discord_checked: tokio::sync::Mutex<bool>,
     geph: Option<Geph>,
@@ -135,6 +146,13 @@ impl Session {
         self.stats.lock().unwrap().ends
     }
 
+    #[cfg(all(windows, feature = "system-preview"))]
+    #[allow(dead_code)] // Only reported by the system preview.
+    pub(crate) fn media_observation(&self) -> Option<(&str, u64)> {
+        let report = self.media_trace.as_ref()?.get()?;
+        Some((report, self.stats.lock().unwrap().received))
+    }
+
     pub(super) fn new(local: SocketAddr, token: &str, geph: Option<Geph>) -> Self {
         Self {
             origin: local.to_string(),
@@ -145,6 +163,8 @@ impl Session {
                 ..Stats::default()
             }),
             learning: Mutex::default(),
+            #[cfg(all(windows, feature = "system-preview"))]
+            media_trace: None,
             discord_checked: tokio::sync::Mutex::new(false),
             geph,
             #[cfg(test)]
@@ -445,6 +465,8 @@ impl Session {
             eprintln!("discord peer={id} start cap={cap:?}");
         }
         let (sr, mut sw) = remote.split();
+        #[cfg(all(windows, feature = "system-preview"))]
+        let sr = socket_observer::Observed::new(sr, self.media_trace.as_ref());
         let started = Instant::now();
         let progress = &active.progress;
         let upload = async {
@@ -635,6 +657,7 @@ struct Progress {
     server_first: bool,
     server_eof: bool,
     server_failed: bool,
+    read_gap_expired: bool,
     delivering: bool,
     hint_id: Option<u64>,
     download_failed: bool,
@@ -654,6 +677,7 @@ impl Default for Progress {
             server_first: false,
             server_eof: false,
             server_failed: false,
+            read_gap_expired: false,
             delivering: false,
             hint_id: None,
             download_failed: false,
@@ -845,9 +869,13 @@ async fn pump(
         // boundary, idle WebSockets retain their normal idle allowance.
         let read = reader.read(&mut buffer);
         let result = if let Some(duration) = gap {
-            timeout(duration, read)
-                .await
-                .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+            timeout(duration, read).await.unwrap_or_else(|_| {
+                // A socket can itself return TimedOut before this timer fires.
+                if let PumpStart::Reply(progress) = start {
+                    progress.lock().unwrap().read_gap_expired = true;
+                }
+                Err(io::ErrorKind::TimedOut.into())
+            })
         } else {
             read.await
         };
