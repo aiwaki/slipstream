@@ -33,9 +33,50 @@ async fn media_observer_preserves_the_stream_and_publishes_only_on_drop() {
     let (trace, forwarded) = s.media_observation().unwrap();
     assert!(trace.starts_with("TCP last_data "));
     assert!(trace.contains("\nTCP reader_end "));
-    assert!(trace.ends_with(" read=7"));
+    assert!(trace.ends_with(" socket_end=eof read=7"));
+    assert_eq!(s.media_socket_error(), None);
     assert!(!trace.contains("fixture"));
     assert_eq!(forwarded, 0);
+}
+
+#[cfg(all(windows, feature = "system-preview"))]
+#[tokio::test]
+async fn media_observer_distinguishes_peer_reset_from_dropped_pending_read() {
+    for reset in [false, true] {
+        let mut s = session();
+        s.media_trace = Some(Default::default());
+        let (mut client, mut peer) = pair().await;
+        let (reader, _writer) = client.split();
+        let mut reader = socket_observer::Observed::new(reader, s.media_trace.as_ref());
+        peer.write_all(b"fixture").await.unwrap();
+        reader.read_exact(&mut [0; 7]).await.unwrap();
+        if reset {
+            socket2::SockRef::from(&peer)
+                .set_linger(Some(Duration::ZERO))
+                .unwrap();
+            drop(peer);
+            let error = timeout(Duration::from_secs(2), reader.read_u8())
+                .await
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+            drop(reader);
+            assert_eq!(s.media_socket_error(), Some(error.kind()));
+            let (trace, _) = s.media_observation().unwrap();
+            let code = error.raw_os_error().expect("native Winsock error");
+            assert!(trace.ends_with(&format!(
+                " socket_end=ConnectionReset os_code={code} read=7"
+            )));
+        } else {
+            assert!(timeout(Duration::from_millis(50), reader.read_u8())
+                .await
+                .is_err());
+            drop(reader);
+            assert_eq!(s.media_socket_error(), None);
+            let (trace, _) = s.media_observation().unwrap();
+            assert!(trace.ends_with(" socket_end=unobserved read=7"));
+        }
+    }
 }
 
 #[test]

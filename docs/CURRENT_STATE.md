@@ -3,6 +3,15 @@
 ## Windows — System Preview 0.1.8 candidate, December 14
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
+[20:21–20:25, socket results](ROUTING_RESEARCH.md#x64-media-receive).
+The single GET stopped at 24,482/471,047 bytes. With an isolated
+60-second wait, 0/5 fresh CDN addresses delivered the animation. All
+five sockets stopped yielding data within 353 ms. No reset or EOF was
+observed before cancellation. Six native checks passed for the new
+diagnostic. No zapret, driver, route or service changes. Keep the
+production deadlines. Verify a full single response and the actual
+gallery before deployment. The location of the loss is still unknown.
+
 [20:01–20:19, failed connections](ROUTING_RESEARCH.md#x64-media-lifetime).
 Fixed three reproducible defects in browser peer selection, the shared
 relay and system TCP slot cleanup. All 65 selected native tests passed.
@@ -11,8 +20,7 @@ System Preview stalled at 24,472/471,047 bytes. No zapret, no Geph route,
 no install or network changes. SSH scratch directory removed.
 The busy browser socket can lose ACKs before teardown. A second single GET
 stalled at 23,590 bytes without unacknowledged writes or adapter errors.
-Aggregate drops were also present outside the transfer. Next, seek evidence
-specific to the failed connection at the interface before changing timers.
+Aggregate drops were also present outside the transfer.
 Do not treat retries, HTTP/1.1 or a range save as a desktop fix.
 
 [19:35–19:49, browser and HTTP/2](ROUTING_RESEARCH.md#x64-media-browser).

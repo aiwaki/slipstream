@@ -363,6 +363,8 @@ fn local_media_error(session: &Session, error: io::Error) -> io::Error {
             io::ErrorKind::UnexpectedEof,
             format!("{error} (upstream closed inside a TLS record)"),
         )
+    } else if let Some(kind) = session.media_socket_error() {
+        io::Error::new(kind, format!("{error} (upstream socket read: {kind:?})"))
     } else {
         error
     }

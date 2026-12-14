@@ -31,6 +31,12 @@ a stall to the upstream connection. A Windows error or short information
 buffer means that measurement is unavailable. TCP counts include TLS
 overhead, so compare only the HTTP body count to 471,047. A local read
 deadline and a timeout returned by the socket are reported separately.
+Read `socket_end` alongside the TLS error. An orderly close gives
+`eof`. A failed read gives its error kind and, when available, the
+numeric Winsock `os_code`. With `unobserved` the reader finished without
+seeing either. For example, a [local deadline](ROUTING_RESEARCH.md#x64-media-receive)
+can cancel a pending read and leave the TLS client reporting
+`UnexpectedEof` without any upstream close.
 
 For a browser gallery, count both failed and pending images. A busy
 HTTP/2 connection can carry several thumbnails. A single upstream reset

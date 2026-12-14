@@ -102,11 +102,37 @@ impl Snapshot {
     }
 }
 
+pub(crate) struct Report {
+    pub(super) counters: String,
+    pub(super) read_error: Option<io::ErrorKind>,
+}
+
+// Dropping the reader on a relay deadline is neither a socket timeout nor
+// an EOF. Never print the error message, which could contain peer details.
+#[derive(Clone, Copy)]
+enum ReadEnd {
+    Unobserved,
+    Eof,
+    Error(io::ErrorKind, Option<i32>),
+}
+
+impl ReadEnd {
+    fn describe(self) -> (String, Option<io::ErrorKind>) {
+        match self {
+            Self::Unobserved => ("unobserved".into(), None),
+            Self::Eof => ("eof".into(), None),
+            Self::Error(kind, Some(code)) => (format!("{kind:?} os_code={code}"), Some(kind)),
+            Self::Error(kind, None) => (format!("{kind:?}"), Some(kind)),
+        }
+    }
+}
+
 struct Trace<'a> {
     start: Instant,
     read: u64,
     last: Option<Snapshot>,
-    output: &'a OnceLock<String>,
+    terminal: ReadEnd,
+    output: &'a OnceLock<Report>,
 }
 
 pub(super) struct Observed<'a> {
@@ -115,7 +141,7 @@ pub(super) struct Observed<'a> {
 }
 
 impl<'a> Observed<'a> {
-    pub(super) fn new(reader: ReadHalf<'a>, output: Option<&'a OnceLock<String>>) -> Self {
+    pub(super) fn new(reader: ReadHalf<'a>, output: Option<&'a OnceLock<Report>>) -> Self {
         Self {
             reader,
             trace: output.map(|output| {
@@ -123,6 +149,7 @@ impl<'a> Observed<'a> {
                     start: Instant::now(),
                     read: 0,
                     last: None,
+                    terminal: ReadEnd::Unobserved,
                     output,
                 })
             }),
@@ -140,9 +167,16 @@ impl AsyncRead for Observed<'_> {
         let before = buf.filled().len();
         let result = Pin::new(&mut *reader).poll_read(cx, buf);
         if let Some(trace) = trace {
-            if matches!(result, Poll::Ready(Ok(()))) && buf.filled().len() > before {
-                trace.read += (buf.filled().len() - before) as u64;
-                trace.last = Some(Snapshot::sample(trace.start, reader));
+            match &result {
+                Poll::Ready(Ok(())) if buf.filled().len() > before => {
+                    trace.read += (buf.filled().len() - before) as u64;
+                    trace.last = Some(Snapshot::sample(trace.start, reader));
+                }
+                Poll::Ready(Ok(())) if buf.remaining() > 0 => trace.terminal = ReadEnd::Eof,
+                Poll::Ready(Err(error)) => {
+                    trace.terminal = ReadEnd::Error(error.kind(), error.raw_os_error());
+                }
+                _ => {}
             }
         }
         result
@@ -160,17 +194,35 @@ impl Drop for Observed<'_> {
             .as_ref()
             .map(|s| s.report("last_data"))
             .unwrap_or_else(|| "TCP no_data".into());
-        let _ = trace.output.set(format!(
-            "{last}\n{} read={}",
-            end.report("reader_end"),
-            trace.read
-        ));
+        let (terminal, read_error) = trace.terminal.describe();
+        let _ = trace.output.set(Report {
+            counters: format!(
+                "{last}\n{} socket_end={terminal} read={}",
+                end.report("reader_end"),
+                trace.read
+            ),
+            read_error,
+        });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn winsock_timeout_is_distinct_from_relay_cancellation() {
+        let kind = io::ErrorKind::TimedOut;
+        assert_eq!(
+            ReadEnd::Error(kind, Some(10060)).describe(),
+            ("TimedOut os_code=10060".into(), Some(kind))
+        );
+        assert_eq!(
+            ReadEnd::Error(kind, None).describe(),
+            ("TimedOut".into(), Some(kind))
+        );
+        assert_eq!(ReadEnd::Unobserved.describe(), ("unobserved".into(), None));
+    }
 
     #[test]
     fn snapshot_separates_unacked_writes_from_missing_tcp_info() {

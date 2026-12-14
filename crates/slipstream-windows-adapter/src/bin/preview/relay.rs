@@ -120,7 +120,7 @@ pub(super) struct Session {
     stats: Mutex<Stats>,
     // Only the single public sticker check owns this slot.
     #[cfg(all(windows, feature = "system-preview"))]
-    pub(crate) media_trace: Option<std::sync::OnceLock<String>>,
+    pub(crate) media_trace: Option<std::sync::OnceLock<socket_observer::Report>>,
     learning: Mutex<Learning>,
     discord_checked: tokio::sync::Mutex<bool>,
     geph: Option<Geph>,
@@ -150,7 +150,13 @@ impl Session {
     #[allow(dead_code)] // Only reported by the system preview.
     pub(crate) fn media_observation(&self) -> Option<(&str, u64)> {
         let report = self.media_trace.as_ref()?.get()?;
-        Some((report, self.stats.lock().unwrap().received))
+        Some((&report.counters, self.stats.lock().unwrap().received))
+    }
+
+    #[cfg(all(windows, feature = "system-preview"))]
+    #[allow(dead_code)] // Only reported by the single system media check.
+    pub(crate) fn media_socket_error(&self) -> Option<io::ErrorKind> {
+        self.media_trace.as_ref()?.get()?.read_error
     }
 
     pub(super) fn new(local: SocketAddr, token: &str, geph: Option<Geph>) -> Self {

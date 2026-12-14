@@ -1,5 +1,41 @@
 # Routing Research Notes
 
+<a id="x64-media-receive"></a>
+## Windows Discord · Socket result during a stalled transfer, December 14
+
+20:21–20:25, native x64 over SSH. The standard account could read the
+receive statistics setting on the app's own CDN connection. Collection
+was off. No reassembly or duplicate ACK counters were available. No
+collection was enabled. The preflight found no zapret, winws, winws2,
+WinDivert or WinDivert14. External Geph processes were left alone.
+
+An upstream reset can appear as a short TLS stream at the in-memory
+client. The [observer](../crates/slipstream-windows-adapter/src/bin/preview/relay/socket_observer.rs)
+now records the socket read result before the reader is dropped.
+Six native checks passed, including a real loopback reset, orderly close
+and cancellation. Both preview targets passed strict cross-Clippy.
+
+The normal single GET stopped at 24,482/471,047 body bytes. The last
+read was at 224 ms. The local deadline fired after 5,013 ms without
+HTTP progress. All 29,940 encrypted bytes read were forwarded.
+
+A separate test build allowed 60 seconds of silence in the same early
+partial record. Five simultaneous requests used one fresh connection
+per distinct IPv4 address in a single validated answer, independent
+sessions, the same uplink and the same public animation. No retries or
+ranges. The five body counts were 23,601, 23,612, 23,633, 24,476 and
+24,478. Last reads were at 227–353 ms. In all five cases, Windows still
+reported an established socket, an empty readable queue, zero outstanding
+sends and no read error or EOF when the local deadline ended the test.
+All encrypted bytes read reached the client. This rules out a short
+five-second pause for these samples. It does not locate the loss on
+the path or establish that a server closed the connection.
+
+Production timers were unchanged. Remote scratch files were removed.
+Local evidence under `crates/slipstream-windows-adapter/target/dist/system-preview/media018/`
+includes `estats-x64/estats.log`, `receive-x64/{native-observer,system-check,xwin-clippy}.log`
+and `window-x64/late-transfer.log`.
+
 <a id="x64-media-lifetime"></a>
 ## Windows Discord · Socket lifetime and incomplete images, December 14
 
