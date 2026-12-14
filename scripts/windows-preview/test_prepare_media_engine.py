@@ -1,0 +1,96 @@
+"""Offline packaging checks using synthetic PE headers and local ZIP fixtures."""
+import hashlib
+import json
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import build_system
+import prepare_media_engine as engine
+
+
+def pe(machine=0x8664, dll=False):
+    return b"MZ" + bytes(58) + struct.pack(
+        "<I4sH16xHH", 64, b"PE\0\0", machine, 0x2002 if dll else 2, 0x20B
+    )
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class PrepareTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.exe = root / "input.exe"
+        self.wt, self.wd, self.out = root / "wintun.zip", root / "wd.zip", root / "out"
+        self.exe.write_bytes(pe() + engine.ENGINE_MARKER + b"WinDivert.dll")
+        dll = pe(dll=True)
+        pins = json.loads(build_system.SOURCE.read_bytes())
+        arch = pins["architectures"]["x86_64"]
+        arch.update(length=len(dll), sha256=digest(dll))
+        pins["license"]["sha256"] = digest(b"license")
+        with zipfile.ZipFile(self.wt, "w") as archive:
+            archive.writestr(arch["path"], dll)
+            archive.writestr(pins["license"]["path"], b"license")
+        raw = self.wt.read_bytes()
+        pins.update(archive_length=len(raw), archive_sha256=digest(raw))
+        source = root / "SOURCE.json"
+        source.write_text(json.dumps(pins), encoding="utf-8")
+        self.enterContext(patch.object(build_system, "SOURCE", source))
+        with zipfile.ZipFile(self.wd, "w") as archive:
+            for name in ("x64/WinDivert.dll", "x64/WinDivert64.sys", "LICENSE",
+                         "x86/WinDivert.dll", "x64/winws.exe", "x64/test.exe", "../outside"):
+                archive.writestr("WinDivert-2.2.2-A/" + name, name.encode())
+        raw = self.wd.read_bytes()
+        self.enterContext(patch.multiple(engine, WINDIVERT_LENGTH=len(raw),
+                                         WINDIVERT_SHA256=digest(raw)))
+
+    def prepare(self):
+        engine.prepare(self.exe, self.wt, self.wd, self.out)
+
+    def test_exact_payload_and_no_reuse(self):
+        self.prepare()
+        files = {path.relative_to(self.out).as_posix(): path.read_bytes()
+                 for path in self.out.rglob("*") if path.is_file()}
+        self.assertEqual(files, {
+            "slipstream-windows-system.exe": self.exe.read_bytes(),
+            "wintun-0.14.1.zip": self.wt.read_bytes(),
+            "wintun.dll": pe(dll=True),
+            "LICENSE.txt": b"license",
+            "media-driver/WinDivert.dll": b"x64/WinDivert.dll",
+            "media-driver/WinDivert64.sys": b"x64/WinDivert64.sys",
+            "media-driver/LICENSE": b"LICENSE",
+        })
+        sentinel = self.out / "media-driver" / "LICENSE"
+        sentinel.write_bytes(b"keep")
+        with self.assertRaises(FileExistsError):
+            self.prepare()
+        self.assertEqual(sentinel.read_bytes(), b"keep")
+
+    def test_rejects_wrong_clients_without_leaving_output(self):
+        good = self.exe.read_bytes()
+        for data in (pe(), pe(0xAA64) + engine.ENGINE_MARKER, pe(dll=True) + engine.ENGINE_MARKER,
+                     good + b"SLIPSTREAM_INTERNAL_PACKET_CHECK_V1", good + b"--check-discord-packets",
+                     good + b"WINWS.exe", good + "WinWS2.exe".encode("utf-16-le")):
+            with self.subTest(data=data):
+                self.exe.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    self.prepare()
+                self.assertFalse(self.out.exists())
+
+    def test_archive_changes_fail_before_output(self):
+        for path in (self.wt, self.wd):
+            original = path.read_bytes()
+            path.write_bytes(b"!" + original[1:])
+            with self.assertRaises(ValueError):
+                self.prepare()
+            self.assertFalse(self.out.exists())
+            path.write_bytes(original)
+
+
+if __name__ == "__main__":
+    unittest.main()

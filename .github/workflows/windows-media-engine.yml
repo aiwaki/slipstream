@@ -1,0 +1,36 @@
+name: windows-media-engine
+
+on:
+  push:
+    branches: [codex/windows-desktop]
+    paths:
+      - ".github/workflows/windows-media-engine.yml"
+      - "crates/slipstream-windows-adapter/Cargo.*"
+      - "crates/slipstream-windows-adapter/build.rs"
+      - "crates/slipstream-windows-adapter/src/bin/system/**"
+      - "scripts/windows-preview/build.py"
+      - "scripts/windows-preview/build_system.py"
+      - "scripts/windows-preview/prepare_media_engine.py"
+      - "scripts/windows-preview/test_media_engine_lifecycle.ps1"
+      - "vendor/wintun/SOURCE.json"
+
+permissions:
+  contents: read
+
+jobs:
+  lifecycle:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable-2026-06-30
+        with:
+          toolchain: stable
+      - name: Verify native x64 driver cleanup after exit and parent termination
+        shell: pwsh
+        env:
+          MEDIA_RUNNER: ${{ runner.environment }}
+          SLIPSTREAM_WINDOWS_DISPOSABLE_CI: "1"
+        run: ./scripts/windows-preview/test_media_engine_lifecycle.ps1

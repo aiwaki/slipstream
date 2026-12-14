@@ -196,7 +196,7 @@ fn short_vector<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
     take(input, size)
 }
 
-fn hello(mut body: &[u8]) -> Option<String> {
+pub(super) fn hello(mut body: &[u8]) -> Option<String> {
     // At most 16 KiB, so the high byte of the 24-bit length must be zero.
     if take(&mut body, 2)? != [1, 0]
         || usize::from(word(&mut body)?) != body.len()

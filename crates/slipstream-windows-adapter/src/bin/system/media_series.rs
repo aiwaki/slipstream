@@ -10,11 +10,23 @@ pub(super) enum Probe {
     Control,
     Relay,
     #[cfg(all(
+        feature = "media-engine",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    Engine,
+    #[cfg(all(
         feature = "packet-check",
         any(test, all(windows, target_arch = "x86_64"))
     ))]
     Reference,
 }
+
+#[cfg(all(
+    feature = "media-engine",
+    any(test, all(windows, target_arch = "x86_64"))
+))]
+pub(super) const ENGINE_ORDER: [Probe; 4] =
+    [Probe::Relay, Probe::Engine, Probe::Engine, Probe::Relay];
 
 pub(super) struct Sample {
     pub elapsed: Duration,
@@ -55,8 +67,15 @@ pub(super) async fn compare(
     if order.is_empty() || dest.port() != 443 || !crate::public_ip(*dest.ip()) {
         return Err(io::Error::other("Invalid media comparison"));
     }
+    #[cfg(all(
+        feature = "media-engine",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    if order.contains(&Probe::Engine) && order != ENGINE_ORDER {
+        return Err(io::Error::other("Expected B-D-D-B engine comparison"));
+    }
     let mut summary = Vec::new();
-    let mut complete = true;
+    let mut verified = Vec::new();
     for &probe in order {
         validate()?;
         let Sample { elapsed, response } = match (measure(probe, dest).await, validate()) {
@@ -70,11 +89,11 @@ pub(super) async fn compare(
             (Ok(sample), Ok(())) => sample,
         };
         let outcome = match response {
-            Ok(()) => format!("{} bytes, SHA-256 verified", super::media_check::SIZE),
-            Err(error) => {
-                complete = false;
-                format!("failed ({error})")
+            Ok(()) => {
+                verified.push(probe);
+                format!("{} bytes, SHA-256 verified", super::media_check::SIZE)
             }
+            Err(error) => format!("failed ({error})"),
         };
         summary.push(format!("{probe:?} {} ms: {outcome}", elapsed.as_millis()));
     }
@@ -84,13 +103,34 @@ pub(super) async fn compare(
     }
     report.push('.');
     #[cfg(all(
+        feature = "media-engine",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    if order == ENGINE_ORDER {
+        // A failed baseline transfer is valid evidence. A failed setup or
+        // post-check invalidates the run before we can reach this verdict.
+        let engine = verified.iter().filter(|&&p| p == Probe::Engine).count();
+        let relay = verified.len() - engine;
+        report.push_str(&format!(" Engine (D) {engine}/2, Relay (B) {relay}/2."));
+        if engine != 2 {
+            report.push_str(" Engine must verify both transfers.");
+            return Err(io::Error::other(report));
+        }
+        report.push_str(match relay {
+            0 => " Only Engine completed the transfers in this run.",
+            1 => " Relay also completed one transfer. Engine advantage unconfirmed.",
+            _ => " All four transfers completed. No Engine advantage established.",
+        });
+        return Ok(report);
+    }
+    #[cfg(all(
         feature = "packet-check",
         any(test, all(windows, target_arch = "x86_64"))
     ))]
     if order.contains(&Probe::Reference) {
         report.push_str(" Driver removed.");
     }
-    if complete {
+    if verified.len() == order.len() {
         Ok(report)
     } else {
         Err(io::Error::other(report))
@@ -172,6 +212,93 @@ mod tests {
                 assert_eq!(report.matches("short body").count(), 1);
             }
         }
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[tokio::test]
+    async fn engine_requires_two_verified_transfers_independently_of_relay() {
+        use Probe::{Engine, Relay};
+        for successes in 0u8..16 {
+            let mut observed = Vec::new();
+            let mut checks = 0;
+            let result = compare(
+                DEST,
+                &ENGINE_ORDER,
+                || {
+                    checks += 1;
+                    Ok(())
+                },
+                async |probe, dest| {
+                    assert_eq!(dest, DEST);
+                    let mut sample = ok();
+                    if successes & (1 << observed.len()) == 0 {
+                        sample.response = Err(io::Error::other("short body"));
+                    }
+                    observed.push(probe);
+                    Ok(sample)
+                },
+            )
+            .await;
+            assert_eq!(observed, [Relay, Engine, Engine, Relay]);
+            assert_eq!(checks, 8);
+            let d = (successes & 0b0110).count_ones();
+            let b = (successes & 0b1001).count_ones();
+            assert_eq!(result.is_ok(), d == 2);
+            let report = result.unwrap_or_else(|e| e.to_string());
+            assert!(report.contains(&format!("Engine (D) {d}/2, Relay (B) {b}/2.")));
+            assert_eq!(report.matches("SHA-256 verified").count(), (d + b) as usize);
+            assert_eq!(report.matches("short body").count(), (4 - d - b) as usize);
+            assert!(report.contains(match (d, b) {
+                (2, 0) => "Only Engine",
+                (2, 1) => "Engine advantage unconfirmed",
+                (2, 2) => "No Engine advantage established",
+                _ => "Engine must verify both transfers",
+            }));
+        }
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[tokio::test]
+    async fn malformed_engine_orders_never_start_a_comparison() {
+        use Probe::{Control, Engine, Relay};
+        for order in [
+            &[Engine][..],
+            &[Relay, Engine],
+            &[Engine, Relay, Relay, Engine],
+            &[Control, Engine, Engine, Control],
+            &[Relay, Engine, Engine, Relay, Relay],
+        ] {
+            let err = compare(
+                DEST,
+                order,
+                || panic!("unexpected validation"),
+                async |_, _| panic!("unexpected request"),
+            )
+            .await
+            .unwrap_err();
+            assert!(err.to_string().contains("B-D-D-B"));
+        }
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[tokio::test]
+    async fn invalid_last_relay_setup_discards_two_engine_successes() {
+        let mut attempts = 0;
+        let err = compare(
+            DEST,
+            &ENGINE_ORDER,
+            || Ok(()),
+            async |_, _| {
+                attempts += 1;
+                if attempts == 4 {
+                    return Err(io::Error::other("invalid endpoint"));
+                }
+                Ok(ok())
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.to_string(), "invalid endpoint");
     }
 
     #[tokio::test]

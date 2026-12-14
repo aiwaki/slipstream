@@ -16,6 +16,11 @@ publication of incomplete files. Native x64 passed 41 selected tests.
 Elevated SSH is available outside the interactive desktop. No zapret,
 Geph, user deployment or route changes in these trials.
 
+**In progress** — an isolated native x64 media-engine comparison uses
+one exclusive client socket and read-only WinDivert feedback. Verify
+normal and forced parent termination on disposable Windows first.
+No new physical transfer result yet. See [decision](DECISIONS.md#windows-media-engine).
+
 **Next** — require a complete single HTTPS response on this uplink
 in both orders with a new standalone approach. Wintun, the Edge gallery,
 Discord Desktop, voice and streams remain open. No automatic replay.

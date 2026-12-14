@@ -1,5 +1,24 @@
 # Decisions
 
+<a id="windows-media-engine"></a>
+### 2026-12-14 — Windows x64, isolated Discord media engine
+
+Separate the internal `media-engine` feature from the existing reference
+lab and ordinary releases. Use only the official pinned WinDivert x64 DLL
+and signed driver alongside Wintun. No reference executable, profiles,
+packet injection, proxy or DNS edits. The driver owner exits on parent
+death, pipe close or lease expiry. Qualify cleanup after normal and forced
+parent exit in disposable Windows before running on a physical machine.
+
+`--compare-discord-engine` owns its four connections to one public
+sticker on a freshly resolved peer. Verify the local relay and the new
+engine in both orders. The engine releases the second part of the unmodified
+TLS record only after observing the first TCP payload on its own socket.
+No URLs, account access, packet logs, retries, Geph or live adapter. Fail
+the experiment on a missing observation or cleanup error. Require both
+engine responses to pass full HTTP 200, length and SHA-256 checks before
+considering use in the system relay. Leave other connections unchanged.
+
 ### 2026-12-14 — Windows Discord asset retries
 
 If two asset transfers passed 256 KiB and the preferred one fails,

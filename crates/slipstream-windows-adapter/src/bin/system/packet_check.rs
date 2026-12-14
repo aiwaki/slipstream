@@ -3,7 +3,7 @@
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod child;
 #[cfg(not(test))]
-mod driver;
+use crate::driver;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod stage;
 
@@ -53,20 +53,8 @@ pub(super) async fn interruptible<T>(
     }
 }
 
-// A signalled process handle can precede release of the image file.
-// Retry only deletion of an owned file, never activation or a transfer.
-#[cfg(any(test, windows))]
-fn release_image(mut remove: impl FnMut() -> io::Result<()>) -> io::Result<()> {
-    for delay in [20, 50, 100, 200, 400, 800] {
-        match remove() {
-            Err(error) if matches!(error.raw_os_error(), Some(5 | 32)) => {
-                std::thread::sleep(std::time::Duration::from_millis(delay));
-            }
-            other => return other,
-        }
-    }
-    remove()
-}
+#[cfg(test)]
+use crate::release_image;
 
 // WinDivert's local/remote fields are direction-independent at NETWORK.
 // Match both directions of this one reservation including the handshake.

@@ -249,7 +249,16 @@ impl Baseline {
     }
 }
 impl Uplink {
-    #[cfg(all(feature = "packet-check", target_arch = "x86_64", not(test)))]
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    pub(super) fn index(&self) -> u32 {
+        self.iface.index
+    }
+
+    #[cfg(all(
+        any(feature = "packet-check", feature = "media-engine"),
+        target_arch = "x86_64",
+        not(test)
+    ))]
     pub(super) fn reserve_check(&self, dest: SocketAddrV4) -> io::Result<(Socket, Ipv4Addr)> {
         let socket = self.socket(*dest.ip(), Type::STREAM)?;
         Self::exclusive(&socket)?;

@@ -6,7 +6,10 @@ mod api;
 mod directories;
 mod interface;
 
-#[cfg(all(feature = "packet-check", target_arch = "x86_64"))]
+#[cfg(all(
+    any(feature = "packet-check", all(feature = "media-engine", not(test))),
+    target_arch = "x86_64"
+))]
 pub(super) use directories::pin_directories;
 
 #[cfg(not(test))]
@@ -88,7 +91,7 @@ pub(super) fn check_architecture(mode: &crate::Mode) -> io::Result<bool> {
 }
 
 #[cfg(not(test))]
-fn require_elevation() -> io::Result<()> {
+pub(super) fn require_elevation() -> io::Result<()> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Security::{
         GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
@@ -162,7 +165,10 @@ pub(super) struct Tun {
 
 #[cfg(not(test))]
 impl Tun {
-    #[cfg(all(feature = "packet-check", target_arch = "x86_64"))]
+    #[cfg(all(
+        any(feature = "packet-check", feature = "media-engine"),
+        target_arch = "x86_64"
+    ))]
     pub(super) fn exclusive_check() -> io::Result<OwnedHandle> {
         check_architecture(&crate::Mode::Start)?;
         require_elevation()?;

@@ -49,7 +49,7 @@ fn device_present() -> io::Result<bool> {
     }
 }
 
-pub(super) fn absent() -> io::Result<()> {
+pub(crate) fn absent() -> io::Result<()> {
     let manager = Handle::new(unsafe { OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT) })?;
     for (name, label) in [(NAME, "WinDivert"), (w!("WinDivert14"), "WinDivert14")] {
         let handle = unsafe { OpenServiceW(manager.0, name, SERVICE_QUERY_STATUS) };
@@ -88,14 +88,14 @@ pub(super) fn absent() -> io::Result<()> {
     Ok(())
 }
 
-pub(super) struct Driver {
+pub(crate) struct Driver {
     service: Option<Handle>,
     marked: bool,
     started: bool,
 }
 
 impl Driver {
-    pub(super) fn start(dir: &Path) -> io::Result<Self> {
+    pub(crate) fn start(dir: &Path) -> io::Result<Self> {
         absent()?;
         let path: Vec<u16> = dir
             .join("WinDivert64.sys")
@@ -204,7 +204,7 @@ impl Driver {
         result
     }
 
-    pub(super) fn close(mut self) -> io::Result<()> {
+    pub(crate) fn close(mut self) -> io::Result<()> {
         self.cleanup()
     }
 }

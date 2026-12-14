@@ -9,6 +9,7 @@ publish = false
 
 [features]
 # Local qualification only. No driver or third-party engine in either preview.
+media-engine = ["system-preview", "windows-sys/Win32_System_Pipes"]
 packet-check = ["system-preview", "windows-sys/Win32_System_Pipes"]
 system-preview = [
   "browser-preview",

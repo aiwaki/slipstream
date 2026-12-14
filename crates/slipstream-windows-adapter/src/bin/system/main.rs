@@ -1,8 +1,27 @@
-//! Foreground system preview. No SCM, persistence, system proxy or DNS edits.
+//! Foreground system preview. No persistence, system proxy or DNS edits.
+//! Separate internal x64 checks can temporarily own a signed driver.
 #[cfg(any(windows, test))]
 mod datagrams;
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    any(feature = "packet-check", feature = "media-engine"),
+    not(test)
+))]
+mod driver;
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    any(feature = "packet-check", all(feature = "media-engine", not(test)))
+))]
+mod driver_stage;
 #[cfg(any(windows, test))]
 mod media_check;
+#[cfg(all(
+    feature = "media-engine",
+    any(test, all(windows, target_arch = "x86_64"))
+))]
+mod media_engine;
 #[cfg(any(windows, test))]
 mod media_save;
 #[cfg(any(windows, test))]
@@ -73,6 +92,21 @@ fn public_ip(ip: std::net::Ipv4Addr) -> bool {
 enum Mode {
     Check,
     CheckDiscordMedia,
+    #[cfg(all(
+        feature = "media-engine",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    CompareEngine,
+    #[cfg(all(
+        feature = "media-engine",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    EngineOwner,
+    #[cfg(all(
+        feature = "media-engine",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    EngineLifecycle,
     CompareDiscordMedia,
     OrderedMedia(&'static [Probe]),
     #[cfg(all(
@@ -105,6 +139,21 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
     let mode = match args.next().as_deref().map(std::ffi::OsStr::to_str) {
         None | Some(Some("--check")) => Mode::Check,
         Some(Some("--check-discord-media")) => Mode::CheckDiscordMedia,
+        #[cfg(all(
+            feature = "media-engine",
+            any(test, all(windows, target_arch = "x86_64"))
+        ))]
+        Some(Some("--compare-discord-engine")) => Mode::CompareEngine,
+        #[cfg(all(
+            feature = "media-engine",
+            any(test, all(windows, target_arch = "x86_64"))
+        ))]
+        Some(Some("--media-engine-owner")) => Mode::EngineOwner,
+        #[cfg(all(
+            feature = "media-engine",
+            any(test, all(windows, target_arch = "x86_64"))
+        ))]
+        Some(Some("--media-engine-lifecycle")) => Mode::EngineLifecycle,
         Some(Some("--trial-discord-media")) => Mode::TrialDiscordMedia,
         Some(Some("--compare-discord-media")) => {
             match args.next().as_deref().map(std::ffi::OsStr::to_str) {
@@ -252,6 +301,21 @@ fn no_implicit_activation_or_unbounded_trial() {
     let trial = parse("--trial 90").unwrap();
     assert_eq!(trial.mode, Mode::Trial);
     assert!(trial.geph.is_none());
+    for flag in [
+        "--compare-discord-engine",
+        "--media-engine-owner",
+        "--media-engine-lifecycle",
+    ] {
+        assert_eq!(parse(flag).is_ok(), cfg!(feature = "media-engine"));
+        for extra in [
+            "--start",
+            "--geph-exe C:\\test.exe --geph-socks-port 8080",
+            "https://example.com/",
+            "--check",
+        ] {
+            assert!(parse(&format!("{flag} {extra}")).is_err());
+        }
+    }
     let media = parse("--trial-discord-media").unwrap();
     assert_eq!(media.mode, Mode::TrialDiscordMedia);
     assert!(media.geph.is_none());
@@ -302,6 +366,28 @@ fn no_implicit_activation_or_unbounded_trial() {
     ] {
         assert!(parse(args).is_err());
     }
+}
+
+// A signalled process handle can precede release of the image file.
+// Retry only deletion of an owned file, never activation or a transfer.
+#[cfg(any(
+    all(test, feature = "packet-check"),
+    all(
+        windows,
+        target_arch = "x86_64",
+        any(feature = "packet-check", all(not(test), feature = "media-engine"))
+    )
+))]
+fn release_image(mut remove: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    for delay in [20, 50, 100, 200, 400, 800] {
+        match remove() {
+            Err(error) if matches!(error.raw_os_error(), Some(5 | 32)) => {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+            }
+            other => return other,
+        }
+    }
+    remove()
 }
 
 fn main() -> std::io::Result<()> {

@@ -309,7 +309,10 @@ struct AuthenticodeEvidence {
 
 /// The separate x64 lab also pins the complete driver SHA-256 before this
 /// OS check. A valid signature alone never authorizes a different binary.
-#[cfg(all(feature = "packet-check", target_arch = "x86_64"))]
+#[cfg(all(
+    any(feature = "packet-check", feature = "media-engine"),
+    target_arch = "x86_64"
+))]
 pub fn open_lab_dependency(path: &Path, length: u64, digest: &str) -> std::io::Result<File> {
     let error = |e: WindowsPacketAdapterCollectorError| {
         std::io::Error::other(format!("Lab dependency: {e:?}"))

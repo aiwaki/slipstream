@@ -132,11 +132,12 @@ pub(super) async fn trial(
             return Err(io::Error::other("Wintun trial interrupted or expired"));
         }
         pair = requests => {
-            if done(stop) {
-                return Err(io::ErrorKind::Interrupted.into());
-            }
+            let interrupted = done(stop);
             CANCEL.store(true, Relaxed);
             driver.await?;
+            if interrupted {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             pair?
         }
     };

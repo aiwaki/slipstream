@@ -1,0 +1,143 @@
+use super::{driver, first_write, observe::Observer, owner::Owner, Flow};
+use crate::{
+    media_check::{self, CheckProgress},
+    media_series::{self, Probe, Sample, ENGINE_ORDER},
+    runtime::{sample_connected, MEDIA_CONNECT},
+    uplink::Baseline,
+};
+use std::{
+    io::{self, Write},
+    net::{SocketAddr, SocketAddrV4},
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{copy_bidirectional, AsyncReadExt, AsyncWriteExt},
+    net::TcpSocket,
+    time::timeout,
+};
+
+// No packet can match this test. The disposable CI also kills this process
+// after the ready marker and verifies that the owner notices and cleans up.
+pub(in crate::media_engine) fn lifecycle_test_allowed() -> bool {
+    std::env::var("SLIPSTREAM_WINDOWS_DISPOSABLE_CI").as_deref() == Ok("1")
+        && std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+}
+pub(crate) fn lifecycle(dir: &Path) -> io::Result<()> {
+    if !lifecycle_test_allowed() {
+        return Err(io::Error::other("Disposable CI only"));
+    }
+    let mut owner = Owner::start(dir)?;
+    let handle = Observer::open(dir, None)?;
+    owner.running()?;
+    println!("MEDIA_ENGINE_READY");
+    io::stdout().flush()?;
+    std::thread::sleep(Duration::from_secs(3));
+    handle.close()?;
+    owner.close()?;
+    driver::absent()
+}
+
+fn cancelled(cancel: &AtomicBool) -> io::Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    Ok(())
+}
+
+pub(crate) async fn compare(
+    dir: &Path,
+    base: &Baseline,
+    dest: SocketAddrV4,
+    cancel: &AtomicBool,
+) -> io::Result<String> {
+    media_series::compare(dest,&ENGINE_ORDER,||{
+        cancelled(cancel)?;
+        base.unchanged(None)?;
+        driver::absent()
+    },async |probe,peer|{
+        let attempt=async{
+            match probe{
+                Probe::Relay=>{
+                    let socket=base.uplink.tcp_socket(peer)?;
+                    media_series::ordinary_sample(socket.connect(peer.into()),MEDIA_CONNECT,
+                        async |remote| sample_connected(peer,remote,probe).await).await
+                }
+                Probe::Engine=>measure(dir,base,peer).await,
+                _=>Err(io::Error::other("Unexpected media engine comparison leg")),
+            }
+        };
+        tokio::select!{
+            result=attempt=>result,
+            _=async{while !cancel.load(Ordering::Relaxed){tokio::time::sleep(Duration::from_millis(40)).await;}}=>Err(io::ErrorKind::Interrupted.into()),
+        }
+    }).await
+}
+
+async fn measure(dir: &Path, base: &Baseline, peer: SocketAddrV4) -> io::Result<Sample> {
+    let (reservation, source) = base.uplink.reserve_check(peer)?;
+    let local = reservation
+        .local_addr()?
+        .as_socket_ipv4()
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let flow = Flow::new(base.uplink.index(), source, local, peer)?;
+    let socket = TcpSocket::from_std_stream(reservation.try_clone()?.into());
+    let mut owner = Owner::start(dir)?;
+    let transfer = async {
+        base.unchanged(None)?;
+        owner.running()?;
+        let mut remote = timeout(MEDIA_CONNECT, socket.connect(peer.into())).await??;
+        if remote.local_addr()? != SocketAddr::V4(local)
+            || remote.peer_addr()? != SocketAddr::V4(peer)
+        {
+            return Err(io::Error::other("Media engine socket mismatch"));
+        }
+        remote.set_nodelay(true)?;
+        let session = crate::relay::Session::new(SocketAddr::from(([127, 0, 0, 1], 0)), "", None);
+        let policy = session
+            .classify(media_check::HOST)
+            .filter(crate::adaptive::discord_asset)
+            .ok_or_else(|| io::Error::other("Discord media policy unavailable"))?;
+        crate::relay::configure_media_retransmission(&remote, &policy);
+        let observer = Observer::open(dir, Some(&flow))?;
+        let mut progress = CheckProgress::default();
+        let start = Instant::now();
+        let mut seen = Err(io::Error::other("No confirmed first write"));
+        let exchange = media_check::media_exchange(
+            async |client| media_check::fetch(client, &mut progress).await,
+            async |mut stream| {
+                let mut header = [0; 5];
+                stream.read_exact(&mut header).await?;
+                let len = usize::from(u16::from_be_bytes([header[3], header[4]]));
+                if !(4..=16384).contains(&len) {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                let mut record = header.to_vec();
+                record.resize(5 + len, 0);
+                stream.read_exact(&mut record[5..]).await?;
+                let (head, tail) = record.split_at(first_write(&record)?);
+                remote.write_all(head).await?;
+                seen = observer.confirm(&flow, head);
+                if seen.is_err() {
+                    return Err(io::Error::other("Unconfirmed first write"));
+                }
+                remote.write_all(tail).await?;
+                copy_bidirectional(&mut stream, &mut remote).await?;
+                Ok(())
+            },
+        );
+        let response = timeout(Duration::from_secs(18), exchange)
+            .await
+            .unwrap_or_else(|_| Err(progress.deadline_error()));
+        let elapsed = start.elapsed();
+        observer.close()?;
+        owner.running()?;
+        seen?;
+        Ok(Sample { elapsed, response })
+    }
+    .await;
+    owner.close()?;
+    drop(reservation);
+    transfer
+}

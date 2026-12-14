@@ -38,12 +38,11 @@ unsafe extern "system" fn cancel(kind: u32) -> i32 {
         return 0;
     }
     CANCEL.store(true, Relaxed);
-    // Windows terminates a closing console process when the handler returns.
+    // A close can arrive during interface setup. Allow both five-second
+    // interface waits and the final route check. Windows may end us sooner.
     if kind == CTRL_CLOSE_EVENT {
-        for _ in 0..180 {
-            if CLOSED.load(Relaxed) {
-                break;
-            }
+        let deadline = Instant::now() + Duration::from_secs(11);
+        while !CLOSED.load(Relaxed) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -203,24 +202,6 @@ async fn pump(
     stop: Option<Instant>,
 ) -> io::Result<()> {
     let mut flows = JoinSet::new();
-    let mut stack = Stack::new(ADDRESS);
-    let mut udp = Datagrams::default();
-    let mut reported = udp.discovery;
-    let mut report_discovery = |udp: &Datagrams| {
-        let d = udp.discovery;
-        if d != reported {
-            let _ = writeln!(
-                io::stdout(),
-                "Discord IP discovery | requests {} sent {} replies {} queued {} rebound {}",
-                d.requests,
-                d.sent,
-                d.replies,
-                d.queued,
-                d.rebound
-            );
-            reported = d;
-        }
-    };
     let mut last_ends = Default::default();
     let mut report_tls = || {
         let e = gateway.session.relay_ends();
@@ -242,6 +223,42 @@ async fn pump(
                 e.cancelled,
             );
             last_ends = e;
+        }
+    };
+    // Keep ownership outside the fallible loop. Even a route mismatch or
+    // a failed receive must drop every upstream socket before tun.close().
+    let result = pump_packets(tun, base, &gateway, stop, &mut flows, &mut report_tls).await;
+    flows.shutdown().await;
+    if gateway.media_scope.is_none() {
+        report_tls();
+    }
+    result
+}
+
+async fn pump_packets(
+    tun: &mut Tun,
+    base: &Baseline,
+    gateway: &Arc<Gateway>,
+    stop: Option<Instant>,
+    flows: &mut JoinSet<()>,
+    report_tls: &mut impl FnMut(),
+) -> io::Result<()> {
+    let mut stack = Stack::new(ADDRESS);
+    let mut udp = Datagrams::default();
+    let mut reported = udp.discovery;
+    let mut report_discovery = |udp: &Datagrams| {
+        let d = udp.discovery;
+        if d != reported {
+            let _ = writeln!(
+                io::stdout(),
+                "Discord IP discovery | requests {} sent {} replies {} queued {} rebound {}",
+                d.requests,
+                d.sent,
+                d.replies,
+                d.queued,
+                d.rebound
+            );
+            reported = d;
         }
     };
     let mut check = Instant::now();
@@ -314,10 +331,6 @@ async fn pump(
         }
     }
     report_discovery(&udp);
-    flows.shutdown().await;
-    if gateway.media_scope.is_none() {
-        report_tls();
-    }
     Ok(())
 }
 
@@ -560,7 +573,17 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     let dir = exe
         .parent()
         .ok_or_else(|| io::Error::other("missing binary directory"))?;
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    if opts.mode == Mode::EngineOwner {
+        crate::wintun::require_elevation()?;
+        return crate::media_engine::guard(dir);
+    }
     Tun::verify(dir)?;
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    if opts.mode == Mode::EngineLifecycle {
+        let _instance = Tun::exclusive_check()?;
+        return crate::media_engine::lifecycle(dir);
+    }
     let base = Baseline::read()?;
     let geph = opts
         .geph
@@ -607,6 +630,27 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
             })
             .await?;
             ordered_media(&base, dest, order, Some(dir)).await
+        });
+        CLOSED.store(true, Relaxed);
+        runtime.shutdown_background();
+        return result;
+    }
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    if opts.mode == Mode::CompareEngine {
+        writeln!(io::stdout(), "SLIPSTREAM_INTERNAL_MEDIA_ENGINE_V1")?;
+        let _instance = Tun::exclusive_check()?;
+        if unsafe { SetConsoleCtrlHandler(Some(cancel), 1) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let result = runtime.block_on(async {
+            gateway
+                .session
+                .classify(crate::media_check::HOST)
+                .filter(crate::adaptive::discord_asset)
+                .ok_or_else(|| io::Error::other("Expected local Discord CDN policy"))?;
+            let dest = timeout(MEDIA_CONNECT, media_target()).await??;
+            let report = crate::media_engine::compare(dir, &base, dest, &CANCEL).await?;
+            writeln!(io::stdout(), "{report} Desktop not tested.")
         });
         CLOSED.store(true, Relaxed);
         runtime.shutdown_background();
@@ -669,36 +713,59 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     if unsafe { SetConsoleCtrlHandler(Some(cancel), 1) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    let mut tun = Tun::open(dir)?;
-    let stop = (opts.mode == Mode::Trial).then(|| Instant::now() + Duration::from_secs(90));
+    let open = if CANCEL.load(Relaxed) {
+        Err(io::ErrorKind::Interrupted.into())
+    } else {
+        Tun::open(dir)
+    };
     let mut measurements = None;
-    let result = runtime.block_on(async {
-        base.before_routes(tun.index())?;
-        if let Some(peer) = trial_peer {
-            measurements = Some(wintun_media::trial(&mut tun, &base, gateway, peer).await?);
-            return Ok(());
+    let (result, cleanup) = match open {
+        Ok(mut tun) => {
+            let stop = (opts.mode == Mode::Trial).then(|| Instant::now() + Duration::from_secs(90));
+            let result = runtime.block_on(async {
+                base.before_routes(tun.index())?;
+                if let Some(peer) = trial_peer {
+                    measurements = Some(wintun_media::trial(&mut tun, &base, gateway, peer).await?);
+                    return Ok(());
+                }
+                for &crate::routes::Net(ip, len) in &base.prefixes {
+                    if done(stop) {
+                        return Ok(());
+                    }
+                    tun.add_route(ip, len)?;
+                }
+                pump(&mut tun, &base, Arc::new(gateway), stop).await
+            });
+            (result, Some(tun.close()))
         }
-        for &crate::routes::Net(ip, len) in &base.prefixes {
-            if done(stop) {
-                return Ok(());
-            }
-            tun.add_route(ip, len)?;
-        }
-        pump(&mut tun, &base, Arc::new(gateway), stop).await
-    });
-    let cleanup = tun.close();
+        // Tun::open closes a partially configured adapter itself.
+        Err(error) => (Err(error), None),
+    };
+    let restored = base.unchanged(None);
     CLOSED.store(true, Relaxed);
     runtime.shutdown_timeout(Duration::from_secs(2));
-    let restored = base.unchanged(None);
-    cleanup?;
-    restored?;
-    let _ = writeln!(
-        io::stdout(),
-        "Adapter removed. Original IPv4 routes verified."
-    );
-    result?;
+    if matches!(cleanup, Some(Ok(()))) && restored.is_ok() {
+        let _ = writeln!(
+            io::stdout(),
+            "Adapter removed. Original IPv4 routes verified."
+        );
+    }
+    let result = with_cleanup(result, cleanup.unwrap_or(Ok(())), "Wintun cleanup");
+    with_cleanup(result, restored, "IPv4 route verification")?;
     match measurements {
         Some(report) => report.print(),
         None => Ok(()),
+    }
+}
+
+// Retain the original cause and report every failed cleanup step.
+fn with_cleanup(result: io::Result<()>, cleanup: io::Result<()>, step: &str) -> io::Result<()> {
+    match (result, cleanup) {
+        (result, Ok(())) => result,
+        (Ok(()), Err(error)) => Err(io::Error::new(error.kind(), format!("{step}: {error}"))),
+        (Err(error), Err(other)) => Err(io::Error::new(
+            error.kind(),
+            format!("{error} ({step}: {other})"),
+        )),
     }
 }
