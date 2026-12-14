@@ -3,12 +3,16 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
+[01:01–01:02](ROUTING_RESEARCH.md#x64-auto-interrupt), [da1b89cde](https://github.com/aiwaki/slipstream/actions/runs/49379173665).
+113 native tests and both driver cleanup checks. After Ctrl+C on an active
+/32, native exit 1, verified adapter and route cleanup. The next launch
+verified all 16 responses in one trial, including the 471,047-byte repeat.
+Selection 1,050 ms, idle 131 ms, 0 relay errors, no zapret or Geph.
+Removed scratch files. The new selector runs only in the internal trial.
+
 [00:53–00:55](ROUTING_RESEARCH.md#x64-auto-gallery), [c33c637ba](https://github.com/aiwaki/slipstream/actions/runs/49377508305).
-112 native tests, both driver cleanup checks. Automatic selection 1,018 ms
-plus 133 ms waiting for idle. Over SSH, Wintun verified all 3 avatars and
-12 thumbnails concurrently and the full 471,047-byte sticker again.
-Local Discord 16/16, Geph 0. No zapret. Adapter and test files removed,
-settings unchanged. Isolated headless Edge decoded 16/16 digest-matched
+Over SSH, Wintun verified all 3 avatars and 12 thumbnails concurrently
+and the sticker again. Isolated headless Edge decoded 16/16 digest-matched
 copies offline. No direct Edge traffic or Discord Desktop result.
 
 [00:45](ROUTING_RESEARCH.md#x64-auto-trial). The verified alternative
@@ -31,9 +35,10 @@ The combined TCP/TLS experiment still failed 0/2 on each path.
 A second HTTP/3 client timed out on Discord with QUIC v1, v2 and ECH.
 No zapret, Geph, install or route changes. Remote test files removed.
 
-**Next** — keep the internal engine out of releases. Verify cancellation,
-shared-IP behavior and a real browser request on a controlled route.
-Ordinary system mode, Desktop, voice and streaming remain unverified.
+**Next** — keep the internal engine out of releases. Verify a real
+browser request and same-address isolation. None of the live control
+hosts shared a Discord CDN IP. Keep the public tests separate from
+Desktop, voice and streaming. No ordinary system release result.
 
 - [23:41, segmented TLS](ROUTING_RESEARCH.md#x64-media-fragments).
   The avatar passed. Sticker 23,589/471,047 bytes, all 29,095 TLS bytes

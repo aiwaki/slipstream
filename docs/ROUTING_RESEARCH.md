@@ -1,5 +1,32 @@
 # Routing Research Notes
 
+<a id="x64-auto-interrupt"></a>
+## Windows x64 · Cancellation and next launch, December 15
+
+A deterministic test made the ordinary result available between two
+alternatives. The selector still started the second one. On
+[da1b89cde](https://github.com/aiwaki/slipstream/actions/runs/49379173665)
+the test confirmed only the first alternative started. An already running
+probe still has to finish cleanup. 113 native tests and normal and forced
+driver cleanup passed. The PC executable SHA-256 was
+`685716621bcddf073f65801b1d587c580f037de059715c4fdc12e2c7a20f6946`.
+
+Over SSH on the physical PC, Ctrl+C followed confirmation of the live
+Wintun /32. At 01:01 the CLI reported interruption and route restoration
+but SSH with a pseudo-terminal returned 0. A separate local exit-7
+control also returned 0 through that terminal. At 01:02 the cancellation
+check captured Windows ERRORLEVEL 1 in the remote shell, the interruption
+message and verified restoration, with no gallery success. No forced
+termination. Use an explicit remote status marker when testing Ctrl+C.
+
+The subsequent ordinary launch of the same internal gallery at 01:02:28
+selected Flight in 1,050 ms, then waited 131 ms for idle. All 15 clients
+verified their fixed public bodies in 834–889 ms and the repeated sticker
+passed in 481 ms. Wintun reported 16 local Discord connections, zero Geph
+and zero relay errors. Every run verified original routes, settings
+digests, absence of the driver, staging and reference service, and removal
+of the uploaded directory. No installation, user profile or Desktop access.
+
 <a id="x64-auto-gallery"></a>
 ## Windows x64 · Concurrent gallery and repeat, December 15
 
