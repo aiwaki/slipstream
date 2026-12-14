@@ -149,6 +149,13 @@ original routes were restored. For a separate native control use
 `-BothSites -WindowsGallery` alone. It verifies 17 public files through
 Windows curl. Neither check covers the installed Discord client.
 
+For a second network, dispatch `windows-packet-adapter-qualification`
+with only `discord_selector_only` enabled. The disposable x64 runner uses
+the internal one-address `--trial-adaptive-media` command. Compare its
+reported choice and verified sticker and avatar with the physical PC.
+The command neither pins a winner nor uses the browser profile. A green
+comparison does not qualify the ordinary system start command.
+
 ### DNS, partial pages and HTTP403 are different failure stages
 
 | Observed symptom | Decisive evidence | Limit of the conclusion |

@@ -3,10 +3,17 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
-The new selector retains response completion times through cleanup,
-including ordinary-only wins. Check native CI, then verify two separate
-[gallery loads](TROUBLESHOOTING.md#windows-paired-gallery) in one trial.
-Fresh DNS on the PC at 03:03 had 5+5 addresses with no overlap.
+[03:09, Windows x64](ROUTING_RESEARCH.md#x64-preview-repeat).
+[802713d84](https://github.com/aiwaki/slipstream/actions/runs/49404540627)
+retains proof times across driver cleanup and ordinary-only wins.
+143 system and 97 browser tests passed on Windows with both driver
+cleanups. In one adapter window on the physical PC, two clean profiles
+six seconds apart verified 58/58, all four animation proofs, 28 local
+connections, zero relay errors. Restored routes, verified settings and
+removed the test folder. Fresh DNS on the PC had 5+5 addresses with
+no overlap. Compare the same selector on a disposable Windows runner
+using the dedicated manual `discord_selector_only` input.
+
 [02:59, Windows x64](ROUTING_RESEARCH.md#x64-preview-rolling).
 [5c2aac505](https://github.com/aiwaki/slipstream/actions/runs/49402672255)
 passed 141 native and 97 browser tests, the gallery checks and both

@@ -3,6 +3,10 @@ name: windows-packet-adapter-qualification
 on:
   workflow_dispatch:
     inputs:
+      discord_selector_only:
+        description: Run the internal one-address public Discord trial on a disposable Windows x64 host
+        type: boolean
+        default: false
       discord_media_only:
         description: Compare a public sticker directly and through System Preview without starting Wintun
         type: boolean
@@ -59,12 +63,67 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-packet-adapter-${{ github.workflow }}-${{ github.ref }}${{ inputs.discord_media_only && '-media' || '' }}
+  group: windows-packet-adapter-${{ github.workflow }}-${{ github.ref }}${{ inputs.discord_selector_only && '-selector' || inputs.discord_media_only && '-media' || '' }}
   cancel-in-progress: true
 
 jobs:
+  discord-selector:
+    if: github.event_name == 'workflow_dispatch' && inputs.discord_selector_only
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - name: Require only the isolated selector
+        if: inputs.discord_media_only
+        shell: pwsh
+        run: throw 'Choose only one Discord qualification mode'
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable-2026-06-30
+        with:
+          toolchain: stable
+      - name: Build the internal x64 media bundle
+        shell: pwsh
+        env:
+          MEDIA_RUNNER: ${{ runner.environment }}
+        run: |
+          if ($env:MEDIA_RUNNER -ne 'github-hosted' -or !$IsWindows -or
+              [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'X64' -or
+              [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString() -ne 'X64') {
+            throw 'Expected a disposable GitHub-hosted Windows x64 runner'
+          }
+          $adapter = 'crates/slipstream-windows-adapter'
+          cargo build --locked --release --manifest-path "$adapter/Cargo.toml" --features media-engine --bin slipstream-windows-system
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $wt = Join-Path $env:RUNNER_TEMP 'wintun-0.14.1.zip'
+          $wd = Join-Path $env:RUNNER_TEMP 'WinDivert-2.2.2-A.zip'
+          Invoke-WebRequest -TimeoutSec 60 -OutFile $wt -Uri 'https://www.wintun.net/builds/wintun-0.14.1.zip'
+          Invoke-WebRequest -TimeoutSec 60 -OutFile $wd -Uri 'https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip'
+          python scripts/windows-preview/prepare_media_engine.py --exe "$adapter/target/release/slipstream-windows-system.exe" `
+            --wintun $wt --windivert $wd --out selector
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-FileHash selector/slipstream-windows-system.exe -Algorithm SHA256 | Format-List
+      - name: Select a strategy without a preset and check both public responses
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $lines = @(& ./selector/slipstream-windows-system.exe --trial-adaptive-media 2>&1 | ForEach-Object { "$_" })
+          $code = $LASTEXITCODE
+          $lines | Where-Object { $_ -match '^(Selected public|Public sticker |Wintun /32|Sticker |Avatar |Adapter removed|Error:)' }
+          if ($code -ne 0) { throw "Adaptive public trial failed ($code)" }
+          foreach ($pattern in @(
+            '^Selected public media strategy (Relay|Flight|Original)$',
+            '^Wintun /32 \| TCP 2 local 2 Discord 2 Geph 0 \| Relay errors 0 \| TLS ',
+            '^Sticker [0-9]+ ms \| 471047 bytes, SHA-256 verified$',
+            '^Avatar [0-9]+ ms \| 1268 bytes, SHA-256 verified$',
+            '^Adapter removed\. Original IPv4 routes verified\.$'
+          )) {
+            if (@($lines -cmatch $pattern).Count -ne 1) { throw "Missing or ambiguous trial proof $pattern" }
+          }
+
   discord-media:
-    if: github.event_name == 'workflow_dispatch' && inputs.discord_media_only
+    if: github.event_name == 'workflow_dispatch' && inputs.discord_media_only && !inputs.discord_selector_only
     runs-on: windows-2022
     timeout-minutes: 12
     defaults:
@@ -121,7 +180,7 @@ jobs:
 
   native-wintun-lifecycle:
     if: >-
-      (github.event_name != 'workflow_dispatch' || inputs.discord_media_only != true) &&
+      (github.event_name != 'workflow_dispatch' || (!inputs.discord_media_only && !inputs.discord_selector_only)) &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     timeout-minutes: 20
     strategy:

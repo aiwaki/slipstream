@@ -1,5 +1,33 @@
 # Routing Research Notes
 
+<a id="x64-preview-repeat"></a>
+## Windows x64 · Preserve selection age and repeat a cold load, December 15
+
+A winning ordinary response could wait behind driver cleanup and
+receive a new timestamp afterward. The ordinary-only path also lost
+its deadline with the unused driver lease. Each sample now carries
+its completion instant through selection. Both branches check the
+[full window](DECISIONS.md#windows-flight-trial) before routing.
+
+[802713d84](https://github.com/aiwaki/slipstream/actions/runs/49404540627)
+passed 143 system and 97 browser tests, including the late ordinary win,
+stale alternative, offline repeat checks and both driver cleanups.
+The separate SSH run 45 at 03:09 used these local SHA-256 values
+
+- System x64 `1f405ccf4d68ea4a2a6654f1aa4110d936af58ccf7957f96309c5fdad2b3e41e`
+- Browser test x64 `c6d1ae724f1d4d8c801b3b2e56da9ab4c57ea40926f9c2ebd39cf052bc48fc9a`
+
+The two media sites returned five addresses each, with no overlap.
+Each peer verified Flight independently. Selection took 6.258 s and
+the idle check 130 ms. In one 26-second window two fresh profiles
+six seconds apart loaded 29/29 each after readiness (1.87 s and
+2.17 s). All four file hashes and 25 frame alpha planes per animation
+matched. The owner counted 28 exact local connections and no Geph or
+relay errors. CDN delivery was 1,176,459 encrypted bytes, mirror
+1,161,709. No zapret. Original routes verified, settings digest unchanged,
+test folder removed. See `compare-edge45.log` and `cleanup-edge45.log`.
+No evidence for a naturally shared IP or the signed-in desktop client.
+
 <a id="x64-preview-rolling"></a>
 ## Windows x64 · Independent address checks, December 15
 
