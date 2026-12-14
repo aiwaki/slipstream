@@ -1,5 +1,47 @@
 # Routing Research Notes
 
+<a id="x64-media-late-close"></a>
+## Windows Discord · Peer closes while the client starts TLS, December 14
+
+20:29–20:34, physical x64 via SSH with zapret, winws, winws2, WinDivert
+and WinDivert14 absent. No external Geph process, service or route was
+changed. Windows returned five IPv4 addresses per asset host and no
+IPv6 default route. On one `media.discordapp.net` peer, two separate
+HTTPS connections delivered a verified 6,114-byte WebP in 239 ms and
+only 23,608 of 471,047 PNG bytes.
+
+The [TLS inspector](../crates/slipstream-windows-adapter/src/bin/system/tls.rs)
+stops waiting for an upstream greeting as soon as the first client
+byte arrives. Before this fix, a peer that closed **after** that byte
+but **before** the rest of the hello could still become the upstream
+for the request. The regression test confirmed a closed socket was
+returned on the old code. The new handoff checks the socket without
+waiting or consuming a pending reply. It runs only with a parsed host
+and a speculative socket. A close after handoff is still possible.
+
+Both host and native Windows passed 14 inspection tests. A separate
+native fixture split the start of an app-owned TLS request and closed
+a loopback peer between fragments. It confirmed the close before
+releasing the rest of the hello. The old handoff returned the stale
+socket, so the fixture stopped that leg before any send. The new one
+discarded it. A single bound CDN connection then delivered the public
+thumbnail with its expected length and SHA-256. This used a 32 KiB
+in-memory stream and explicit synchronization. An earlier one-byte
+stream also discarded the stale socket but the CDN header read failed.
+Neither test observed a user session.
+
+The normal release-mode single GET failed at 23,601 bytes. Both reads
+of the TCP counters showed 29,219 encrypted bytes and no queued data.
+The relay forwarded all 29,219. The stale socket explains a failure
+before TLS completes. It cannot explain this mid-response stall.
+No install. Temporary remote files were verified and removed.
+
+Local logs under `crates/slipstream-windows-adapter/target/dist/system-preview/media018/`
+include `alternate-x64/media-host.log`, `preconnect-x64/{before,after,native-preconnect,system-check,xwin-clippy}.log`,
+`split-x64/split-image.log` and `split-sync-x64/split-image.log`.
+System Preview SHA-256 was
+`dcf4c4de311a65dbe7bc50bbec08f79a5b807e1f9f832074fc105096cadde1b7`.
+
 <a id="x64-media-receive"></a>
 ## Windows Discord · Socket result during a stalled transfer, December 14
 

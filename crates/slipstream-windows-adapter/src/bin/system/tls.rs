@@ -58,6 +58,21 @@ pub(super) async fn inspect(
         return Ok((None, Replay::new(client, prefix), original));
     }
     let (host, stream) = inspect_for(client, prefix, HELLO_BUDGET).await?;
+    // The first client byte cancels the greeting peek. The idle peer
+    // can still close while we assemble a fragmented ClientHello. Sample
+    // the nonblocking socket once at handoff, before sending any bytes.
+    // Preserve queued data, including a reply followed by FIN.
+    if host.is_some() {
+        original = original.filter(|socket| {
+            match socket2::SockRef::from(socket).peek(&mut [std::mem::MaybeUninit::uninit()]) {
+                Ok(n) => n != 0,
+                Err(e) => matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ),
+            }
+        });
+    }
     Ok((host, stream, original))
 }
 
@@ -309,6 +324,67 @@ mod tests {
         // Make EOF observable before the speculative connection is handed off.
         assert_eq!(socket.peek(&mut [0]).await.unwrap(), 0);
         assert!(delayed_media_hello(Ok(socket)).await.is_none());
+    }
+
+    // The first client byte has won the race with the initial peek, but
+    // there is not yet a whole ClientHello to hand to the gateway.
+    async fn split_media_hello(greeting: &[u8]) -> Option<TcpStream> {
+        let (socket, mut peer) = tcp_pair().await;
+        let probe = std::net::TcpStream::from(socket2::SockRef::from(&socket).try_clone().unwrap());
+        let (mut client, stream) = duplex(1);
+        let wire = record(&sni(b"media.discordapp.net"));
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let dial = async {
+            tx.send(()).unwrap();
+            Ok(socket)
+        };
+        let send = async {
+            rx.await.unwrap();
+            // With a one-byte buffer this cannot finish until inspect read byte one.
+            client.write_all(&wire[..2]).await.unwrap();
+            peer.write_all(greeting).await.unwrap();
+            peer.shutdown().await.unwrap();
+            // Confirm the peer event before completing the client hello.
+            timeout(Duration::from_secs(1), async {
+                loop {
+                    match probe.peek(&mut [0]) {
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                            tokio::task::yield_now().await
+                        }
+                        result => {
+                            assert_eq!(result.unwrap(), usize::from(!greeting.is_empty()));
+                            break;
+                        }
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            client.write_all(&wire[2..]).await.unwrap();
+            client.shutdown().await.unwrap();
+        };
+        let read = async {
+            let (host, mut replay, original) = inspect(stream, dial).await.unwrap();
+            assert_eq!(host.as_deref(), Some("media.discordapp.net"));
+            let mut data = vec![];
+            replay.read_to_end(&mut data).await.unwrap();
+            assert_eq!(data, wire);
+            original
+        };
+        tokio::join!(read, send).0
+    }
+
+    #[tokio::test]
+    async fn split_media_hello_discards_a_preconnect_closed_during_assembly() {
+        assert!(split_media_hello(b"").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn split_media_hello_does_not_consume_a_late_server_reply() {
+        let mut original = split_media_hello(b"reply").await.unwrap();
+        let mut bytes = vec![];
+        original.read_to_end(&mut bytes).await.unwrap();
+        assert_eq!(bytes, b"reply");
     }
 
     #[tokio::test]

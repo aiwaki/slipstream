@@ -3,6 +3,16 @@
 ## Windows — System Preview 0.1.8 candidate, December 14
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
+[20:29–20:34, late socket close](ROUTING_RESEARCH.md#x64-media-late-close).
+Fixed an earlier failure in System Preview. A speculative socket can
+close during ClientHello assembly. The patched handoff dropped it and
+the public 6,114-byte thumbnail passed SHA-256 on native x64. All 14
+inspection tests passed. The normal single GET still stopped at
+23,601/471,047 bytes. No zapret, user deployment or route changes.
+Keep the desktop check open. A replacement socket is possible only
+before any client data goes upstream. Next, establish a local path
+that delivers one whole animation without changing the client.
+
 [20:21–20:25, socket results](ROUTING_RESEARCH.md#x64-media-receive).
 The single GET stopped at 24,482/471,047 bytes. With an isolated
 60-second wait, 0/5 fresh CDN addresses delivered the animation. All

@@ -140,6 +140,11 @@ If the speculative TCP open fails or the server closes before any client
 data, keep the same first-byte deadline. A later client request enters
 normal classification with no stale socket. Never replay a client byte.
 
+For a parsed TLS host, [recheck an idle speculative socket](ROUTING_RESEARCH.md#x64-media-late-close)
+at handoff. A peer can close during hello assembly after the greeting
+check has ended. Discard a closed or failed socket before any upstream
+write. Keep a live socket and leave any pending reply untouched.
+
 Tie each live Discord address preference to the transfer that provided it.
 If another address fails, that preference may outlive its strategy ticket.
 The owner's later failure can withdraw its own preference. Stale feedback
