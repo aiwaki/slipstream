@@ -3,12 +3,13 @@
 ## Windows — System Preview 0.1.8 candidate, December 14
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC via Windows App (RDP).**
-At 18:06 the native x64 [Wintun media trial](ROUTING_RESEARCH.md#x64-wintun-media)
-passed preflight only. EXE and local test ZIP hashes matched. No zapret,
-WinDivert, WinDivert14 or winws/2 detected. No routes changed.
-Next, run the single-address trial with elevation on this PC and verify
-cleanup, both file hashes and continued absence of the reference. Keep
-the packet comparison and full-system trial off. No desktop media pass yet.
+At 18:16 the native x64 [Wintun media trial](ROUTING_RESEARCH.md#x64-wintun-media)
+failed on the sticker (23,240/471,047 bytes in 5,350 ms). The avatar
+passed SHA-256 (1,268 bytes in 363 ms). Both flows were local, Geph 0.
+One upstream TLS record timeout. No zapret, WinDivert, WinDivert14 or
+winws/2 detected before or after. Adapter removed and IPv4 routes restored.
+Next, isolate the stall on the separate upstream socket. Skip repeating
+this unchanged trial. Desktop media, voice and streams remain unverified.
 
 [17:14 and 17:17](ROUTING_RESEARCH.md#x64-no-reference) same binaries,
 no zapret or WinDivert service or winws/2 process found before or after.

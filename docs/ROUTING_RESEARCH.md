@@ -37,9 +37,30 @@ passed on the build host, plus three packaging tests. The optional
 `packet-check` configuration passed 76 tests on the host. Strict x64
 Clippy covered the executable and test targets. ARM64 passed a cross-check.
 Local evidence is under `target/dist/system-preview/media018/tun18/` in
-the Windows adapter crate. On the physical PC the verified test directory
-is `Desktop\w19`. Only `Check.cmd` has run there. `Trial.cmd` is the
-separate elevated check with a before/after service snapshot.
+the Windows adapter crate. The verified PC directory is `Desktop\w19`.
+
+**18:16 PC time, native x64, same network.** An unelevated invocation
+stopped at the administrator check before any route change. One elevated
+`Trial.cmd` ran the actual Wintun test. The EXE hash matched and both
+service snapshots found no zapret, WinDivert, WinDivert14 or winws/2.
+The trial reported `TCP 2 local 2 Discord 2 Geph 0` for one CDN IPv4
+address. It removed its adapter and verified the original IPv4 routes
+before reporting exit code 1.
+
+| Independent request | Elapsed | HTTP body | Outcome |
+|---|---:|---:|---|
+| Animated sticker | 5,350 ms | 23,240 / 471,047 bytes | UnexpectedEof, partial TLS record, no HTTP progress for 5,012 ms |
+| Default avatar | 363 ms | 1,268 / 1,268 bytes | SHA-256 matched |
+
+Across the two requests the relay counted one upstream TLS record timeout
+and zero partial upstream EOFs. The client saw EOF after a stall consistent
+with the [five-second read timer](DECISIONS.md#2026-12-14--windows-discord-media-read-timeout).
+The counters in [the relay](../crates/slipstream-windows-adapter/src/bin/preview/relay.rs)
+distinguish a timed-out upstream read from a failed write to the client.
+They do not identify what stopped the bytes arriving. The current Wintun
+path reproduces the earlier relay symptom on physical x64. Keep the
+adapter and investigate the independent outbound connection. This run
+does not establish a fixed size limit or test Discord's desktop UI.
 
 <a id="alt11-windows"></a>
 ## Windows Discord · What the working ALT11 comparison establishes
