@@ -277,7 +277,7 @@ async fn select_one(
     cancel: &AtomicBool,
     site: Site,
     active: &tokio::sync::Mutex<bool>,
-) -> io::Result<(Option<super::Trial>, Instant)> {
+) -> io::Result<(Option<super::Trial>, Duration, Instant)> {
     let check = || {
         let routes = base.unchanged(None);
         let stopped = driver::absent();
@@ -287,16 +287,9 @@ async fn select_one(
     };
     cancelled(cancel)?;
     let started = Instant::now();
-    let result = super::choose(
+    let result = super::choose_with_gate(
         Box::pin(ordinary(base, peer, cancel, site)),
         async |trial| {
-            // Ordinary checks can overlap. A driver measurement must
-            // finish cleanup before another one can start, even on failure.
-            let mut healthy = active.lock().await;
-            if !*healthy {
-                return Err(io::Error::other("Earlier media check failed"));
-            }
-            *healthy = false;
             check()?;
             if trial == super::Trial::Flight {
                 writeln!(
@@ -317,7 +310,6 @@ async fn select_one(
             .await;
             check()?;
             let sample = result?;
-            *healthy = true;
             let _ = writeln!(
                 io::stderr(),
                 "Public sticker {trial:?} {} ms verified={}",
@@ -327,16 +319,17 @@ async fn select_one(
             Ok(sample)
         },
         Duration::from_millis(650),
+        active,
     )
     .await;
-    let choice = result?;
+    let (choice, elapsed) = result?;
     cancelled(cancel)?;
     let _ = writeln!(
         io::stderr(),
         "Public sticker selection {} ms",
         started.elapsed().as_millis()
     );
-    Ok((choice, Instant::now()))
+    Ok((choice, elapsed, Instant::now()))
 }
 
 pub(crate) async fn select(
@@ -379,7 +372,7 @@ pub(crate) async fn select(
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         };
         let results = super::finish_batch(results, check())?;
-        for (&endpoint, (selected, verified)) in batch.iter().zip(results) {
+        for (&endpoint, (selected, elapsed, verified)) in batch.iter().zip(results) {
             let first = first_verified.get_or_insert(verified);
             *first = (*first).min(verified);
             if first.elapsed() >= Duration::from_secs(9) {
@@ -391,7 +384,7 @@ pub(crate) async fn select(
                 Some(super::Trial::Original) => "Original",
             };
             let _ = writeln!(io::stdout(), "Selected public media strategy {name}");
-            strategies.record(endpoint, selected);
+            strategies.record(endpoint, selected, elapsed);
         }
     }
     let idle_start = Instant::now();
@@ -406,7 +399,20 @@ pub(crate) async fn select(
         "Public sticker idle after {} ms",
         idle_start.elapsed().as_millis()
     );
-    if strategies.all_relay(endpoints)? {
+    let ordinary_only = strategies.all_relay(endpoints)?;
+    if endpoints.first().map(|e| e.0) != endpoints.last().map(|e| e.0) {
+        for (site, label) in [(Site::Cdn, "CDN"), (Site::Mirror, "Mirror")] {
+            let preferred = strategies
+                .preferred(site)
+                .ok_or(io::ErrorKind::InvalidData)?;
+            writeln!(
+                io::stdout(),
+                "Adaptive desktop preferred {label} {}",
+                preferred.ip()
+            )?;
+        }
+    }
+    if ordinary_only {
         return Ok(None);
     }
     let start = first_verified.ok_or(io::ErrorKind::InvalidInput)?;

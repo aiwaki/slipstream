@@ -2,8 +2,8 @@
 # Run once from the internal x64 bundle directory. The trial owns its cleanup.
 param([switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites)
 $ErrorActionPreference = 'Stop'
-if ($BothSites -and ($PinCurrentAnswer -or $MediaMirror)) {
-    throw 'Use -BothSites alone for the two-site test with default DNS.'
+if ($BothSites -and $MediaMirror) {
+    throw 'Choose either -BothSites or -MediaMirror.'
 }
 $exe = Get-Item -LiteralPath '.\slipstream-windows-system.exe'
 $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
@@ -12,6 +12,48 @@ if (!(Test-Path -LiteralPath $edge -PathType Leaf)) { throw 'Microsoft Edge is m
 # The media mirror serves stickers but does not support embed avatars.
 $cdn = 'cdn.discordapp.com'
 $mirror = 'media.discordapp.net'
+
+# The ready address is not a per-site selection. Only use the two verified
+# preferences reported by this run, checked against their own DNS answers.
+function Get-PairedDnsRules([string[]]$Preferred, [string[]]$CdnAnswers, [string[]]$MirrorAnswers) {
+    $pins = @{}
+    foreach ($line in $Preferred) {
+        if ($line -cnotmatch '\AAdaptive desktop preferred (CDN|Mirror) ([0-9]{1,3}(?:\.[0-9]{1,3}){3})\z') {
+            throw 'Invalid preferred media address report.'
+        }
+        $site = $Matches[1]
+        $ip = $Matches[2]
+        [Net.IPAddress]$parsed = $null
+        if ($pins.ContainsKey($site) -or ![Net.IPAddress]::TryParse($ip, [ref]$parsed) -or
+            $parsed.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or
+            $parsed.IPAddressToString -cne $ip) {
+            throw "Duplicate or invalid preferred $site IPv4."
+        }
+        $pins[$site] = $ip
+    }
+    if ($pins.Count -ne 2) { throw 'Expected one preferred IPv4 for each media site.' }
+    if ($CdnAnswers -cnotcontains $pins.CDN) { throw 'Preferred CDN IPv4 missing from current CDN DNS answers.' }
+    if ($MirrorAnswers -cnotcontains $pins.Mirror) { throw 'Preferred Mirror IPv4 missing from current Mirror DNS answers.' }
+    return "MAP $cdn $($pins.CDN), MAP $mirror $($pins.Mirror)"
+}
+
+<#
+Offline check: run just the two host assignments and function above, then:
+$a = '192.0.2.1'
+$b = '192.0.2.2'
+$pair = @("Adaptive desktop preferred Mirror $b", "Adaptive desktop preferred CDN $a")
+if ((Get-PairedDnsRules $pair $a $b) -cne "MAP $cdn $a, MAP $mirror $b") { throw 'Wrong rules' }
+function Assert-PairRejected($rows, $first, $second) {
+    try { $null = Get-PairedDnsRules $rows $first $second } catch { return }
+    throw 'Accepted a mismatched or invalid pair'
+}
+Assert-PairRejected $pair $b $a
+Assert-PairRejected ($pair + $pair[1]) $a $b
+Assert-PairRejected @($pair[0]) $a $b
+Assert-PairRejected @($pair[0], 'Adaptive desktop preferred CDN 192.0.2.999') '192.0.2.999' $b
+Assert-PairRejected @($pair[0], 'Adaptive desktop preferred CDN 192.0.2.01') '192.0.2.01' $b
+#>
+
 if ($BothSites) {
     $trial = '--trial-adaptive-pair'
 } elseif ($MediaMirror) {
@@ -168,15 +210,19 @@ function Test-SiteDom([string]$Dom, [int]$AvatarCount, [string]$Site = '') {
         $proof -ceq 'verified' -and $frames -ceq 'verified-25')
 }
 
-function Invoke-AdaptiveEdge([string]$Peer, [Diagnostics.Process]$Owner) {
+function Invoke-AdaptiveEdge([string]$Peer, [Diagnostics.Process]$Owner, [string[]]$Preferred) {
     if ($BothSites) {
         $first = [Net.Dns]::GetHostAddressesAsync($cdn)
         $second = [Net.Dns]::GetHostAddressesAsync($mirror)
         if (![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($first, $second), 3000)) {
             throw 'Timed out checking the two media DNS answers.'
         }
-        $answers = @($first.Result.IPAddressToString) + @($second.Result.IPAddressToString)
-        if ($answers -cnotcontains $Peer) { throw 'Reported IPv4 missing from both media DNS answers.' }
+        if ($first.Result.IPAddressToString -cnotcontains $Peer -and $second.Result.IPAddressToString -cnotcontains $Peer) {
+            throw 'Reported IPv4 missing from both media DNS answers.'
+        }
+        if ($PinCurrentAnswer) {
+            $rules = Get-PairedDnsRules $Preferred $first.Result.IPAddressToString $second.Result.IPAddressToString
+        }
     } else {
         $lookup = [Net.Dns]::GetHostAddressesAsync($assetHost)
         if (!$lookup.Wait(3000) -or $lookup.Result.IPAddressToString -cnotcontains $Peer) {
@@ -191,7 +237,10 @@ function Invoke-AdaptiveEdge([string]$Peer, [Diagnostics.Process]$Owner) {
         $options = @("--user-data-dir=""$root\profile""", '--no-first-run', '--no-default-browser-check',
             '--disable-background-mode', '--disable-background-networking', '--disable-sync',
             '--headless=new', '--dump-dom', '--timeout=13000')
-        if ($PinCurrentAnswer) { $options += "--host-resolver-rules=""MAP $assetHost $Peer""" }
+        if ($PinCurrentAnswer) {
+            if (!$BothSites) { $rules = "MAP $assetHost $Peer" }
+            $options += "--host-resolver-rules=""$rules"""
+        }
         Write-Host "Edge DNS pin $([bool]$PinCurrentAnswer)"
         $options += ([Uri]::new($page)).AbsoluteUri
         $start = [Diagnostics.ProcessStartInfo]::new($edge, ($options -join ' '))
@@ -240,6 +289,7 @@ $start.RedirectStandardOutput = $true
 $start.RedirectStandardError = $true
 $pending = $null
 $tail = $null
+$preferred = @()
 $client = [Diagnostics.Process]::Start($start)
 try {
     $errors = $client.StandardError.ReadToEndAsync()
@@ -254,11 +304,14 @@ try {
             $line = $pending.Result
             $pending = $null
             if ($null -eq $line) { throw 'Adaptive desktop exited before readiness.' }
+            if ($BothSites -and $PinCurrentAnswer -and $line -like 'Adaptive desktop preferred*') {
+                $preferred += $line
+            }
             Write-Host $line
         } until ($line -cmatch '^Adaptive desktop ready ([0-9]{1,3}(?:\.[0-9]{1,3}){3})$')
         $peer = $Matches[1]
         $tail = $client.StandardOutput.ReadToEndAsync()
-        Invoke-AdaptiveEdge $peer $client
+        Invoke-AdaptiveEdge $peer $client $preferred
     } catch {
         Write-Host "Adaptive desktop smoke failed. $($_.Exception.Message)"
         throw
@@ -288,6 +341,9 @@ try {
             throw 'Unexpected adaptive desktop connection counts.'
         }
         if ($BothSites) {
+            if ($PinCurrentAnswer -and ($lines -like 'Adaptive desktop preferred*')) {
+                throw 'Unexpected preferred media address after readiness.'
+            }
             if ($reports[0] -cnotmatch ' relay errors 0$') { throw 'Paired test reported relay errors.' }
             foreach ($site in 'CDN', 'Mirror') {
                 $delivery = @($lines -clike "Adaptive desktop delivery $site *")

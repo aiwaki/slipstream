@@ -1,5 +1,27 @@
 # Routing Research Notes
 
+<a id="x64-edge-pair"></a>
+## Windows x64 · Both media sites in one Edge profile, December 15
+
+[7530cc7aa](https://github.com/aiwaki/slipstream/actions/runs/49391083185)
+passed 127 native tests and both driver cleanup checks. Internal x64 SHA-256
+`9e19ac74995efcc34df8b8d598fe980878f84a335ae62fca6e63da99a9c98bc7`.
+
+At 02:00–02:01 the release binary reached Edge after the stack fix.
+Each of ten distinct endpoints passed its full public probe with Flight.
+Default browser resolution in a fresh profile produced different results.
+
+| Site | Avatars | Thumbnails | Sticker | Encrypted bytes via exact name |
+|---|---|---|---|---|
+| CDN | 0/3 | 0/12 | No response | 0 |
+| Mirror | Not served | 12/12 | SHA-256 and 25 frames passed | 603,653 |
+
+Of 41 TCP flows, 14 had an exact name, 14 had a different visible name
+with ECH and 13 were unclassified. Fourteen relay errors. No attribution
+of hidden names. The original routes, settings and driver state passed
+post-checks and the test folder was removed. Evidence in
+`compare-edge28.log` and `cleanup-edge28.log` in the local continuity folder.
+
 <a id="x64-edge-stack"></a>
 ## Windows x64 · Paired selector stack usage, December 15
 
@@ -19,7 +41,7 @@ The corresponding largest frames before pairing were 238,728 and
 183,920 bytes. Box both legs and their inner probe futures, retain the
 same executable stack reservation and reject a selector larger than
 8 KiB at compile time. The largest frame in the new x64 build was
-155,064 bytes. Still require a paired run on the PC. Receipts in
+155,064 bytes. See the [paired retest](#x64-edge-pair). Receipts in
 `compare-edge27.log` and `cleanup-edge27.log`. No adapter, driver or
 settings residue observed by the post-check.
 

@@ -23,7 +23,8 @@ pub(super) fn guard(dir: &std::path::Path) -> std::io::Result<()> {
     owner::guard(dir)
 }
 
-use crate::media_check::Site;
+use crate::{media_check::Site, media_series::Sample};
+use std::time::Duration;
 use std::{
     io,
     net::{Ipv4Addr, SocketAddrV4},
@@ -128,18 +129,31 @@ enum Decision {
 }
 
 #[derive(Default)]
-struct Strategies(std::collections::BTreeMap<Endpoint, Decision>);
+struct Strategies(std::collections::BTreeMap<Endpoint, (Decision, Duration)>);
 
 impl Strategies {
-    fn record(&mut self, endpoint: Endpoint, selected: Option<Trial>) {
+    fn record(&mut self, endpoint: Endpoint, selected: Option<Trial>, elapsed: Duration) {
+        self.0.insert(
+            endpoint,
+            (selected.map_or(Decision::Relay, Decision::Engine), elapsed),
+        );
+    }
+
+    // Only durations of successful transfers participate. Ties prefer
+    // ordinary delivery, then a stable peer regardless of resolver order.
+    fn preferred(&self, site: Site) -> Option<SocketAddrV4> {
         self.0
-            .insert(endpoint, selected.map_or(Decision::Relay, Decision::Engine));
+            .iter()
+            .filter(|((s, _), _)| *s == site)
+            .map(|((_, addr), (decision, elapsed))| (*elapsed, *decision != Decision::Relay, *addr))
+            .min()
+            .map(|(_, _, peer)| peer)
     }
 
     fn trial(&self, endpoint: Endpoint) -> Option<Trial> {
         match self.0.get(&endpoint) {
-            Some(Decision::Engine(trial)) => Some(*trial),
-            Some(Decision::Relay) | None => None,
+            Some((Decision::Engine(trial), _)) => Some(*trial),
+            Some((Decision::Relay, _)) | None => None,
         }
     }
 
@@ -147,7 +161,7 @@ impl Strategies {
         if endpoints.is_empty() || !self.0.keys().eq(endpoints) {
             return Err(io::Error::other("Incomplete public media selection"));
         }
-        Ok(self.0.values().all(|d| *d == Decision::Relay))
+        Ok(self.0.values().all(|(d, _)| *d == Decision::Relay))
     }
 }
 
@@ -382,48 +396,66 @@ impl ProbePurpose {
 // The ordinary relay gets a head start. Only app-owned, independent
 // public GETs may overlap. Once started, a driver probe must finish
 // cleanup, even when the ordinary socket subsequently wins.
-async fn choose(
-    relay: impl std::future::Future<Output = io::Result<super::media_series::Sample>>,
-    mut measure: impl AsyncFnMut(Trial) -> io::Result<super::media_series::Sample>,
-    head_start: std::time::Duration,
-) -> io::Result<Option<Trial>> {
+async fn choose_with_gate(
+    relay: impl std::future::Future<Output = io::Result<Sample>>,
+    mut measure: impl AsyncFnMut(Trial) -> io::Result<Sample>,
+    head_start: Duration,
+    active: &tokio::sync::Mutex<bool>,
+) -> io::Result<(Option<Trial>, Duration)> {
     let mut relay = std::pin::pin!(relay);
     let mut pending = true;
     if let Ok(result) = tokio::time::timeout(head_start, &mut relay).await {
         pending = false;
-        if result?.response.is_ok() {
-            return Ok(None);
+        let sample = result?;
+        if sample.response.is_ok() {
+            return Ok((None, sample.elapsed));
         }
     }
     for trial in [Trial::Flight, Trial::Original] {
-        let started = std::cell::Cell::new(false);
-        let mut candidate = std::pin::pin!(async {
-            started.set(true);
-            measure(trial).await
-        });
+        // Waiting for another address to release its driver owns no
+        // resources. A late ordinary winner can still leave the queue.
+        let mut healthy = tokio::select! {
+            biased;
+            ordinary = &mut relay, if pending => {
+                pending = false;
+                let sample = ordinary?;
+                if sample.response.is_ok() { return Ok((None, sample.elapsed)); }
+                active.lock().await
+            }
+            guard = active.lock() => guard,
+        };
+        if !*healthy {
+            return Err(io::Error::other("Earlier media check failed"));
+        }
+        *healthy = false;
+        // From this point on always join the candidate, including its
+        // cleanup, before accepting a late ordinary result or error.
+        let mut candidate = std::pin::pin!(measure(trial));
         let result = tokio::select! {
             biased;
             ordinary = &mut relay, if pending => {
                 pending = false;
-                // The ordinary result may have arrived between probes.
-                // Only an already polled candidate has cleanup to finish.
-                if !started.get() {
-                    if ordinary?.response.is_ok() { return Ok(None); }
-                    candidate.await?
-                } else {
-                    let measured = candidate.await?;
-                    if ordinary?.response.is_ok() { return Ok(None); }
-                    measured
-                }
+                let measured = candidate.await?;
+                *healthy = true;
+                let sample = ordinary?;
+                if sample.response.is_ok() { return Ok((None, sample.elapsed)); }
+                measured
             }
-            result = &mut candidate => result?,
+            result = &mut candidate => {
+                let measured = result?;
+                *healthy = true;
+                measured
+            }
         };
         if result.response.is_ok() {
-            return Ok(Some(trial));
+            return Ok((Some(trial), result.elapsed));
         }
     }
-    if pending && relay.await?.response.is_ok() {
-        return Ok(None);
+    if pending {
+        let sample = relay.await?;
+        if sample.response.is_ok() {
+            return Ok((None, sample.elapsed));
+        }
     }
     Err(io::Error::other(
         "No strategy verified the full public sticker",
@@ -509,11 +541,11 @@ mod tests {
         let mut choices = Strategies::default();
         assert!(choices.all_relay(&[]).is_err());
         assert!(choices.all_relay(&[a]).is_err());
-        choices.record(b, None);
+        choices.record(b, None, Duration::ZERO);
         assert!(choices.all_relay(&[b]).unwrap());
         assert!(choices.all_relay(&[a, b]).is_err());
-        choices.record(a, Some(Trial::Flight));
-        choices.record(c, Some(Trial::Original));
+        choices.record(a, Some(Trial::Flight), Duration::ZERO);
+        choices.record(c, Some(Trial::Original), Duration::ZERO);
         assert!(!choices.all_relay(&[a, b, c]).unwrap());
         assert!(choices.all_relay(&[a, b, other]).is_err());
         assert_eq!(choices.trial(a), Some(Trial::Flight));
@@ -531,17 +563,17 @@ mod tests {
         let cdn = (Site::Cdn, address(1));
         let mirror = (Site::Mirror, address(1));
         let mut choices = Strategies::default();
-        choices.record(cdn, Some(Trial::Flight));
+        choices.record(cdn, Some(Trial::Flight), Duration::ZERO);
         assert_eq!(choices.trial(mirror), None);
         assert!(choices.all_relay(&[cdn, mirror]).is_err());
-        choices.record(mirror, Some(Trial::Original));
+        choices.record(mirror, Some(Trial::Original), Duration::ZERO);
         assert_eq!(choices.trial(cdn), Some(Trial::Flight));
         assert_eq!(choices.trial(mirror), Some(Trial::Original));
         assert!(!choices.all_relay(&[cdn, mirror]).unwrap());
-        choices.record(mirror, None);
+        choices.record(mirror, None, Duration::ZERO);
         assert_eq!(choices.trial(mirror), None);
         assert_eq!(choices.trial(cdn), Some(Trial::Flight));
-        choices.record(cdn, None);
+        choices.record(cdn, None, Duration::ZERO);
         assert!(choices.all_relay(&[cdn, mirror]).unwrap());
     }
 
@@ -577,6 +609,84 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(busy.kind(), io::ErrorKind::TimedOut);
+    }
+
+    async fn choose(
+        relay: impl std::future::Future<Output = io::Result<Sample>>,
+        measure: impl AsyncFnMut(Trial) -> io::Result<Sample>,
+        head_start: Duration,
+    ) -> io::Result<Option<Trial>> {
+        choose_with_gate(relay, measure, head_start, &tokio::sync::Mutex::new(true))
+            .await
+            .map(|(trial, _)| trial)
+    }
+
+    #[test]
+    fn prefer_verified_time_within_the_exact_site_only() {
+        let mut choices = Strategies::default();
+        let a = address(1);
+        let b = address(2);
+        let cdn = Site::Cdn;
+        let mirror = Site::Mirror;
+        choices.record((cdn, a), Some(Trial::Flight), Duration::from_millis(380));
+        choices.record((cdn, b), Some(Trial::Original), Duration::from_millis(220));
+        assert_eq!(choices.preferred(mirror), None);
+        choices.record((mirror, a), None, Duration::from_millis(80));
+        assert_eq!(choices.preferred(cdn), Some(b));
+        assert_eq!(choices.preferred(mirror), Some(a));
+        choices.record((cdn, a), None, Duration::from_millis(220));
+        assert_eq!(choices.preferred(cdn), Some(a));
+    }
+
+    #[tokio::test]
+    async fn late_ordinary_success_exits_a_busy_queue_without_a_second_get() {
+        use tokio::sync::{Mutex, Notify};
+        let gate = Mutex::new(true);
+        let guard = gate.lock().await;
+        let ready = Notify::new();
+        let mut run = std::pin::pin!(choose_with_gate(
+            async {
+                ready.notified().await;
+                let mut result = sample(true)?;
+                result.elapsed = Duration::from_millis(74);
+                Ok(result)
+            },
+            async |_| panic!("no second GET required"),
+            Duration::ZERO,
+            &gate
+        ));
+        assert!(tokio::time::timeout(Duration::from_millis(20), &mut run)
+            .await
+            .is_err());
+        ready.notify_one();
+        let choice = tokio::time::timeout(Duration::from_secs(1), run)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(choice, (None, Duration::from_millis(74)));
+        assert!(*guard);
+    }
+
+    #[tokio::test]
+    async fn failed_cleanup_prevents_a_waiting_candidate_from_starting() {
+        let gate = tokio::sync::Mutex::new(true);
+        let error = choose_with_gate(
+            async { sample(false) },
+            async |_| Err(io::Error::other("cleanup failed")),
+            Duration::ZERO,
+            &gate,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "cleanup failed");
+        assert!(choose_with_gate(
+            async { sample(false) },
+            async |_| panic!("another attempt after fatal cleanup failure"),
+            Duration::ZERO,
+            &gate
+        )
+        .await
+        .is_err());
     }
 
     fn sample(ok: bool) -> io::Result<crate::media_series::Sample> {

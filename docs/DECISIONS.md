@@ -98,6 +98,15 @@ each name against its own DNS set. No shared decisions. Require at least
 browser proofs for the two original files. The byte counts alone cannot
 establish completeness. No additional domains or global settings.
 
+For the diagnostic paired Edge control, rank complete verified transfers
+by measured transfer time within each site, preferring ordinary delivery
+on a tie. A pending probe waiting for the shared driver can leave the queue
+if its ordinary transfer succeeds. Once started it must finish cleanup.
+Only `-BothSites -PinCurrentAnswer` may give the disposable Edge profile
+two per-name addresses after checking each against its own current Windows
+DNS set. Require both proofs. Preserve the unmodified default test and
+record its result separately. No system or installed-profile setting.
+
 <a id="windows-adapter-pressure"></a>
 ### 2026-12-15 — Windows Wintun send capacity
 

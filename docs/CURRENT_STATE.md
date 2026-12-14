@@ -3,25 +3,17 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
-[01:56, paired startup](ROUTING_RESEARCH.md#x64-edge-stack).
-[725608b8f](https://github.com/aiwaki/slipstream/actions/runs/49390233224)
-passed 127 native tests and both driver cleanup checks. The PC reported
-stack overflow before Edge ran. Settings matched, scratch deleted.
-Boxed nested selection state and capped the selector at 8 KiB at build time.
-Retest the real x64 release binary before interpreting browser results.
+[02:00–02:01, two-site Edge](ROUTING_RESEARCH.md#x64-edge-pair).
+[7530cc7aa](https://github.com/aiwaki/slipstream/actions/runs/49391083185)
+passed 127 native tests and both driver cleanup checks. The PC completed
+all ten probes after the [stack fix](ROUTING_RESEARCH.md#x64-edge-stack).
+Default Edge loaded the mirror 13/13, CDN 0/16. Original routes and
+settings restored, test directory removed. Compare a clean profile using
+each site's fastest verified answer. No ordinary desktop claim.
 
-[01:40–01:41, five CDN addresses](ROUTING_RESEARCH.md#x64-edge-set).
-[11081b0f5](https://github.com/aiwaki/slipstream/actions/runs/49387046750)
-passed 123 Windows tests and both cleanup checks. All five independent
-probes passed, Edge decoded 9/16. Six exact names, seven different outer
-ECH names and seven relay errors. SSH reset after route restoration.
-Rechecked identical settings and removed the verified test folder at 01:51.
-
-[01:29–01:31, default Edge DNS](ROUTING_RESEARCH.md#x64-edge-hosts).
-[000daf2e7](https://github.com/aiwaki/slipstream/actions/runs/49384883908)
-passed 120 native tests and both driver cleanup checks. With one /32
-the CDN served 9/16, the mirror served 13/13 with all animation frames.
-All observed TCP names matched. No zapret or Geph. Settings restored.
+Earlier controls on the PC with [one answer](ROUTING_RESEARCH.md#x64-edge-hosts)
+and [five addresses](ROUTING_RESEARCH.md#x64-edge-set) showed the same
+distinction between complete public probes and partial browser delivery.
 
 [01:17–01:23](ROUTING_RESEARCH.md#x64-edge-frames).
 [3d4c89fa8](https://github.com/aiwaki/slipstream/actions/runs/49382360870)
