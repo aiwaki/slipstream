@@ -3,19 +3,20 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
-[02:31–02:49, Windows x64](ROUTING_RESEARCH.md#x64-preview-handoff).
-[41c2382da](https://github.com/aiwaki/slipstream/actions/runs/49400695729)
-passed 97 browser and 137 system tests, 17 fixture checks and both
-driver cleanups. Over SSH without zapret or Geph, Windows verified
-17/17 parallel assets. The old browser relay over the system trial
-decoded 2/12 thumbnails. Preserving browser framing on the exact
-system route restored 12/12 and all three avatars. Two clean profiles
-on separate runs verified 29/29 each with ordinary DNS, both hashes and
-25 frames per file. Run 43 matched all 14 local connections on both
-sides. Zero relay errors. Test files and profiles removed.
-The new scheduler removed the wait for a slower sibling in a local
-test. Check native CI, then the [paired gallery](TROUBLESHOOTING.md#windows-paired-gallery)
-on the same PC. Compare selection times separately from rendering.
+[02:59, Windows x64](ROUTING_RESEARCH.md#x64-preview-rolling).
+[5c2aac505](https://github.com/aiwaki/slipstream/actions/runs/49402672255)
+passed 141 native and 97 browser tests, the gallery checks and both
+driver cleanups. Over SSH, the [paired gallery](TROUBLESHOOTING.md#windows-paired-gallery)
+on the physical PC verified 29/29 with ordinary DNS, two complete hashes
+and 25 frames per file. No zapret. Same 14 local connections on both
+sides, zero Geph or relay errors. Test folder removed, original routes
+and settings digest verified. Selection took 5.476 s, compared with
+7.178 s before the scheduling change. One sample per build.
+
+[Earlier checks](ROUTING_RESEARCH.md#x64-preview-handoff) verified
+17/17 native assets and isolated a second browser framing step.
+Preserving original records on the matching system route restored 12/12
+thumbnails from 2/12, plus three avatars. Runs 42–44 verified 29/29 each.
 [Ranking changes](ROUTING_RESEARCH.md#x64-fresh-wins) were exercised
 synthetically. All ten physical peers selected Flight on this connection.
 
@@ -24,6 +25,9 @@ or preferred-address control still has a separate unresolved case.
 The last run returned 0/32 CDN and 26/26 mirror. Never infer an encrypted
 host from an IP. The selector remains an internal trial. Normal system
 start, shared-address live isolation, Desktop, calls and streams remain open.
+SSH session 0 cannot verify the Discord UI in session 1. Next, qualify
+unrelated traffic on a naturally shared address and first and repeated
+loads in the installed client. Do not treat an SSH gallery as a client run.
 
 [01:17–01:23](ROUTING_RESEARCH.md#x64-edge-frames).
 [3d4c89fa8](https://github.com/aiwaki/slipstream/actions/runs/49382360870)

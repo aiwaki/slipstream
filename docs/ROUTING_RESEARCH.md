@@ -1,5 +1,42 @@
 # Routing Research Notes
 
+<a id="x64-preview-rolling"></a>
+## Windows x64 · Independent address checks, December 15
+
+A deterministic timing test held one address open until the fourth check
+started. The old fixed pairs timed out after the second address finished.
+The [new scheduler](../crates/slipstream-windows-adapter/src/bin/system/media_engine/schedule.rs)
+immediately reused the available worker, adapted to two completed Original
+wins and left the other hostname independent. An error stops admission,
+drains the other check and preserves both failures and cleanup errors.
+Recheck the age of the oldest result after the final route check.
+
+[5c2aac505](https://github.com/aiwaki/slipstream/actions/runs/49402672255)
+passed 141 Windows system and 97 browser tests, the offline gallery assertions
+and two driver cleanups. The [live test](TROUBLESHOOTING.md#windows-paired-gallery)
+ran separately over SSH on the physical PC. The two local build hashes were
+
+- System x64 `bf24bebe3374d7167d28060979500dcac9a02fc59bac4f60cbdb2b2540d2a1a8`
+- Browser test x64 `ce179388d4e0e437113fb1c04e3353a2a20c6421f85546cb9190879fd69766c3`
+
+Run 44 at 02:59 used the committed script with ordinary DNS and no zapret.
+Five addresses per host. Flight won each independent full transfer.
+The ordinary head start went from 650 ms down to 208 ms on the CDN and
+193 ms on the mirror. Selection took 5.476 s, waiting for idle peers
+261 ms, and the fresh browser after readiness 1.75 s. Compare the
+[previous run](#x64-preview-handoff) at 7.178 s selection and 1.56 s
+in the browser. Network variation prevents estimating a typical speedup.
+
+Verified 29/29 images, both file hashes and 25 frame alpha planes per
+animation. The test binary and Wintun owner reported 14 local connections
+each, no Geph. All 14 names matched, zero relay errors. The owner reported
+588,524 and 581,237 encrypted bytes. Confirmed adapter removal, original
+route table, unchanged settings digest and removal of the temporary
+directory. See `compare-edge44.log` and `cleanup-edge44.log` under the same
+local continuity directory. The SSH session and the interactive Discord
+processes belonged to separate Windows sessions. This was an isolated
+Edge run, with no view into chats or confirmation of a live call.
+
 <a id="x64-preview-handoff"></a>
 ## Windows x64 · One decision per connection, December 15
 
