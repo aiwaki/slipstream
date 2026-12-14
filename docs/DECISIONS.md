@@ -19,7 +19,8 @@ same internal feature, `--compare-discord-flight` compares the ordinary
 relay with an independent implementation of the first-flight combination
 from [the reference](ROUTING_RESEARCH.md#alt11-windows) on the same
 public sticker. Only this diagnostic can use a generated test record.
-Use fresh local rustls data with a reserved example name. No Flowseal
+Use fresh local rustls data with a fixed public test name from the
+reference sample. It has no DNS lookup or connection of its own. No Flowseal
 binary fixture, service, lists, external application flows or configurable
 destination. Require the exact owned interface, socket and handshake,
 bounded segment sizes and the supported negotiated timestamp layout.
@@ -27,6 +28,16 @@ Return an error on mismatch. The same driver owner, cancellation,
 post-checks and two full single-response checks apply. No new driver in
 either preview. A laboratory result alone cannot enable a strategy in
 the system relay.
+
+The internal x64 `--trial-adaptive-media` uses that same selection logic
+only for the two reserved Wintun clients in the [sticker trial](ROUTING_RESEARCH.md#x64-wintun-media).
+Before adding a route, try the ordinary public sticker request. On a
+transfer failure, qualify the new strategy on a fresh public connection.
+Choose only after verifying the full response and matching hash. Setup,
+cancellation, route drift and cleanup errors stop selection. No generic
+target, persistence or use by `--start`. The selection covers one peer
+and uplink for this trial. Shut the observer before HTTP. Join relays
+before removing the adapter and checking both cleanup results.
 
 <a id="windows-adapter-pressure"></a>
 ### 2026-12-15 — Windows Wintun send capacity

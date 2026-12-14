@@ -1,5 +1,39 @@
 # Routing Research Notes
 
+<a id="x64-first-flight"></a>
+## Windows x64 · Standalone full sticker, December 15
+
+Physical PC over SSH. No zapret, winws, pre-existing WinDivert or
+Geph in the checks. [Windows CI on a55b254f2](https://github.com/aiwaki/slipstream/actions/runs/49371646233)
+passed 104 tests and verified driver cleanup after both exits. Separately
+40 adaptive and relay regressions passed on the PC. All runs below used
+the same sticker and B–D–D–B protocol, one fresh DNS selection per row,
+one pinned peer per row, fresh connections and one request per transfer.
+The two 471,047-byte successes in each passing row verified HTTP 200,
+length and SHA-256. Desktop was not involved.
+
+| Local time | Input on the independent Rust path D | Ordinary relay B, body bytes | D, body bytes or full transfer time |
+|---|---|---|---|
+| 00:26 | Generated example name, a55b254f2 | 24,970 / 23,590 | 10,941 / 11,280 |
+| 00:28 | Local control with the pinned public data sample from [1.9.6](#alt11-windows) | 24,484 / 23,612 | 266 / 206 ms, both complete |
+| 00:29 | Fresh rustls data as in the first row, only the configured fixture name changed to match the public sample | 23,590 / 24,472 | 259 / 229 ms, both complete |
+
+The generated case did not use any third-party sample bytes, lists or
+executables. The extra name is never resolved or dialed. Certificate
+validation and the HTTP destination stayed on the Discord CDN. The
+difference matters on this line. Peer selection, handshakes and time
+varied between rows, so this cannot identify a device or establish a
+universal rule. Keep the failed generated case separate from the passing
+control and the standalone implementation.
+
+Compared remote file hashes, settings digest and absence of conflicting
+services, processes and staging before and after each run. Removed each
+temporary directory. Local evidence under the Windows adapter's
+`target/dist/system-preview/media018/engine-native/continuity/` includes
+`adapt-regression.log`, `compare-flight.log`, `compare-flightref.log`,
+`compare-flightname.log` and corresponding cleanup logs. No archive data
+in either preview.
+
 <a id="x64-package-730d9b6b"></a>
 ## Windows x64 · Standalone archive from 730d9b6bd, December 15
 

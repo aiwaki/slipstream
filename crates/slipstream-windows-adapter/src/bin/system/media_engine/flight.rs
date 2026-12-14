@@ -6,14 +6,16 @@ use std::io;
 use tokio_rustls::rustls::{crypto::ring, ClientConfig, ClientConnection, RootCertStore};
 
 const SIZE: usize = 664;
-const NAME: &str = "example.org";
+// Literal from the public 1.9.6 compatibility sample. Never resolved or
+// contacted. The sole destination is the validated Discord sticker peer.
+const NAME: &str = "www.onetrust.com";
 pub(super) const NOTICE: &str = include_str!("zapret-LICENSE.txt");
 
 fn invalid() -> io::Error {
     io::Error::other("Unsupported first flight for the public Discord check")
 }
 
-// Generate an independent, single-use fixture in memory. No real host data,
+// Generate an independent, single-use fixture in memory. No user data,
 // sessions, external binary blobs or network lookup. A fresh rustls client
 // with empty roots is used only to serialize this first record.
 fn fixture() -> io::Result<Vec<u8>> {

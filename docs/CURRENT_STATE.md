@@ -2,12 +2,17 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 15
 
-**00:21 local.** Working on [adaptive media selection](DECISIONS.md#windows-media-selection)
-and a [separate sticker trial](DECISIONS.md#windows-flight-trial).
-Before a physical trial confirm native cleanup on the matching source.
-No desktop or system-mode acceptance yet.
-
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
+[00:26–00:29](ROUTING_RESEARCH.md#x64-first-flight). First standalone
+pass without zapret. Generated test input delivered both full 471,047-byte
+responses with matching SHA-256 (259 and 229 ms). Same-peer ordinary
+relay 0/2. [Driver cleanup on a55b254f2](https://github.com/aiwaki/slipstream/actions/runs/49371646233)
+passed, as did 40 local adaptive and relay tests via SSH.
+The passing generated input was a one-source-line variation on that build.
+The internal [automatic trial](DECISIONS.md#windows-flight-trial)
+now uses that variation. Check matching native cleanup before Wintun.
+No ordinary system-mode or Desktop result yet.
+
 [00:08, ordinary x64 ZIP](ROUTING_RESEARCH.md#x64-package-730d9b6b).
 `730d9b6bd` passed [102 Windows tests and both cleanup checks](https://github.com/aiwaki/slipstream/actions/runs/49368442585).
 Over SSH, package preflight and a separately saved 160 px WebP passed.
@@ -23,10 +28,10 @@ The combined TCP/TLS experiment still failed 0/2 on each path.
 A second HTTP/3 client timed out on Discord with QUIC v1, v2 and ECH.
 No zapret, Geph, install or route changes. Remote test files removed.
 
-**Next** — keep the [internal engine](DECISIONS.md#windows-media-engine)
-out of releases. Require a single complete GET with matching SHA-256
-in both orders before testing system mode, Edge and Discord Desktop.
-Skip unchanged framing, TCP ordering, ECH and QUIC variants.
+**Next** — keep the internal engine out of releases. Verify the automatic
+trial on the same PC and restoration of the route, then address simultaneous
+requests and application tests. Skip unchanged framing, TCP ordering, ECH
+and QUIC variants.
 
 - [23:41, segmented TLS](ROUTING_RESEARCH.md#x64-media-fragments).
   The avatar passed. Sticker 23,589/471,047 bytes, all 29,095 TLS bytes

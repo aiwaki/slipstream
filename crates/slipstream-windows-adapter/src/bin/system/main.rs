@@ -120,6 +120,11 @@ enum Mode {
     ))]
     CheckDriverConflicts,
     SaveDiscordMedia(media_save::Image),
+    #[cfg(all(
+        feature = "media-engine",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    TrialAdaptiveMedia,
     TrialDiscordMedia,
     Trial,
     Start,
@@ -161,6 +166,11 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
             any(test, all(windows, target_arch = "x86_64"))
         ))]
         Some(Some("--media-engine-lifecycle")) => Mode::EngineLifecycle,
+        #[cfg(all(
+            feature = "media-engine",
+            any(test, all(windows, target_arch = "x86_64"))
+        ))]
+        Some(Some("--trial-adaptive-media")) => Mode::TrialAdaptiveMedia,
         Some(Some("--trial-discord-media")) => Mode::TrialDiscordMedia,
         Some(Some("--compare-discord-media")) => {
             match args.next().as_deref().map(std::ffi::OsStr::to_str) {
@@ -311,6 +321,7 @@ fn no_implicit_activation_or_unbounded_trial() {
     for flag in [
         "--compare-discord-engine",
         "--compare-discord-flight",
+        "--trial-adaptive-media",
         "--media-engine-owner",
         "--media-engine-lifecycle",
     ] {

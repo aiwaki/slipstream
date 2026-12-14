@@ -17,7 +17,7 @@ mod owner;
 #[cfg(not(test))]
 mod stage;
 #[cfg(not(test))]
-pub(super) use native::{compare, lifecycle};
+pub(super) use native::{compare, lifecycle, select, Verified};
 #[cfg(not(test))]
 pub(super) fn guard(dir: &std::path::Path) -> std::io::Result<()> {
     owner::guard(dir)
@@ -232,9 +232,67 @@ fn first_write(record: &[u8], mss: usize) -> io::Result<usize> {
     Ok((at + name.len() / 2).clamp(lower, upper))
 }
 
+// Only app-owned full-file results may select a driver-backed trial.
+// Setup, cancellation and cleanup errors propagate outside this decision.
+async fn choose(
+    mut check: impl AsyncFnMut(super::Probe) -> io::Result<super::media_series::Sample>,
+) -> io::Result<super::Probe> {
+    use super::Probe;
+    for probe in [Probe::Relay, Probe::Engine] {
+        let sample = check(probe).await?;
+        if sample.response.is_ok() {
+            return Ok(probe);
+        }
+    }
+    Err(io::Error::other(
+        "No strategy verified the full public sticker",
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn selection_uses_full_results_and_stops_on_setup_or_cleanup_errors() {
+        use crate::{media_series::Sample, Probe::*};
+        for (relay, engine, expected) in [
+            (true, true, Some(Relay)),
+            (false, true, Some(Engine)),
+            (false, false, None),
+        ] {
+            let mut tried = Vec::new();
+            let result = choose(async |probe| {
+                tried.push(probe);
+                let ok = if probe == Relay { relay } else { engine };
+                Ok(Sample {
+                    elapsed: std::time::Duration::ZERO,
+                    response: if ok {
+                        Ok(())
+                    } else {
+                        Err(io::Error::other("short"))
+                    },
+                })
+            })
+            .await;
+            assert_eq!(result.ok(), expected);
+            assert_eq!(
+                tried,
+                if relay {
+                    vec![Relay]
+                } else {
+                    vec![Relay, Engine]
+                }
+            );
+        }
+        let mut count = 0;
+        assert!(choose(async |_| {
+            count += 1;
+            Err(io::Error::other("route changed"))
+        })
+        .await
+        .is_err());
+        assert_eq!(count, 1);
+    }
     const SRC: Ipv4Addr = Ipv4Addr::new(192, 168, 0, 9);
     const LOCAL: SocketAddrV4 = SocketAddrV4::new(SRC, 52102);
     const PEER: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), 443);

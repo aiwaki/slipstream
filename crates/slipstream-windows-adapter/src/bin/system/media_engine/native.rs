@@ -86,22 +86,7 @@ pub(crate) async fn compare(
             detached?;
             cancelled(cancel)
         },
-        async |probe, peer| match probe {
-            Probe::Relay => {
-                let socket = base.uplink.tcp_socket(peer)?;
-                interruptible(
-                    cancel,
-                    media_series::ordinary_sample(
-                        socket.connect(peer.into()),
-                        MEDIA_CONNECT,
-                        async |remote| sample_connected(peer, remote, probe).await,
-                    ),
-                )
-                .await
-            }
-            Probe::Engine => measure(dir, base, peer, cancel, trial).await,
-            _ => Err(io::Error::other("Unexpected media engine comparison leg")),
-        },
+        async |probe, peer| probe_once(dir, base, peer, cancel, trial, probe).await,
     )
     .await
 }
@@ -147,15 +132,7 @@ async fn measure(
         let exchange = media_check::media_exchange(
             async |client| media_check::fetch(client, &mut progress).await,
             async |mut stream| {
-                let mut header = [0; 5];
-                stream.read_exact(&mut header).await?;
-                let len = usize::from(u16::from_be_bytes([header[3], header[4]]));
-                if !(4..=16384).contains(&len) {
-                    return Err(io::ErrorKind::InvalidData.into());
-                }
-                let mut record = header.to_vec();
-                record.resize(5 + len, 0);
-                stream.read_exact(&mut record[5..]).await?;
+                let record = read_hello(&mut stream).await?;
                 let delivered = observer.deliver(&flow, &mut remote, &record, trial).await;
                 let close = observer.finish_transmit();
                 seen = close.and(delivered);
@@ -186,4 +163,150 @@ async fn measure(
     owner.close()?;
     drop(reservation);
     transfer
+}
+
+async fn probe_once(
+    dir: &Path,
+    base: &Baseline,
+    peer: SocketAddrV4,
+    cancel: &AtomicBool,
+    trial: super::Trial,
+    probe: Probe,
+) -> io::Result<Sample> {
+    match probe {
+        Probe::Relay => {
+            let socket = base.uplink.tcp_socket(peer)?;
+            interruptible(
+                cancel,
+                media_series::ordinary_sample(
+                    socket.connect(peer.into()),
+                    MEDIA_CONNECT,
+                    async |remote| sample_connected(peer, remote, probe).await,
+                ),
+            )
+            .await
+        }
+        Probe::Engine => measure(dir, base, peer, cancel, trial).await,
+        _ => Err(io::Error::other("Unexpected media engine comparison leg")),
+    }
+}
+
+// This capability never outlives the internal two-file trial. Neither the
+// ordinary system mode nor a request from a browser can construct it.
+pub(crate) struct Verified {
+    dir: std::path::PathBuf,
+    peer: SocketAddrV4,
+    index: u32,
+    start: Instant,
+}
+pub(crate) struct Lease(Owner);
+
+impl Lease {
+    pub(crate) fn close(mut self) -> io::Result<()> {
+        let alive = self.0.running();
+        let cleanup = self.0.close();
+        cleanup.and(alive)
+    }
+}
+
+pub(crate) async fn select(
+    dir: &Path,
+    base: &Baseline,
+    peer: SocketAddrV4,
+    cancel: &AtomicBool,
+) -> io::Result<Option<(Verified, Lease)>> {
+    let check = || {
+        let routes = base.unchanged(None);
+        let stopped = driver::absent();
+        routes?;
+        stopped?;
+        cancelled(cancel)
+    };
+    let choice = super::choose(async |probe| {
+        check()?;
+        if probe == Probe::Engine {
+            writeln!(
+                io::stderr(),
+                "TLS trial based on zapret v72.9\n{}",
+                super::flight::NOTICE
+            )?;
+        }
+        let result = probe_once(dir, base, peer, cancel, super::Trial::Flight, probe).await;
+        check()?;
+        let sample = result?;
+        let _ = writeln!(
+            io::stderr(),
+            "Public sticker {probe:?} {} ms verified={}",
+            sample.elapsed.as_millis(),
+            sample.response.is_ok()
+        );
+        Ok(sample)
+    })
+    .await?;
+    base.check_sticker_idle()?;
+    if choice == Probe::Relay {
+        return Ok(None);
+    }
+    let mut owner = Owner::start(dir)?;
+    owner.running()?;
+    Ok(Some((
+        Verified {
+            dir: dir.to_owned(),
+            peer,
+            index: base.uplink.index(),
+            start: Instant::now(),
+        },
+        Lease(owner),
+    )))
+}
+
+impl Verified {
+    pub(crate) async fn relay(
+        &self,
+        uplink: &crate::uplink::Uplink,
+        peer: SocketAddrV4,
+        mut stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+        connected: impl FnOnce(),
+    ) -> io::Result<()> {
+        if self.peer != peer
+            || uplink.index() != self.index
+            || self.start.elapsed() >= Duration::from_secs(36)
+        {
+            return Err(io::Error::other("Expired or mismatched media result"));
+        }
+        // Never reuse the speculative connection. Only an exclusively
+        // bound socket with the measured peer on the same uplink qualifies.
+        let (reservation, source) = uplink.reserve_check(peer)?;
+        let local = reservation
+            .local_addr()?
+            .as_socket_ipv4()
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let flow = Flow::new(self.index, source, local, peer)?;
+        let socket = TcpSocket::from_std_stream(reservation.try_clone()?.into());
+        let mut remote = timeout(MEDIA_CONNECT, socket.connect(peer.into())).await??;
+        remote.set_nodelay(true)?;
+        let record = timeout(Duration::from_secs(2), read_hello(&mut stream)).await??;
+        let mut observer = Observer::open(&self.dir, Some(&flow))?;
+        let transfer = observer
+            .deliver(&flow, &mut remote, &record, super::Trial::Flight)
+            .await;
+        observer.close()?;
+        transfer?;
+        drop(reservation);
+        connected();
+        copy_bidirectional(&mut stream, &mut remote).await?;
+        Ok(())
+    }
+}
+async fn read_hello(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> io::Result<Vec<u8>> {
+    let mut header = [0; 5];
+    stream.read_exact(&mut header).await?;
+    let len = usize::from(u16::from_be_bytes([header[3], header[4]]));
+    if !(4..=16384).contains(&len) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut record = header.to_vec();
+    record.resize(5 + len, 0);
+    stream.read_exact(&mut record[5..]).await?;
+    Ok(record)
 }

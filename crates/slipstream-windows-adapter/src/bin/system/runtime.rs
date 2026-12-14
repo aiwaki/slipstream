@@ -64,6 +64,8 @@ struct Gateway {
     geph: bool,
     count: Count,
     media_scope: Option<crate::stack::MediaScope>,
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    verified: Option<crate::media_engine::Verified>,
 }
 impl Gateway {
     async fn relay(&self, mut client: DuplexStream, original: SocketAddrV4) -> io::Result<()> {
@@ -96,6 +98,23 @@ impl Gateway {
                 || !policy.as_ref().is_some_and(crate::adaptive::discord_asset))
         {
             return Err(io::Error::other("Expected local Discord CDN policy"));
+        }
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        if let Some(verified) = &self.verified {
+            if self.media_scope.is_none() {
+                return Err(io::Error::other("Expected reserved Wintun media test"));
+            }
+            drop(preconnected);
+            // Count the connected stream before pumping. The local client
+            // can finish and cancel the relay before the upstream FIN.
+            verified
+                .relay(&self.uplink, original, client, || {
+                    self.count.connected.fetch_add(1, Relaxed);
+                    self.count.local.fetch_add(1, Relaxed);
+                    self.count.discord.fetch_add(1, Relaxed);
+                })
+                .await?;
+            return Ok(());
         }
         let mut dest = original;
         let mut backup = None;
@@ -319,7 +338,7 @@ async fn pump_packets(
                 continue;
             }
             let gw = gateway.clone();
-            flows.spawn(async move {
+            let task = async move {
                 if flow
                     .run(async |client, dest| gw.relay(client, dest).await)
                     .await
@@ -327,7 +346,13 @@ async fn pump_packets(
                 {
                     gw.count.failed.fetch_add(1, Relaxed);
                 }
-            });
+            };
+            // In the internal build the scoped observer owns thread-local
+            // Windows handles. Join all flow tasks before adapter teardown.
+            #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+            flows.spawn_local(task);
+            #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
+            flows.spawn(task);
         }
         if now >= print && gateway.media_scope.is_none() {
             let c = &gateway.count;
@@ -626,6 +651,8 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     }
     let gateway = Gateway {
         media_scope: None,
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        verified: None,
         geph: geph.is_some(),
         uplink: base.uplink,
         count: Count::default(),
@@ -731,7 +758,10 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         }
         return transfer;
     }
-    let (base, trial_peer) = if opts.mode == Mode::TrialDiscordMedia {
+    let sticker_trial = opts.mode == Mode::TrialDiscordMedia;
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let sticker_trial = sticker_trial || opts.mode == Mode::TrialAdaptiveMedia;
+    let (base, trial_peer) = if sticker_trial {
         let dest = runtime.block_on(async { timeout(MEDIA_CONNECT, media_target()).await? })?;
         (base.for_sticker(dest)?, Some(dest))
     } else {
@@ -741,6 +771,30 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     if unsafe { SetConsoleCtrlHandler(Some(cancel), 1) } == 0 {
         return Err(io::Error::last_os_error());
     }
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let (gateway, lease) = if opts.mode == Mode::TrialAdaptiveMedia {
+        let _instance = Tun::exclusive_check()?;
+        let peer = trial_peer.ok_or(io::ErrorKind::InvalidInput)?;
+        let mut gateway = gateway;
+        gateway
+            .session
+            .classify(crate::media_check::HOST)
+            .filter(crate::adaptive::discord_asset)
+            .ok_or_else(|| io::Error::other("Expected local Discord CDN policy"))?;
+        let selected = runtime.block_on(crate::media_engine::select(dir, &base, peer, &CANCEL))?;
+        let lease = selected.map(|(verified, owner)| {
+            gateway.verified = Some(verified);
+            owner
+        });
+        let _ = writeln!(
+            io::stdout(),
+            "Selected public media strategy {}",
+            if lease.is_some() { "Flight" } else { "Relay" }
+        );
+        (gateway, lease)
+    } else {
+        (gateway, None)
+    };
     let open = if CANCEL.load(Relaxed) {
         Err(io::ErrorKind::Interrupted.into())
     } else {
@@ -750,7 +804,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     let (result, cleanup) = match open {
         Ok(mut tun) => {
             let stop = (opts.mode == Mode::Trial).then(|| Instant::now() + Duration::from_secs(90));
-            let result = runtime.block_on(async {
+            let run = async {
                 base.before_routes(tun.index())?;
                 if let Some(peer) = trial_peer {
                     measurements = Some(wintun_media::trial(&mut tun, &base, gateway, peer).await?);
@@ -763,12 +817,22 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
                     tun.add_route(ip, len)?;
                 }
                 pump(&mut tun, &base, Arc::new(gateway), stop).await
-            });
+            };
+            #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+            let result = runtime.block_on(tokio::task::LocalSet::new().run_until(run));
+            #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
+            let result = runtime.block_on(run);
             (result, Some(tun.close()))
         }
         // Tun::open closes a partially configured adapter itself.
         Err(error) => (Err(error), None),
     };
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let result = with_cleanup(
+        result,
+        lease.map_or(Ok(()), |owner| owner.close()),
+        "Media driver cleanup",
+    );
     let restored = base.unchanged(None);
     CLOSED.store(true, Relaxed);
     runtime.shutdown_timeout(Duration::from_secs(2));
