@@ -82,6 +82,9 @@ function Invoke-MediaLifecycle([string]$Exe, [switch]$Terminate) {
 }
 
 $adapter = 'crates/slipstream-windows-adapter'
+cargo test --release --locked --manifest-path "$adapter/Cargo.toml" --features media-engine --bin slipstream-windows-system
+if ($LASTEXITCODE) { throw "Media tests failed ($LASTEXITCODE)" }
+
 cargo build --release --locked --manifest-path "$adapter/Cargo.toml" --features media-engine --bin slipstream-windows-system
 if ($LASTEXITCODE) { throw "Cargo build failed ($LASTEXITCODE)" }
 

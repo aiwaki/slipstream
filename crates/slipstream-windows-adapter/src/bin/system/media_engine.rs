@@ -51,35 +51,101 @@ impl Flow {
     fn filter(&self) -> String {
         format!("outbound and !loopback and !impostor and ip and tcp and ifIdx == {} and ip.SrcAddr == {} and tcp.SrcPort == {} and ip.DstAddr == {} and tcp.DstPort == 443 and tcp.PayloadLength > 0",self.index,self.local.ip(),self.local.port(),self.peer.ip())
     }
-    fn matches(&self, index: u32, p: &[u8], prefix: &[u8]) -> bool {
+    fn tcp<'a>(&self, index: u32, p: &'a [u8], inbound: bool) -> Option<(&'a [u8], &'a [u8])> {
+        let (src, dst) = if inbound {
+            (self.peer, self.local)
+        } else {
+            (self.local, self.peer)
+        };
         if index != self.index
             || p.len() < 40
             || p[0] >> 4 != 4
             || p[9] != 6
             || u16::from_be_bytes([p[2], p[3]]) as usize != p.len()
             || u16::from_be_bytes([p[6], p[7]]) & 0x3fff != 0
-            || p[12..16] != self.local.ip().octets()
-            || p[16..20] != self.peer.ip().octets()
+            || p[12..16] != src.ip().octets()
+            || p[16..20] != dst.ip().octets()
         {
-            return false;
+            return None;
         }
         let h = (p[0] as usize & 15) * 4;
         if h < 20 || h + 20 > p.len() {
-            return false;
+            return None;
         }
         let tcp = &p[h..];
         let t = (tcp[12] as usize >> 4) * 4;
-        tcp[..2] == self.local.port().to_be_bytes()
-            && tcp[2..4] == 443u16.to_be_bytes()
-            && tcp[13] & 7 == 0
-            && t >= 20
-            && !prefix.is_empty()
-            && tcp.get(t..) == Some(prefix)
+        if tcp[..2] != src.port().to_be_bytes()
+            || tcp[2..4] != dst.port().to_be_bytes()
+            || t < 20
+            || t > tcp.len()
+        {
+            return None;
+        }
+        Some(tcp.split_at(t))
+    }
+    fn matches(&self, index: u32, p: &[u8], prefix: &[u8]) -> bool {
+        self.tcp(index, p, false).is_some_and(|(tcp, payload)| {
+            tcp[13] & 7 == 0 && !prefix.is_empty() && payload == prefix
+        })
+    }
+    fn inbound_filter(&self) -> String {
+        format!("inbound and !loopback and !impostor and ip and tcp and ifIdx == {} and ip.SrcAddr == {} and tcp.SrcPort == 443 and ip.DstAddr == {} and tcp.DstPort == {}",self.index,self.peer.ip(),self.local.ip(),self.local.port())
     }
 }
 
-// The diagnostic owns the complete rustls ClientHello. It waits for the
-// observed first write before releasing the rest of the original record.
+// Store sequence intervals only, never packet contents. Arrival order can
+// differ from TCP order and the sequence number can wrap during a transfer.
+#[derive(Default)]
+struct Ingress {
+    controls: usize,
+    rst: bool,
+    fin: bool,
+    data: Vec<(u32, u32)>,
+}
+impl Ingress {
+    fn observe(&mut self, flow: &Flow, index: u32, packet: &[u8]) -> io::Result<()> {
+        let (tcp, payload) = flow
+            .tcp(index, packet, true)
+            .ok_or(io::ErrorKind::InvalidData)?;
+        self.rst |= tcp[13] & 4 != 0;
+        self.fin |= tcp[13] & 1 != 0;
+        if payload.is_empty() {
+            self.controls += 1;
+        } else {
+            let seq = u32::from_be_bytes(tcp[4..8].try_into().unwrap());
+            self.data.push((seq, payload.len() as u32));
+        }
+        Ok(())
+    }
+
+    fn summary(&self) -> String {
+        let start = self.data.first().map_or(0, |p| p.0);
+        let mut spans: Vec<_> = self
+            .data
+            .iter()
+            .map(|&(seq, len)| {
+                let lo = i64::from(seq.wrapping_sub(start) as i32);
+                (lo, lo + i64::from(len))
+            })
+            .collect();
+        spans.sort_unstable();
+        let mut end = spans.first().map_or(0, |p| p.0);
+        let (mut unique, mut overlap, mut gaps) = (0, 0, 0);
+        for (lo, hi) in spans {
+            gaps += (lo - end).max(0);
+            overlap += (hi.min(end) - lo).max(0);
+            unique += (hi - end.max(lo)).max(0);
+            end = end.max(hi);
+        }
+        format!("Inbound data={} control={} unique_bytes={unique} overlap_bytes={overlap} gap_bytes={gaps} fin={} rst={}",self.data.len(),self.controls,self.fin,self.rst)
+    }
+}
+
+fn adjacent(first: u32, len: usize, next: u32) -> bool {
+    (1..=1460).contains(&len) && first.wrapping_add(len as u32) == next
+}
+
+// The diagnostic owns the whole record, including the TLS handshake.
 fn first_write(record: &[u8]) -> io::Result<usize> {
     let bad = || io::Error::other("Unexpected Discord fixture ClientHello");
     if !matches!(record, [22, 3, 1..=3, _, _, 1, ..])
@@ -94,7 +160,7 @@ fn first_write(record: &[u8]) -> io::Result<usize> {
         .enumerate()
         .filter(|(_, part)| *part == name);
     let at = offsets.next().ok_or_else(bad)?.0;
-    if offsets.next().is_some() || at > 1024 {
+    if offsets.next().is_some() || at > 1024 || record.len() > 1460 {
         return Err(bad());
     }
     Ok(at + name.len() / 2)
@@ -106,6 +172,45 @@ mod tests {
     const SRC: Ipv4Addr = Ipv4Addr::new(192, 168, 0, 9);
     const LOCAL: SocketAddrV4 = SocketAddrV4::new(SRC, 52102);
     const PEER: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), 443);
+    #[test]
+    fn only_observe_inbound_from_the_reserved_peer() {
+        let flow = Flow::new(9, SRC, LOCAL, PEER).unwrap();
+        assert_eq!(flow.inbound_filter(),"inbound and !loopback and !impostor and ip and tcp and ifIdx == 9 and ip.SrcAddr == 1.1.1.1 and tcp.SrcPort == 443 and ip.DstAddr == 192.168.0.9 and tcp.DstPort == 52102");
+        let mut p = [0u8; 43];
+        p[0] = 0x45;
+        p[3] = 43;
+        p[9] = 6;
+        p[12..16].copy_from_slice(&PEER.ip().octets());
+        p[16..20].copy_from_slice(&SRC.octets());
+        p[20..22].copy_from_slice(&443u16.to_be_bytes());
+        p[22..24].copy_from_slice(&LOCAL.port().to_be_bytes());
+        p[32] = 0x50;
+        let mut rx = Ingress::default();
+        for n in [2, u32::MAX, 2, 4, 10] {
+            p[24..28].copy_from_slice(&n.to_be_bytes());
+            rx.observe(&flow, 9, &p).unwrap();
+        }
+        assert!(rx.observe(&flow, 10, &p).is_err());
+        for i in [3, 9, 13, 16, 20, 23, 32] {
+            let mut bad = p;
+            bad[i] ^= if i == 32 { 16 } else { 1 };
+            assert!(rx.observe(&flow, 9, &bad).is_err());
+        }
+        p[3] = 40;
+        p[33] = 4;
+        rx.observe(&flow, 9, &p[..40]).unwrap();
+        assert_eq!(rx.summary(),"Inbound data=5 control=1 unique_bytes=11 overlap_bytes=4 gap_bytes=3 fin=false rst=true");
+    }
+
+    #[test]
+    fn contiguous_only_even_at_tcp_wrap() {
+        assert!(adjacent(12, 5, 17));
+        assert!(adjacent(u32::MAX, 2, 1));
+        assert!(!adjacent(12, 5, 12));
+        assert!(!adjacent(12, 5, 16));
+        assert!(!adjacent(12, 5, 18));
+        assert!(!adjacent(12, 0, 12));
+    }
     #[test]
     fn exact_socket_interface_and_only_the_expected_payload() {
         let flow = Flow::new(9, SRC, LOCAL, PEER).unwrap();

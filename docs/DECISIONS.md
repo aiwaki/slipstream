@@ -6,16 +6,23 @@
 Separate the internal `media-engine` feature from the existing reference
 lab and ordinary releases. Use only the official pinned WinDivert x64 DLL
 and signed driver alongside Wintun. No reference executable, profiles,
-packet injection, proxy or DNS edits. The driver owner exits on parent
+synthetic packets, proxy or DNS edits. The driver owner exits on parent
 death, pipe close or lease expiry. Qualify cleanup after normal and forced
 parent exit in disposable Windows before running on a physical machine.
+This does not cover simultaneous death of both owner and parent.
 
 `--compare-discord-engine` owns its four connections to one public
 sticker on a freshly resolved peer. Verify the local relay and the new
-engine in both orders. The engine releases the second part of the unmodified
-TLS record only after observing the first TCP payload on its own socket.
+engine in both orders. Limit the active driver handle to the reserved
+socket on the original uplink. The engine validates both TCP payloads
+against the generated ClientHello and requires adjacent sequence numbers.
+It returns those original segments in reverse order with completed checksums.
+Close that handle before the HTTP request. A separate receive-only handle
+counts inbound bytes, gaps and overlaps for comparison with Windows TCP
+counters. These are bounded observations, not proof of network loss.
+
 No URLs, account access, packet logs, retries, Geph or live adapter. Fail
-the experiment on a missing observation or cleanup error. Require both
+the experiment on a missing delivery or cleanup error. Require both
 engine responses to pass full HTTP 200, length and SHA-256 checks before
 considering use in the system relay. Leave other connections unchanged.
 

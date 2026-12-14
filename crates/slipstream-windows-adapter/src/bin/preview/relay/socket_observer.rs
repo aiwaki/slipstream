@@ -18,7 +18,7 @@ use windows_sys::Win32::Networking::WinSock::{
     ioctlsocket, TCP_INFO_v0, WSAGetLastError, WSAIoctl, FIONREAD, SIO_TCP_INFO, SOCKET,
 };
 
-struct Snapshot {
+pub(crate) struct Snapshot {
     at_ms: u128,
     queued: Result<u32, i32>,
     info: TCP_INFO_v0,
@@ -26,7 +26,7 @@ struct Snapshot {
     returned: u32,
 }
 impl Snapshot {
-    fn sample(start: Instant, reader: &ReadHalf<'_>) -> Self {
+    pub(crate) fn sample(start: Instant, reader: &ReadHalf<'_>) -> Self {
         let at_ms = start.elapsed().as_millis();
         let sock = reader.as_ref().as_raw_socket() as SOCKET;
         let mut amount = 0u32;
@@ -69,7 +69,7 @@ impl Snapshot {
         }
     }
 
-    fn report(&self, point: &str) -> String {
+    pub(crate) fn report(&self, point: &str) -> String {
         let queued = match self.queued {
             Ok(q) => q.to_string(),
             Err(e) => format!("wsa_{e}"),

@@ -1,7 +1,7 @@
 //! Refuse even a stopped external registration. The upstream DLL otherwise
 //! opens an existing WinDivert service and may start and delete it. Retain
 //! only a handle returned from our own successful CreateServiceW.
-use std::io;
+use std::io::{self, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::{null, null_mut};
@@ -36,9 +36,9 @@ impl Drop for Handle {
     }
 }
 
-fn device_present() -> io::Result<bool> {
+fn device_present(name: *const u16) -> io::Result<bool> {
     let mut device = [0u16; 512];
-    if unsafe { QueryDosDeviceW(NAME, device.as_mut_ptr(), device.len() as u32) } != 0 {
+    if unsafe { QueryDosDeviceW(name, device.as_mut_ptr(), device.len() as u32) } != 0 {
         return Ok(true);
     }
     let code = unsafe { GetLastError() };
@@ -82,7 +82,7 @@ pub(crate) fn absent() -> io::Result<()> {
             return Err(io::Error::other("External zapret is active"));
         }
     }
-    if device_present()? {
+    if device_present(NAME)? || device_present(w!("WinDivert14"))? {
         return Err(io::Error::other("External WinDivert device is active"));
     }
     Ok(())
@@ -138,7 +138,7 @@ impl Driver {
             return Err(io::Error::last_os_error());
         }
         driver.marked = true;
-        if !device_present()? {
+        if !device_present(NAME)? {
             return Err(io::Error::other("Driver started without a device"));
         }
         Ok(driver)
@@ -211,7 +211,7 @@ impl Driver {
 impl Drop for Driver {
     fn drop(&mut self) {
         if let Err(e) = self.cleanup() {
-            eprintln!("Driver cleanup failed: {e}");
+            let _ = writeln!(io::stderr(), "Driver cleanup failed: {e}");
         }
     }
 }

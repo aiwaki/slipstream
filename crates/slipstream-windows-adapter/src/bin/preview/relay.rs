@@ -14,7 +14,7 @@ use slipstream_windows_adapter::packet_adapter::is_canonical_policy_host;
 mod cold;
 #[cfg(all(windows, feature = "system-preview"))]
 #[path = "relay/socket_observer.rs"]
-mod socket_observer;
+pub(crate) mod socket_observer;
 use std::{io, net::SocketAddr, sync::Mutex, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},

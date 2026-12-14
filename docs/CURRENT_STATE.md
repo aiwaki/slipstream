@@ -16,10 +16,13 @@ publication of incomplete files. Native x64 passed 41 selected tests.
 Elevated SSH is available outside the interactive desktop. No zapret,
 Geph, user deployment or route changes in these trials.
 
-**In progress** — an isolated native x64 media-engine comparison uses
-one exclusive client socket and read-only WinDivert feedback. Verify
-normal and forced parent termination on disposable Windows first.
-No new physical transfer result yet. See [decision](DECISIONS.md#windows-media-engine).
+**Windows x64 engine** — [isolated driver cleanup](https://github.com/aiwaki/slipstream/actions/runs/49349421800)
+passed on `f3e656896`. On the physical PC the initial variant reset twice.
+Returning the two original segments in reverse order reached the response
+but stalled at 23,601 and 23,111 bytes. Keeping the record header separate
+reset twice. [Internal only](DECISIONS.md#windows-media-engine).
+Requalify cleanup and compare inbound and socket counters for the
+two-segment variant. Keep the system preview unchanged.
 
 **Next** — require a complete single HTTPS response on this uplink
 in both orders with a new standalone approach. Wintun, the Edge gallery,

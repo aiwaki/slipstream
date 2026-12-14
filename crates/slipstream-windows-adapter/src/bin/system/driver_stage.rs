@@ -4,7 +4,7 @@ use crate::wintun::pin_directories;
 use slipstream_windows_adapter::packet_adapter::open_lab_dependency;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
@@ -150,7 +150,11 @@ impl Stage {
 impl Drop for Stage {
     fn drop(&mut self) {
         if let Err(e) = self.cleanup() {
-            eprintln!("Lab files remain at {} ({e})", self.path.display());
+            let _ = writeln!(
+                io::stderr(),
+                "Lab files remain at {} ({e})",
+                self.path.display()
+            );
         }
     }
 }

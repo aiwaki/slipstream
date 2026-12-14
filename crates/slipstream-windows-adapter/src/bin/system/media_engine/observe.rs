@@ -1,14 +1,16 @@
-//! Read-only egress confirmation for an exclusive socket, WinDivert 2.2.
-//! No route, packet modification, send API, reusable filter or implicit install.
-use super::{stage::DLL, Flow};
+//! Hold only the two original TCP segments of the app's public test connection.
+//! Never change payload, sequence numbers, endpoints or packet lifetime.
+//! Close the active handle before the HTTP request. A separate read-only
+//! handle counts incoming data until completion or the transfer deadline.
+use super::{stage::DLL, Flow, Ingress};
 use slipstream_windows_adapter::packet_adapter::open_lab_dependency;
 use std::{ffi::CString, fs::File, io, os::windows::ffi::OsStrExt, path::Path, ptr};
 use windows_sys::{
     core::w,
     Win32::{
         Foundation::{
-            CloseHandle, FreeLibrary, ERROR_IO_PENDING, HANDLE, HMODULE, INVALID_HANDLE_VALUE,
-            WAIT_OBJECT_0, WAIT_TIMEOUT,
+            CloseHandle, FreeLibrary, ERROR_IO_PENDING, ERROR_NO_DATA, HANDLE, HMODULE,
+            INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
         System::{
             LibraryLoader::{
@@ -31,6 +33,10 @@ type Receive = unsafe extern "system" fn(
     *mut u32,
     *mut OVERLAPPED,
 ) -> i32;
+type Resume = unsafe extern "system" fn(HANDLE, *const u8, u32, *mut u32, *const Address) -> i32;
+type Checksums = unsafe extern "system" fn(*mut u8, u32, *mut Address, u64) -> i32;
+type SetParam = unsafe extern "system" fn(HANDLE, i32, u64) -> i32;
+type Shutdown = unsafe extern "system" fn(HANDLE, i32) -> i32;
 type Close = unsafe extern "system" fn(HANDLE) -> i32;
 
 // WINDIVERT_ADDRESS, NETWORK union field first. Only the interface is used.
@@ -62,9 +68,18 @@ impl Drop for Event {
     }
 }
 
+struct Segment {
+    bytes: Vec<u8>,
+    address: Address,
+    sequence: u32,
+}
 pub(super) struct Observer {
     raw: HANDLE,
+    passive: HANDLE,
+    shutdown: Shutdown,
     recv: Receive,
+    resume: Resume,
+    sums: Checksums,
     close: Close,
     _image: Module,
     _dll: File,
@@ -99,28 +114,51 @@ impl Observer {
         let recv = function!(c"WinDivertRecvEx", Receive);
         let close = function!(c"WinDivertClose", Close);
         let filter = CString::new(flow.map(Flow::filter).unwrap_or_else(|| "false".into()))?;
-        const SNIFF: u64 = 1;
-        const RECV_ONLY: u64 = 4;
+        let resume = function!(c"WinDivertSend", Resume);
+        let sums = function!(c"WinDivertHelperCalcChecksums", Checksums);
+        let set_param = function!(c"WinDivertSetParam", SetParam);
+        let shutdown = function!(c"WinDivertShutdown", Shutdown);
+        let inbound = CString::new(
+            flow.map(Flow::inbound_filter)
+                .unwrap_or_else(|| "false".into()),
+        )?;
         const NO_INSTALL: u64 = 16;
-        let raw = unsafe { open(filter.as_ptr(), 0, 0, SNIFF | RECV_ONLY | NO_INSTALL) };
+        let raw = unsafe { open(filter.as_ptr(), 0, 0, NO_INSTALL) };
         if raw == INVALID_HANDLE_VALUE || raw.is_null() {
             return Err(io::Error::other(format!(
-                "Open read-only observer: {}",
+                "Open socket-specific handle: {}",
                 io::Error::last_os_error()
             )));
         }
-        Ok(Self {
+        let mut observer = Self {
             raw,
+            passive: ptr::null_mut(),
+            shutdown,
             recv,
+            resume,
+            sums,
             close,
             _image: image,
             _dll: dll,
             _dirs: dirs,
-        })
+        };
+        const SNIFF_RECV_ONLY: u64 = 1 | 4;
+        let passive = unsafe { open(inbound.as_ptr(), 0, 0, NO_INSTALL | SNIFF_RECV_ONLY) };
+        if passive == INVALID_HANDLE_VALUE || passive.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        observer.passive = passive;
+        // Longer than the eight-second exchange. Only this test socket can
+        // match and the driver's default size and packet caps still apply.
+        const QUEUE_TIME: i32 = 1;
+        if unsafe { set_param(passive, QUEUE_TIME, 16000) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(observer)
     }
     // Called only during the standalone diagnostic. There is no concurrent
     // connection on this runtime. Always reap pending I/O before stack drop.
-    pub(super) fn confirm(&self, flow: &Flow, prefix: &[u8]) -> io::Result<()> {
+    fn capture(&self, flow: &Flow, prefix: &[u8]) -> io::Result<Segment> {
         let event = Event(unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) });
         if event.0.is_null() {
             return Err(io::Error::last_os_error());
@@ -170,22 +208,134 @@ impl Observer {
             }
         }
         if addr_len != size_of::<Address>() as u32
+            || addr.flags & 0x001fffff != (1 << 17)
             || !packet
                 .get(..n as usize)
                 .is_some_and(|p| flow.matches(addr.interface, p, prefix))
         {
             return Err(io::Error::other(
-                "First TCP payload did not match the owned TLS prefix",
+                "TCP payload did not match the owned handshake segment",
             ));
+        }
+        let bytes = packet[..n as usize].to_vec();
+        let tcp = (bytes[0] as usize & 15) * 4;
+        // matches() requires a complete IPv4 and TCP header.
+        let sequence = u32::from_be_bytes(bytes[tcp + 4..tcp + 8].try_into().unwrap());
+        Ok(Segment {
+            bytes,
+            address: addr,
+            sequence,
+        })
+    }
+
+    fn release(&self, mut part: Segment) -> io::Result<()> {
+        let n = part.bytes.len() as u32;
+        // The original socket may rely on checksum offload. Complete it
+        // locally before returning those same bytes to the network stack.
+        if unsafe { (self.sums)(part.bytes.as_mut_ptr(), n, &mut part.address, 0) } == 0 {
+            return Err(io::Error::other("Incomplete media checksum"));
+        }
+        let mut written = 0;
+        if unsafe {
+            (self.resume)(
+                self.raw,
+                part.bytes.as_ptr(),
+                n,
+                &mut written,
+                &part.address,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if written != n {
+            return Err(io::ErrorKind::WriteZero.into());
         }
         Ok(())
     }
-    fn finish(&mut self) -> io::Result<()> {
+
+    pub(super) async fn deliver(
+        &self,
+        flow: &Flow,
+        socket: &mut tokio::net::TcpStream,
+        record: &[u8],
+    ) -> io::Result<()> {
+        use tokio::io::AsyncWriteExt;
+        let (first, last) = record.split_at(super::first_write(record)?);
+        if socket.local_addr()? != flow.local.into() || socket.peer_addr()? != flow.peer.into() {
+            return Err(io::Error::other("Wrong media socket"));
+        }
+        socket.write_all(first).await?;
+        let a = self.capture(flow, first)?;
+        socket.write_all(last).await?;
+        let b = self.capture(flow, last)?;
+        if !super::adjacent(a.sequence, first.len(), b.sequence) {
+            return Err(io::Error::other("Non-contiguous ClientHello segments"));
+        }
+        self.release(b)?;
+        self.release(a)
+    }
+
+    pub(super) fn inbound(&self, flow: &Flow) -> io::Result<String> {
+        // Stop queueing new copies before reading. The receive-only handle
+        // returns ERROR_NO_DATA once the last queued copy is consumed.
+        const SHUTDOWN_RECV: i32 = 1;
+        if unsafe { (self.shutdown)(self.passive, SHUTDOWN_RECV) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut ingress = Ingress::default();
+        let mut packet = vec![0u8; 65535];
+        for _ in 0..1024 {
+            let mut addr = Address::default();
+            let mut n = 0;
+            let mut size = size_of::<Address>() as u32;
+            // SAFETY: synchronous, bounded to one packet and one address.
+            let ok = unsafe {
+                (self.recv)(
+                    self.passive,
+                    packet.as_mut_ptr(),
+                    packet.len() as u32,
+                    &mut n,
+                    0,
+                    &mut addr,
+                    &mut size,
+                    ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                let err = io::Error::last_os_error();
+                return if err.raw_os_error() == Some(ERROR_NO_DATA as i32) {
+                    Ok(ingress.summary())
+                } else {
+                    Err(err)
+                };
+            }
+            if size != size_of::<Address>() as u32
+                || addr.flags & 0x001fffff != (1 << 16)
+                || (n as usize) > packet.len()
+            {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            ingress.observe(flow, addr.interface, &packet[..n as usize])?;
+        }
+        Err(io::Error::other(
+            "Inbound observation reached its packet limit",
+        ))
+    }
+    pub(super) fn finish_transmit(&mut self) -> io::Result<()> {
         let handle = std::mem::replace(&mut self.raw, ptr::null_mut());
         if !handle.is_null() && unsafe { (self.close)(handle) } == 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+    fn finish(&mut self) -> io::Result<()> {
+        let sent = self.finish_transmit();
+        let passive = std::mem::replace(&mut self.passive, ptr::null_mut());
+        if !passive.is_null() && unsafe { (self.close)(passive) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        sent
     }
     pub(super) fn close(mut self) -> io::Result<()> {
         self.finish()
