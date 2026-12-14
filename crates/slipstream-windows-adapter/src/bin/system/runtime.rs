@@ -81,7 +81,14 @@ impl Gateway {
             return Ok(());
         }
         let (name, mut client, preconnected) =
-            tls::inspect(client, self.uplink.tcp(original)).await?;
+            tls::inspect(client, self.uplink.tcp(original), |host| {
+                // A multi-record hello cannot grant a new geo route.
+                self.session
+                    .classify(host)
+                    .as_ref()
+                    .is_some_and(crate::adaptive::discord_asset)
+            })
+            .await?;
         let policy = name.as_deref().and_then(|host| self.session.classify(host));
         if self.media_scope.is_some()
             && (self.geph

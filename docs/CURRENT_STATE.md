@@ -3,21 +3,24 @@
 ## Windows — System Preview 0.1.8 candidate, December 14
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
-[22:37–22:51, standalone engine](ROUTING_RESEARCH.md#x64-media-engine).
-Six B–D–D–B series over SSH without zapret. Neither the existing relay
-nor the candidate completed any of 12 transfers each. At 22:51 both
-connections showed the expected selective ACK without a retransmission.
-Inbound driver totals matched Windows TCP at 30,039 and 29,804 encrypted
-bytes. One body stopped at 24,472/471,047, the other lacked validated
-HTTP headers. No user installation or routing changes. Test files removed.
+[23:41, segmented TLS](ROUTING_RESEARCH.md#x64-media-fragments).
+With the new System Preview gateway and a one-byte first record, the
+public avatar passed SHA-256. The sticker stopped at 23,589/471,047
+bytes. All 29,095 encrypted bytes read reached the client. Both took
+local Discord policy. No zapret, Geph, Wintun activation, user install
+or route changes. Remote test files removed. Native x64 passed 36 tests
+including a late UDP reply during rebinding. No real call or stream.
 
-**Next** — the [internal x64 engine](DECISIONS.md#windows-media-engine)
-is ineligible for system use. Require a different standalone transport
-with a full single GET and SHA-256 in both orders on this uplink.
-Keep the same driver vs TCP measurements. Do not retry the same split
-or ACK delay. Wintun integration, Edge, Discord Desktop, voice and
-streams remain open.
+**Next** — a full single GET with the expected hash twice in opposite
+orders is still required before system qualification. The [internal
+engine](DECISIONS.md#windows-media-engine) stays out of releases.
+Do not repeat the one-byte TCP split, short ECH control or two/three
+segment long handshakes. Keep the driver vs socket observations.
+Wintun, Edge, Discord Desktop, voice and streams remain open.
 
+- [22:37–22:51, standalone engine](ROUTING_RESEARCH.md#x64-media-engine).
+  0/12 transfers on each path. At 22:51 both observed SACKs and the
+  driver vs TCP byte counts agreed. Reordering alone did not suffice.
 - [22:04, HTTP/3](ROUTING_RESEARCH.md#x64-current-http3). The control
   passed. QUIC idled on all five public CDN peers. No global IPv6.
 - [21:57, file delivery](ROUTING_RESEARCH.md#x64-media-delivery).

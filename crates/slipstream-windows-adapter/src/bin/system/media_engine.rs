@@ -196,7 +196,7 @@ fn adjacent(first: u32, len: usize, next: u32) -> bool {
 }
 
 // The diagnostic owns the whole record, including the TLS handshake.
-fn first_write(record: &[u8]) -> io::Result<usize> {
+fn first_write(record: &[u8], mss: usize) -> io::Result<usize> {
     let bad = || io::Error::other("Unexpected Discord fixture ClientHello");
     if !matches!(record, [22, 3, 1..=3, _, _, 1, ..])
         || record.len() != 5 + u16::from_be_bytes([record[3], record[4]]) as usize
@@ -210,10 +210,20 @@ fn first_write(record: &[u8]) -> io::Result<usize> {
         .enumerate()
         .filter(|(_, part)| *part == name);
     let at = offsets.next().ok_or_else(bad)?.0;
-    if offsets.next().is_some() || at > 1024 || record.len() > 1460 {
+    if offsets.next().is_some() {
         return Err(bad());
     }
-    Ok(at + name.len() / 2)
+    // A TLS record can span multiple TCP segments. Bound each of the
+    // two writes, and still verify the actual emitted TCP payloads.
+    let limit = mss.min(1460);
+    if record.len() > limit * 2 {
+        return Err(io::Error::other(
+            "ClientHello needs more than two TCP segments",
+        ));
+    }
+    let lower = record.len().saturating_sub(limit).max(1);
+    let upper = limit.min(record.len() - 1);
+    Ok((at + name.len() / 2).clamp(lower, upper))
 }
 
 #[cfg(test)]
@@ -357,6 +367,38 @@ mod tests {
         assert!(Flow::new(9, Ipv4Addr::LOCALHOST, LOCAL, PEER).is_err());
     }
     #[test]
+    fn large_original_client_hello_fits_two_full_tcp_payloads() {
+        use tokio_rustls::rustls::{crypto::ring, ClientConfig, ClientConnection, RootCertStore};
+        let mut config = ClientConfig::builder_with_provider(ring::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(RootCertStore::empty())
+            .with_no_client_auth();
+        // No network access. The long ALPN list is only an offline fixture.
+        config.alpn_protocols = (0..8).map(|id| vec![b'a' + id; 192]).collect();
+        let mut hello = Vec::new();
+        ClientConnection::new(
+            std::sync::Arc::new(config),
+            crate::media_check::HOST.try_into().unwrap(),
+        )
+        .unwrap()
+        .write_tls(&mut hello)
+        .unwrap();
+        assert!(hello.len() > 1460);
+        let min = hello.len().div_ceil(2);
+        for mss in [0, min - 1, min, 1200, 1400, 1460, 9000] {
+            if mss < min {
+                assert!(first_write(&hello, mss).is_err());
+                continue;
+            }
+            let split = first_write(&hello, mss).unwrap();
+            let (a, b) = hello.split_at(split);
+            assert!((1..=mss.min(1460)).contains(&a.len()));
+            assert!((1..=mss.min(1460)).contains(&b.len()));
+            assert_eq!([a, b].concat(), hello);
+        }
+    }
+    #[test]
     fn only_a_complete_unambiguous_fixture_record() {
         use tokio_rustls::rustls::{crypto::ring, ClientConfig, ClientConnection, RootCertStore};
         let config = std::sync::Arc::new(
@@ -373,14 +415,14 @@ mod tests {
                 .write_tls(&mut hello)
                 .unwrap();
             for len in 0..hello.len() {
-                assert!(first_write(&hello[..len]).is_err());
+                assert!(first_write(&hello[..len], 1400).is_err());
             }
             if name == crate::media_check::HOST {
-                let (a, b) = hello.split_at(first_write(&hello).unwrap());
+                let (a, b) = hello.split_at(first_write(&hello, 1400).unwrap());
                 assert!(!a.is_empty() && !b.is_empty());
                 assert_eq!([a, b].concat(), hello);
             } else {
-                assert!(first_write(&hello).is_err());
+                assert!(first_write(&hello, 1400).is_err());
             }
         }
     }

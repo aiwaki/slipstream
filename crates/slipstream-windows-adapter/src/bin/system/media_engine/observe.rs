@@ -263,7 +263,15 @@ impl Observer {
         record: &[u8],
     ) -> io::Result<()> {
         use tokio::io::AsyncWriteExt;
-        let (first, last) = record.split_at(super::first_write(record)?);
+        let info = crate::relay::socket_observer::Snapshot::sample(
+            std::time::Instant::now(),
+            &socket.split().0,
+        );
+        let mss = info
+            .validated_info()
+            .ok_or_else(|| io::Error::other("Media socket MSS unavailable"))?
+            .Mss;
+        let (first, last) = record.split_at(super::first_write(record, mss as usize)?);
         if socket.local_addr()? != flow.local.into() || socket.peer_addr()? != flow.peer.into() {
             return Err(io::Error::other("Wrong media socket"));
         }

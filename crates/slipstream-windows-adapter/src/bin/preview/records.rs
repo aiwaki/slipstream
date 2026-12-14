@@ -5,11 +5,20 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{sleep, Duration};
 
 const HEADER: usize = 5;
+const HANDSHAKE_HEADER: usize = 4;
 const MAX_PLAIN: usize = 1 << 14;
 
-/// Only consume one record. The original handshake bytes, including extension
-/// order and length, are identical after TLS reassembly. The rest of the TCP
-/// stream, including any immediately following records, is pumped verbatim.
+fn handshake_len(head: &[u8; HEADER]) -> io::Result<usize> {
+    let len = usize::from(u16::from_be_bytes([head[3], head[4]]));
+    if !matches!(head, [22, 3, 1..=3, _, _]) || !(1..=MAX_PLAIN).contains(&len) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(len)
+}
+
+/// Read through the record containing the fourth ClientHello header byte.
+/// Preserve an already fragmented header verbatim. Otherwise reframe only
+/// the first record, without changing any of the handshake bytes.
 pub(super) async fn first_record(
     reader: &mut (impl AsyncRead + Unpin),
     host: &str,
@@ -20,14 +29,31 @@ pub(super) async fn first_record(
         return Ok(None);
     }
     reader.read_exact(&mut head[1..]).await?;
-    let len = usize::from(u16::from_be_bytes([head[3], head[4]]));
-    if !matches!(head, [22, 3, 1..=3, _, _]) || !(4..=MAX_PLAIN).contains(&len) || cap == 0 {
+    let len = handshake_len(&head)?;
+    if cap == 0 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut body = vec![0; len];
     reader.read_exact(&mut body).await?;
     if body[0] != 1 {
         return Err(io::ErrorKind::InvalidData.into());
+    }
+    if len < HANDSHAKE_HEADER {
+        // Every record adds at least one byte, so this needs at most three
+        // continuations. The relay's original read deadline covers them all.
+        let mut wire = head.to_vec();
+        wire.extend_from_slice(&body);
+        let mut received = len;
+        while received < HANDSHAKE_HEADER {
+            reader.read_exact(&mut head).await?;
+            let size = handshake_len(&head)?;
+            wire.extend_from_slice(&head);
+            let start = wire.len();
+            wire.resize(start + size, 0);
+            reader.read_exact(&mut wire[start..]).await?;
+            received += size;
+        }
+        return Ok(Some(wire));
     }
     // The host can be absent, for example with encrypted ClientHello.
     let middle = body
@@ -177,6 +203,62 @@ mod tests {
                 }
                 assert!(!records.truncated());
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn client_hello_header_can_span_handshake_records() {
+        let body = b"\x01\x00\x00\x13abcdefghdiscord.com";
+        let next = b"\x14\x03\x03\x00\x01\x01";
+        for (n, cap) in [(1, 5), (2, 16), (3, 64)] {
+            let mut wire = vec![22, 3, 1, 0, n as u8];
+            wire.extend_from_slice(&body[..n]);
+            wire.extend_from_slice(&[22, 3, 3, 0, (body.len() - n) as u8]);
+            wire.extend_from_slice(&body[n..]);
+            let input = [wire.as_slice(), next].concat();
+            let mut reader = input.as_slice();
+            let flight = first_record(&mut reader, "discord.com", cap)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(reader, next);
+            for paced in [true, false] {
+                let mut sent = Vec::new();
+                write_flight(&mut sent, &flight, cap, paced).await.unwrap();
+                assert_eq!(sent, wire);
+            }
+        }
+        // A complete handshake header is enough. Leave the rest in the reader.
+        let header: Vec<_> = body[..4]
+            .iter()
+            .flat_map(|&byte| [22, 3, 1, 0, 1, byte])
+            .collect();
+        let tail = [&[22, 3, 1, 0, 19][..], &body[4..], next].concat();
+        let wire = [header.as_slice(), &tail].concat();
+        let mut reader = wire.as_slice();
+        assert_eq!(
+            first_record(&mut reader, "discord.com", 5).await.unwrap(),
+            Some(header)
+        );
+        assert_eq!(reader, tail);
+    }
+
+    #[tokio::test]
+    async fn short_handshake_header_needs_complete_valid_continuations() {
+        for continuation in [
+            &[][..],
+            &[22, 3, 1, 0],
+            &[22, 3, 1, 0, 0],
+            &[22, 3, 1, 0, 4, 0, 0, 1],
+            &[22, 3, 1, 64, 1],
+            &[22, 3, 4, 0, 3, 0, 0, 1],
+            &[23, 3, 3, 0, 3, 0, 0, 1],
+            &[22, 3, 3, 0, 1, 0, 20, 3, 3, 0, 2, 0, 1],
+        ] {
+            let wire = [&[22, 3, 1, 0, 1, 1][..], continuation].concat();
+            assert!(first_record(&mut wire.as_slice(), "discord.com", 5)
+                .await
+                .is_err());
         }
     }
 

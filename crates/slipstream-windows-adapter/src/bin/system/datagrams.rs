@@ -61,6 +61,10 @@ struct Flow {
 }
 
 impl Flow {
+    fn receive_queue_empty(&self) -> bool {
+        matches!(self.socket.peek(&mut [0; UDP_PAYLOAD + 1]), Err(e) if e.kind() == ErrorKind::WouldBlock)
+    }
+
     fn retry_discovery(
         &mut self,
         now: Instant,
@@ -91,13 +95,17 @@ impl Flow {
         self.may_rebind = false;
         // Never discard an already queued response. Keep the existing
         // mapping if allocation fails. No synthetic traffic or replay.
-        if !matches!(self.socket.peek(&mut [0; UDP_PAYLOAD + 1]), Err(e) if e.kind() == ErrorKind::WouldBlock)
-        {
+        if !self.receive_queue_empty() {
             return false;
         }
         let Ok(next) = open() else {
             return false;
         };
+        // Route validation, bind and connect can take long enough for a
+        // reply to arrive. Leave it on the original socket for pump().
+        if !self.receive_queue_empty() {
+            return false;
+        }
         self.socket = next;
         self.awaiting_discovery = None;
         true

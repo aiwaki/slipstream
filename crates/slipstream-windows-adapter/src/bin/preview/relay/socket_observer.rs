@@ -69,21 +69,25 @@ impl Snapshot {
         }
     }
 
+    pub(crate) fn validated_info(&self) -> Option<&TCP_INFO_v0> {
+        (self.error == 0 && self.returned as usize == size_of::<TCP_INFO_v0>())
+            .then_some(&self.info)
+    }
+
     pub(crate) fn report(&self, point: &str) -> String {
         let queued = match self.queued {
             Ok(q) => q.to_string(),
             Err(e) => format!("wsa_{e}"),
         };
         let prefix = format!("TCP {point} ms={} queued={queued}", self.at_ms);
-        if self.error != 0 || self.returned as usize != size_of::<TCP_INFO_v0>() {
+        let Some(i) = self.validated_info() else {
             return format!(
                 "{prefix} info_error={} info_size={}/{}",
                 self.error,
                 self.returned,
                 size_of::<TCP_INFO_v0>()
             );
-        }
-        let i = &self.info;
+        };
         // A stalled reply and an unacknowledged client write can both
         // leave the receive queue empty. Keep the two directions separate.
         format!(

@@ -1,6 +1,6 @@
 //! Peek at one cleartext ClientHello (RFC 8446 §4.1.2, RFC 6066 §3).
 //! Only the outer SNI is visible. This is a routing hint, never a verified
-//! identity. A fragmented or unrecognised handshake just has no hint.
+//! identity. Only the caller's local media policy may use a multi-record hint.
 use std::collections::HashSet;
 use std::io;
 use std::pin::Pin;
@@ -12,6 +12,7 @@ use tokio::time::timeout;
 
 const HEADER: usize = 5;
 const MAX_PLAIN: usize = 1 << 14;
+const MAX_HELLO_RECORDS: usize = 8;
 const HELLO_BUDGET: Duration = Duration::from_secs(2);
 
 // A speculative connection may sit idle before the first ClientHello. Keep
@@ -20,6 +21,7 @@ const HELLO_BUDGET: Duration = Duration::from_secs(2);
 pub(super) async fn inspect(
     mut client: DuplexStream,
     dial_original: impl std::future::Future<Output = io::Result<TcpStream>>,
+    allow_fragmented: impl FnOnce(&str) -> bool,
 ) -> io::Result<(Option<String>, Replay, Option<TcpStream>)> {
     let mut prefix = Vec::new();
     let mut original = None;
@@ -57,7 +59,7 @@ pub(super) async fn inspect(
         // A client FIN is a half-close. Let the server send a final reply.
         return Ok((None, Replay::new(client, prefix), original));
     }
-    let (host, stream) = inspect_for(client, prefix, HELLO_BUDGET).await?;
+    let (host, stream) = inspect_for(client, prefix, HELLO_BUDGET, allow_fragmented).await?;
     // The first client byte cancels the greeting peek. The idle peer
     // can still close while we assemble a fragmented ClientHello. Sample
     // the nonblocking socket once at handoff, before sending any bytes.
@@ -80,8 +82,9 @@ async fn inspect_for(
     mut client: DuplexStream,
     mut prefix: Vec<u8>,
     budget: Duration,
+    allow_fragmented: impl FnOnce(&str) -> bool,
 ) -> io::Result<(Option<String>, Replay)> {
-    let host = timeout(budget, probe(&mut client, &mut prefix))
+    let host = timeout(budget, probe(&mut client, &mut prefix, allow_fragmented))
         .await
         .unwrap_or(Ok(None))?;
     Ok((host, Replay::new(client, prefix)))
@@ -160,19 +163,55 @@ async fn fill(client: &mut DuplexStream, prefix: &mut Vec<u8>, end: usize) -> io
     Ok(true)
 }
 
-async fn probe(client: &mut DuplexStream, prefix: &mut Vec<u8>) -> io::Result<Option<String>> {
-    if !fill(client, prefix, 1).await?
-        || prefix[0] != 22
-        || !fill(client, prefix, HEADER).await?
-        || !matches!(prefix.as_slice(), [22, 3, 1..=3, _, _])
-    {
-        return Ok(None);
+// Retain the wire bytes separately from the temporary handshake. A timeout
+// anywhere, including inside a continuation header, must lose no TCP data.
+async fn probe(
+    client: &mut DuplexStream,
+    prefix: &mut Vec<u8>,
+    allow_fragmented: impl FnOnce(&str) -> bool,
+) -> io::Result<Option<String>> {
+    let mut message = Vec::new();
+    let mut offset = 0;
+    for _ in 0..MAX_HELLO_RECORDS {
+        let start = offset + HEADER;
+        if !fill(client, prefix, offset + 1).await?
+            || prefix[offset] != 22
+            || !fill(client, prefix, start).await?
+            || !matches!(&prefix[offset..start], [22, 3, 1..=3, _, _])
+        {
+            return Ok(None);
+        }
+        let size = usize::from(u16::from_be_bytes([prefix[start - 2], prefix[start - 1]]));
+        let end = start + size;
+        if size == 0 || size > MAX_PLAIN - message.len() || !fill(client, prefix, end).await? {
+            return Ok(None);
+        }
+        let payload = &prefix[start..end];
+        if offset == 0 && payload[0] != 1 {
+            return Ok(None);
+        }
+        // The common single-record case needs no additional copy.
+        let body = if offset == 0 {
+            payload
+        } else {
+            message.extend_from_slice(payload);
+            &message[..]
+        };
+        if let [_, high, hi, lo, ..] = body {
+            let expected = 4 + usize::from(u16::from_be_bytes([*hi, *lo]));
+            if *high != 0 || expected > MAX_PLAIN || body.len() > expected {
+                return Ok(None);
+            }
+            if body.len() == expected {
+                return Ok(hello(body).filter(|h| offset == 0 || allow_fragmented(h)));
+            }
+        }
+        if offset == 0 {
+            message.extend_from_slice(payload);
+        }
+        offset = end;
     }
-    let size = usize::from(u16::from_be_bytes([prefix[3], prefix[4]]));
-    if !(4..=MAX_PLAIN).contains(&size) || !fill(client, prefix, HEADER + size).await? {
-        return Ok(None);
-    }
-    Ok(hello(&prefix[HEADER..]))
+    Ok(None)
 }
 
 fn take<'a>(input: &mut &'a [u8], size: usize) -> Option<&'a [u8]> {
@@ -270,9 +309,13 @@ mod tests {
     use super::*;
     use tokio::io::{duplex, AsyncWriteExt};
 
+    fn media(name: &str) -> bool {
+        matches!(name, "cdn.discordapp.com" | "media.discordapp.net")
+    }
+
     async fn inspect_now(client: DuplexStream) -> io::Result<(Option<String>, Replay)> {
         let (host, stream, socket) =
-            inspect(client, async { panic!("unexpected early dial") }).await?;
+            inspect(client, async { panic!("unexpected early dial") }, media).await?;
         assert!(socket.is_none());
         Ok((host, stream))
     }
@@ -300,7 +343,7 @@ mod tests {
             client.write_all(&wire).await.unwrap();
             client.shutdown().await.unwrap();
         };
-        let (result, ()) = tokio::join!(inspect(stream, dial), send);
+        let (result, ()) = tokio::join!(inspect(stream, dial, media), send);
         let (host, mut replay, original) = result.unwrap();
         assert_eq!(host.as_deref(), Some("cdn.discordapp.com"));
         let mut data = vec![];
@@ -364,7 +407,7 @@ mod tests {
             client.shutdown().await.unwrap();
         };
         let read = async {
-            let (host, mut replay, original) = inspect(stream, dial).await.unwrap();
+            let (host, mut replay, original) = inspect(stream, dial, media).await.unwrap();
             assert_eq!(host.as_deref(), Some("media.discordapp.net"));
             let mut data = vec![];
             replay.read_to_end(&mut data).await.unwrap();
@@ -405,7 +448,7 @@ mod tests {
             rx.await.unwrap();
             client.shutdown().await.unwrap();
         };
-        let (result, ()) = tokio::join!(inspect(stream, dial), close);
+        let (result, ()) = tokio::join!(inspect(stream, dial, media), close);
         assert_eq!(
             result.err().unwrap().kind(),
             io::ErrorKind::ConnectionRefused
@@ -428,7 +471,7 @@ mod tests {
                 .unwrap();
         };
         let result = timeout(Duration::from_secs(5), async {
-            tokio::join!(inspect(stream, dial), send)
+            tokio::join!(inspect(stream, dial, media), send)
         })
         .await
         .unwrap()
@@ -458,7 +501,7 @@ mod tests {
         peer.write_all(b"hello").await.unwrap();
         let (host, _, original) = timeout(
             Duration::from_secs(5),
-            inspect(stream, async { Ok(socket) }),
+            inspect(stream, async { Ok(socket) }, media),
         )
         .await
         .unwrap()
@@ -495,6 +538,73 @@ mod tests {
         wire
     }
 
+    fn fragments(parts: &[&[u8]]) -> Vec<u8> {
+        let mut wire = Vec::new();
+        for part in parts {
+            wire.extend([22, 3, 1]);
+            wire.extend(framed(part));
+        }
+        wire
+    }
+
+    #[tokio::test]
+    async fn media_hello_split_across_records_keeps_every_byte_and_following_ccs() {
+        for name in ["cdn.discordapp.com", "media.discordapp.net"] {
+            let hello = record(&sni(name.as_bytes()));
+            let message = &hello[HEADER..];
+            for at in 1..message.len() {
+                let mut wire = fragments(&[&message[..at], &message[at..]]);
+                wire.extend([20, 3, 3, 0, 1, 1]);
+                let (mut sender, stream) = duplex(7);
+                let write = async {
+                    sender.write_all(&wire).await.unwrap();
+                    sender.shutdown().await.unwrap();
+                };
+                let read = async {
+                    let (hint, mut replay) = inspect_now(stream).await.unwrap();
+                    assert_eq!(hint.as_deref(), Some(name), "cut at {at}");
+                    let mut data = vec![];
+                    replay.read_to_end(&mut data).await.unwrap();
+                    assert_eq!(data, wire);
+                };
+                tokio::join!(write, read);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn fragmented_hints_require_complete_local_media_within_one_budget() {
+        let hello = record(&sni(b"cdn.discordapp.com"));
+        let msg = &hello[HEADER..];
+        let other = record(&sni(b"example.com"));
+        let wire = fragments(&[&msg[..1], &msg[1..2], &msg[2..3], &msg[3..]]);
+        let mut interrupted = wire.clone();
+        interrupted[6] = 23;
+        let mut too_many = fragments(&msg[..MAX_HELLO_RECORDS].chunks(1).collect::<Vec<_>>());
+        too_many.extend(fragments(&[&msg[MAX_HELLO_RECORDS..]]));
+        let mut extra = msg[3..].to_vec();
+        extra.push(0);
+        let extra = fragments(&[&msg[..3], &extra]);
+        for (input, expected) in [
+            (wire, Some("cdn.discordapp.com")),
+            (fragments(&[&other[HEADER..9], &other[9..]]), None),
+            (interrupted, None),
+            (extra, None),
+            (too_many, None),
+            (fragments(&[&[1], &[0, 0x40, 0]]), None),
+            (fragments(&[&msg[..3], &[], &msg[3..]]), None),
+        ] {
+            let (mut sender, stream) = duplex(512);
+            sender.write_all(&input).await.unwrap();
+            sender.shutdown().await.unwrap();
+            let (host, mut replay) = inspect_now(stream).await.unwrap();
+            assert_eq!(host.as_deref(), expected);
+            let mut data = vec![];
+            replay.read_to_end(&mut data).await.unwrap();
+            assert_eq!(data, input);
+        }
+    }
+
     #[tokio::test]
     async fn segmented_hello_preserves_following_data_and_half_closes() {
         let mut extensions = vec![0x1a, 0x1a, 0, 0]; // GREASE
@@ -524,13 +634,15 @@ mod tests {
 
     #[tokio::test]
     async fn timeout_replays_partial_header_or_payload_before_late_bytes() {
-        let wire = record(&sni(b"example.org"));
-        for at in [0, 3, wire.len() - 1] {
+        let hello = record(&sni(b"cdn.discordapp.com"));
+        let wire = fragments(&[&hello[HEADER..9], &hello[9..]]);
+        for at in [0, 3, 8, 9, 12, wire.len() - 1] {
             let (mut sender, stream) = duplex(512);
             sender.write_all(&wire[..at]).await.unwrap();
-            let (host, mut stream) = inspect_for(stream, Vec::new(), Duration::from_millis(10))
-                .await
-                .unwrap();
+            let (host, mut stream) =
+                inspect_for(stream, Vec::new(), Duration::from_millis(10), media)
+                    .await
+                    .unwrap();
             assert_eq!(host, None);
             sender.write_all(&wire[at..]).await.unwrap();
             sender.shutdown().await.unwrap();
@@ -542,7 +654,7 @@ mod tests {
 
     #[tokio::test]
     async fn no_wait_for_plaintext_or_oversized_first_record() {
-        for input in [&b"G"[..], &[22, 3, 3, 0x40, 1], &[22, 3, 3, 0, 3]] {
+        for input in [&b"G"[..], &[22, 3, 3, 0x40, 1], &[22, 3, 3, 0, 0]] {
             let (mut sender, stream) = duplex(16);
             sender.write_all(input).await.unwrap();
             let (host, mut stream) = timeout(Duration::from_secs(1), inspect_now(stream))

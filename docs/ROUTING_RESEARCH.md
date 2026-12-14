@@ -1,5 +1,79 @@
 # Routing Research Notes
 
+<a id="x64-media-fragments"></a>
+## Windows Discord · Split ClientHello and delayed discovery, December 14
+
+### What changed
+
+A TCP read boundary and a TLS record boundary have different effects.
+With one real 1,497-byte Go ClientHello the system parser recognized the
+host across TCP reads, but missed it in all 1,491 ways to divide the
+message into two records. The browser relay rejected the first three
+splits before connecting to the site. After the [bounded fixes](DECISIONS.md#windows-discord-fragmented-hello),
+all 1,491 divisions reassembled correctly. Both accepted and declined
+hints preserved every input byte, including the following change of
+cipher spec. This offline check does not establish that Discord uses
+a fragmented ClientHello.
+
+23:41, physical x64 PC via SSH. A disposable Rustls test client divided
+the first handshake after one byte. Two fresh local gateway connections
+used the same current CDN address, no real account or virtual adapter.
+The gateway had to match its Discord media policy on both connections.
+Neither was sent through Geph. Certificate validation, HTTP status,
+content length and the pinned file digests were unchanged.
+
+| Response | HTTP body | Encrypted bytes read / forwarded | Result |
+|---|---:|---:|---|
+| Avatar | 1,268 / 1,268 | 6,407 / 6,407 | SHA-256 verified |
+| Sticker | 23,589 / 471,047 | 29,095 / 29,095 | Partial TLS record |
+
+At 240 ms and 5,249 ms Windows reported the same 29,095 incoming
+bytes with no queued bytes and a 65,535-byte receive window. The local
+read timer expired after 5,009 ms of silence. Fixing classification
+restores the early handshake here but does not explain the later stall.
+
+The UDP test reproduced a different race. The first discovery reply
+arrived on the old socket while the relay created a replacement.
+Rechecking the old socket preserved the source port and delivered the
+reply exactly once to the simulated client. The test uses real loopback
+UDP and the in-memory IP stack. It neither joins a call nor excludes
+late arrivals after the last check. The x64 PC passed all 36 selected
+tests including this case, TLS and the internal engine.
+
+### Additional external controls
+
+Each row used one peer and fresh connections, without the reference
+service. The internal comparisons follow [B–D–D–B](#x64-media-engine).
+The one-byte **TCP segment** in the first row is unrelated to the
+one-byte **TLS record** above.
+
+| Local time | Controlled change | Existing relay B, body bytes | Candidate D |
+|---|---|---|---|
+| 23:22 | Only separate the first byte of the original record in TCP order, from the [reference comparison](#alt11-windows) | 23,590 then no verified headers | Both failed before HTTP |
+| 23:25 | Go TLS 1.3, 1,497-byte record, measured MSS 1,388, writes 109 + 1,388 | 23,105 and 22,265 | No incoming bytes on either connection |
+| 23:28 | Preserve the original 106-byte first write, divide the remaining 1,391 bytes between two segments | 22,232 and 23,109 | No incoming bytes on either connection |
+
+Only the two-write size compatibility change remains in the internal
+diagnostic. It still verifies the two observed payloads and their
+adjacency. The three-segment experiment was discarded. None of the
+trials reproduced the full [reference profile](#alt11-windows).
+They cannot identify which of its other behaviors made the difference.
+
+At 23:36 the system DNS HTTPS record supplied a different public ECH
+configuration than at 21:41. Verified it before the test. A client-only
+control used TLS 1.3 with X25519 to fit the entire opening write in one
+MSS. Neither ordinary TLS (265 bytes) nor ECH (440 bytes) completed a
+handshake in either order within six seconds. No change to product TLS.
+Compare [accepted ECH through the relay](#x64-media-https).
+
+Verified cleanup, no zapret or winws, and unchanged route, DNS and
+proxy digest. Adapter-local receipts in
+`target/dist/system-preview/media018/engine-native/continuity/` include
+`compare-{8,9,10}.log`, `cleanup10.log`, `echcheck.log`, `fragment-red.log`,
+`native-t2.log`, `combined.log` and `fragcheck.log`. The last network
+fixture executable had SHA-256
+`dff00f883fa6170b50b7d4567f56073403429612874aa61e34292af0528bd7e3`.
+
 <a id="x64-media-engine"></a>
 ## Windows Discord · Standalone x64 engine, December 14
 

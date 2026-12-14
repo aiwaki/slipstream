@@ -1,5 +1,24 @@
 # Decisions
 
+<a id="windows-discord-fragmented-hello"></a>
+### 2026-12-14 — Windows Discord media across TLS records
+
+System Preview can recognize [one fragmented ClientHello](ROUTING_RESEARCH.md#x64-media-fragments)
+only for the existing local Discord asset policy. Keep the two-second total
+deadline, at most eight nonempty handshake records and 16 KiB of combined
+payload. Require a complete message with one valid SNI. Other fragment
+sequences get no routing hint and cannot newly authorize Geph. Forward
+the original input, including any partial record on timeout. Keep the
+existing public peer and DNS membership checks.
+
+Both previews preserve a handshake header spread over records. Read
+through the fourth header byte before forwarding whole records. Leave
+following records to the ordinary relay. No new requests or TLS termination.
+
+For Discord IP discovery, recheck for a queued datagram immediately after
+opening a replacement socket. If data arrived during the open, retain
+the old mapping and let the ordinary receive loop deliver the reply.
+
 <a id="windows-media-engine"></a>
 ### 2026-12-14 — Windows x64, isolated Discord media engine
 
@@ -14,7 +33,8 @@ This does not cover simultaneous death of both owner and parent.
 `--compare-discord-engine` owns its four connections to one public
 sticker on a freshly resolved peer. Verify the local relay and the new
 engine in both orders. Limit the active driver handle to the reserved
-socket on the original uplink. The engine validates both TCP payloads
+socket on the original uplink. The engine bounds each of two writes by the measured socket MSS and
+1,460 bytes. It validates both TCP payloads
 against the generated ClientHello and requires adjacent sequence numbers.
 It returns those original segments in reverse order with completed checksums.
 Close that handle before the HTTP request. A separate receive-only handle
@@ -303,7 +323,8 @@ route and watch for routing changes. Close on drift. Remove owned rows by
 identity, close the adapter and verify its disappearance and the baseline.
 This preview supports outbound TCP and UDP only. It is not a full VPN.
 
-For TLS on TCP 443, inspect only the first ClientHello record. No certificates,
+For TLS on TCP 443, inspect only the first ClientHello, subject to the
+[record bounds](#windows-discord-fragmented-hello). No certificates,
 TLS termination, decrypted traffic, account material, or application replay.
 Unknown or opaque traffic keeps the numeric destination. Only consider
 alternative Discord addresses when a fresh public answer contains that
