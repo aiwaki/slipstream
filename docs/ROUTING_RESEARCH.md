@@ -1,5 +1,27 @@
 # Routing Research Notes
 
+<a id="x64-edge-first"></a>
+## Windows x64 · Edge on the live /32, December 15
+
+At 01:12 on the physical PC the internal
+[2d1af5b67](https://github.com/aiwaki/slipstream/actions/runs/49381236015)
+executable `9ec67ad8f2a1fb9466c989616528d71e915d64c8e25c3407b137432e8df95d94`
+verified the public sticker using Flight in 200 ms. Isolated headless
+Edge resolved the CDN to the same current IPv4 answer in its own
+temporary profile. It decoded 0/16. All 20 TCP connections took the
+unchanged pass-through path. Native tests had passed including a loopback
+control preserving both sides of two connections on a shared IP.
+The route and driver were removed. The settings digest matched.
+
+A separate Edge request to a synthetic loopback name sent a 1,797-byte
+record with the clear test name and an outer ECH extension. The initial
+admission rule rejected any ECH, including [GREASE](https://www.rfc-editor.org/rfc/rfc9849.html#section-6.2).
+The Flight trial also rejected a second write larger than one MSS.
+This control did not inspect a live user session or distinguish GREASE
+from real ECH. Receipts under the adapter target directory
+`dist/system-preview/media018/engine-native/continuity/` include
+`compare-edge19.log`, `cleanup-edge19.log` and `localhello.log`.
+
 <a id="x64-auto-interrupt"></a>
 ## Windows x64 · Cancellation and next launch, December 15
 

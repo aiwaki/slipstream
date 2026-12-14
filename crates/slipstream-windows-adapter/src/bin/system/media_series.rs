@@ -33,8 +33,9 @@ pub(super) struct Sample {
     pub response: io::Result<()>,
 }
 
-// Ordinary A/B only. Bind and route checks precede this call. Peer validation
-// follows a successful connect. Failures of either still invalidate the series.
+// Ordinary probes and automatic selection. Bind and route checks precede
+// this call. Peer validation follows a successful connect. Failures of
+// either still invalidate the series.
 pub(super) async fn ordinary_sample<T>(
     connect: impl std::future::Future<Output = io::Result<T>>,
     limit: Duration,

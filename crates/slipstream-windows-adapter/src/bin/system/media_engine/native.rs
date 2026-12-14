@@ -1,4 +1,4 @@
-use super::{driver, observe::Observer, owner::Owner, Flow};
+use super::{driver, observe::Observer, owner::Owner, Flow, ProbePurpose};
 use crate::{
     media_check::{self, CheckProgress},
     media_series::{self, Probe, Sample, ENGINE_ORDER},
@@ -97,6 +97,7 @@ async fn measure(
     peer: SocketAddrV4,
     cancel: &AtomicBool,
     trial: super::Trial,
+    purpose: ProbePurpose,
 ) -> io::Result<Sample> {
     let (reservation, source) = base.uplink.reserve_check(peer)?;
     let local = reservation
@@ -106,13 +107,7 @@ async fn measure(
     let flow = Flow::new(base.uplink.index(), source, local, peer)?;
     let socket = TcpSocket::from_std_stream(reservation.try_clone()?.into());
     let mut owner = Owner::start(dir)?;
-    let transfer = async {
-        base.unchanged(None)?;
-        owner.running()?;
-        let mut remote = interruptible(cancel, async {
-            timeout(MEDIA_CONNECT, socket.connect(peer.into())).await?
-        })
-        .await?;
+    let connected = async |mut remote: tokio::net::TcpStream| {
         if remote.local_addr()? != SocketAddr::V4(local)
             || remote.peer_addr()? != SocketAddr::V4(peer)
         {
@@ -154,10 +149,18 @@ async fn measure(
         let stats = observer.inbound(&flow);
         observer.close()?;
         let _ = writeln!(io::stderr(), "{} | {}", stats?, tcp);
-        owner.running()?;
         let response = result?.unwrap_or_else(|_| Err(progress.deadline_error()));
         seen?;
         Ok(Sample { elapsed, response })
+    };
+    let transfer = async {
+        base.unchanged(None)?;
+        owner.running()?;
+        let open = interruptible(cancel, socket.connect(peer.into()));
+        let result = purpose.sample(open, MEDIA_CONNECT, connected).await;
+        // A failed TCP open may be a sample, but losing the owner is fatal.
+        owner.running()?;
+        result
     }
     .await;
     owner.close()?;
@@ -186,7 +189,7 @@ async fn probe_once(
             )
             .await
         }
-        Probe::Engine => measure(dir, base, peer, cancel, trial).await,
+        Probe::Engine => measure(dir, base, peer, cancel, trial, ProbePurpose::Comparison).await,
         _ => Err(io::Error::other("Unexpected media engine comparison leg")),
     }
 }
@@ -275,7 +278,7 @@ pub(crate) async fn select(
                     super::flight::NOTICE
                 )?;
             }
-            let result = measure(dir, base, peer, cancel, trial).await;
+            let result = measure(dir, base, peer, cancel, trial, ProbePurpose::Selection).await;
             check()?;
             let sample = result?;
             let _ = writeln!(

@@ -232,6 +232,29 @@ fn first_write(record: &[u8], mss: usize) -> io::Result<usize> {
     Ok((at + name.len() / 2).clamp(lower, upper))
 }
 
+enum ProbePurpose {
+    Comparison,
+    Selection,
+}
+
+impl ProbePurpose {
+    // Only the selector can move on from a transient TCP open failure.
+    // A fixed comparison still requires the engine connection to open.
+    async fn sample<T>(
+        self,
+        connect: impl std::future::Future<Output = io::Result<T>>,
+        limit: std::time::Duration,
+        connected: impl AsyncFnOnce(T) -> io::Result<super::media_series::Sample>,
+    ) -> io::Result<super::media_series::Sample> {
+        match self {
+            Self::Selection => {
+                super::media_series::ordinary_sample(connect, limit, connected).await
+            }
+            Self::Comparison => connected(tokio::time::timeout(limit, connect).await??).await,
+        }
+    }
+}
+
 // The ordinary relay gets a head start. Only app-owned, independent
 // public GETs may overlap. Once started, a driver probe must finish
 // cleanup, even when the ordinary socket subsequently wins.
@@ -407,6 +430,101 @@ mod tests {
         .await
         .is_err());
         assert_eq!(count, 1);
+    }
+
+    #[tokio::test]
+    async fn only_selection_can_continue_after_a_transient_engine_open_failure() {
+        use std::{future::ready, io::ErrorKind, time::Duration};
+        let limit = Duration::from_secs(1);
+        for kind in [
+            ErrorKind::ConnectionReset,
+            ErrorKind::ConnectionRefused,
+            ErrorKind::TimedOut,
+        ] {
+            let mut tried = Vec::new();
+            let selected = choose(
+                async { sample(false) },
+                async |trial| {
+                    tried.push(trial);
+                    let open = match trial {
+                        Trial::Flight => Err(kind.into()),
+                        Trial::Original => Ok(()),
+                    };
+                    ProbePurpose::Selection
+                        .sample(ready(open), limit, async |()| sample(true))
+                        .await
+                },
+                limit,
+            )
+            .await
+            .unwrap();
+            assert_eq!(selected, Some(Trial::Original));
+            assert_eq!(tried, [Trial::Flight, Trial::Original]);
+
+            let fixed = ProbePurpose::Comparison
+                .sample(ready(Err(kind.into())), limit, async |()| sample(true))
+                .await;
+            assert!(matches!(fixed, Err(e) if e.kind() == kind));
+        }
+    }
+
+    #[tokio::test]
+    async fn late_relay_survives_candidate_connect_timeout_only_after_cleanup() {
+        use std::time::Duration;
+        for cleanup_ok in [true, false] {
+            let ready = tokio::sync::Notify::new();
+            let mut cleaned = false;
+            let selected = choose(
+                async {
+                    ready.notified().await;
+                    sample(true)
+                },
+                async |trial| {
+                    assert_eq!(trial, Trial::Flight);
+                    ready.notify_one();
+                    tokio::task::yield_now().await;
+                    let failed = ProbePurpose::Selection
+                        .sample(std::future::pending(), Duration::ZERO, async |()| {
+                            sample(true)
+                        })
+                        .await?;
+                    assert!(
+                        matches!(failed.response, Err(ref e) if e.kind() == io::ErrorKind::TimedOut)
+                    );
+                    cleaned = true;
+                    if !cleanup_ok {
+                        return Err(io::Error::other("cleanup failed"));
+                    }
+                    Ok(failed)
+                },
+                Duration::ZERO,
+            )
+            .await;
+            assert!(cleaned);
+            if cleanup_ok {
+                assert_eq!(selected.unwrap(), None);
+            } else {
+                assert_eq!(selected.unwrap_err().to_string(), "cleanup failed");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn selector_keeps_cancellation_and_post_connect_timeouts_fatal() {
+        use std::{future::ready, io::ErrorKind, time::Duration};
+        let limit = Duration::from_secs(1);
+        for kind in [ErrorKind::Interrupted, ErrorKind::PermissionDenied] {
+            let result = ProbePurpose::Selection
+                .sample(ready(Err(kind.into())), limit, async |()| sample(true))
+                .await;
+            assert!(matches!(result, Err(e) if e.kind() == kind));
+        }
+        let setup = ProbePurpose::Selection
+            .sample(ready(Ok(())), limit, async |()| {
+                Err(ErrorKind::TimedOut.into())
+            })
+            .await;
+        assert!(matches!(setup, Err(e) if e.kind() == ErrorKind::TimedOut));
     }
 
     #[tokio::test]
@@ -640,6 +758,7 @@ mod tests {
         for mss in [0, min - 1, min, 1200, 1400, 1460, 9000] {
             if mss < min {
                 assert!(first_write(&hello, mss).is_err());
+                assert!(flight::split(&hello, mss).is_err());
                 continue;
             }
             let split = first_write(&hello, mss).unwrap();
@@ -647,6 +766,11 @@ mod tests {
             assert!((1..=mss.min(1460)).contains(&a.len()));
             assert!((1..=mss.min(1460)).contains(&b.len()));
             assert_eq!([a, b].concat(), hello);
+            let (a, b, rest) = flight::split(&hello, mss).unwrap();
+            assert_eq!(a, [22]);
+            assert_eq!(b.len(), mss.min(1460));
+            assert!(!rest.is_empty() && rest.len() <= mss.min(1460));
+            assert_eq!([a, b, rest].concat(), hello);
         }
     }
     #[test]
@@ -669,7 +793,10 @@ mod tests {
                 assert!(first_write(&hello[..len], 1400).is_err());
             }
             if name == crate::media_check::HOST {
-                assert_eq!(flight::split(&hello, 1400).unwrap(), 1);
+                let (a, b, rest) = flight::split(&hello, 1400).unwrap();
+                assert_eq!(a, [22]);
+                assert!(rest.is_empty());
+                assert_eq!([a, b].concat(), hello);
                 assert!(flight::split(&hello, 664).is_err());
                 let (a, b) = hello.split_at(first_write(&hello, 1400).unwrap());
                 assert!(!a.is_empty() && !b.is_empty());

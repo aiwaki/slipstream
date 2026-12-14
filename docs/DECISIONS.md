@@ -37,7 +37,9 @@ connection, then Original only if needed. Let a pending ordinary request
 finish concurrently. Always finish driver cleanup. Only the disposable
 unverified relay probe can close early on a verified alternative.
 Choose only after verifying the full response and matching hash. Setup,
-cancellation, route drift and cleanup errors stop selection. No generic
+cancellation, route drift and cleanup errors stop selection. Only in
+automatic selection, a temporary TCP open failure of an alternative
+counts as a failed sample, preserving a concurrent ordinary success. No generic
 target, persistence or use by `--start`. The selection covers one peer
 and uplink for this trial. Shut the observer before HTTP. Join relays
 before removing the adapter and checking both cleanup results.
@@ -61,10 +63,14 @@ The internal x64 `--trial-adaptive-desktop` checks a browser on the
 same verified peer for 26 seconds. Revalidate DNS membership, the idle
 peer and the original uplink before the single /32. It affects all
 clients of this IP during the window. Only a clear single-record
-ClientHello for the exact Discord CDN on the verified peer and local
-policy can reach the selected relay. Forward other names, encrypted
-hellos and unknown streams to the original destination with their
-original bytes. Keep UDP forwarding and the reserved trials unchanged.
+ClientHello with the exact public Discord CDN name on the verified peer
+and local policy can reach the selected relay. An outer ECH extension
+can be GREASE. Preserve the entire opaque extension and never infer an
+inner name or authorize a different peer. Forward other public names,
+unknown streams and malformed records unchanged to the original peer.
+Validate the whole record against the same two-MSS budget. Finish
+sending a large hello on the ordinary socket after closing the active
+observer. Keep UDP forwarding and the reserved trials unchanged.
 No user profile, system DNS or proxy change. Report counters only after
 the adapter and driver are gone. Require the ephemeral Edge profile to
 load all 16 public assets and verify the full sticker hash.

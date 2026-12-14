@@ -275,10 +275,13 @@ impl Observer {
             .validated_info()
             .ok_or_else(|| io::Error::other("Media socket MSS unavailable"))?
             .Mss;
-        let (first, last) = record.split_at(match trial {
-            super::Trial::Original => super::first_write(record, mss as usize)?,
+        let (first, last, rest) = match trial {
+            super::Trial::Original => {
+                let (a, b) = record.split_at(super::first_write(record, mss as usize)?);
+                (a, b, &[][..])
+            }
             super::Trial::Flight => super::flight::split(record, mss as usize)?,
-        });
+        };
         if socket.local_addr()? != flow.local.into() || socket.peer_addr()? != flow.peer.into() {
             return Err(io::Error::other("Wrong media socket"));
         }
@@ -300,7 +303,9 @@ impl Observer {
             }
             part.bytes = flight.first;
             self.release(part)?;
-            return self.release(b);
+            self.release(b)?;
+            self.finish_transmit()?;
+            return socket.write_all(rest).await;
         }
         // Observe SACKs passively. Waiting here perturbs Windows' own
         // retransmission timing and cannot certify a complete response.

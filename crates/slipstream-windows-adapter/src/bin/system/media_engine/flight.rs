@@ -56,12 +56,18 @@ fn fixture() -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
-pub(super) fn split(record: &[u8], mss: usize) -> io::Result<usize> {
+// Verify the entire single record before producing any slices. Browsers
+// can send a larger hello than the sticker probe. Pass the untouched
+// remainder through ordinary TCP after closing the observer.
+pub(super) fn split(record: &[u8], mss: usize) -> io::Result<(&[u8], &[u8], &[u8])> {
     super::first_write(record, mss)?;
-    if mss.min(1460) < (SIZE + 1).max(record.len() - 1) {
+    let limit = mss.min(1460);
+    if limit < SIZE + 1 {
         return Err(invalid());
     }
-    Ok(1)
+    let (first, body) = record.split_at(1);
+    let (next, rest) = body.split_at(body.len().min(limit));
+    Ok((first, next, rest))
 }
 
 // The only accepted input is the first byte emitted on our reserved

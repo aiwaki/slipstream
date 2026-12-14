@@ -3,6 +3,13 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
+[01:12, real Edge](ROUTING_RESEARCH.md#x64-edge-first).
+[2d1af5b67](https://github.com/aiwaki/slipstream/actions/runs/49381236015)
+passed 115 native tests and both cleanup checks. The public probe passed,
+but none of 20 Edge connections reached the strategy. 0/16. All settings
+restored. A local Edge control sent an outer extension with a visible test
+name and a 1,797-byte record. Retest after the admission and size fixes.
+
 [01:01–01:02](ROUTING_RESEARCH.md#x64-auto-interrupt), [da1b89cde](https://github.com/aiwaki/slipstream/actions/runs/49379173665).
 113 native tests and both driver cleanup checks. After Ctrl+C on an active
 /32, native exit 1, verified adapter and route cleanup. The next launch

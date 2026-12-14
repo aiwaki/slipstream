@@ -79,3 +79,29 @@ async fn desktop_same_ip_late_unrelated_hello_preserves_request_and_reply_after_
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn desktop_outer_extension_keeps_the_exact_name_and_every_byte() {
+    // Shape of an outer ECH extension. The contents are opaque to the relay.
+    let mut outer = vec![0, 0, 1, 0, 1, 42];
+    outer.extend(framed(&[7; 32]));
+    outer.extend(framed(&[9; 144]));
+    for (name, eligible) in [
+        ("cdn.discordapp.com", true),
+        ("other.example", false),
+        ("media.discordapp.net", false),
+    ] {
+        let mut ext = sni(name.as_bytes());
+        ext.extend([0xfe, 0x0d]);
+        ext.extend(framed(&outer));
+        let wire = record(&ext);
+        let (mut client, stream) = duplex(512);
+        client.write_all(&wire).await.unwrap();
+        client.shutdown().await.unwrap();
+        let (_, mut replay) = inspect_now(stream).await.unwrap();
+        assert_eq!(replay.desktop_cdn(), eligible);
+        let mut got = Vec::new();
+        replay.read_to_end(&mut got).await.unwrap();
+        assert_eq!(got, wire);
+    }
+}
