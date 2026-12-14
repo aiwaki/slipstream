@@ -58,17 +58,6 @@ pub(super) struct Pinned {
 }
 
 pub(super) fn admit(path: &Path) -> io::Result<Pinned> {
-    use windows_sys::Win32::System::SystemInformation::IMAGE_FILE_MACHINE_UNKNOWN;
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, IsWow64Process2};
-    let mut machine = IMAGE_FILE_MACHINE_UNKNOWN;
-    if unsafe { IsWow64Process2(GetCurrentProcess(), &mut machine, ptr::null_mut()) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if machine != IMAGE_FILE_MACHINE_UNKNOWN {
-        return Err(io::Error::other(
-            "Use a native build matching the Windows architecture",
-        ));
-    }
     #[cfg(target_arch = "aarch64")]
     let arch = WindowsPacketAdapterArchitecture::Arm64;
     #[cfg(target_arch = "x86_64")]

@@ -3,6 +3,11 @@
 ## Windows — System Preview 0.1.8 candidate, December 14
 
 **[Windows media plan](ROADMAP.md#windows-discord-media) · [ALT11 evidence](ROUTING_RESEARCH.md#alt11-windows).**
+The [native architecture guard](ROUTING_RESEARCH.md#native-windows-host)
+now distinguishes x64 emulation from a usable x64 driver host. Verified
+both builds on Windows 11 ARM64 without loading any driver. Normal x64
+media diagnostics remain available. No physical x64 check of this change.
+
 [Ordered trials](ROUTING_RESEARCH.md#ordered-media) pin one peer per
 series. On clean bridged Windows ARM64 both controls reset during TLS.
 The [instrumented standalone checks](ROUTING_RESEARCH.md#media-deadlines)

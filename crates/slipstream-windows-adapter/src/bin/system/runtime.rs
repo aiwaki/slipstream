@@ -472,6 +472,7 @@ async fn timeout_media(gateway: &Gateway, image: &crate::media_save::Image) -> i
 }
 
 pub(super) fn run(opts: Options) -> io::Result<()> {
+    let native = crate::wintun::check_architecture(&opts.mode)?;
     #[cfg(all(feature = "packet-check", target_arch = "x86_64"))]
     if matches!(
         opts.mode,
@@ -495,9 +496,14 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         .geph
         .map(|(port, exe)| Geph::verify(port, &exe))
         .transpose()?;
+    let status = if native {
+        "Preflight passed."
+    } else {
+        "Emulated x64 on Windows ARM64. Diagnostics only. Use the ARM64 build for system mode."
+    };
     let _ = writeln!(
         io::stdout(),
-        "Preflight passed. {} IPv4 prefixes, Geph {}. No routes changed.",
+        "{status} {} IPv4 prefixes, Geph {}. No routes changed.",
         base.prefixes.len(),
         geph.is_some()
     );

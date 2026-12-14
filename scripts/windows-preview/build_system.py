@@ -33,6 +33,8 @@ README = r"""Slipstream System Preview
 
 Тестовая сборка для Windows. Распакуй все файлы в одну локальную папку.
 Открой в ней PowerShell. Не запускай программу прямо из ZIP.
+Для системного режима выбери сборку под архитектуру Windows. На Windows
+ARM64 сборка x64 под эмуляцией подходит только для диагностики.
 
 .\slipstream-windows-system.exe --check
 Проверка без изменений в системе. Это же действие выполняется без аргументов.
@@ -74,6 +76,8 @@ English
 
 Local Windows test build. Extract all files into the same local folder.
 Open PowerShell there. Do not run the program from inside the ZIP.
+For system mode, match the build to your Windows architecture. On Windows
+ARM64 the emulated x64 build supports diagnostics only.
 
 .\slipstream-windows-system.exe --check
 Read-only check. Running without arguments does the same thing.

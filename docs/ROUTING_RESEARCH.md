@@ -140,6 +140,23 @@ The VM returned to suspended. Local receipts in
 `crates/slipstream-windows-adapter/target/dist/system-preview/media018/media-deadlines/`
 include `trial.log`, `standalone.log`, `cleanup.log` and `sha256.txt`.
 
+<a id="native-windows-host"></a>
+### Windows x64 emulation and driver eligibility, 2026-12-14
+
+The emulated x64 package previously printed the same preflight success
+as native ARM64. The old check discarded the host type returned by
+[IsWow64Process2](https://learn.microsoft.com/en-us/windows/win32/api/wow64apiset/nf-wow64apiset-iswow64process2).
+The diagnostic can transfer data under [x64 emulation](https://learn.microsoft.com/en-us/windows/arm/apps-on-arm-x86-emulation)
+even when its driver does not match the host. This affects test eligibility
+and does not explain the incomplete transfer on native ARM64.
+
+On the ARM64 guest, the new ARM64 package passed preflight and the x64
+package reported diagnostics only. The x64 lab's read-only driver check
+refused before checking services. Both builds passed the architecture
+test. No driver activation, installation or site requests in this run.
+Local results and archive hashes in
+`crates/slipstream-windows-adapter/target/dist/system-preview/media018/native-arch/{trial.log,sha256.txt}`.
+
 ## Windows EOF before a retry, 2026-12-14
 
 The client can see EOF and immediately start another connection while the

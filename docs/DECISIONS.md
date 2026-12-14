@@ -1,5 +1,14 @@
 # Decisions
 
+### 2026-12-14 — Windows system mode requires a native host match
+
+Check both outputs of [IsWow64Process2](https://learn.microsoft.com/en-us/windows/win32/api/wow64apiset/nf-wow64apiset-iswow64process2).
+The process value alone does not distinguish [x64 emulation on Windows ARM64](https://learn.microsoft.com/en-us/windows/arm/apps-on-arm-x86-emulation)
+from native x64. Require a matching native machine before driver checks,
+trial or activation. Keep read-only package verification and the explicit
+driver-free media commands available under x64 emulation. Label those
+results as diagnostics only. Reject unknown hosts and failed queries.
+
 ### 2026-12-14 — Isolated Windows x64 sticker check
 
 Keep the experimental `packet-check` feature out of ordinary previews.

@@ -33,6 +33,60 @@ const RING_CAPACITY: u32 = 4 * 1024 * 1024;
 #[cfg(not(test))]
 const INSTANCE: &str = r"Global\SlipstreamSystemPreview";
 
+// x64 emulation on Windows ARM64 is not WOW64. Its process machine
+// alone can be UNKNOWN, just like a native x64 process.
+fn native_build(process: u16, host: u16, image: u16) -> io::Result<bool> {
+    use windows_sys::Win32::System::SystemInformation::{
+        IMAGE_FILE_MACHINE_AMD64 as X64, IMAGE_FILE_MACHINE_ARM64 as ARM64,
+        IMAGE_FILE_MACHINE_UNKNOWN as UNKNOWN,
+    };
+    match (process, host, image) {
+        (UNKNOWN, X64, X64) | (UNKNOWN, ARM64, ARM64) => Ok(true),
+        (UNKNOWN, ARM64, X64) => Ok(false),
+        _ => Err(io::Error::other(
+            "Use a native build matching the Windows architecture",
+        )),
+    }
+}
+
+fn check_mode(native: bool, mode: &crate::Mode) -> io::Result<()> {
+    use crate::Mode;
+    if native
+        || matches!(
+            mode,
+            Mode::Check
+                | Mode::CheckDiscordMedia
+                | Mode::CompareDiscordMedia
+                | Mode::OrderedMedia(_)
+                | Mode::SaveDiscordMedia(_)
+        )
+    {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Windows ARM64 cannot use the x64 driver. Use the Slipstream ARM64 build for system mode.",
+    ))
+}
+
+pub(super) fn check_architecture(mode: &crate::Mode) -> io::Result<bool> {
+    #[cfg(target_arch = "x86_64")]
+    use windows_sys::Win32::System::SystemInformation::IMAGE_FILE_MACHINE_AMD64 as IMAGE;
+    #[cfg(target_arch = "aarch64")]
+    use windows_sys::Win32::System::SystemInformation::IMAGE_FILE_MACHINE_ARM64 as IMAGE;
+    use windows_sys::Win32::System::SystemInformation::IMAGE_FILE_MACHINE_UNKNOWN;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, IsWow64Process2};
+    let mut process = IMAGE_FILE_MACHINE_UNKNOWN;
+    let mut host = IMAGE_FILE_MACHINE_UNKNOWN;
+    // SAFETY: both distinct output variables outlive the synchronous query.
+    if unsafe { IsWow64Process2(GetCurrentProcess(), &mut process, &mut host) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let native = native_build(process, host, IMAGE)?;
+    check_mode(native, mode)?;
+    Ok(native)
+}
+
 #[cfg(not(test))]
 fn require_elevation() -> io::Result<()> {
     use std::os::windows::io::AsRawHandle;
@@ -110,6 +164,7 @@ pub(super) struct Tun {
 impl Tun {
     #[cfg(all(feature = "packet-check", target_arch = "x86_64"))]
     pub(super) fn exclusive_check() -> io::Result<OwnedHandle> {
+        check_architecture(&crate::Mode::Start)?;
         require_elevation()?;
         acquire(INSTANCE)
     }
@@ -122,6 +177,7 @@ impl Tun {
     }
 
     pub(super) fn open(artifacts: &Path) -> io::Result<Self> {
+        check_architecture(&crate::Mode::Start)?;
         require_elevation()?;
         let instance = acquire(INSTANCE)?;
         let pinned = api::admit(artifacts)?;
@@ -277,6 +333,38 @@ fn for_adapter(bytes: &[u8], offset: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn driver_requires_a_positive_native_match() {
+        use crate::Mode;
+        use windows_sys::Win32::System::SystemInformation::{
+            IMAGE_FILE_MACHINE_AMD64 as X64, IMAGE_FILE_MACHINE_ARM64 as ARM64,
+            IMAGE_FILE_MACHINE_UNKNOWN as UNKNOWN,
+        };
+        assert!(native_build(UNKNOWN, X64, X64).unwrap());
+        assert!(native_build(UNKNOWN, ARM64, ARM64).unwrap());
+        assert!(native_build(UNKNOWN, UNKNOWN, X64).is_err());
+        assert!(native_build(UNKNOWN, X64, ARM64).is_err());
+        assert!(native_build(X64, ARM64, X64).is_err());
+        let native = native_build(UNKNOWN, ARM64, X64).unwrap();
+        assert!(!native);
+        for mode in [Mode::Trial, Mode::Start] {
+            assert!(check_mode(true, &mode).is_ok());
+            assert!(check_mode(native, &mode).is_err());
+        }
+        #[cfg(feature = "packet-check")]
+        for mode in [
+            Mode::CheckDiscordPackets(&[crate::Probe::Reference]),
+            Mode::CheckDriverConflicts,
+        ] {
+            assert!(check_mode(native, &mode).is_err());
+        }
+        assert!(check_mode(native, &Mode::Check).is_ok());
+        assert!(check_mode(native, &Mode::CompareDiscordMedia).is_ok());
+        assert!(check_mode(native, &Mode::CheckDiscordMedia).is_ok());
+        // Make sure this target can also query the actual OS.
+        check_architecture(&Mode::CheckDiscordMedia).unwrap();
+    }
     #[test]
     fn refuses_concurrent_preview_until_owner_exits() {
         let name = format!(r"Local\Slipstream-Test-{:016x}", getrandom::u64().unwrap());
