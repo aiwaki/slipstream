@@ -2,6 +2,15 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 14
 
+**[Windows media plan](ROADMAP.md#windows-discord-media) · [ALT11 evidence](ROUTING_RESEARCH.md#alt11-windows).**
+With stock lists the domain rule was eligible on both untouched samples
+and both complete-name controls, 0/6 on current layouts. Live rule unknown.
+Next, compare the control, Slipstream and the isolated reference on clean
+Windows x64 on the same uplink. The user's existing driver prevents
+that test on the physical PC. Leave it intact. All ten native ARM64
+timing and HTTP/2 flow-control tests reached HTTP 200 but stalled.
+Guest clean and suspended. No install or package changes.
+
 **[Confirmed EOF before client cancellation](ROUTING_RESEARCH.md#windows-eof-before-a-retry-2026-12-14).**
 Retries now deprioritize the failed address before the client sees EOF.
 Host relay 34 passed, four live tests skipped. Strict host and x64 Clippy
@@ -22,9 +31,8 @@ On bridged Windows ARM64 without zapret or Geph, 12 concurrent thumbnail
 requests delivered 12/12 on six connections and 2/12 on one. Sequential
 requests on one connection also stalled after two. The test owns the
 HTTP/2 client. It cannot change how Discord pools encrypted requests.
-No user session in the VM for Edge or the desktop picker. Next, isolate
-the upstream stall on a single large transfer using a native Windows
-client. Require a complete sticker before testing desktop media, calls
+No user session in the VM for Edge or the desktop picker. Require a
+complete sticker before testing desktop media, calls
 and streams. Keep the physical PC's external services untouched.
 
 **[Pending reply fix](ROUTING_RESEARCH.md#windows-pending-reply-on-upload-failure-2026-12-14).**

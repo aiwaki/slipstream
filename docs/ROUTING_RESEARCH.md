@@ -1,5 +1,97 @@
 # Routing Research Notes
 
+<a id="alt11-windows"></a>
+## Windows Discord · What the working ALT11 comparison establishes
+
+December 14, 2026. [Implementation and acceptance plan](ROADMAP.md#windows-discord-media).
+
+### Identify the reference
+
+Matched the archived x64 `winws.exe`, WinDivert DLL, driver and Cygwin DLL
+byte for byte between [Flowseal 1.9.6](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/1.9.6)
+and [zapret v72.9](https://github.com/bol-van/zapret/releases/tag/v72.9).
+The earlier [PC checks](#windows-discord-isolated-x64-check-2026-12-14)
+matched the executable and driver digests. The [installer](https://github.com/Flowseal/zapret-discord-youtube/blob/1.9.6/service.bat#L318-L324)
+stores the profile name separately from the launch parameters. The
+[smoke check](../scripts/windows-preview/system-smoke.ps1#L33-L48)
+reads the label and service status. Neither proves which rule handled a
+specific connection. Keep user service arguments and traffic out of logs.
+
+Compared the archives pinned by [the lab](../scripts/windows-preview/prepare_packet_check.py)
+with the tagged sources. The three C files below match v72.9 exactly.
+ALT11, the domain list and service script match 1.9.6 after line ending
+normalization. In the local lab `v72.9.zip` is the matched source and
+`upstream.zip` contains v72.13. The latter has the same `nfq/desync.c`
+and the same [TLS record boundary check](https://github.com/bol-van/zapret/blob/v72.13/nfq/protocol.c#L480-L491).
+[Flowseal 2.0.0](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/2.0.0)
+uses a different engine. Treat it as a separate comparison.
+
+### Where the paths diverge
+
+| Stage | What the source does | Consequence for this test |
+|---|---|---|
+| Windows I/O | [winws](https://github.com/bol-van/zapret/blob/v72.9/nfq/nfqws.c#L596-L658) receives individual network packets through [WinDivert](https://reqrypt.org/windivert-doc.html), processes them and acts on the verdict. | [Slipstream](../crates/slipstream-windows-adapter/src/bin/system/runtime.rs) receives traffic via the virtual adapter, then opens a separate upstream TCP socket. Windows determines how its writes become packets. |
+| Selection | [Profile matching](https://github.com/bol-van/zapret/blob/v72.9/nfq/desync.c#L228-L304) takes the first match. [ALT11](https://github.com/Flowseal/zapret-discord-youtube/blob/1.9.6/general%20%28ALT11%29.bat#L16-L23) has distinct domain and IP selectors on lines 20 and 22 with the same TLS actions. | Both parents are in the [general list](https://github.com/Flowseal/zapret-discord-youtube/blob/1.9.6/lists/list-general.txt#L34-L35). The archive's IP list has only a documentation address. The [service tool](https://github.com/Flowseal/zapret-discord-youtube/blob/1.9.6/service.bat#L731-L807) can change it. The live lists remain unknown. |
+| TLS | [Connection tracking](https://github.com/bol-van/zapret/blob/v72.9/nfq/desync.c#L1541-L1665) can assemble TCP data for the first TLS record. [TLSFindExt](https://github.com/bol-van/zapret/blob/v72.9/nfq/protocol.c#L480-L491) limits its search to that record. | TCP segmentation and TLS record boundaries are different. [Our framing](../crates/slipstream-windows-adapter/src/bin/preview/records.rs#L11-L49) splits the opening handshake across TLS records before it reaches the upstream socket. |
+| Processing | The reference profile combines a synthetic first flight and packet-level splitting. [The implementation](https://github.com/bol-van/zapret/blob/v72.9/nfq/desync.c#L1961-L2046) operates on individual packets. | A stream write schedule cannot establish equivalence. The [isolated check](../crates/slipstream-windows-adapter/src/bin/system/packet_check.rs#L120-L184) uses one reserved socket and an unchanged handshake. The child readiness message proves initialization only. |
+| Voice | [UDP classification](https://github.com/bol-van/zapret/blob/v72.9/nfq/desync.c#L3066-L3075) recognizes Discord discovery and STUN separately. | A successful TCP sticker transfer cannot qualify a voice session or a live stream. |
+
+### What we reproduced offline
+
+Rechecked all ten synthetic Rustls samples in `media018/parser-check/`.
+For each host, concatenating the handshake fragments gave byte-identical
+messages across all five layouts. The fixture uses the same `first_record`
+function as 43936a80f. The original host extraction results were 2/2 on
+untouched messages, 0/6 on the three current layouts and 2/2 with the
+complete name in the first record. This proves loss of the name in this
+parser. It does not prove which rule ran on the PC. The last layout also
+[stalled on its own](#windows-discord-physical-pc-2026-12-13).
+
+Checked rule eligibility against the stock 1.9.6 lists for a fresh
+TCP/443 connection with no cached name and a public unicast IPv4 peer
+outside the exclusions and placeholder IP list. With
+[suffix matching](https://github.com/bol-van/zapret/blob/v72.9/nfq/hostlist.c#L173-L202),
+line 20 qualifies for both untouched samples and both complete-name
+controls. Line 19 matches neither domain. None of the six current samples
+expose a name to that parser. The profile keeps the
+[default](https://github.com/bol-van/zapret/blob/v72.9/nfq/params.c#L227)
+[missing-name guard](https://github.com/bol-van/zapret/blob/v72.9/nfq/desync.c#L1603-L1608).
+See `media018/parser-check/alt11-eligibility.json` for the static comparison.
+Runtime lists, cached names and actual rule selection on the PC remain unknown.
+
+The [paired test](../crates/slipstream-windows-adapter/src/bin/system/runtime.rs#L311-L345)
+with zapret active verified 471,047 bytes on the unchanged branch and
+24,473 bytes on the relay branch. Both came from one CDN peer using the
+same client. The branches also differ in write timing and deadlines.
+The [isolated x64 experiment](#windows-discord-isolated-x64-check-2026-12-14)
+never ran on the PC because WinDivert remained registered. It has no
+transfer result. Do not equate any of these with a standalone pass.
+
+### Single-response timing on Windows ARM64
+
+Disposable clients based on 43936a80f. Each series fixed the CDN peer,
+verified TLS and requested the whole public APNG over fresh connections
+on the bridged uplink. No user login, installed reference, Geph or
+adapter activation. All ten requests reached HTTP 200. None completed.
+
+| HTTP/1.1 trial | Flush to first byte | First byte to last body progress | Bytes |
+|---|---:|---:|---:|
+| Default A | 79 ms | 7 ms | 23,601 |
+| Wait 10 s after TLS | 74 ms | 8 ms | 23,110 |
+| TLS 1.2 | 53 ms | 17 ms | 22,221 |
+| TLS 1.3 | 103 ms | 4 ms | 24,480 |
+| [Alternate initial record version](https://www.rfc-editor.org/rfc/rfc8446#section-5.1) | 79 ms | 4 ms | 23,634 |
+| Default B | 163 ms | 3 ms | 20,513 |
+
+All six stalled before the relay's three-second partial-record timeout.
+Changing only the test client's [HTTP/2 stream window](https://www.rfc-editor.org/rfc/rfc9113#section-6.9.2)
+yielded 19,472 bytes twice with the default 65,535 and 16,384 bytes
+each with 8,192 and 4,096. The smaller windows stopped on complete
+record boundaries and reached the client's five-second data deadline.
+Zero record timeouts cannot establish a full response. No transport
+change shipped. See `clock-tls/guest.log`, `credit-h2/guest.log` and
+`credit-h2/cleanup.log` under `crates/slipstream-windows-adapter/target/dist/system-preview/media018/`.
+
 ## Windows EOF before a retry, 2026-12-14
 
 The client can see EOF and immediately start another connection while the
