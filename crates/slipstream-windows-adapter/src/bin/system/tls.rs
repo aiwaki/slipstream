@@ -64,7 +64,9 @@ pub(super) async fn inspect(
     // can still close while we assemble a fragmented ClientHello. Sample
     // the nonblocking socket once at handoff, before sending any bytes.
     // Preserve queued data, including a reply followed by FIN.
-    if host.is_some() {
+    // A ClientHello still needs a server reply if its SNI is missing
+    // or the record limit was reached. Leave opaque protocols alone.
+    if matches!(stream.prefix.as_slice(), [22, 3, 1..=3, _, _, 1, ..]) {
         original = original.filter(|socket| {
             match socket2::SockRef::from(socket).peek(&mut [std::mem::MaybeUninit::uninit()]) {
                 Ok(n) => n != 0,
@@ -371,11 +373,14 @@ mod tests {
 
     // The first client byte has won the race with the initial peek, but
     // there is not yet a whole ClientHello to hand to the gateway.
-    async fn split_media_hello(greeting: &[u8]) -> Option<TcpStream> {
+    async fn split_hello(
+        wire: &[u8],
+        expected: Option<&str>,
+        greeting: &[u8],
+    ) -> Option<TcpStream> {
         let (socket, mut peer) = tcp_pair().await;
         let probe = std::net::TcpStream::from(socket2::SockRef::from(&socket).try_clone().unwrap());
         let (mut client, stream) = duplex(1);
-        let wire = record(&sni(b"media.discordapp.net"));
         let (tx, rx) = tokio::sync::oneshot::channel();
         let dial = async {
             tx.send(()).unwrap();
@@ -408,7 +413,7 @@ mod tests {
         };
         let read = async {
             let (host, mut replay, original) = inspect(stream, dial, media).await.unwrap();
-            assert_eq!(host.as_deref(), Some("media.discordapp.net"));
+            assert_eq!(host.as_deref(), expected);
             let mut data = vec![];
             replay.read_to_end(&mut data).await.unwrap();
             assert_eq!(data, wire);
@@ -419,14 +424,42 @@ mod tests {
 
     #[tokio::test]
     async fn split_media_hello_discards_a_preconnect_closed_during_assembly() {
-        assert!(split_media_hello(b"").await.is_none());
+        let wire = record(&sni(b"media.discordapp.net"));
+        assert!(split_hello(&wire, Some("media.discordapp.net"), b"")
+            .await
+            .is_none());
     }
 
     #[tokio::test]
     async fn split_media_hello_does_not_consume_a_late_server_reply() {
-        let mut original = split_media_hello(b"reply").await.unwrap();
+        let wire = record(&sni(b"media.discordapp.net"));
+        let mut original = split_hello(&wire, Some("media.discordapp.net"), b"reply")
+            .await
+            .unwrap();
         let mut bytes = vec![];
         original.read_to_end(&mut bytes).await.unwrap();
+        assert_eq!(bytes, b"reply");
+    }
+
+    #[tokio::test]
+    async fn unclassified_split_hello_discards_only_an_empty_closed_preconnect() {
+        let hello = record(&sni(b"example.org"));
+        let msg = &hello[HEADER..];
+        let declined = fragments(&[&msg[..1], &msg[1..]]);
+        let media = record(&sni(b"cdn.discordapp.com"));
+        let msg = &media[HEADER..];
+        let mut parts: Vec<_> = msg[..MAX_HELLO_RECORDS].chunks(1).collect();
+        parts.push(&msg[MAX_HELLO_RECORDS..]);
+        let over_limit = fragments(&parts);
+        let (eof, over, reply) = tokio::join!(
+            split_hello(&declined, None, b""),
+            split_hello(&over_limit, None, b""),
+            split_hello(&declined, None, b"reply"),
+        );
+        assert!(eof.is_none());
+        assert!(over.is_none());
+        let mut bytes = Vec::new();
+        reply.unwrap().read_to_end(&mut bytes).await.unwrap();
         assert_eq!(bytes, b"reply");
     }
 

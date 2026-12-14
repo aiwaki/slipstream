@@ -1,5 +1,63 @@
 # Routing Research Notes
 
+<a id="x64-media-queues"></a>
+## Windows x64 · Shared UDP ports and TLS handoff, December 14
+
+### Local regressions and native Windows verification
+
+A speculative upstream socket closed while the client was still sending a
+ClientHello. At `e94814d41`, the handoff discarded it only if the parser
+returned a hostname. Without a hint, the gateway kept the empty, closed
+socket. The loopback regression failed on that socket. Rechecking a
+ClientHello prefix independently of the hint now covers an unapproved
+multi-record name and a ninth record. Replaying the buffered bytes to the
+reader preserved the entire input. A queued reply followed by FIN was
+still readable exactly once. This happens before the first upstream write,
+so it cannot explain the later stall in a response.
+
+On the receive side of UDP, the relay used to consume a socket reply
+before discovering that smoltcp could not accept it. Both a full 64-slot
+queue and a 64 KiB queue with 23 contiguous bytes left lost a 74-byte
+discovery response. With the [queue check](DECISIONS.md#windows-udp-capacity)
+the datagram stayed on the socket, a different port progressed immediately
+and the client received the original reply once after draining the queue.
+With one available slot in each of two full passes, the two busy pairs
+went from 2/0 deliveries to 1/1.
+
+All 28 selected tests passed on the owner's native Windows x64 PC over
+SSH at 23:52, including all four regressions. Local relay sockets and an
+in-memory client only. No Discord session, call, stream or live adapter.
+The test binary was checked by SHA-256 and removed.
+
+### Controlled transfers without the reference service
+
+23:48, an unshipped variant combined the ordinary relay's three records
+with the [two-segment engine](#x64-media-engine). It checked that the
+reassembled ClientHello matched the original and that both writes fit
+the measured MSS. In both candidate connections the server acknowledged
+the second segment out of order. One delivered 23,115/471,047 bytes.
+The other had a 465-byte gap in the observation and no validated HTTP
+headers. The surrounding relay transfers stopped at 23,634 and 24,474
+body bytes. Neither path passed. No change to the shipped transport.
+
+23:52–23:53, a separate HTTP/3 client ([quic-go v0.66.0](https://github.com/quic-go/quic-go/tree/v0.66.0))
+used the first IPv4 address from Windows for each host and ordinary
+certificate verification. The Google control returned HTTP/3 200 with
+12,526 bytes in 149 ms on QUIC v1 and replied to the v2 negotiation
+without offering v2. On the Discord CDN, both versions reached the
+three-second handshake idle timeout. A separate QUIC v1 pair used the
+verified current HTTPS record's ECH configuration with the default key
+exchange and X25519 only. Neither completed the handshake. These are
+single-peer checks, independent of the [earlier .NET series](#x64-current-http3).
+They do not establish where requests or replies stopped.
+
+The remote checks found no reference service or winws process. Route,
+DNS and proxy fingerprints matched before and after, the internal driver
+was released and the remote test files were removed. Receipts in
+`target/dist/system-preview/media018/engine-native/continuity/` include
+`declined-red.log`, `declined-green.log`, `native-t3.log`, `native-t3.out`,
+`compare-11.log`, `cleanup11.log`, `version-test.log` and `h3ech.log`.
+
 <a id="x64-media-fragments"></a>
 ## Windows Discord · Split ClientHello and delayed discovery, December 14
 

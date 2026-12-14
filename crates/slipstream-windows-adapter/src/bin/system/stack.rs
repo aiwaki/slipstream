@@ -230,6 +230,9 @@ impl TcpFlow {
 struct UdpPort {
     handle: SocketHandle,
     activity: Instant,
+    // Bytes written since the payload ring last emptied. After a partial
+    // drain, wrapping can cost an extra metadata slot for padding.
+    tx_tail: usize,
 }
 
 pub(super) struct Stack {
@@ -282,6 +285,22 @@ impl Stack {
         std::mem::take(&mut self.datagrams)
     }
 
+    pub(super) fn udp_reply_backpressured(&self, client: SocketAddrV4, peer: SocketAddrV4) -> bool {
+        // Missing mappings must still be rejected and counted by reply_udp.
+        if !self.pairs.contains_key(&(client, peer)) {
+            return false;
+        }
+        let Some(port) = self.udp.get(&peer.port()) else {
+            return false;
+        };
+        let socket = self.sockets.get::<udp::Socket>(port.handle);
+        // can_send checks metadata only. Reserve contiguous space for any
+        // admitted datagram before consuming it from the native socket.
+        !socket.can_send()
+            || (socket.send_queue() != 0
+                && socket.payload_send_capacity().saturating_sub(port.tx_tail) < UDP_PAYLOAD)
+    }
+
     pub(super) fn reply_udp(
         &mut self,
         client: SocketAddrV4,
@@ -299,14 +318,16 @@ impl Stack {
         };
         let mut metadata = udp::UdpMetadata::from(client);
         metadata.local_address = Some((*peer.ip()).into());
-        if self
-            .sockets
-            .get_mut::<udp::Socket>(port.handle)
-            .send_slice(data, metadata)
-            .is_err()
-        {
+        let socket = self.sockets.get_mut::<udp::Socket>(port.handle);
+        let tail = if socket.send_queue() == 0 {
+            0
+        } else {
+            port.tx_tail
+        };
+        if socket.send_slice(data, metadata).is_err() {
             return false;
         }
+        port.tx_tail = tail.saturating_add(data.len());
         // The socket pump follows tick(). Use the same monotonic clock for
         // both directions so an inbound-only stream keeps its mapping alive.
         *last = self.last_tick;
@@ -355,6 +376,7 @@ impl Stack {
             UdpPort {
                 handle: self.sockets.add(socket),
                 activity: now,
+                tx_tail: 0,
             },
         );
         true

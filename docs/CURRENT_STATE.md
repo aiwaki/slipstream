@@ -3,21 +3,22 @@
 ## Windows — System Preview 0.1.8 candidate, December 14
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
-[23:41, segmented TLS](ROUTING_RESEARCH.md#x64-media-fragments).
-With the new System Preview gateway and a one-byte first record, the
-public avatar passed SHA-256. The sticker stopped at 23,589/471,047
-bytes. All 29,095 encrypted bytes read reached the client. Both took
-local Discord policy. No zapret, Geph, Wintun activation, user install
-or route changes. Remote test files removed. Native x64 passed 36 tests
-including a late UDP reply during rebinding. No real call or stream.
+[23:48–23:53, queue and handoff fixes](ROUTING_RESEARCH.md#x64-media-queues).
+28/28 selected tests passed on this PC, including UDP queue pressure,
+fairness and closure during an unclassified ClientHello. No live call.
+The combined TCP/TLS experiment still failed 0/2 on each path.
+A second HTTP/3 client timed out on Discord with QUIC v1, v2 and ECH.
+No zapret, Geph, install or route changes. Remote test files removed.
 
-**Next** — a full single GET with the expected hash twice in opposite
-orders is still required before system qualification. The [internal
-engine](DECISIONS.md#windows-media-engine) stays out of releases.
-Do not repeat the one-byte TCP split, short ECH control or two/three
-segment long handshakes. Keep the driver vs socket observations.
-Wintun, Edge, Discord Desktop, voice and streams remain open.
+**Next** — keep the [internal engine](DECISIONS.md#windows-media-engine)
+out of releases. Require a single complete GET with matching SHA-256
+in both orders before testing system mode, Edge and Discord Desktop.
+Skip unchanged framing, TCP ordering, ECH and QUIC variants.
 
+- [23:41, segmented TLS](ROUTING_RESEARCH.md#x64-media-fragments).
+  The avatar passed. Sticker 23,589/471,047 bytes, all 29,095 TLS bytes
+  forwarded. [Windows CI](https://github.com/aiwaki/slipstream/actions/runs/49363500763)
+  passed on `e94814d41` including cleanup after forced parent exit.
 - [22:37–22:51, standalone engine](ROUTING_RESEARCH.md#x64-media-engine).
   0/12 transfers on each path. At 22:51 both observed SACKs and the
   driver vs TCP byte counts agreed. Reordering alone did not suffice.

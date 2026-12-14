@@ -188,7 +188,8 @@ impl Datagrams {
             // Reserve a full send and receive turn. An always-busy sender
             // must not repeatedly consume the last receiver's budget.
             if budget < BURST * 2 {
-                break;
+                // The first unvisited pair already leads the next turn.
+                return Ok(());
             }
             let pair = self
                 .rotation
@@ -227,6 +228,11 @@ impl Datagrams {
             }
             for _ in 0..BURST {
                 budget -= 1;
+                // Leave the datagram on its native socket until this shared
+                // port can enqueue a complete reply. Other ports still run.
+                if stack.udp_reply_backpressured(pair.0, pair.1) {
+                    break;
+                }
                 match flow.socket.recv(&mut buf) {
                     Ok(n) if n <= UDP_PAYLOAD => {
                         flow.may_rebind = false;
@@ -265,6 +271,11 @@ impl Datagrams {
                     }
                 }
             }
+        }
+        // A complete lap restores the original order. Change the leader so
+        // the same busy pairs cannot monopolize a shared port every tick.
+        if self.rotation.len() > 1 {
+            self.rotation.rotate_left(1);
         }
         Ok(())
     }

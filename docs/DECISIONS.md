@@ -1,5 +1,20 @@
 # Decisions
 
+<a id="windows-udp-capacity"></a>
+### 2026-12-14 — Windows UDP capacity and preconnect handoff
+
+Leave inbound datagrams on the connected socket if its shared port
+cannot queue a complete reply. Reserve one slot and enough contiguous
+payload space for the largest accepted datagram. Resume after draining.
+Rotate the leading pair after each complete pass. A partial pass resumes
+at the first unvisited pair. Keep existing flow expiry, stale mapping
+rejection, per-pair burst and total work limits. No extra queue or retry.
+
+For a TLS ClientHello, [recheck the speculative connection](ROUTING_RESEARCH.md#x64-media-queues)
+even if no usable SNI was found. Discard an empty closed socket before
+the first write. Keep pending replies and the original destination if
+no policy applies. This check cannot grant a new route.
+
 <a id="windows-discord-fragmented-hello"></a>
 ### 2026-12-14 — Windows Discord media across TLS records
 

@@ -728,6 +728,171 @@ fn discovery_packets() -> ([u8; 74], [u8; 74]) {
     (request, reply)
 }
 
+fn wait_for_udp_reply(socket: &std::net::UdpSocket) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while let Err(e) = socket.peek(&mut [0; 75]) {
+        if e.kind() != io::ErrorKind::WouldBlock || Instant::now() >= deadline {
+            return Err(e);
+        }
+        std::thread::yield_now();
+    }
+    Ok(())
+}
+
+#[test]
+fn udp_shared_port_rotates_first_receiver_under_continuous_load() -> io::Result<()> {
+    use super::super::datagrams::Datagrams;
+    use std::net::UdpSocket;
+
+    let mut stack = Stack::new(SOURCE);
+    let mut relay = Datagrams::default();
+    let now = stack.last_tick;
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let clients = [33012, 33013].map(|p| SocketAddrV4::new(SOURCE, p));
+    assert!(stack.bind(peer.port(), now));
+    for client in clients {
+        stack.pairs.insert((client, peer), now);
+        stack.datagrams.push((client, peer, b"open".to_vec()));
+    }
+    let remote = UdpSocket::bind("127.0.0.1:0")?;
+    let mut receivers = Vec::new();
+    relay.pump(&mut stack, now, |_| {
+        let socket = UdpSocket::bind("127.0.0.1:0")?;
+        socket.connect(remote.local_addr()?)?;
+        socket.set_nonblocking(true)?;
+        receivers.push(socket.try_clone()?);
+        Ok(socket)
+    })?;
+    assert_eq!(receivers.len(), 2);
+    for socket in &receivers {
+        remote.send_to(b"1", socket.local_addr()?)?;
+        wait_for_udp_reply(socket)?;
+    }
+    // Leave just one slot each turn. Replenish the winner immediately,
+    // so an unchanged rotation would starve the other pair indefinitely.
+    let mut wins = [0; 2];
+    for _ in 0..2 {
+        stack.tick(now);
+        for _ in 0..63 {
+            assert!(stack.reply_udp(clients[0], peer, b"filler"));
+        }
+        relay.pump(&mut stack, now, |_| panic!("unexpected new mapping"))?;
+        for (i, socket) in receivers.iter().enumerate() {
+            if let Err(e) = socket.peek(&mut [0; 1]) {
+                assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+                wins[i] += 1;
+                remote.send_to(b"2", socket.local_addr()?)?;
+                wait_for_udp_reply(socket)?;
+            }
+        }
+    }
+    assert_eq!((relay.received, relay.dropped), (2, 0));
+    assert_eq!(wins, [1, 1]);
+    Ok(())
+}
+
+fn backpressured_discovery(fillers: usize, bytes: usize) -> io::Result<()> {
+    use super::super::datagrams::Datagrams;
+    use std::net::UdpSocket;
+
+    let mut stack = Stack::new(SOURCE);
+    let mut client = Client::new();
+    let mut relay = Datagrams::default();
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let shared = SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), peer.port());
+    let filler = client.udp(33009);
+    let target = client.udp(33010);
+    let other = client.udp(33011);
+    let (request, reply) = discovery_packets();
+    let remote = UdpSocket::bind("127.0.0.1:0")?;
+    remote.set_read_timeout(Some(Duration::from_secs(2)))?;
+
+    // Establish an unrelated pair sharing the same stack transmit queue.
+    client
+        .sockets
+        .get_mut::<udp::Socket>(filler)
+        .send_slice(b"open", shared)
+        .unwrap();
+    client.step(&mut stack);
+    assert_eq!(stack.take_udp().len(), 1);
+    for (handle, dest, packet) in [
+        (target, peer, request.as_slice()),
+        (other, REMOTE, b"other"),
+    ] {
+        client
+            .sockets
+            .get_mut::<udp::Socket>(handle)
+            .send_slice(packet, dest)
+            .unwrap();
+    }
+    client.step(&mut stack);
+    let mut receivers = Vec::new();
+    let now = stack.last_tick;
+    relay.pump(&mut stack, now, |dest| {
+        let socket = UdpSocket::bind("127.0.0.1:0")?;
+        socket.connect(remote.local_addr()?)?;
+        socket.set_nonblocking(true)?;
+        receivers.push((dest, socket.try_clone()?));
+        Ok(socket)
+    })?;
+    assert_eq!(relay.sent, 2);
+    for _ in 0..fillers {
+        assert!(stack.reply_udp(SocketAddrV4::new(SOURCE, 33009), shared, &vec![9; bytes]));
+    }
+
+    let mut buf = [0; 75];
+    for _ in 0..2 {
+        let (n, source) = remote.recv_from(&mut buf)?;
+        let response = if buf[..n] == request {
+            reply.as_slice()
+        } else {
+            b"OK"
+        };
+        remote.send_to(response, source)?;
+    }
+    for (_, socket) in &receivers {
+        wait_for_udp_reply(socket)?;
+    }
+    let never = |_| panic!("unexpected new mapping");
+    relay.pump(&mut stack, now, never)?;
+    assert_eq!((relay.received, relay.dropped), (1, 0));
+    assert_eq!(relay.discovery.replies, 0);
+    let (_, waiting) = receivers.iter().find(|(dest, _)| *dest == peer).unwrap();
+    assert_eq!(waiting.peek(&mut buf)?, reply.len());
+    assert_eq!(&buf[..reply.len()], reply);
+    client.step(&mut stack);
+    client.step(&mut stack);
+    assert!(!client.sockets.get::<udp::Socket>(target).can_recv());
+    let (got, meta) = client.sockets.get_mut::<udp::Socket>(other).recv().unwrap();
+    assert_eq!(got, b"OK");
+    assert_eq!(meta.endpoint, REMOTE.into());
+
+    for _ in 0..3 {
+        let now = stack.last_tick;
+        relay.pump(&mut stack, now, never)?;
+        client.step(&mut stack);
+    }
+    let socket = client.sockets.get_mut::<udp::Socket>(target);
+    let (got, meta) = socket.recv().unwrap();
+    assert_eq!(got, reply);
+    assert_eq!(meta.endpoint, peer.into());
+    assert!(!socket.can_recv());
+    assert_eq!((relay.discovery.replies, relay.discovery.queued), (1, 1));
+    assert_eq!((relay.received, relay.dropped), (2, 0));
+    Ok(())
+}
+
+#[test]
+fn udp_shared_port_preserves_discovery_when_packet_slots_are_full() -> io::Result<()> {
+    backpressured_discovery(64, 1)
+}
+
+#[test]
+fn udp_shared_port_preserves_discovery_when_payload_bytes_run_low() -> io::Result<()> {
+    // 49 frames leave 23 bytes in the 64 KiB ring, with 15 free metadata slots.
+    backpressured_discovery(49, 1337)
+}
+
 #[test]
 fn discord_discovery_counts_only_matching_replies_and_relays_all_datagrams_intact() {
     use super::super::datagrams::{Datagrams, Discovery};
