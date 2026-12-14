@@ -1,0 +1,210 @@
+//! One DNS answer and one route snapshot for a sequential media comparison.
+//! Keep sample failures (a short body) distinct from invalid experiments
+//! (a changed endpoint, interrupted run, or incomplete cleanup).
+use std::io;
+use std::net::SocketAddrV4;
+use std::time::Duration;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Probe {
+    Control,
+    Relay,
+    #[cfg(all(
+        feature = "packet-check",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    Reference,
+}
+
+pub(super) struct Sample {
+    pub elapsed: Duration,
+    pub response: io::Result<()>,
+}
+
+pub(super) async fn compare(
+    dest: SocketAddrV4,
+    order: &[Probe],
+    mut validate: impl FnMut() -> io::Result<()>,
+    mut measure: impl AsyncFnMut(Probe, SocketAddrV4) -> io::Result<Sample>,
+) -> io::Result<String> {
+    if order.is_empty() || dest.port() != 443 || !crate::public_ip(*dest.ip()) {
+        return Err(io::Error::other("Invalid media comparison"));
+    }
+    let mut summary = Vec::new();
+    let mut complete = true;
+    for &probe in order {
+        validate()?;
+        let Sample { elapsed, response } = match (measure(probe, dest).await, validate()) {
+            (Err(error), Err(after)) => {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("{error} (post-check: {after})"),
+                ))
+            }
+            (Err(error), _) | (_, Err(error)) => return Err(error),
+            (Ok(sample), Ok(())) => sample,
+        };
+        let outcome = match response {
+            Ok(()) => format!("{} bytes, SHA-256 verified", super::media_check::SIZE),
+            Err(error) => {
+                complete = false;
+                format!("failed ({error})")
+            }
+        };
+        summary.push(format!("{probe:?} {} ms: {outcome}", elapsed.as_millis()));
+    }
+    let mut report = summary.join(". ");
+    if order.len() > 1 {
+        report.insert_str(0, "Same CDN peer, sequential. ");
+    }
+    report.push('.');
+    #[cfg(all(
+        feature = "packet-check",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    if order.contains(&Probe::Reference) {
+        report.push_str(" Driver removed.");
+    }
+    if complete {
+        Ok(report)
+    } else {
+        Err(io::Error::other(report))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const DEST: SocketAddrV4 = SocketAddrV4::new(std::net::Ipv4Addr::new(1, 1, 1, 1), 443);
+    fn ok() -> Sample {
+        Sample {
+            elapsed: Duration::from_millis(17),
+            response: Ok(()),
+        }
+    }
+
+    #[tokio::test]
+    async fn pin_once_and_continue_after_a_short_response_without_claiming_success() {
+        for order in [
+            [Probe::Control, Probe::Relay],
+            [Probe::Relay, Probe::Control],
+        ] {
+            let mut observed = Vec::new();
+            let report = compare(
+                DEST,
+                &order,
+                || Ok(()),
+                async |probe, dest| {
+                    assert_eq!(dest, DEST);
+                    observed.push(probe);
+                    let mut sample = ok();
+                    if probe == Probe::Relay {
+                        sample.response = Err(io::Error::other("24473/471047"));
+                    }
+                    Ok(sample)
+                },
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert_eq!(observed, order);
+            assert_eq!(report.matches("SHA-256 verified").count(), 1);
+            assert!(report.contains("Relay 17 ms: failed (24473/471047)"));
+        }
+    }
+
+    #[tokio::test]
+    async fn discard_results_on_route_change_or_setup_failure() {
+        for fault in 0..4 {
+            let mut checks = 0;
+            let mut attempts = 0;
+            let err = compare(
+                DEST,
+                &[Probe::Relay, Probe::Control],
+                || {
+                    let i = checks;
+                    checks += 1;
+                    if i == fault {
+                        Err(io::Error::other("changed route"))
+                    } else {
+                        Ok(())
+                    }
+                },
+                async |_, _| {
+                    attempts += 1;
+                    Ok(ok())
+                },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(attempts, (fault + 1) / 2);
+            assert_eq!(err.to_string(), "changed route");
+        }
+        let mut attempts = 0;
+        let err = compare(
+            DEST,
+            &[Probe::Control, Probe::Relay],
+            || Ok(()),
+            async |_, _| {
+                attempts += 1;
+                Err(io::Error::other("invalid socket pair"))
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(attempts, 1);
+        assert_eq!(err.to_string(), "invalid socket pair");
+    }
+
+    #[cfg(feature = "packet-check")]
+    #[tokio::test]
+    async fn cleanup_error_survives_a_failed_post_check() {
+        let mut initial = true;
+        let err = compare(
+            DEST,
+            &[Probe::Reference],
+            || {
+                if std::mem::take(&mut initial) {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("conflict"))
+                }
+            },
+            async |_, _| Err(io::Error::other("cleanup incomplete")),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.to_string(), "cleanup incomplete (post-check: conflict)");
+        let single = compare(DEST, &[Probe::Reference], || Ok(()), async |_, _| Ok(ok()))
+            .await
+            .unwrap();
+        assert!(!single.contains("Same CDN peer"));
+        assert!(single.contains("Driver removed"));
+    }
+
+    #[cfg(feature = "packet-check")]
+    #[tokio::test]
+    async fn one_reference_and_no_reuse_across_runs() {
+        for order in [
+            [Probe::Control, Probe::Relay, Probe::Reference],
+            [Probe::Reference, Probe::Relay, Probe::Control],
+        ] {
+            let mut observed = Vec::new();
+            let report = compare(
+                DEST,
+                &order,
+                || Ok(()),
+                async |probe, dest| {
+                    assert_eq!(dest, DEST);
+                    observed.push(probe);
+                    Ok(ok())
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(observed, order);
+            assert_eq!(report.matches("SHA-256 verified").count(), 3);
+            assert_eq!(report.matches("Reference").count(), 1);
+        }
+    }
+}

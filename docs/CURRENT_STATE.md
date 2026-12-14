@@ -3,13 +3,14 @@
 ## Windows — System Preview 0.1.8 candidate, December 14
 
 **[Windows media plan](ROADMAP.md#windows-discord-media) · [ALT11 evidence](ROUTING_RESEARCH.md#alt11-windows).**
-With stock lists the domain rule was eligible on both untouched samples
-and both complete-name controls, 0/6 on current layouts. Live rule unknown.
-Next, compare the control, Slipstream and the isolated reference on clean
-Windows x64 on the same uplink. The user's existing driver prevents
-that test on the physical PC. Leave it intact. All ten native ARM64
-timing and HTTP/2 flow-control tests reached HTTP 200 but stalled.
-Guest clean and suspended. No install or package changes.
+[Ordered trials](ROUTING_RESEARCH.md#ordered-media) pin one peer per
+series. On clean bridged Windows ARM64 both controls reset during TLS.
+Slipstream stalled at 23,612 and 23,589 of 471,047 bytes. No order passed.
+Host 57 tests, Windows 10 native and 13 emulated x64, packaging 3 passed.
+Guest clean and suspended. No install. Next, isolate the reference on
+clean x64 on this uplink. The existing WinDivert registration on the
+physical PC precludes this test there. Leave the user's services intact.
+No independent desktop, voice or video pass.
 
 **[Confirmed EOF before client cancellation](ROUTING_RESEARCH.md#windows-eof-before-a-retry-2026-12-14).**
 Retries now deprioritize the failed address before the client sees EOF.

@@ -17,6 +17,16 @@ private job from process creation. Check shutdown and baseline restoration
 on the way out. Never stop the user's service from the diagnostic itself.
 No redistribution of lab binaries as part of this decision.
 
+The optional `--abc` and `--cba` orders on `--check-discord-packets`
+add one control and one Slipstream request outside the driver lifetime.
+Only the reference leg may start the driver, once per explicit invocation.
+Ordinary `--compare-discord-media` retains the concurrent pair. Its
+`--ab` and `--ba` orders run only the control and relay, sequentially.
+An ordered series resolves once, pins the same validated peer and uplink,
+uses new sessions, and checks routes before and after each request.
+Treat a setup, endpoint or cleanup error as an invalid series. Report
+transfer failures without passing an incomplete series.
+
 ### 2026-12-13 — Paired Windows media diagnostic
 
 Only the explicit `--compare-discord-media` command starts two independent

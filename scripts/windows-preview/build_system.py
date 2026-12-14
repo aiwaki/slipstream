@@ -46,6 +46,9 @@ README = r"""Slipstream System Preview
 Два независимых запроса к одному адресу CDN с одинаковым TLS-клиентом.
 Один идёт напрямую, другой через локальный обработчик Slipstream. Оба
 должны получить стикер целиком. Сторонние службы остаются включёнными.
+Обычно запросы идут параллельно. Добавь --ab, чтобы сначала проверить
+прямое соединение, или --ba, чтобы начать со Slipstream. Время в отчёте
+отсчитывается после подключения TCP.
 
 .\slipstream-windows-system.exe --save-discord-media https://cdn.discordapp.com/stickers/781291131828699156.png
 Сохранить публичный стикер в текущей папке по частям. Поддерживаются
@@ -83,6 +86,9 @@ entire file. No administrator rights, Discord account or route changes.
 Fetch the sticker twice with the same TLS client and CDN address, once
 directly and once through the local relay. Both must verify the whole file.
 Other network services may affect both requests.
+The requests normally run in parallel. Append --ab to run the direct
+request first or --ba to start with Slipstream. Timings in the ordered
+report start after each TCP connection is established.
 
 .\slipstream-windows-system.exe --save-discord-media https://cdn.discordapp.com/stickers/781291131828699156.png
 Save a public Discord sticker or emoji in parts, up to 2 MiB. Run in a

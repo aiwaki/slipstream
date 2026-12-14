@@ -25,7 +25,7 @@ pub(super) fn check_conflicts() -> io::Result<()> {
     })
 }
 
-fn check_cancel(cancel: &AtomicBool) -> io::Result<()> {
+pub(super) fn check_cancel(cancel: &AtomicBool) -> io::Result<()> {
     if cancel.load(Ordering::Relaxed) {
         Err(io::Error::new(
             io::ErrorKind::Interrupted,
@@ -122,13 +122,12 @@ pub(super) async fn run(
     base: &crate::uplink::Baseline,
     dest: SocketAddrV4,
     cancel: &AtomicBool,
-) -> io::Result<()> {
-    use crate::media_check::{self, CheckProgress};
-    use tokio::{
-        io::copy_bidirectional,
-        net::TcpSocket,
-        time::{timeout, Duration},
+) -> io::Result<crate::media_series::Sample> {
+    use crate::{
+        media_series::Probe,
+        runtime::{sample_connected, MEDIA_CONNECT},
     };
+    use tokio::{net::TcpSocket, time::timeout};
 
     check_cancel(cancel)?;
     driver::absent()?;
@@ -150,21 +149,10 @@ pub(super) async fn run(
         let attempt = interruptible(cancel, async {
             engine.ready().await?;
             base.unchanged(None)?;
-            let mut remote = timeout(Duration::from_secs(6), socket.connect(dest.into())).await??;
+            let remote = timeout(MEDIA_CONNECT, socket.connect(dest.into())).await??;
             verify_pair(local, dest, remote.local_addr()?, remote.peer_addr()?)?;
             engine.running()?;
-            remote.set_nodelay(true)?;
-            let mut progress = CheckProgress::default();
-            let get = media_check::media_exchange(
-                async |client| media_check::fetch(client, &mut progress).await,
-                async |mut stream| {
-                    copy_bidirectional(&mut stream, &mut remote).await?;
-                    Ok(())
-                },
-            );
-            let result = timeout(Duration::from_secs(18), get)
-                .await
-                .unwrap_or_else(|_| Err(progress.deadline_error()));
+            let result = sample_connected(dest, remote, Probe::Reference).await;
             engine.running()?;
             result
         })
@@ -180,10 +168,9 @@ pub(super) async fn run(
     driver_result?;
     stage_result?;
     baseline_result?;
-    transfer?;
+    let sample = transfer?;
     check_cancel(cancel)?;
-    println!("Packet check only: Discord sticker, 471047 bytes, SHA-256 verified. Driver removed. Desktop not tested.");
-    Ok(())
+    Ok(sample)
 }
 
 #[cfg(test)]

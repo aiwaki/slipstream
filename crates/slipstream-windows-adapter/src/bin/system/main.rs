@@ -5,6 +5,10 @@ mod datagrams;
 mod media_check;
 #[cfg(any(windows, test))]
 mod media_save;
+#[cfg(any(windows, test))]
+mod media_series;
+#[cfg(any(windows, test))]
+use media_series::Probe;
 #[cfg(all(
     feature = "packet-check",
     any(test, all(windows, target_arch = "x86_64"))
@@ -68,11 +72,12 @@ enum Mode {
     Check,
     CheckDiscordMedia,
     CompareDiscordMedia,
+    OrderedMedia(&'static [Probe]),
     #[cfg(all(
         feature = "packet-check",
         any(test, all(windows, target_arch = "x86_64"))
     ))]
-    CheckDiscordPackets,
+    CheckDiscordPackets(&'static [Probe]),
     #[cfg(all(
         feature = "packet-check",
         any(test, all(windows, target_arch = "x86_64"))
@@ -97,12 +102,26 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
     let mode = match args.next().as_deref().map(std::ffi::OsStr::to_str) {
         None | Some(Some("--check")) => Mode::Check,
         Some(Some("--check-discord-media")) => Mode::CheckDiscordMedia,
-        Some(Some("--compare-discord-media")) => Mode::CompareDiscordMedia,
+        Some(Some("--compare-discord-media")) => {
+            match args.next().as_deref().map(std::ffi::OsStr::to_str) {
+                None => Mode::CompareDiscordMedia,
+                Some(Some("--ab")) => Mode::OrderedMedia(&[Probe::Control, Probe::Relay]),
+                Some(Some("--ba")) => Mode::OrderedMedia(&[Probe::Relay, Probe::Control]),
+                _ => return Err(usage()),
+            }
+        }
         #[cfg(all(
             feature = "packet-check",
             any(test, all(windows, target_arch = "x86_64"))
         ))]
-        Some(Some("--check-discord-packets")) => Mode::CheckDiscordPackets,
+        Some(Some("--check-discord-packets")) => {
+            Mode::CheckDiscordPackets(match args.next().as_deref().map(std::ffi::OsStr::to_str) {
+                None => &[Probe::Reference],
+                Some(Some("--abc")) => &[Probe::Control, Probe::Relay, Probe::Reference],
+                Some(Some("--cba")) => &[Probe::Reference, Probe::Relay, Probe::Control],
+                _ => return Err(usage()),
+            })
+        }
         #[cfg(all(
             feature = "packet-check",
             any(test, all(windows, target_arch = "x86_64"))
@@ -156,11 +175,27 @@ fn no_implicit_activation_or_unbounded_trial() {
     let comparison = parse("--compare-discord-media").unwrap();
     assert_eq!(comparison.mode, Mode::CompareDiscordMedia);
     assert!(comparison.geph.is_none());
+    assert_eq!(
+        parse("--compare-discord-media --ab").unwrap().mode,
+        Mode::OrderedMedia(&[Probe::Control, Probe::Relay])
+    );
+    assert_eq!(
+        parse("--compare-discord-media --ba").unwrap().mode,
+        Mode::OrderedMedia(&[Probe::Relay, Probe::Control])
+    );
     #[cfg(feature = "packet-check")]
     {
         assert_eq!(
             parse("--check-discord-packets").unwrap().mode,
-            Mode::CheckDiscordPackets
+            Mode::CheckDiscordPackets(&[Probe::Reference])
+        );
+        assert_eq!(
+            parse("--check-discord-packets --abc").unwrap().mode,
+            Mode::CheckDiscordPackets(&[Probe::Control, Probe::Relay, Probe::Reference])
+        );
+        assert_eq!(
+            parse("--check-discord-packets --cba").unwrap().mode,
+            Mode::CheckDiscordPackets(&[Probe::Reference, Probe::Relay, Probe::Control])
         );
         let inspection = parse("--check-driver-conflicts").unwrap();
         assert_eq!(inspection.mode, Mode::CheckDriverConflicts);
@@ -169,6 +204,8 @@ fn no_implicit_activation_or_unbounded_trial() {
     #[cfg(not(feature = "packet-check"))]
     {
         assert!(parse("--check-discord-packets").is_err());
+        assert!(parse("--check-discord-packets --abc").is_err());
+        assert!(parse("--check-discord-packets --cba").is_err());
         assert!(parse("--check-driver-conflicts").is_err());
     }
     let trial = parse("--trial 90").unwrap();
@@ -184,6 +221,15 @@ fn no_implicit_activation_or_unbounded_trial() {
         "--check --start",
         "--check-driver-conflicts --start",
         "--check-driver-conflicts --check-discord-packets",
+        "--compare-discord-media --abc",
+        "--compare-discord-media --ab --ba",
+        "--compare-discord-media --ab --start",
+        "--compare-discord-media --ba --geph-exe ABS --geph-socks-port 8080",
+        "--check-discord-packets --ab",
+        "--check-discord-packets --abc --cba",
+        "--check-discord-packets --cba --start",
+        "--check-discord-packets --abc 1.1.1.1",
+        "--check-discord-packets --abc --geph-exe ABS --geph-socks-port 8080",
         "--check-driver-conflicts --geph-exe C:\\test.exe --geph-socks-port 8080",
         "--check-discord-packets --start",
         "--check-discord-packets --trial 90",

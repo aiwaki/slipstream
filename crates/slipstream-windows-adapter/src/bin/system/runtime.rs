@@ -5,6 +5,7 @@ use crate::{
     datagrams::Datagrams,
     geph::Geph,
     media_check::media_exchange,
+    media_series::{self, Probe, Sample},
     relay::Session,
     stack::Stack,
     tls,
@@ -305,6 +306,96 @@ fn local_media_error(session: &Session, error: io::Error) -> io::Error {
     }
 }
 
+pub(super) const MEDIA_CONNECT: Duration = Duration::from_secs(6);
+
+// Each leg has its own client, TLS session and relay learning. Connect time
+// and (for the reference) driver startup are outside the response clock.
+pub(super) async fn sample_connected(
+    dest: SocketAddrV4,
+    mut remote: tokio::net::TcpStream,
+    probe: Probe,
+) -> io::Result<Sample> {
+    use crate::media_check::{self, CheckProgress};
+    if remote.peer_addr()? != SocketAddr::V4(dest) {
+        return Err(io::Error::other("Unexpected Discord CDN peer"));
+    }
+    let session = Session::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), "", None);
+    let policy = session
+        .classify(media_check::HOST)
+        .filter(crate::adaptive::discord_asset)
+        .ok_or_else(|| io::Error::other("Expected local Discord CDN policy"))?;
+    remote.set_nodelay(true)?;
+    if probe != Probe::Relay {
+        // The relay applies this same option inside relay_tls.
+        crate::relay::configure_media_retransmission(&remote, &policy);
+    }
+    let mut progress = CheckProgress::default();
+    let start = Instant::now();
+    let transfer = media_exchange(
+        async |client| media_check::fetch(client, &mut progress).await,
+        async |mut stream| {
+            if probe == Probe::Relay {
+                session.relay_tls(stream, remote, &policy).await;
+            } else {
+                copy_bidirectional(&mut stream, &mut remote).await?;
+            }
+            Ok(())
+        },
+    );
+    let mut response = timeout(Duration::from_secs(18), transfer)
+        .await
+        .unwrap_or_else(|_| Err(progress.deadline_error()));
+    if probe == Probe::Relay {
+        response = response.map_err(|error| local_media_error(&session, error));
+    }
+    Ok(Sample {
+        elapsed: start.elapsed(),
+        response,
+    })
+}
+
+async fn ordered_media(
+    base: &Baseline,
+    dest: SocketAddrV4,
+    order: &[Probe],
+    #[cfg(all(feature = "packet-check", target_arch = "x86_64"))] reference: Option<
+        &std::path::Path,
+    >,
+) -> io::Result<()> {
+    let report = media_series::compare(
+        dest,
+        order,
+        || {
+            base.unchanged(None)?;
+            #[cfg(all(feature = "packet-check", target_arch = "x86_64"))]
+            if reference.is_some() {
+                crate::packet_check::check_conflicts()?;
+                crate::packet_check::check_cancel(&CANCEL)?;
+            }
+            Ok(())
+        },
+        async |probe, peer| {
+            #[cfg(all(feature = "packet-check", target_arch = "x86_64"))]
+            if probe == Probe::Reference {
+                let dir = reference.ok_or_else(|| io::Error::other("No reference requested"))?;
+                // The driver owner must always complete its own cleanup.
+                return crate::packet_check::run(dir, base, peer, &CANCEL).await;
+            }
+            let attempt = async {
+                let remote = timeout(MEDIA_CONNECT, base.uplink.tcp(peer)).await??;
+                sample_connected(peer, remote, probe).await
+            };
+            #[cfg(all(feature = "packet-check", target_arch = "x86_64"))]
+            if reference.is_some() {
+                return crate::packet_check::interruptible(&CANCEL, attempt).await;
+            }
+            attempt.await
+        },
+    )
+    .await?;
+    writeln!(io::stdout(), "{report} Desktop not tested.")
+}
+
 // Two independent, application-owned GETs. Pin the *same* validated answer
 // before either open, deliberately skipping normal DNS reordering. The
 // unmodified control has no listener and cannot accept caller-supplied data.
@@ -384,7 +475,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     #[cfg(all(feature = "packet-check", target_arch = "x86_64"))]
     if matches!(
         opts.mode,
-        Mode::CheckDriverConflicts | Mode::CheckDiscordPackets
+        Mode::CheckDriverConflicts | Mode::CheckDiscordPackets(_)
     ) {
         crate::packet_check::check_conflicts()?;
         if opts.mode == Mode::CheckDriverConflicts {
@@ -424,7 +515,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         .max_blocking_threads(connect::BLOCKING_WORKERS)
         .build()?;
     #[cfg(all(feature = "packet-check", target_arch = "x86_64"))]
-    if opts.mode == Mode::CheckDiscordPackets {
+    if let Mode::CheckDiscordPackets(order) = opts.mode {
         let _instance = Tun::exclusive_check()?;
         // Keep a full marker in the PE even when the argument parser inlines
         // short string comparisons. Public packaging rejects this image.
@@ -442,9 +533,24 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
                 timeout(Duration::from_secs(6), media_target()).await?
             })
             .await?;
-            crate::packet_check::run(dir, &base, dest, &CANCEL).await
+            ordered_media(&base, dest, order, Some(dir)).await
         });
         CLOSED.store(true, Relaxed);
+        runtime.shutdown_background();
+        return result;
+    }
+    if let Mode::OrderedMedia(order) = opts.mode {
+        let result = runtime.block_on(async {
+            let dest = timeout(MEDIA_CONNECT, media_target()).await??;
+            ordered_media(
+                &base,
+                dest,
+                order,
+                #[cfg(all(feature = "packet-check", target_arch = "x86_64"))]
+                None,
+            )
+            .await
+        });
         runtime.shutdown_background();
         return result;
     }

@@ -66,6 +66,10 @@ class SystemPackageTests(unittest.TestCase):
                 self.assertEqual(guide.count("--save-discord-media "), 2)
                 self.assertEqual(guide.count("--check-discord-media"), 2)
                 self.assertEqual(guide.count("--compare-discord-media"), 2)
+                self.assertEqual(guide.count("--ab"), 2)
+                self.assertEqual(guide.count("--ba"), 2)
+                self.assertNotIn("--abc", guide)
+                self.assertNotIn("--cba", guide)
                 for word in ("Проверка", "English", "--check", "--start", "--trial 90", "Ctrl+C"):
                     self.assertIn(word, guide)
 

@@ -92,6 +92,27 @@ Zero record timeouts cannot establish a full response. No transport
 change shipped. See `clock-tls/guest.log`, `credit-h2/guest.log` and
 `credit-h2/cleanup.log` under `crates/slipstream-windows-adapter/target/dist/system-preview/media018/`.
 
+<a id="ordered-media"></a>
+### Ordered Windows controls, 2026-12-14
+
+The [series runner](../crates/slipstream-windows-adapter/src/bin/system/media_series.rs)
+pins one validated IPv4 peer per invocation. Each leg starts a new TCP
+connection, TLS client and relay session. Timing starts after TCP connect.
+The address may differ between invocations. Route checks bracket each leg.
+The ordinary preview needs no reference binaries or driver activation.
+
+| Bridged Windows 11 ARM64 | Control | Slipstream |
+|---|---|---|
+| A then B | TLS reset 10054 at 4,378 ms | 23,612/471,047 bytes at 3,266 ms, read timeout inside a TLS record |
+| B then A | TLS reset 10054 at 4,330 ms | 23,589/471,047 bytes at 18,060 ms, overall check deadline |
+
+Both orders failed with exit 1. Only the first run confirms an incomplete
+TLS record. The longer wait in the other run yielded no complete file.
+No evidence yet for C. The ordinary packager rejected the actual x64 lab
+executable. No external service, Geph, test adapter or route before or
+after. Removed guest scratch files and suspended the VM. Local logs and
+hashes are in `crates/slipstream-windows-adapter/target/dist/system-preview/media018/same-peer/{trial4.log,sha256.txt}`.
+
 ## Windows EOF before a retry, 2026-12-14
 
 The client can see EOF and immediately start another connection while the

@@ -5,7 +5,7 @@ use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt, DuplexStream};
 
 pub(super) const HOST: &str = "cdn.discordapp.com";
-const SIZE: usize = 471_047;
+pub(super) const SIZE: usize = 471_047;
 
 pub(super) async fn media_exchange<T>(
     fetch: impl AsyncFnOnce(DuplexStream) -> io::Result<T>,
