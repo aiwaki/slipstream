@@ -120,6 +120,14 @@ Require per-address delivery for the selected pair. Two independent
 profiles must each decode both galleries and together deliver at least
 942,094 encrypted bytes per selected endpoint within the same window.
 
+The [two-profile test](ROUTING_RESEARCH.md#x64-edge-readiness) observes
+the desktop ready marker only after 3.2 seconds of packet processing and
+a fresh route and cancellation check. Include this interval in the 26 s
+window. Never delay traffic, shutdown or other modes. Keep both ordinary
+DNS checks separate from the per-profile address control. The Windows
+curl check requires two fresh full responses from each host using the
+Wintun local address and matching SHA-256.
+
 <a id="windows-adapter-pressure"></a>
 ### 2026-12-15 — Windows Wintun send capacity
 

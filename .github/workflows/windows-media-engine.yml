@@ -12,6 +12,8 @@ on:
       - "scripts/windows-preview/build_system.py"
       - "scripts/windows-preview/prepare_media_engine.py"
       - "scripts/windows-preview/test_media_engine_lifecycle.ps1"
+      - "scripts/windows-preview/test_adaptive_edge.ps1"
+      - "scripts/windows-preview/test_adaptive_edge_helpers.ps1"
       - "vendor/wintun/SOURCE.json"
 
 permissions:
@@ -28,6 +30,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable-2026-06-30
         with:
           toolchain: stable
+      - name: Check offline media trial assertions
+        shell: powershell
+        run: ./scripts/windows-preview/test_adaptive_edge_helpers.ps1
       - name: Verify native x64 driver cleanup after exit and parent termination
         shell: pwsh
         env:

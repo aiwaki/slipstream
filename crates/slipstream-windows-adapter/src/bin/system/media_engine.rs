@@ -78,6 +78,41 @@ pub(crate) fn routes_for(endpoints: &[Endpoint]) -> io::Result<Vec<SocketAddrV4>
     Ok(routes)
 }
 
+// Creating Wintun and installing its routes can still trigger a Windows
+// network change in a newly opened browser after the IP is preferred.
+// Delay only the external readiness marker, never traffic or teardown.
+pub(super) struct DesktopReady {
+    start: std::time::Instant,
+    address: Ipv4Addr,
+    sent: bool,
+}
+
+impl DesktopReady {
+    pub(super) fn new(start: std::time::Instant, address: Ipv4Addr) -> Self {
+        Self {
+            start,
+            address,
+            sent: false,
+        }
+    }
+
+    pub(super) fn tick(
+        &mut self,
+        now: std::time::Instant,
+        recheck: impl FnOnce() -> io::Result<()>,
+        mut output: impl io::Write,
+    ) -> io::Result<()> {
+        if self.sent || now.saturating_duration_since(self.start) < Duration::from_millis(3200) {
+            return Ok(());
+        }
+        recheck()?;
+        writeln!(output, "Adaptive desktop ready {}", self.address)?;
+        output.flush()?;
+        self.sent = true;
+        Ok(())
+    }
+}
+
 // Publish the original verified public destinations only. In particular
 // the sum for a site cannot prove delivery on its preferred address.
 pub(super) fn delivery_report(
@@ -588,6 +623,47 @@ mod tests {
 
     fn address(last: u8) -> SocketAddrV4 {
         SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, last), 443)
+    }
+
+    #[test]
+    fn desktop_ready_waits_for_stable_routes_and_announces_once() {
+        let start = std::time::Instant::now();
+        let mut ready = DesktopReady::new(start, *address(1).ip());
+        let mut output = Vec::new();
+        let due = start + Duration::from_millis(3200);
+        ready
+            .tick(
+                due - Duration::from_millis(1),
+                || panic!("too soon"),
+                &mut output,
+            )
+            .unwrap();
+        assert!(output.is_empty());
+        ready.tick(due, || Ok(()), &mut output).unwrap();
+        ready
+            .tick(
+                due + Duration::from_secs(2),
+                || panic!("duplicate"),
+                &mut output,
+            )
+            .unwrap();
+        assert_eq!(output, b"Adaptive desktop ready 1.1.1.1\n");
+    }
+
+    #[test]
+    fn desktop_ready_never_signals_a_cancelled_or_changed_trial() {
+        for kind in [io::ErrorKind::Interrupted, io::ErrorKind::InvalidData] {
+            let start = std::time::Instant::now();
+            let mut ready = DesktopReady::new(start, *address(1).ip());
+            let mut output = Vec::new();
+            let result = ready.tick(
+                start + Duration::from_secs(4),
+                || Err(kind.into()),
+                &mut output,
+            );
+            assert_eq!(result.unwrap_err().kind(), kind);
+            assert!(output.is_empty());
+        }
     }
 
     #[test]

@@ -3,23 +3,26 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
-[02:08–02:09, paired control](ROUTING_RESEARCH.md#x64-edge-preferred).
+[02:16–02:21, physical PC](ROUTING_RESEARCH.md#x64-edge-readiness).
+[33681d345](https://github.com/aiwaki/slipstream/actions/runs/49394144555)
+passed 133 native tests and both driver cleanup checks. Windows curl
+with ordinary resolution verified all four full stickers. Two cold
+profiles with preferred addresses failed on immediate start, then
+passed 58/58 when launched 3.2 s after adapter setup. Verify the in-app
+ready marker with the same control and no script delay. Default DNS in
+Edge still failed CDN 0/32, mirror 26/26. Adapter removal and route
+restoration reported before SSH reset. Recheck scratch 34 before PC work.
+
+[02:08–02:09, preferred addresses](ROUTING_RESEARCH.md#x64-edge-preferred).
 [6f3cf08dd](https://github.com/aiwaki/slipstream/actions/runs/49392671460)
 passed 130 native Windows tests and both driver cleanup checks. The PC
-loaded 29/29 in one clean Edge profile with the two preferred addresses.
-Check two concurrent cold profiles, delivery on the exact selected peers
-and the new adaptive probe ordering. Default DNS and Discord Desktop open.
+loaded 29/29 in one clean Edge profile. This is a diagnostic control.
 
-[02:00–02:01, two-site Edge](ROUTING_RESEARCH.md#x64-edge-pair).
-[7530cc7aa](https://github.com/aiwaki/slipstream/actions/runs/49391083185)
-passed 127 native tests and both driver cleanup checks. The PC completed
-all ten probes after the [stack fix](ROUTING_RESEARCH.md#x64-edge-stack).
-Default Edge loaded the mirror 13/13, CDN 0/16. Original routes and
-settings restored, test directory removed. No ordinary desktop claim.
-
-Earlier controls on the PC with [one answer](ROUTING_RESEARCH.md#x64-edge-hosts)
-and [five addresses](ROUTING_RESEARCH.md#x64-edge-set) showed the same
-distinction between complete public probes and partial browser delivery.
+Earlier [joint default DNS](ROUTING_RESEARCH.md#x64-edge-pair),
+[stack fix](ROUTING_RESEARCH.md#x64-edge-stack),
+[one answer](ROUTING_RESEARCH.md#x64-edge-hosts) and
+[five addresses](ROUTING_RESEARCH.md#x64-edge-set).
+Desktop, shared-address live isolation, calls and streams remain open.
 
 [01:17–01:23](ROUTING_RESEARCH.md#x64-edge-frames).
 [3d4c89fa8](https://github.com/aiwaki/slipstream/actions/runs/49382360870)

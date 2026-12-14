@@ -1,17 +1,29 @@
 #Requires -Version 5.1
 # Run once from the internal x64 bundle directory. The trial owns its cleanup.
-param([switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles)
+param([switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles, [switch]$WindowsCurl)
 $ErrorActionPreference = 'Stop'
-if ($BothSites -and $MediaMirror) {
-    throw 'Choose either -BothSites or -MediaMirror.'
+
+function Get-AdaptiveProfileCount {
+    param([switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles, [switch]$WindowsCurl)
+    if ($BothSites -and $MediaMirror) { throw 'Choose either -BothSites or -MediaMirror.' }
+    if ($TwoProfiles -and !$BothSites) { throw '-TwoProfiles requires -BothSites.' }
+    if ($WindowsCurl -and (!$BothSites -or $PinCurrentAnswer -or $TwoProfiles -or $MediaMirror)) {
+        throw 'Use -WindowsCurl only with -BothSites and ordinary Windows DNS.'
+    }
+    # Two sequential curl rounds and two concurrent Edge profiles both
+    # require delivery of two full animations per site.
+    if ($TwoProfiles -or $WindowsCurl) { return 2 }
+    return 1
 }
-if ($TwoProfiles -and !($BothSites -and $PinCurrentAnswer)) {
-    throw '-TwoProfiles requires -BothSites -PinCurrentAnswer.'
-}
-$profileCount = if ($TwoProfiles) { 2 } else { 1 }
+$profileCount = Get-AdaptiveProfileCount @PSBoundParameters
 $exe = Get-Item -LiteralPath '.\slipstream-windows-system.exe'
-$edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
-if (!(Test-Path -LiteralPath $edge -PathType Leaf)) { throw 'Microsoft Edge is missing.' }
+if ($WindowsCurl) {
+    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+    if (!(Test-Path -LiteralPath $curl -PathType Leaf)) { throw 'Windows curl is missing.' }
+} else {
+    $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
+    if (!(Test-Path -LiteralPath $edge -PathType Leaf)) { throw 'Microsoft Edge is missing.' }
+}
 
 # The media mirror serves stickers but does not support embed avatars.
 $cdn = 'cdn.discordapp.com'
@@ -19,7 +31,8 @@ $mirror = 'media.discordapp.net'
 
 # The ready address is not a per-site selection. Only use the two verified
 # preferences reported by this run, checked against their own DNS answers.
-function Get-PairedDnsRules([string[]]$Preferred, [string[]]$CdnAnswers, [string[]]$MirrorAnswers, [hashtable]$Winners = @{}) {
+function Get-PairedDnsRules {
+    param([string[]]$Preferred, [string[]]$CdnAnswers, [string[]]$MirrorAnswers, [hashtable]$Winners = @{})
     $pins = @{}
     foreach ($line in $Preferred) {
         if ($line -cnotmatch '\AAdaptive desktop preferred (CDN|Mirror) ([0-9]{1,3}(?:\.[0-9]{1,3}){3})\z') {
@@ -43,7 +56,8 @@ function Get-PairedDnsRules([string[]]$Preferred, [string[]]$CdnAnswers, [string
     return "MAP $cdn $($pins.CDN), MAP $mirror $($pins.Mirror)"
 }
 
-function Assert-PreferredDelivery([string[]]$Lines, [hashtable]$Winners, [int]$Minimum) {
+function Assert-PreferredDelivery {
+    param([string[]]$Lines, [hashtable]$Winners, [int]$Minimum)
     foreach ($site in 'CDN', 'Mirror') {
         $ip = $Winners[$site]
         if (!$ip) { throw "No validated preferred $site IPv4." }
@@ -56,32 +70,30 @@ function Assert-PreferredDelivery([string[]]$Lines, [hashtable]$Winners, [int]$M
     }
 }
 
-<#
-Offline check: run just the two host assignments and functions above, then:
-$a = '192.0.2.1'
-$b = '192.0.2.2'
-$pair = @("Adaptive desktop preferred Mirror $b", "Adaptive desktop preferred CDN $a")
-$pins = @{}
-if ((Get-PairedDnsRules $pair $a $b $pins) -cne "MAP $cdn $a, MAP $mirror $b") { throw 'Wrong rules' }
-function Assert-PairRejected($rows, $first, $second) {
-    try { $null = Get-PairedDnsRules $rows $first $second } catch { return }
-    throw 'Accepted a mismatched or invalid pair'
+function Invoke-OrdinaryWindows([Diagnostics.Process]$Owner) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    foreach ($round in 1,2) {
+        foreach ($site in $cdn,$mirror) {
+            if ($Owner.HasExited -or $clock.ElapsedMilliseconds -gt 19000) { throw 'Native window expired' }
+            $file = [IO.Path]::GetTempFileName()
+            try {
+                $meta = & $curl -q -4 -sS --noproxy '*' -H 'Accept-Encoding: identity' `
+                    --max-time 5 --max-filesize 1048576 -o $file `
+                    --write-out '%{http_code} %{local_ip} %{content_type}' "https://$site/stickers/781291131828699156.png"
+                $code = $LASTEXITCODE
+                $bytes = (Get-Item -LiteralPath $file).Length
+                Write-Host "Desktop native $round $site $meta $bytes bytes curl=$code"
+                if ($code -ne 0 -or $meta -cnotmatch '^200 192\.0\.2\.1 image/png\b' -or
+                    $bytes -ne 471047 -or $Owner.HasExited) { throw 'Native transfer failed' }
+                if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne
+                    '3e8aec79eb0b30189b134dda40c227b64eb18cc0663e70dd9057c11885eebf4c') {
+                    throw 'Native hash mismatch'
+                }
+            } finally { Remove-Item -LiteralPath $file -Force }
+        }
+        Write-Host "Desktop native pair $round SHA-256 verified"
+    }
 }
-Assert-PairRejected $pair $b $a
-Assert-PairRejected ($pair + $pair[1]) $a $b
-Assert-PairRejected @($pair[0]) $a $b
-Assert-PairRejected @($pair[0], 'Adaptive desktop preferred CDN 192.0.2.999') '192.0.2.999' $b
-Assert-PairRejected @($pair[0], 'Adaptive desktop preferred CDN 192.0.2.01') '192.0.2.01' $b
-$rows = @("Adaptive desktop peer CDN $a 942094", "Adaptive desktop peer Mirror $b 942094")
-Assert-PreferredDelivery ($rows + "Adaptive desktop peer CDN $b 10") $pins 942094
-function Assert-DeliveryRejected($sample) {
-    try { Assert-PreferredDelivery $sample $pins 942094 } catch { return }
-    throw 'Accepted an incomplete or duplicate preferred peer report'
-}
-Assert-DeliveryRejected ($rows + $rows[0])
-Assert-DeliveryRejected @($rows[0], "Adaptive desktop peer Mirror $a 942094")
-Assert-DeliveryRejected @($rows[0], "Adaptive desktop peer Mirror $b 942093")
-#>
 
 if ($BothSites) {
     $trial = '--trial-adaptive-pair'
@@ -372,7 +384,11 @@ try {
         } until ($line -cmatch '^Adaptive desktop ready ([0-9]{1,3}(?:\.[0-9]{1,3}){3})$')
         $peer = $Matches[1]
         $tail = $client.StandardOutput.ReadToEndAsync()
-        Invoke-AdaptiveEdge $peer $client $preferred $winners
+        if ($WindowsCurl) {
+            Invoke-OrdinaryWindows $client
+        } else {
+            Invoke-AdaptiveEdge $peer $client $preferred $winners
+        }
     } catch {
         Write-Host "Adaptive desktop smoke failed. $($_.Exception.Message)"
         throw

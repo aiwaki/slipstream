@@ -239,6 +239,7 @@ pub(super) async fn desktop(
     }
     let peer = *peers.first().ok_or(io::ErrorKind::InvalidInput)?;
     gateway.desktop = Some(Desktop {
+        ready_ip: *peer.ip(),
         peers: scoped.into_iter().map(|p| (p, Arc::default())).collect(),
         hellos: Default::default(),
     });
@@ -260,8 +261,6 @@ pub(super) async fn desktop(
         "Adaptive desktop addresses {}",
         base.prefixes.len()
     )?;
-    writeln!(io::stdout(), "Adaptive desktop ready {}", peer.ip())?;
-    io::stdout().flush()?;
     pump(tun, base, gateway.clone(), stop).await?;
     if CANCEL.load(Relaxed) {
         return Err(io::ErrorKind::Interrupted.into());

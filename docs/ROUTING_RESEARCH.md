@@ -1,5 +1,34 @@
 # Routing Research Notes
 
+<a id="x64-edge-readiness"></a>
+## Windows x64 · Simultaneous cold starts and native resolution, December 15
+
+[33681d345](https://github.com/aiwaki/slipstream/actions/runs/49394144555)
+passed 133 native tests and both driver cleanup checks. Internal x64 SHA-256
+`406f567877f702435435a8f56e973c68e1f66a7663d7143a31222fe673e5f0a6`.
+Both sites had five addresses. Every peer independently verified Flight.
+The ordinary head start for later checks fell from 650 ms to 194–219 ms
+in the first run. A different winning method was exercised in tests only.
+
+| Time | Run | Windows client | Result |
+|---|---|---|---|
+| 02:16 | 30 | Two cold Edge profiles with preferred answers | 0/58 despite 56 exact names and 0 relay errors |
+| 02:17 | 31 | Windows curl, ordinary resolution, no pinned IP | Two rounds, both names, 4/4 HTTP 200 on Wintun, 471,047 bytes and matching SHA-256 each |
+| 02:18 | 32 | Two cold Edge profiles with preferred answers | 0/58. Each profile reported 58 network-change errors |
+| 02:19 | 33 | Same preferred-answer mode after 3.2 s | 58/58, all four 25-frame proofs and hashes. Selected peers delivered 1,225,729 and 1,210,716 encrypted bytes. No network-change or relay errors |
+| 02:20 | 34 | Two cold Edge profiles after 3.2 s, normal browser DNS | Mirror 26/26, CDN 0/32. 14 exact names, 14 other outer ECH names, 14 relay errors, no network-change errors |
+
+The temporary profiles reported numeric [NetLog](https://www.chromium.org/for-testers/providing-network-details/)
+totals. Chromium defines [error −21](https://github.com/chromium/chromium/blob/main/net/base/net_error_list.h)
+as a network change. This supports a startup race without identifying which
+notification caused it. Delaying the readiness marker after route setup is
+a measured workaround, not a DNS fix. Keep the packet loop running and
+check current routes and cancellation before reporting readiness.
+No retries, driver changes or account access. See `compare-edge30.log`
+through `compare-edge34.log` in the local continuity directory. Runs 30–33
+passed the post-checks. Run 34 reported adapter removal and original routes,
+then SSH reset before the independent settings and scratch check.
+
 <a id="x64-edge-preferred"></a>
 ## Windows x64 · Independent verified addresses in Edge, December 15
 

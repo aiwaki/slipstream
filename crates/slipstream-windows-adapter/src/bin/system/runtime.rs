@@ -60,6 +60,7 @@ struct Count {
 
 #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
 struct Desktop {
+    ready_ip: Ipv4Addr,
     peers: Vec<(crate::media_engine::Endpoint, Arc<AtomicU64>)>,
     hellos: [AtomicU64; 4],
 }
@@ -355,6 +356,11 @@ async fn pump_packets(
         }
     };
     let mut check = Instant::now();
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let mut ready = gateway
+        .desktop
+        .as_ref()
+        .map(|desktop| crate::media_engine::DesktopReady::new(check, desktop.ready_ip));
     let mut print = check;
     let (mut packets, mut flow_drops) = (0u64, 0u64);
     let (mut ring_waits, mut ring_drops) = (0u64, 0u64);
@@ -363,6 +369,20 @@ async fn pump_packets(
         if now >= check {
             base.unchanged(Some(tun.index()))?;
             check = now + Duration::from_secs(1);
+        }
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        if let Some(marker) = &mut ready {
+            marker.tick(
+                now,
+                || {
+                    base.unchanged(Some(tun.index()))?;
+                    if done(stop) {
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                    Ok(())
+                },
+                io::stdout(),
+            )?;
         }
         while let Some(joined) = flows.try_join_next() {
             joined.map_err(io::Error::other)?;
