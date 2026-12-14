@@ -1,4 +1,4 @@
-//! Passive receive counters for one app-owned media check. No payloads,
+//! Passive TCP counters for one app-owned media check. No payloads,
 //! addresses or socket option changes. Never enabled in a routing session.
 use std::{
     io,
@@ -84,9 +84,20 @@ impl Snapshot {
             );
         }
         let i = &self.info;
+        // A stalled reply and an unacknowledged client write can both
+        // leave the receive queue empty. Keep the two directions separate.
         format!(
-            "{prefix} bytes_in={} rcv_wnd={} rcv_buf={} reordered={} state={}",
-            i.BytesIn, i.RcvWnd, i.RcvBuf, i.BytesReordered, i.State
+            "{prefix} bytes_in={} rcv_wnd={} rcv_buf={} reordered={} state={} \
+             bytes_out={} unacked={} retrans_bytes={} tcp_timeouts={}",
+            i.BytesIn,
+            i.RcvWnd,
+            i.RcvBuf,
+            i.BytesReordered,
+            i.State,
+            i.BytesOut,
+            i.BytesInFlight,
+            i.BytesRetrans,
+            i.TimeoutEpisodes
         )
     }
 }
@@ -154,5 +165,39 @@ impl Drop for Observed<'_> {
             end.report("reader_end"),
             trace.read
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_separates_unacked_writes_from_missing_tcp_info() {
+        let mut sample = Snapshot {
+            at_ms: 10,
+            queued: Ok(0),
+            info: TCP_INFO_v0 {
+                BytesIn: 24_572,
+                BytesOut: 601,
+                BytesInFlight: 134,
+                BytesRetrans: 804,
+                TimeoutEpisodes: 2,
+                ..Default::default()
+            },
+            error: 0,
+            returned: size_of::<TCP_INFO_v0>() as u32,
+        };
+        let report = sample.report("reader_end");
+        assert!(report.contains("queued=0 bytes_in=24572 "));
+        assert!(report.ends_with("bytes_out=601 unacked=134 retrans_bytes=804 tcp_timeouts=2"));
+
+        sample.returned = 0;
+        assert!(!sample.report("reader_end").contains("unacked="));
+        sample.returned = size_of::<TCP_INFO_v0>() as u32;
+        sample.error = 10045;
+        let unavailable = sample.report("reader_end");
+        assert!(unavailable.contains("info_error=10045 "));
+        assert!(!unavailable.contains("bytes_out="));
     }
 }

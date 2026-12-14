@@ -287,7 +287,8 @@ impl Session {
         policy: &RoutePolicyResult,
         peers: &mut [SocketAddr],
         dial: impl Fn(SocketAddr) -> F,
-    ) where
+    ) -> Option<u64>
+    where
         F: std::future::Future<Output = io::Result<TcpStream>> + Send + 'static,
     {
         if cold::eligible(policy, peers) {
@@ -317,7 +318,19 @@ impl Session {
         self.learning
             .lock()
             .unwrap()
-            .rank(policy, Instant::now(), peers);
+            .rank(policy, Instant::now(), peers)
+    }
+
+    pub(crate) fn media_open_failed(
+        &self,
+        policy: &RoutePolicyResult,
+        peer: SocketAddr,
+        hint: u64,
+    ) {
+        self.learning
+            .lock()
+            .unwrap()
+            .media_open_failed(policy, Instant::now(), peer, hint);
     }
 
     /// Only the selected Geph client can open a reviewed geo-exit route.
@@ -621,6 +634,12 @@ impl Session {
                 // A failed final drain must not hide the upstream write
                 // error that triggered it.
                 p.download_failed = !p.upload_failed;
+            } else if discord_asset(policy) && progress.lock().unwrap().failed_eof() {
+                // pump has flushed every reply byte and shut down the client
+                // writer. A missing reply or an incomplete TLS record can no
+                // longer recover. Release the other half even if the client
+                // keeps writing. The EOF callback already reported this once.
+                return Err(io::ErrorKind::UnexpectedEof.into());
             }
             result
         };

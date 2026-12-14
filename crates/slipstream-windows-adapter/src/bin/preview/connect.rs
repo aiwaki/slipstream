@@ -76,10 +76,25 @@ pub(super) async fn connect(
     )
     .await
     .map_err(|_| "timeout")??;
-    session
-        .peer_order(policy, &mut endpoints, TcpStream::connect)
-        .await;
-    race(&endpoints, CONNECT_DEADLINE_MS, TcpStream::connect).await
+    connect_ranked(policy, session, &mut endpoints, TcpStream::connect).await
+}
+
+pub(super) async fn connect_ranked<Dial>(
+    policy: &RoutePolicyResult,
+    session: &super::relay::Session,
+    endpoints: &mut [SocketAddr],
+    dial: impl Fn(SocketAddr) -> Dial,
+) -> Result<TcpStream, &'static str>
+where
+    Dial: Future<Output = io::Result<TcpStream>> + Send + 'static,
+{
+    let hint = session.peer_order(policy, endpoints, &dial).await;
+    race(endpoints, CONNECT_DEADLINE_MS, dial, |peer| {
+        if let Some(id) = hint.filter(|_| Some(&peer) == endpoints.first()) {
+            session.media_open_failed(policy, peer, id);
+        }
+    })
+    .await
 }
 
 fn public_endpoints(
@@ -105,6 +120,7 @@ async fn race<Dial>(
     endpoints: &[SocketAddr],
     deadline_at_ms: u64,
     mut dial: impl FnMut(SocketAddr) -> Dial,
+    mut failed: impl FnMut(SocketAddr),
 ) -> Result<TcpStream, &'static str>
 where
     Dial: Future<Output = io::Result<TcpStream>> + Send + 'static,
@@ -155,14 +171,14 @@ where
                     completed_at_ms: None,
                 });
                 let future = dial(endpoints[index]);
-                tasks.spawn(async move { (attempt_index, future.await) });
+                tasks.spawn(async move { (attempt_index, index, future.await) });
             }
             AddressDecisionKind::Wait => {
                 let wake = start + Duration::from_millis(decision.wake_at_ms.ok_or("connect")?);
                 let Ok(joined) = timeout_at(wake, tasks.join_next()).await else {
                     continue;
                 };
-                let (index, result) = joined.ok_or("connect")?.map_err(|_| "connect")?;
+                let (index, endpoint, result) = joined.ok_or("connect")?.map_err(|_| "connect")?;
                 let completed = start.elapsed().as_millis() as u64;
                 if completed >= deadline_at_ms {
                     return Err("timeout");
@@ -174,7 +190,19 @@ where
                         connected = Some((attempt.candidate_id.clone(), stream));
                         AddressAttemptState::Succeeded
                     }
-                    Err(_) => AddressAttemptState::Failed,
+                    Err(error) => {
+                        // Only a completed socket error is evidence. A race
+                        // loser or the shared deadline cannot demote a peer.
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::ConnectionRefused
+                                | io::ErrorKind::ConnectionReset
+                                | io::ErrorKind::TimedOut
+                        ) {
+                            failed(endpoints[endpoint]);
+                        }
+                        AddressAttemptState::Failed
+                    }
                 };
             }
             AddressDecisionKind::Select => {
@@ -260,15 +288,20 @@ mod tests {
         let endpoint = listener.local_addr().unwrap();
         let stalled = SocketAddr::from(([127, 0, 0, 2], endpoint.port()));
         let mut started = Vec::new();
-        let mut stream = race(&[stalled, endpoint], CONNECT_DEADLINE_MS, |address| {
-            started.push((address, Instant::now()));
-            async move {
-                if address == stalled {
-                    return pending().await;
+        let mut stream = race(
+            &[stalled, endpoint],
+            CONNECT_DEADLINE_MS,
+            |address| {
+                started.push((address, Instant::now()));
+                async move {
+                    if address == stalled {
+                        return pending().await;
+                    }
+                    TcpStream::connect(address).await
                 }
-                TcpStream::connect(address).await
-            }
-        })
+            },
+            |_| panic!("cancelling an unfinished dial is not a failure"),
+        )
         .await
         .unwrap();
         assert_eq!(started[0].0, stalled);
@@ -284,12 +317,15 @@ mod tests {
     #[tokio::test]
     async fn distinguishes_exhaustion_from_the_shared_deadline() {
         let endpoint = SocketAddr::from(([127, 0, 0, 1], 443));
-        let failed = race(&[endpoint], CONNECT_DEADLINE_MS, |_| async {
-            Err(io::Error::from(io::ErrorKind::ConnectionRefused))
-        })
+        let failed = race(
+            &[endpoint],
+            CONNECT_DEADLINE_MS,
+            |_| async { Err(io::Error::from(io::ErrorKind::ConnectionRefused)) },
+            |peer| assert_eq!(peer, endpoint),
+        )
         .await;
         assert_eq!(failed.unwrap_err(), "connect");
-        let stalled = race(&[endpoint], 20, |_| pending()).await;
+        let stalled = race(&[endpoint], 20, |_| pending(), |_| panic!("shared timeout")).await;
         assert_eq!(stalled.unwrap_err(), "timeout");
     }
 }

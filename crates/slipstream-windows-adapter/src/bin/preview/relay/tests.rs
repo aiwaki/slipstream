@@ -360,6 +360,13 @@ async fn public_discord_avatars() {
 
 #[cfg(windows)]
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "renders twelve public Discord stickers in a fresh browser without signing in"]
+async fn public_discord_stickers() {
+    assert!(check_discord(1, DiscordPage::Stickers).await);
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "current_thread")]
 #[ignore = "renders public images after forcing both local fallback modes"]
 async fn public_discord_avatars_after_failure() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -459,6 +466,9 @@ async fn render_discord(
             // An Edge error page also contains text, but not the expected body.
             html.contains(">Not Found</pre>"),
             html.matches("alt=\"256\"").count(),
+            html.matches("alt=\"160x160\"").count(),
+            html.matches("alt=\"failed\"").count(),
+            html.matches("alt=\"pending\"").count(),
         )
     });
     let mut tick = tokio::time::interval(Duration::from_millis(100));
@@ -488,8 +498,20 @@ async fn render_discord(
     };
     tasks.shutdown().await;
     browser.cleanup().unwrap();
-    let (size, form, origin, images) = read.await.unwrap();
+    let (size, form, origin, images, stickers, failed, pending) = read.await.unwrap();
     let s = session.stats.lock().unwrap();
+    if page == DiscordPage::Stickers {
+        println!(
+            "stickers={stickers}/12 failed={failed} pending={pending} exit_ok={status} local={} geph={} error={:?}",
+            s.local, s.geph, s.last_error
+        );
+        return status
+            && stickers == 12
+            && failed == 0
+            && pending == 0
+            && s.local > 0
+            && s.geph == 0;
+    }
     if page == DiscordPage::Avatars {
         println!(
             "avatars={images}/3 exit_ok={status} dom_bytes={size} local={} geph={} error={:?}",
@@ -1013,7 +1035,51 @@ async fn media_first_read_stops_the_hello_clock_before_delivery() {
 }
 
 #[tokio::test]
-async fn media_fetch_ending_before_upload_keeps_confirmed_eof() {
+async fn media_browser_failed_open_releases_only_the_selected_preference() {
+    use io::ErrorKind::{ConnectionRefused, ConnectionReset, PermissionDenied, TimedOut};
+    for (error, withdraw) in [
+        (ConnectionRefused, true),
+        (ConnectionReset, true),
+        (TimedOut, true),
+        (PermissionDenied, false),
+    ] {
+        let s = session();
+        let policy = s.classify("cdn.discordapp.com").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let other = listener.local_addr().unwrap();
+        let preferred = SocketAddr::from(([127, 0, 0, 2], other.port()));
+        let now = Instant::now();
+        {
+            let mut book = s.learning.lock().unwrap();
+            let ticket = book.begin(&policy, now).unwrap();
+            assert!(book.progressing(&policy, ticket, now, preferred).is_some());
+        }
+        let mut endpoints = [other, preferred];
+        let stream =
+            crate::connect::connect_ranked(&policy, &s, &mut endpoints, |peer| async move {
+                if peer == preferred {
+                    return Err(error.into());
+                }
+                TcpStream::connect(peer).await
+            })
+            .await
+            .unwrap();
+        assert_eq!(endpoints[0], preferred);
+        assert_eq!(stream.peer_addr().unwrap(), other);
+        s.learning
+            .lock()
+            .unwrap()
+            .rank(&policy, Instant::now(), &mut endpoints);
+        assert_eq!(
+            endpoints[0],
+            if withdraw { other } else { preferred },
+            "{error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn media_failed_eof_frees_the_relay_but_clean_half_close_keeps_upload_open() {
     let partial = [23, 3, 3, 0, 9, 1];
     let complete = [23, 3, 3, 0, 1, 1];
     for (response, partial_eof, empty_eof, cancelled) in [
@@ -1030,23 +1096,43 @@ async fn media_fetch_ending_before_upload_keeps_confirmed_eof() {
         let mut hello = [0; 105];
         hello[..9].copy_from_slice(&[22, 3, 1, 0, 100, 1, 0, 0, 96]);
         client.write_all(&hello).await.unwrap();
-        // A consumer can return on EOF before it closes its upload. A
-        // new request can pick a peer even before the old relay drops.
+        // The client keeps its writer alive even after seeing EOF. A
+        // broken reply must release the socket and the relay slot anyway.
         let mut peers = [peer, other];
-        tokio::select! {
-            _ = s.relay_tls(stream, outbound, &policy) => panic!("upload finished before the client closed"),
-            _ = async {
+        let failure = partial_eof + empty_eof;
+        timeout(Duration::from_secs(3), async {
+            let relay = s.relay_tls(stream, outbound, &policy);
+            let exchange = async {
                 server.read_exact(&mut [0; 115]).await.unwrap();
                 server.write_all(response).await.unwrap();
                 server.shutdown().await.unwrap();
                 let mut reply = Vec::new();
                 client.read_to_end(&mut reply).await.unwrap();
                 assert_eq!(reply, response);
-                s.learning.lock().unwrap().rank(&policy, Instant::now(), &mut peers);
-            } => {}
-            _ = tokio::time::sleep(Duration::from_secs(3)) => panic!("no EOF"),
-        }
-        let failure = partial_eof + empty_eof;
+                s.learning
+                    .lock()
+                    .unwrap()
+                    .rank(&policy, Instant::now(), &mut peers);
+                if failure == 1 {
+                    assert_eq!(server.read(&mut [0; 1]).await.unwrap(), 0);
+                } else {
+                    client.write_all(b"tail").await.unwrap();
+                    let mut tail = [0; 4];
+                    server.read_exact(&mut tail).await.unwrap();
+                    assert_eq!(&tail, b"tail");
+                }
+            };
+            if failure == 1 {
+                tokio::join!(relay, exchange);
+            } else {
+                tokio::select! {
+                    _ = relay => panic!("clean half-close cut off the upload"),
+                    _ = exchange => {}
+                }
+            }
+        })
+        .await
+        .expect("relay retained a broken media connection");
         assert_eq!(
             peers,
             if failure == 1 {

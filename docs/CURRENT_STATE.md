@@ -2,16 +2,45 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 14
 
-**[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC via Windows App (RDP).**
+**[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
+[20:01–20:19, failed connections](ROUTING_RESEARCH.md#x64-media-lifetime).
+Fixed three reproducible defects in browser peer selection, the shared
+relay and system TCP slot cleanup. All 65 selected native tests passed.
+Public media still fails. Edge decoded 3/3 avatars and 1/12 thumbnails.
+System Preview stalled at 24,472/471,047 bytes. No zapret, no Geph route,
+no install or network changes. SSH scratch directory removed.
+The busy browser socket can lose ACKs before teardown. A second single GET
+stalled at 23,590 bytes without unacknowledged writes or adapter errors.
+Aggregate drops were also present outside the transfer. Next, seek evidence
+specific to the failed connection at the interface before changing timers.
+Do not treat retries, HTTP/1.1 or a range save as a desktop fix.
+
+[19:35–19:49, browser and HTTP/2](ROUTING_RESEARCH.md#x64-media-browser).
+Fixed concurrent retries selecting the same previously failed CDN peer
+and stale TCP preferences in System Preview. The native browser rendered
+3/3 avatars and 2/12 stickers, with ten still pending. On a second render
+the busy socket stalled at a complete record boundary after delivering
+all 20,138 encrypted bytes it received. One HTTP/2 connection
+completed 2/12. Six connections with two requests each completed 12/12.
+The single GET in System Preview still stopped at 23,590/471,047 bytes.
+An app-owned TLS shutdown after the stall left unacknowledged bytes and
+retransmissions. Keep the [single full response](TROUBLESHOOTING.md#windows-opens-discord-but-fails-to-load-stickers)
+and ordinary desktop render checks open. No user deployment.
+
+[19:18–19:28, native transfer and reuse](ROUTING_RESEARCH.md#x64-sticker-reuse).
+Local SSH and file transfer verified under a standard account. A single
+GET stalled at 23,589 and later 24,970 of 471,047 bytes. Explicit saving
+verified all 25 frames and SHA-256. Fresh TLS sessions delivered all eight
+8 KiB samples per run. Reuse stalled during request three at 8 KiB or
+four at 4 KiB, even starting 256 KiB into the image. No outstanding
+client bytes or retransmits in the new snapshots. No external service
+changes. Range saving cannot satisfy the single-response check.
+
 [18:40, native x64 socket check](ROUTING_RESEARCH.md#x64-receive-counters).
 One public sticker stalled at 23,589/471,047 body bytes. Windows received
 29,062 encrypted stream bytes and the relay forwarded all 29,062. No new
 bytes in 5,018 ms. Empty receive queue at both samples. Slipstream's
 read deadline fired. No zapret, WinDivert, Geph routing or Wintun activation.
-Next, investigate delivery to the upstream socket. Keep the [single full
-response gate](TROUBLESHOOTING.md#windows-opens-discord-but-fails-to-load-stickers)
-before desktop testing. Repeating the same adapter or timeout trial will
-not identify what stopped the incoming stream.
 
 At 18:16 the native x64 [Wintun media trial](ROUTING_RESEARCH.md#x64-wintun-media)
 failed on the sticker (23,240/471,047 bytes in 5,350 ms). The avatar

@@ -185,6 +185,43 @@ async fn late_client_write_does_not_discard_the_final_buffered_reply() {
 }
 
 #[tokio::test]
+async fn client_holding_its_writer_open_only_keeps_a_live_relay() {
+    for live in [false, true] {
+        let (mut client, mut server, handle, mut relay) = handshake_relay();
+        relay.stream.write_all(b"last").await.unwrap();
+        relay.stream.shutdown().await.unwrap();
+        // A live half-closed worker can still read. A worker that returned
+        // on a broken upstream reply dropped both the pipe and its receiver.
+        let mut active = live.then_some(relay);
+        for _ in 0..10 {
+            client.step(&mut server);
+        }
+        let socket = client.sockets.get_mut::<tcp::Socket>(handle);
+        let mut reply = [0; 4];
+        assert_eq!(socket.recv_slice(&mut reply).unwrap(), 4);
+        assert_eq!(&reply, b"last");
+        assert!(!socket.may_recv() && socket.may_send());
+        assert_eq!(server.tcp.len(), 1);
+        client.time += FINAL_FLUSH.as_millis() as u64 + 100;
+        client.step(&mut server);
+        assert_eq!(server.tcp.len(), usize::from(live));
+        if let Some(worker) = active.as_mut() {
+            let socket = client.sockets.get_mut::<tcp::Socket>(handle);
+            assert_eq!(socket.send_slice(b"tail").unwrap(), 4);
+            for _ in 0..6 {
+                client.step(&mut server);
+            }
+            let mut tail = [0; 4];
+            tokio::time::timeout(Duration::from_secs(1), worker.stream.read_exact(&mut tail))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&tail, b"tail");
+        }
+    }
+}
+
+#[tokio::test]
 async fn dropped_relay_without_a_reply_does_not_accept_an_upload() {
     let (mut client, mut server, handle, stream) = handshake();
     drop(stream);

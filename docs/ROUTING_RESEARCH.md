@@ -1,5 +1,181 @@
 # Routing Research Notes
 
+<a id="x64-media-lifetime"></a>
+## Windows Discord · Socket lifetime and incomplete images, December 14
+
+20:01–20:17, physical x64 via SSH. No zapret, WinDivert or WinDivert14
+registration or winws/2 process detected at the checks. The two existing
+Geph processes were left alone. All test sessions used local routing.
+No change to the interactive desktop, system routes, services or DNS.
+
+Three failures reproduced in tests before the fixes.
+
+| Symptom | Correction |
+|---|---|
+| An unsuccessful media response ended while the client kept writing. The relay reported a failure but still held the upstream socket. | Release both halves after delivering the last bytes and shutting down the client writer. A clean half-close still passed a trailing upload. |
+| After the worker exited, a silent client acknowledged the FIN but never closed its own writer. No further write exposed the broken pipe. The stack kept the slot on the ten-minute idle budget. | Detect the closed worker channel in FIN-WAIT-2 with an empty send queue and use the existing 30-second cleanup interval. A live worker still received a trailing upload after 30 seconds. |
+| The browser opened a backup socket after a refusal but chose the same failed address first on the next request. | Pass the failed candidate and the original preference ID back to learning. Exclude cancellation, the overall deadline and local permission errors. |
+
+Native tests passed on the PC (37 preview, 28 system). The release build
+of System Preview, SHA-256
+`d8b298375006502817b2405b06563e3fdf178792c130fe7d10389409f9222f3a`,
+still received only 24,472/471,047 body bytes. Windows reported 29,907
+encrypted bytes at 239 ms and again at 5,248 ms. The relay forwarded all
+of them. Both snapshots had zero queued and unacknowledged bytes. Edge
+rendered 3/3 avatars in a fresh profile. Another fresh profile rendered
+1/12 stickers. The active transfer reset mid-record after 20,961 bytes
+at 4,248 ms. This was a reset, not the failed-EOF case above.
+
+In an earlier instrumented run, 2/12 stickers rendered. Before the
+browser closed, 31 bytes remained outstanding and retransmissions rose
+from 31 bytes at 512 ms to 155 at 4,008 ms. No new data arrived beyond
+19,872 bytes. This dates the send failure but cannot locate the loss.
+It does not explain the separate single GET with no unacknowledged data.
+
+Temporary controls did not qualify for either preview. An explicit local
+reset after upstream failure still left ten failed thumbnails. HTTP/1.1
+rendered 11/12 with one pending at 24 seconds. Three other initial record
+layouts failed before HTTP. Slower reading delayed the stall. Changing
+the socket ACK frequency and its paired control both stopped at 23,601
+bytes. No test changed a Discord flag, retried a user's request or read
+account data.
+
+At 20:19 the same release-mode check stopped at 23,590/471,047 bytes.
+The socket delivered 30,007 encrypted bytes. No new ones arrived in
+5,003 ms. Read-only Windows counters on the sole IPv4 gateway adapter
+reported zero receive/transmit errors and discards before, during and
+after the request. Host-wide IPv4 discards were 1, 2 and 2, respectively.
+The two control intervals were six seconds each. Background traffic
+prevents attributing these drops or machine-wide TCP retries to Discord.
+No packet capture was performed.
+
+Local logs under `crates/slipstream-windows-adapter/target/dist/system-preview/media018/`
+are in `boundary-x64/` (before/after tests, system and browser results, `uplink.log`,
+remote hashes), `{flight,notify,webh1}-x64/render-stickers.log` and
+`{records,ramp,ack}-x64/choice-run.log`. The remote files matched their
+hashes before removal. No test browser profiles remained.
+
+<a id="x64-media-browser"></a>
+## Windows Discord · Browser and HTTP/2 on physical x64, December 14
+
+19:35–19:49 local time, standard Windows account over SSH. Before and
+after the network runs, Windows returned 1060 for zapret, WinDivert and
+WinDivert14 and showed no winws or winws2 process. The two existing Geph
+processes stayed running. Slipstream used local routes with Geph off.
+No Wintun activation, DNS, interface or desktop account changes.
+
+| Test | Result |
+|---|---|
+| Fresh Browser Preview profile, normal negotiation | 3/3 public avatars rendered. In a separate fresh profile 2/12 public sticker thumbnails rendered at 160 × 160, 10 still pending at exit after 24.68 s. |
+| System Preview gateway, verified HTTP/2 client, same twelve WebPs | One connection completed 2/12. Six simultaneous connections with two requests each completed 12/12 in 306 ms. The client checked HTTP 200, stream end, declared size when present and WebP container length. |
+| Full animation over HTTP/2 | HTTP 200, 15,398 body bytes. Incomplete. |
+| Release-mode System Preview `--check-discord-media`, verified HTTP/1.1 | 23,590 of 471,047 bytes. The socket delivered 29,973 encrypted bytes, all forwarded. Zero queued or unacknowledged bytes at the five-second read deadline. |
+| Two avatars and two 160 px WebPs on separate TLS connections | 4/4 matched SHA-256 in 279–310 ms. Full animation on the same gateway stalled at 23,601 bytes. |
+| Direct HTTP/3 only, no HTTP proxy or TCP fallback | Control returned HTTP/3 200. The sticker connection timed out. |
+
+Two retry defects reproduced locally. After failures on A, B and C,
+six overlapping selections kept choosing A. Now they rotate A, B, C
+twice, leaving the order of real failures intact. A previously preferred
+address that failed to connect could also retain priority forever because
+the relay only saw the fallback socket. The new connect feedback checks
+the preference ID to protect concurrent progress. These changes apply
+to future connections. Discord still chooses which requests share a
+TLS session.
+
+At 19:48 a second fresh browser profile reproduced 2/12 with passive
+per-connection counters in a temporary test build. The busiest asset
+socket stopped receiving at 244 ms. All 20,138 encrypted bytes reached
+the browser, ending exactly at a TLS record boundary. At 24,164 ms
+the receive count was unchanged, the queue was empty and no write
+to the browser was pending. The connection had seen 1,576 reordered
+bytes. At teardown 351 bytes were outstanding and 350 retransmitted.
+Those final counters alone cannot date the send failure. Unlike the
+large animation, this stall leaves no partial record for the read timer.
+A complete record does not imply a complete response. A blanket timer
+would also interrupt healthy idle connections.
+
+Two additional experiments used the same local relay and public animation.
+Changing only the Windows receive buffer to 4, 16 or 256 KiB yielded 25,841,
+23,601 and 23,601 bytes. All three buffers were read back and no unread
+bytes remained. In a separate pair the test client closed its own TLS
+write side after sending one GET, while it kept reading. With immediate
+shutdown, TCP reported zero outstanding bytes. With shutdown delayed
+900 ms, the last data arrived at 247 ms. The final snapshot at 5,100 ms
+showed 25 unacknowledged bytes, 96 retransmitted bytes and one timeout
+episode. This was the client's own close, never an added write to a
+Discord session. It shows that delivery can also fail in the other
+direction after progress stops. The capture cannot locate the loss.
+
+Native x64 passed 18 learning and observer checks, 20 system tests,
+eight loopback relay regressions and one offline fixture check. The
+new opt-in [browser test](TROUBLESHOOTING.md#windows-opens-discord-but-fails-to-load-stickers)
+failed on incomplete rendering as intended. No desktop, voice or video
+acceptance. The x64 release-mode diagnostic SHA-256 was
+`0d63e23fa58294cd27ff8c40e07c46583c1011882bd944ed61dc6135d14791f0`.
+Local evidence under `crates/slipstream-windows-adapter/target/dist/system-preview/media018/`
+includes `choice-x64/{system-check,choice-run,h3,render-avatars,render-stickers}.log`
+and `choice-run.log` in `h2-physical`, `sizes-x64` and `close-x64`.
+The temporary clients used the production relay. The parallel HTTP/1.1
+client used boxed futures after the first debug harness exhausted its
+stack. It did not repeat the preceding peer comparison. The browser
+counter report is in `render-x64/render-stickers.log`. At 19:48:35 the
+verified SSH scratch files and directory were removed. The test account
+had zero remaining preview profiles.
+
+<a id="x64-sticker-reuse"></a>
+## Windows Discord · Single download and connection reuse on x64, December 14
+
+At 19:18 on the physical PC the [same binary](#x64-receive-counters)
+received 23,589 of 471,047 bytes in a single GET. The standalone
+`--save-discord-media` command fetched the [same public sticker](https://cdn.discordapp.com/stickers/781291131828699156.png)
+in ranges. The 471,047-byte file matched SHA-256
+`3e8aec79eb0b30189b134dda40c227b64eb18cc0663e70dd9057c11885eebf4c`
+on Windows and after transfer. PNG chunk CRCs passed. There were 25 frame
+control chunks, matching the animation header, at 320 × 320 pixels.
+Discord owns its encrypted requests. The explicit save does not repair
+its downloads.
+
+Two temporary clients used the production relay, verified Rustls HTTP/1.1,
+one validated IPv4 peer per run and the original uplink. Each compared
+returned ranges byte for byte with the verified file. For 8 KiB chunks the
+order was shared then fresh at offset zero, fresh then shared at 262,144.
+Each shared group stopped on its first failed request. Remaining requests
+in that group never ran. Independent fresh connections completed all eight
+parts in both runs at 19:25 and 19:27. At 19:28 the 4 KiB test used only
+shared connections. No address or application data was logged.
+
+| Request pattern | Starting offset | Complete responses before stall | Encrypted bytes received and forwarded | End condition |
+|---|---:|---:|---:|---|
+| One full GET at 19:27 | 0 | 0 (24,970 body bytes) | 30,270 | Relay deadline inside a TLS record |
+| 8 KiB per GET at 19:27 | 0 | 2 | 24,568 | 10 s experiment deadline on third |
+| 8 KiB per GET at 19:27 | 262,144 | 2 | 24,579 | 10 s experiment deadline on third |
+| 4 KiB per GET at 19:28 | 0 | 3 | 22,028 | 10 s experiment deadline on fourth |
+| 4 KiB per GET at 19:28 | 262,144 | 3 | 22,036 | 10 s experiment deadline on fourth |
+
+The [observer](../crates/slipstream-windows-adapter/src/bin/preview/relay/socket_observer.rs)
+now prints send counters from the two existing TCP_INFO snapshots. All
+five rows showed zero unacknowledged bytes, retransmitted bytes, TCP
+timeout episodes and unread bytes at both observations. This differs from
+the [outstanding write on ARM64](#windows-discord-reused-connections-2026-12-13).
+The failing request number varies with response size. These results rule
+out a broken file offset as the sole explanation. They do not establish
+a fixed byte limit, a server fault or where packets stopped arriving.
+
+All commands ran as a standard user over local SSH. Test binaries matched
+their SHA-256 before execution. External Geph processes were present
+and untouched. The test clients used local sockets with Geph disabled.
+No zapret, WinDivert or WinDivert14 service or winws/2 process was found
+before or after. No adapter was activated or route changed. No Discord
+account, desktop UI, voice or video was tested.
+
+Native x64 tests passed for reporting, loopback delivery, rejecting
+incomplete or corrupt media and draining a paused receiver. Strict x64
+Clippy passed for both previews and tests. Local evidence under
+`crates/slipstream-windows-adapter/target/dist/system-preview/media018/`
+includes `native-socket/x64-{checks,transfer}.log`, `reuse-x64/compare.log`,
+`tcp-progress/{SHA256SUMS,tests.log,trial.log,xwin-clippy.log}` and
+`smaller-x64/compare.log`. The two temporary clients are local experiments.
+
 <a id="x64-receive-counters"></a>
 ## Windows Discord · Receive counters on physical x64, December 14
 

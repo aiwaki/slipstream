@@ -132,6 +132,21 @@ struct TcpFlow {
 }
 
 impl TcpFlow {
+    fn idle_budget(&self, socket: &tcp::Socket<'_>) -> Duration {
+        let Some((_, closed)) = &self.pipe else {
+            return Duration::from_secs(15);
+        };
+        // A silent client never writes into the dropped pipe, so BrokenPipe
+        // alone misses an exited worker. FIN-WAIT-2 confirms the peer ACKed
+        // the reply and our FIN. A live worker can still accept an upload.
+        let finished = socket.state() == tcp::State::FinWait2 && closed.is_closed();
+        if (self.relay_gone || finished) && socket.send_queue() == 0 {
+            FINAL_FLUSH
+        } else {
+            Duration::from_secs(600)
+        }
+    }
+
     fn finish(&mut self) {
         if let Some((_, closed)) = self.pipe.take() {
             let _ = closed.send(());
@@ -448,14 +463,7 @@ impl Stack {
                 flow.activity = now;
             }
             flow.pump(socket, now);
-            let budget = if flow.pipe.is_none() {
-                Duration::from_secs(15)
-            } else if flow.relay_gone && socket.send_queue() == 0 {
-                FINAL_FLUSH
-            } else {
-                Duration::from_secs(600)
-            };
-            if now.saturating_duration_since(flow.activity) >= budget {
+            if now.saturating_duration_since(flow.activity) >= flow.idle_budget(socket) {
                 socket.abort();
             }
         }

@@ -9,6 +9,19 @@ From the extracted System Preview directory, run
 public animation. No login, administrator access or route changes are
 needed. Use this same command on each network being compared.
 
+For a separate browser check on Windows, run the following from
+`crates/slipstream-windows-adapter` with Edge or Chrome installed.
+
+```powershell
+cargo test --locked --features browser-preview --bin slipstream-windows-preview -- --ignored --exact relay::tests::public_discord_stickers --nocapture
+```
+
+The test starts a clean temporary profile through Browser Preview. It
+expects twelve 160 × 160 public images in one page load, without login
+or a protocol override. Check the decoded, failed and pending counts.
+Compare [the physical PC results](ROUTING_RESEARCH.md#x64-media-browser)
+before relying on individual downloads to predict gallery behavior.
+
 If a transfer fails after connecting, compare `TCP last_data` and
 `TCP reader_end` in the [failure report](ROUTING_RESEARCH.md#x64-receive-counters).
 Unchanged `bytes_in`, zero `queued`, an open receive window and equal
@@ -18,6 +31,12 @@ a stall to the upstream connection. A Windows error or short information
 buffer means that measurement is unavailable. TCP counts include TLS
 overhead, so compare only the HTTP body count to 471,047. A local read
 deadline and a timeout returned by the socket are reported separately.
+
+For a browser gallery, count both failed and pending images. A busy
+HTTP/2 connection can carry several thumbnails. A single upstream reset
+can fail most of the gallery even if the browser opened several sockets.
+Closing a stalled connection does not guarantee a retry. The [x64 checks](ROUTING_RESEARCH.md#x64-media-lifetime)
+also reproduced an incomplete animation with zero outstanding sends.
 
 To include the Windows TCP stack and Wintun, use the native System Preview
 build in an elevated PowerShell window. Run

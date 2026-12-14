@@ -38,6 +38,24 @@ async fn connect_before<T>(
     timeout_at(deadline, connect).await?
 }
 
+// A ranked media peer can replace the original only after DNS validation.
+// The existing 2 + 6 second budgets include socket preparation. A failed
+// route check or bind is not evidence that the remote peer is unreachable.
+pub(super) async fn ranked_media<T, F: Future<Output = io::Result<T>>>(
+    dest: SocketAddrV4,
+    original: SocketAddrV4,
+    mut prepare: impl FnMut(SocketAddrV4) -> io::Result<F>,
+) -> io::Result<T> {
+    let first = Instant::now() + Duration::from_secs(2);
+    match connect_before(first, prepare(dest)?).await {
+        Err(error) if transient(&error) => {
+            let fallback = Instant::now() + Duration::from_secs(6);
+            connect_before(fallback, prepare(original)?).await
+        }
+        result => result,
+    }
+}
+
 pub(super) async fn original<T, F: Future<Output = io::Result<T>>>(
     dest: SocketAddrV4,
     backup: Option<SocketAddrV4>,
@@ -77,6 +95,44 @@ mod tests {
             vec![A.into(), SocketAddr::from((*B.ip(), 80))],
         ] {
             assert_eq!(media_backup(A, &peers), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn ranked_media_retries_only_after_a_prepared_socket_fails_to_connect() {
+        use io::ErrorKind::{ConnectionRefused, ConnectionReset, PermissionDenied, TimedOut};
+        for (setup, outcome, expected) in [
+            (false, Err(ConnectionReset), Err(ConnectionReset)),
+            (true, Err(PermissionDenied), Err(PermissionDenied)),
+            (true, Ok(A), Ok(A)),
+            (true, Err(TimedOut), Ok(B)),
+            (true, Err(ConnectionRefused), Ok(B)),
+            (true, Err(ConnectionReset), Ok(B)),
+        ] {
+            let mut attempts = Vec::new();
+            let result = ranked_media(A, B, |addr| {
+                attempts.push(addr);
+                if !setup {
+                    return Err(ConnectionReset.into());
+                }
+                Ok(async move {
+                    if addr == B {
+                        Ok(B)
+                    } else {
+                        outcome.map_err(io::Error::from)
+                    }
+                })
+            })
+            .await;
+            assert_eq!(result.map_err(|error| error.kind()), expected);
+            assert_eq!(
+                attempts,
+                if expected == Ok(B) {
+                    vec![A, B]
+                } else {
+                    vec![A]
+                }
+            );
         }
     }
 

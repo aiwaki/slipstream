@@ -44,6 +44,49 @@ pub(crate) enum DiscordPage {
     App,
     Updater,
     Avatars,
+    Stickers,
+}
+
+// Same twelve public thumbnails as Test-SlipstreamDiscordThumbnails.
+// One page lets the browser choose connection reuse as it normally would.
+#[cfg(test)]
+fn sticker_page() -> String {
+    let mut html = String::from("data:text/html,<body>");
+    for id in [
+        "781291131828699156",
+        "781291442961383434",
+        "781291606493495306",
+        "781321379546398740",
+        "781321702805340200",
+        "781321874650562560",
+        "781321970301796372",
+        "781322427820277791",
+        "781322566060343296",
+        "781322673527193620",
+        "781322765641973770",
+        "781322967127818240",
+    ] {
+        html.push_str(&format!(
+            "<img alt='pending' src='https://cdn.discordapp.com/stickers/{id}.webp?size=160' \
+             onload='this.alt=this.naturalWidth+&quot;x&quot;+this.naturalHeight' \
+             onerror='this.alt=&quot;failed&quot;'>"
+        ));
+    }
+    html
+}
+
+#[test]
+fn sticker_page_has_twelve_distinct_thumbnails_without_success_markers() {
+    let page = sticker_page();
+    let urls: std::collections::HashSet<_> = page
+        .split('\'')
+        .filter(|s| {
+            s.starts_with("https://cdn.discordapp.com/stickers/") && s.ends_with(".webp?size=160")
+        })
+        .collect();
+    assert_eq!(urls.len(), 12);
+    assert_eq!(page.matches("<img alt='pending'").count(), 12);
+    assert!(!page.contains("160x160"));
 }
 #[cfg(windows)]
 pub(super) use native::launch;
@@ -256,6 +299,7 @@ mod native {
         let path = known_folder(&FOLDERID_LocalAppData)?
             .join(format!("Slipstream-Preview-{}", crate::random_id()?));
         let normal = browser_command(&exe, &path, port, "unused")?;
+        let stickers = super::sticker_page();
         let mut command = std::process::Command::new(&exe);
         command
             .args(normal.get_args().take_while(|v| *v != "--new-window"))
@@ -268,6 +312,7 @@ mod native {
                     super::DiscordPage::Updater => "https://updates.discord.com/",
                     super::DiscordPage::Login => "https://discord.com/login",
                     super::DiscordPage::App => "https://discord.com/app",
+                    super::DiscordPage::Stickers => &stickers,
                     // A fixed public document with no external scripts or account data.
                     // Inspect the rendered dimensions, not the presence of the tags.
                     super::DiscordPage::Avatars => concat!(

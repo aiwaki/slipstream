@@ -1,5 +1,28 @@
 # Decisions
 
+### 2026-12-14 — Windows Discord asset retries
+
+For local `cdn.discordapp.com` and `media.discordapp.net` only, rotate
+parallel selections when every address in the fresh answer has failed.
+Keep actual failures in order. A fresh address or live download retains
+priority. The rotation never starts another request.
+
+In either preview a refused, reset or OS-timed-out TCP connect can
+withdraw the exact live preference used to choose that address. Match
+the host, peer and progress ID under the learning lock before expiry.
+Keep the strategy and later progress intact. Losing a browser race or
+reaching its shared deadline gives no such evidence. In System Preview,
+allow up to two seconds for a higher-ranked alternative, then six on the original
+address after a transient connect failure. A route check or bind error
+stops that attempt. Never resend client data. See the [x64 results](ROUTING_RESEARCH.md#x64-media-browser).
+
+On either local asset host, a confirmed upstream EOF before a requested
+reply or inside a TLS record ends the relay after delivery and client
+writer shutdown. A clean record boundary still allows a half-close.
+In the system stack an exited worker whose reply and FIN have been
+acknowledged uses the existing 30-second final flush allowance. A live
+reader can still accept data. [Tests and limits](ROUTING_RESEARCH.md#x64-media-lifetime).
+
 ### 2026-12-14 — Windows Discord comparison in both orders
 
 Use [`--compare-discord-media --both-orders`](ROUTING_RESEARCH.md#x64-both-orders)

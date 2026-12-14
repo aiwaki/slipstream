@@ -75,6 +75,8 @@ struct Peers {
     // Multiple downloads can share the same peer AND strategy ticket.
     hint_id: Option<u64>,
     failed: Vec<SocketAddr>,
+    // A speculative selection must not reorder the evidence in failed.
+    last_retry: Option<SocketAddr>,
     // Least recently selected first. A speculative CONNECT is not a
     // failure, but the next one needn't bet on that same unproven address.
     recent: Vec<SocketAddr>,
@@ -98,6 +100,22 @@ impl Peers {
         });
     }
 
+    fn spread_media_retries(&mut self, endpoints: &mut [SocketAddr]) {
+        // rank() puts every fresh or preferred address before failed ones.
+        // Only rotate when every address in this answer has already failed.
+        if self.good.is_some() || !self.failed.contains(&endpoints[0]) {
+            self.last_retry = None;
+            return;
+        }
+        if let Some(i) = endpoints
+            .iter()
+            .position(|peer| Some(*peer) == self.last_retry)
+        {
+            endpoints.rotate_left(i + 1);
+        }
+        self.last_retry = Some(endpoints[0]);
+    }
+
     fn remember(list: &mut Vec<SocketAddr>, peer: SocketAddr) {
         list.retain(|p| *p != peer);
         if list.len() >= MAX_PEERS {
@@ -107,6 +125,7 @@ impl Peers {
     }
 
     fn demote(&mut self, peer: SocketAddr) {
+        self.last_retry = None;
         if self.good == Some(peer) {
             self.good = None;
             self.hint_id = None;
@@ -227,9 +246,9 @@ impl Learning {
         policy: &RoutePolicyResult,
         now: Instant,
         endpoints: &mut [SocketAddr],
-    ) {
+    ) -> Option<u64> {
         if endpoints.is_empty() || self.begin(policy, now).is_none() {
-            return;
+            return None;
         }
         let entry = self.entries.get_mut(&policy.host).unwrap();
         if entry
@@ -242,10 +261,38 @@ impl Learning {
             entry.parallel_progress = None;
         }
         entry.peers.rank(endpoints);
+        if discord_asset(policy) {
+            entry.peers.spread_media_retries(endpoints);
+        }
         if policy.service_group == ServiceGroup::Discord
             && policy.route_class == RouteClass::LocalBypass
         {
             Peers::remember(&mut entry.peers.recent, endpoints[0]);
+        }
+        entry
+            .peers
+            .hint_id
+            .filter(|_| discord_asset(policy) && entry.peers.good == Some(endpoints[0]))
+    }
+
+    // The TCP open may fail before relay_tls sees the socket. Revoke only
+    // the exact preference selected for that open, never a later download.
+    pub(super) fn media_open_failed(
+        &mut self,
+        policy: &RoutePolicyResult,
+        now: Instant,
+        peer: SocketAddr,
+        hint: u64,
+    ) {
+        let Some(entry) = self.entries.get_mut(&policy.host) else {
+            return;
+        };
+        if discord_asset(policy)
+            && now < entry.expires
+            && entry.peers.good == Some(peer)
+            && entry.peers.hint_id == Some(hint)
+        {
+            entry.peers.demote(peer);
         }
     }
 
@@ -264,6 +311,7 @@ impl Learning {
             return None;
         }
         entry.parallel_progress = None;
+        entry.peers.last_retry = None;
         entry.peers.good = Some(peer);
         entry.peers.failed.retain(|p| *p != peer);
         // Progress can precede or follow a simultaneous failure. Identify
@@ -528,6 +576,112 @@ mod tests {
         book.rank(&policy, now, &mut changed);
         assert_eq!(changed, [a, b]);
         assert_eq!(rank(&mut book, &policy, now + MEMORY, dns), dns);
+    }
+
+    fn fail_peer(book: &mut Learning, policy: &RoutePolicyResult, now: Instant, peer: SocketAddr) {
+        let ticket = book.begin(policy, now).unwrap();
+        assert!(book.finish(
+            policy,
+            ticket,
+            Outcome::Failure,
+            now,
+            Transport {
+                peer: Some(peer),
+                received: 23_601,
+                ..Transport::default()
+            },
+        ));
+    }
+
+    #[test]
+    fn discord_media_retries_spread_when_all_peers_failed() {
+        let now = Instant::now();
+        let [a, b, c] = [1, 2, 3].map(|n| SocketAddr::from(([1, 1, 1, n], 443)));
+        for host in [
+            "cdn.discordapp.com",
+            "media.discordapp.net",
+            "gateway.discord.gg",
+        ] {
+            let policy = route(host);
+            let mut book = Learning::default();
+            for peer in [a, b, c] {
+                fail_peer(&mut book, &policy, now, peer);
+            }
+            let ticket = book.begin(&policy, now).unwrap();
+            // All six connections select a peer before any of them delivers feedback.
+            let selected = std::array::from_fn(|_| {
+                let mut answer = [c, b, a];
+                book.rank(&policy, now, &mut answer);
+                answer[0]
+            });
+            let expected = if host == "gateway.discord.gg" {
+                [a; 6]
+            } else {
+                [a, b, c, a, b, c]
+            };
+            assert_eq!(selected, expected, "{host}");
+            assert_eq!(book.begin(&policy, now), Some(ticket));
+            assert_eq!(book.entries[host].peers.failed, [a, b, c]);
+        }
+    }
+
+    #[test]
+    fn discord_media_retries_preserve_peer_evidence_and_dns_priority() {
+        let now = Instant::now();
+        let policy = route("cdn.discordapp.com");
+        let [a, b, c, d] = [1, 2, 3, 4].map(|n| SocketAddr::from(([1, 1, 1, n], 443)));
+        let mut book = Learning::default();
+        let stale = book.begin(&policy, now).unwrap();
+        for peer in [a, b, c] {
+            fail_peer(&mut book, &policy, now, peer);
+        }
+        let rank = |book: &mut Learning, mut answer: [SocketAddr; 3]| {
+            book.rank(&policy, now, &mut answer);
+            answer
+        };
+        assert_eq!(rank(&mut book, [a, b, c])[0], a);
+        assert_eq!(book.progressing(&policy, stale, now, a), None);
+        assert_eq!(rank(&mut book, [a, b, c])[0], b);
+        assert_eq!(book.entries[&policy.host].peers.failed, [a, b, c]);
+        assert_eq!(rank(&mut book, [c, b, d]), [d, b, c]);
+        assert_eq!(rank(&mut book, [c, b, a])[0], a);
+        // A new failure takes precedence over any speculative selections.
+        fail_peer(&mut book, &policy, now, c);
+        assert_eq!(rank(&mut book, [c, b, a])[0], a);
+        let ticket = book.begin(&policy, now).unwrap();
+        assert!(book.progressing(&policy, ticket, now, c).is_some());
+        for _ in 0..2 {
+            assert_eq!(rank(&mut book, [a, d, c]), [c, d, a]);
+        }
+        assert_eq!(book.entries[&policy.host].peers.failed, [a, b]);
+        assert_eq!(rank(&mut book, [d, a, b]), [d, a, b]);
+    }
+
+    #[test]
+    fn discord_media_open_failure_respects_parallel_progress_and_expiry() {
+        let now = Instant::now();
+        let [a, b, c] = [1, 2, 3].map(|n| SocketAddr::from(([1, 1, 1, n], 443)));
+        for host in ["cdn.discordapp.com", "media.discordapp.net"] {
+            let policy = route(host);
+            let mut book = Learning::default();
+            fail_peer(&mut book, &policy, now, b);
+            let attempt = book.begin(&policy, now).unwrap();
+            let rank = |book: &mut Learning| {
+                let mut peers = [b, a, c];
+                let id = book.rank(&policy, now, &mut peers);
+                (peers[0], id)
+            };
+            let old = book.progressing(&policy, attempt, now, a).unwrap();
+            assert_eq!(rank(&mut book), (a, Some(old)));
+            let new = book.progressing(&policy, attempt, now, a).unwrap();
+            book.media_open_failed(&policy, now, a, old);
+            book.media_open_failed(&policy, now, b, new);
+            book.media_open_failed(&policy, now + MEMORY, a, new);
+            assert_eq!(rank(&mut book), (a, Some(new)));
+            book.media_open_failed(&policy, now, a, new);
+            assert_eq!(rank(&mut book), (c, None));
+            assert_eq!(book.begin(&policy, now), Some(attempt));
+        }
     }
 
     #[test]
