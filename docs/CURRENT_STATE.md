@@ -3,60 +3,30 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
-[Shared-address admission](ROUTING_RESEARCH.md#x64-desktop-ownership)
-passed on loopback with five clients and on
-[Windows](https://github.com/aiwaki/slipstream/actions/runs/49408224290).
-On the PC, both galleries rendered 29/29 but run 48 failed strict ownership
-(38 TCP, 28 expected, 10 unknown). Stock Edge run 49 reproduced 0/32 CDN,
-26/26 mirror and 14 different outer ECH connections. Original routes
-and settings verified. Aggregate counters now distinguish empty copies
-from successful payload transfer, error and cancellation. Local tests
-passed. Check native cleanup, then inspect these outcomes on the PC.
+[Latest adaptive trial](ROUTING_RESEARCH.md#x64-forward-outcomes).
+[3992dc5d6](https://github.com/aiwaki/slipstream/actions/runs/49409540060)
+passed 147 Windows system and 97 browser tests plus both driver cleanups.
+[Hosted Windows](https://github.com/aiwaki/slipstream/actions/runs/49409663170)
+selected Relay in 160 ms. Same sources on the physical PC selected Flight
+on 5+5 addresses in 5.438 s. SSH 50 without zapret or Geph verified
+[58/58 across two fresh Browser Preview profiles](TROUBLESHOOTING.md#windows-paired-gallery),
+four file hashes, 25 frames per file, 28 exact connections and zero relay
+errors. Original routes and settings verified, scratch folder removed.
 
-[Adaptive selection](ROUTING_RESEARCH.md#x64-proof-order) now uses response
-completion time for recent wins, including out-of-order cleanup. Stop
-waiting for busy peers when a full trial no longer fits.
-[e3303092b](https://github.com/aiwaki/slipstream/actions/runs/49406954200)
-passed 146 system and 97 browser tests, plus both cleanup scenarios.
-PC run 47 passed 58/58, all 28 exact, no relay errors. Restored routes.
+[Ordering fix](ROUTING_RESEARCH.md#x64-proof-order) tracks response time
+across cleanup. Idle waits end when the full trial cannot fit. Only
+synthetic tests cover mid-selection changes. [Shared IP](ROUTING_RESEARCH.md#x64-desktop-ownership)
+passed on loopback. Run 48 verified both galleries but failed strict
+ownership with 10 additional unknown connections. No attribution.
 
-[Same selector, two networks](ROUTING_RESEARCH.md#x64-selector-networks).
-The physical PC chose Flight (1,065 ms). A separate
-[hosted Windows run](https://github.com/aiwaki/slipstream/actions/runs/49405569136)
-chose Relay (225 ms). Both verified the full sticker and avatar with zero
-Geph, zero relay errors and restored routes. No live mid-session switch.
-
-[03:09, Windows x64](ROUTING_RESEARCH.md#x64-preview-repeat).
-[802713d84](https://github.com/aiwaki/slipstream/actions/runs/49404540627)
-passed 143 system and 97 browser tests with both driver cleanups.
-In one adapter window on the physical PC, two clean profiles six seconds
-apart verified 58/58, four animation proofs and 28 local connections.
-Fresh DNS on the PC had 5+5 addresses with no overlap.
-
-[02:59, Windows x64](ROUTING_RESEARCH.md#x64-preview-rolling).
-[5c2aac505](https://github.com/aiwaki/slipstream/actions/runs/49402672255)
-passed 141 native and 97 browser tests, the gallery checks and both
-driver cleanups. Over SSH, the [paired gallery](TROUBLESHOOTING.md#windows-paired-gallery)
-on the physical PC verified 29/29 with ordinary DNS, two complete hashes
-and 25 frames per file. No zapret. Same 14 local connections on both
-sides, zero Geph or relay errors. Test folder removed, original routes
-and settings digest verified. Selection took 5.476 s, compared with
-7.178 s before the scheduling change. One sample per build.
-
-[Earlier checks](ROUTING_RESEARCH.md#x64-preview-handoff) verified
-17/17 native assets and isolated a second browser framing step.
-Preserving original records on the matching system route restored 12/12
-thumbnails from 2/12, plus three avatars. Runs 42–44 verified 29/29 each.
-[Ranking changes](ROUTING_RESEARCH.md#x64-fresh-wins) were exercised
-synthetically. All ten physical peers selected Flight on this connection.
-
-[Stock Edge](ROUTING_RESEARCH.md#x64-edge-readiness) without the preview
-or preferred-address control still has a separate unresolved case.
-Never infer an encrypted host from an IP. The selector remains an internal trial. Normal system
-start, shared-address live isolation, Desktop, calls and streams remain open.
-SSH session 0 cannot verify the Discord UI in session 1. Next, qualify
-unrelated traffic on a naturally shared address and first and repeated
-loads in the installed client. Do not treat an SSH gallery as a client run.
+[Stock Edge](ROUTING_RESEARCH.md#x64-forward-outcomes) run 51 without
+Browser Preview or address overrides returned 0/32 CDN, 14/26 mirror.
+All 14 relay errors were on the unmatched outer ECH path. Never infer
+a hidden host from an IP. The selector remains an internal trial. Normal system
+start, shared-address live isolation, Desktop, calls and streams remain
+open. SSH session 0 cannot verify the Discord UI in session 1. Next,
+qualify unrelated traffic on a naturally shared address and first and
+repeated loads in the installed client.
 
 [01:17–01:23](ROUTING_RESEARCH.md#x64-edge-frames).
 [3d4c89fa8](https://github.com/aiwaki/slipstream/actions/runs/49382360870)

@@ -1,5 +1,40 @@
 # Routing Research Notes
 
+<a id="x64-forward-outcomes"></a>
+## Windows x64 · Delivery and ordinary forwarding, December 15
+
+[3992dc5d6](https://github.com/aiwaki/slipstream/actions/runs/49409540060)
+passed 147 Windows system tests, 97 browser tests (14 skipped) and both
+driver cleanups. In the [independent public trial](https://github.com/aiwaki/slipstream/actions/runs/49409663170)
+on hosted Windows, the ordinary Relay response passed in 148 ms, selection
+took 160 ms, idle 132 ms. Both original files passed with matching SHA-256
+through Wintun, 551 ms and 218 ms, zero Geph or relay errors. Restored routes.
+
+The system executable built locally for physical Windows x64 had SHA-256
+`6821fcb5de044a293360767186a423ef96f9b7598c11a103aac184aa854345a7`.
+In SSH run 50, each of ten addresses selected Flight independently in
+5.438 s total plus 128 ms waiting for idle. Two separate fresh Edge
+profiles using Browser Preview loaded 29/29 each after readiness (1.87 s,
+six seconds idle, 1.66 s). Both sticker hashes and 25 decoded frames per
+file passed in each profile. Both sides counted 28 exact local connections
+and zero Geph. The owner reported no relay errors. No extra connections
+appeared, so the ten unknown connections in run 48 remain unexplained.
+That earlier strict failure still stands. See `compare-edge50.log` and
+`cleanup-edge50.log`.
+
+SSH 51 used the identical binary in stock Edge, two fresh profiles, no
+Browser Preview or address override. All ten probes selected Flight.
+The CDN failed 0/32. Both mirror APNGs passed their hashes and 25 frames,
+but only one profile loaded the twelve thumbnails (14/26 total). Of 28
+TCP connections, 14 were exact. The other 14 had unmatched outer ECH
+names. The new counters placed all 14 relay errors on that ordinary
+forwarding path. No unclassified connections. This identifies the
+failing branch without attributing individual assets or guessing hidden
+names. UDP counters alone do not explain the second thumbnail failure.
+Both runs verified original routes and unchanged settings, removed the
+scratch folder and left no driver stages. See `compare-edge51.log` and
+`cleanup-edge51.log`. No signed-in client was exercised.
+
 <a id="x64-desktop-ownership"></a>
 ## Windows x64 · Shared destination, December 15
 
@@ -50,6 +85,15 @@ between them. A controlled two-worker test reproduced the wrong choice.
 Order by verified completion time, ignore an older duplicate for a peer
 and keep the exact site and address on each result. The test now passes.
 No change to the set of strategies or to the sites admitted.
+
+An extra local check took the ranking implementation from the checked-out
+Rust source. For each of the 9,840 possible sequences of one to eight
+ordinary, Flight and Original wins, it compared the first alternative and
+ordinary head start with an independent calculation. Three duration vectors
+and three completion-report orders produced 88,560 passing cases. A stale
+duplicate and a second site sharing each address were included. This
+exercises the ordering logic only. Local evidence `rank_matrix.rs` and
+`rank_matrix.log` in the internal engine build directory.
 
 An idle check could also wait up to 12 seconds regardless of time spent
 selecting. The 36-second proof must cover all 26 seconds of a trial.

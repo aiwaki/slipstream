@@ -149,6 +149,22 @@ original routes were restored. For a separate native control use
 `-BothSites -WindowsGallery` alone. It verifies 17 public files through
 Windows curl. Neither check covers the installed Discord client.
 
+If the images pass but the connection totals disagree, keep the run
+unqualified. Read `Desktop TLS` alongside `Desktop passthrough` for the
+same run. The latter reports only aggregate copy outcomes.
+
+| Result | Interpretation |
+|---|---|
+| `unknown` | No approved single-record name was available. This includes an incomplete record or a policy mismatch. |
+| `other-name` or `outer-ECH` | The visible name did not match a verified site on this address. An outer name cannot identify a hidden site. |
+| `empty` | Neither direction transferred data before both sides finished cleanly. |
+| `request-only`, `reply-only`, `both` | One or both directions transferred data. These counters do not establish which process opened a socket. |
+| `errors`, `unfinished` | The copy failed or had no final result by shutdown. Neither establishes that the connection was empty. |
+
+Do not subtract unknown sockets from the owner total, credit their bytes
+to a sticker, or infer the cause from a shared IP. See the
+[physical controls](ROUTING_RESEARCH.md#x64-desktop-ownership).
+
 For a second network, dispatch `windows-packet-adapter-qualification`
 with only `discord_selector_only` enabled. The disposable x64 runner uses
 the internal one-address `--trial-adaptive-media` command. Compare its
