@@ -1,5 +1,37 @@
 # Routing Research Notes
 
+<a id="x64-current-http3"></a>
+## Windows Discord · HTTP/3 across the current CDN answer, December 14
+
+The [earlier HTTP/3 timeout](#x64-media-browser) did not establish
+which peer the client used. At 22:03–22:04 local, a temporary .NET
+8.0.19 client on the physical x64 PC requested the same public PNG
+separately on all five public IPv4 entries returned by Windows
+for `cdn.discordapp.com`. It retained the [TLS server name](https://github.com/dotnet/runtime/blob/v8.0.19/src/libraries/System.Net.Http/src/System/Net/Http/SocketsHttpHandler/HttpConnectionPoolManager.cs#L242-L254)
+and [HTTP authority](https://github.com/dotnet/runtime/blob/v8.0.19/src/libraries/System.Net.Http/src/System/Net/Http/SocketsHttpHandler/Http3RequestStream.cs#L524-L531)
+of the requested host. Each request used a fresh client with normal
+certificate validation, HTTP/3 only, no cookies, proxy, redirects or
+ranges, and a 15-second deadline. There was no default IPv6 route or
+preferred global IPv6 address at the preceding check.
+
+| Request | Result | Elapsed ms |
+|---|---|---|
+| Control, `www.google.com/robots.txt` | HTTP/3 200, 12,526 bytes | 251 |
+| Full animation, addresses 1–5 | Five QUIC `ConnectionIdle` failures, no verified body | 10,013 / 10,006 / 10,014 / 10,012 / 10,005 |
+
+No working HTTP/3 peer was found in that answer. This does not identify
+the cause of the idle timeout or establish a failure for all QUIC traffic.
+The [TCP transfers](#x64-media-data-segments) are separate observations.
+One end-to-end TLS stream cannot be continued by appending bytes fetched
+by the [separate range client](#windows-discord-explicit-image-save-2026-12-13).
+TLS [authenticates records in their connection context](https://www.rfc-editor.org/rfc/rfc8446#section-5.3).
+Keep the single-response and Discord Desktop checks open.
+
+No zapret, winws/2 or WinDivert/14 at the checks. No change to UDP
+handling, Windows routes, DNS, services or installed applications.
+Temporary Windows files removed. Adapter-local receipts in
+`target/dist/system-preview/media018/h3-current/{sample.cs,run-a.log}`.
+
 <a id="x64-media-delivery"></a>
 ## Windows Discord · Partial writes and file publication, December 14
 

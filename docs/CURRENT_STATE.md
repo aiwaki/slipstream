@@ -3,6 +3,11 @@
 ## Windows — System Preview 0.1.8 candidate, December 14
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
+[22:04, HTTP/3](ROUTING_RESEARCH.md#x64-current-http3) reached the control
+in 251 ms. The client reported QUIC `ConnectionIdle` after about 10 s
+for each of the five CDN IPv4 entries. No default IPv6 route or preferred
+global IPv6 address at the check.
+
 At [21:57](ROUTING_RESEARCH.md#x64-media-delivery) the release binary
 failed the single GET at 23,601 of 471,047 bytes. The socket delivered
 29,066 encrypted bytes, all forwarded. Only the separate range save
