@@ -553,13 +553,32 @@ enum Admission {
 }
 
 // A host route also attracts other applications using the same CDN address.
-// Only our two reserved TCP tuples may enter the trial's stack.
+// Only the explicitly reserved TCP tuples may enter the trial's stack.
 pub(super) struct MediaScope {
     pub peer: SocketAddrV4,
-    pub sources: [SocketAddrV4; 2],
+    sources: Box<[SocketAddrV4]>,
 }
 
 impl MediaScope {
+    pub fn new(peer: SocketAddrV4, sources: Vec<SocketAddrV4>) -> io::Result<Self> {
+        let pair = sources.len() == 2;
+        let gallery =
+            cfg!(all(feature = "media-engine", target_arch = "x86_64")) && sources.len() == 16;
+        if !(pair || gallery)
+            || peer.port() != 443
+            || !super::public_ip(*peer.ip())
+            || sources.iter().enumerate().any(|(i, addr)| {
+                addr.port() == 0 || addr.ip() != sources[0].ip() || sources[..i].contains(addr)
+            })
+        {
+            return Err(io::Error::other("Invalid trial scope"));
+        }
+        Ok(Self {
+            peer,
+            sources: sources.into_boxed_slice(),
+        })
+    }
+
     pub fn accepts(&self, bytes: &[u8]) -> bool {
         matches!(
             admit(bytes, *self.sources[0].ip()),

@@ -84,10 +84,13 @@ fn handshake_relay() -> (Client, Stack, SocketHandle, TcpRelay) {
 #[test]
 fn media_trial_admits_only_reserved_tcp_connections() {
     let mut client = Client::new();
-    let mut scope = MediaScope {
-        peer: REMOTE,
-        sources: [31000, 31001].map(|port| SocketAddrV4::new(SOURCE, port)),
-    };
+    let mut scope = MediaScope::new(
+        REMOTE,
+        [31000, 31001]
+            .map(|port| SocketAddrV4::new(SOURCE, port))
+            .into(),
+    )
+    .unwrap();
     for port in [31000, 31001, 31002] {
         client.tcp(port);
     }
@@ -108,6 +111,72 @@ fn media_trial_admits_only_reserved_tcp_connections() {
     scope.peer = SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), 443);
     assert!(packets.iter().all(|p| !scope.accepts(p)));
     assert!(!scope.accepts(&[]));
+}
+
+#[test]
+fn media_trial_rejects_invalid_reservations() {
+    let first = SocketAddrV4::new(SOURCE, 31000);
+    for sources in [
+        vec![],
+        vec![first],
+        vec![first, first],
+        vec![first, SocketAddrV4::new(SOURCE, 0)],
+        vec![first, SocketAddrV4::new(Ipv4Addr::LOCALHOST, 31001)],
+    ] {
+        assert!(MediaScope::new(REMOTE, sources).is_err());
+    }
+    let sources = |count| {
+        (0..count)
+            .map(|i| SocketAddrV4::new(SOURCE, 31000 + i))
+            .collect()
+    };
+    for n in [3, 15, 17] {
+        assert!(MediaScope::new(REMOTE, sources(n)).is_err());
+    }
+    assert!(MediaScope::new(SocketAddrV4::new(HOST, 80), sources(2)).is_err());
+    assert!(MediaScope::new(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 443), sources(2)).is_err());
+    assert_eq!(
+        MediaScope::new(REMOTE, sources(16)).is_ok(),
+        cfg!(all(feature = "media-engine", target_arch = "x86_64"))
+    );
+}
+
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+#[test]
+fn gallery_admits_only_the_sixteen_exact_tcp_tuples() {
+    let mut client = Client::new();
+    // Interleave unused ports with the reserved ones. A contiguous port range
+    // or a destination-only match would let another client into the trial.
+    let reserved: Vec<_> = (0..16)
+        .map(|i| SocketAddrV4::new(SOURCE, 31000 + 2 * i))
+        .collect();
+    let scope = MediaScope::new(REMOTE, reserved.clone()).unwrap();
+    for port in 31000..31032 {
+        client.tcp(port);
+    }
+    let udp = client.udp(31030);
+    client
+        .sockets
+        .get_mut::<udp::Socket>(udp)
+        .send_slice(b"test", REMOTE)
+        .unwrap();
+    client
+        .iface
+        .poll(Clock::from_millis(0), &mut client.link, &mut client.sockets);
+    assert_eq!(client.link.outbound.len(), 33);
+    let mut accepted: Vec<_> = client
+        .link
+        .outbound
+        .iter()
+        .filter(|p| scope.accepts(p))
+        .map(|packet| {
+            let ip = Ipv4Packet::new_checked(packet.as_slice()).unwrap();
+            let tcp = TcpPacket::new_checked(ip.payload()).unwrap();
+            SocketAddrV4::new(ip.src_addr(), tcp.src_port())
+        })
+        .collect();
+    accepted.sort_unstable();
+    assert_eq!(accepted, reserved);
 }
 
 #[tokio::test]

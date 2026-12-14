@@ -232,17 +232,40 @@ fn first_write(record: &[u8], mss: usize) -> io::Result<usize> {
     Ok((at + name.len() / 2).clamp(lower, upper))
 }
 
-// Only app-owned full-file results may select a driver-backed trial.
-// Setup, cancellation and cleanup errors propagate outside this decision.
+// The ordinary relay gets a head start. Only app-owned, independent
+// public GETs may overlap. Once started, a driver probe must finish
+// cleanup, even when the ordinary socket subsequently wins.
 async fn choose(
-    mut check: impl AsyncFnMut(super::Probe) -> io::Result<super::media_series::Sample>,
-) -> io::Result<super::Probe> {
-    use super::Probe;
-    for probe in [Probe::Relay, Probe::Engine] {
-        let sample = check(probe).await?;
-        if sample.response.is_ok() {
-            return Ok(probe);
+    relay: impl std::future::Future<Output = io::Result<super::media_series::Sample>>,
+    mut measure: impl AsyncFnMut(Trial) -> io::Result<super::media_series::Sample>,
+    head_start: std::time::Duration,
+) -> io::Result<Option<Trial>> {
+    let mut relay = std::pin::pin!(relay);
+    let mut pending = true;
+    if let Ok(result) = tokio::time::timeout(head_start, &mut relay).await {
+        pending = false;
+        if result?.response.is_ok() {
+            return Ok(None);
         }
+    }
+    for trial in [Trial::Flight, Trial::Original] {
+        let mut candidate = std::pin::pin!(measure(trial));
+        let result = tokio::select! {
+            biased;
+            ordinary = &mut relay, if pending => {
+                pending=false;
+                let measured=candidate.await?;
+                if ordinary?.response.is_ok() { return Ok(None); }
+                measured
+            }
+            result = &mut candidate => result?,
+        };
+        if result.response.is_ok() {
+            return Ok(Some(trial));
+        }
+    }
+    if pending && relay.await?.response.is_ok() {
+        return Ok(None);
     }
     Err(io::Error::other(
         "No strategy verified the full public sticker",
@@ -313,47 +336,117 @@ mod tests {
         assert_eq!(busy.kind(), io::ErrorKind::TimedOut);
     }
 
+    fn sample(ok: bool) -> io::Result<crate::media_series::Sample> {
+        Ok(crate::media_series::Sample {
+            elapsed: std::time::Duration::ZERO,
+            response: if ok {
+                Ok(())
+            } else {
+                Err(io::Error::other("short"))
+            },
+        })
+    }
+
     #[tokio::test]
     async fn selection_uses_full_results_and_stops_on_setup_or_cleanup_errors() {
-        use crate::{media_series::Sample, Probe::*};
-        for (relay, engine, expected) in [
-            (true, true, Some(Relay)),
-            (false, true, Some(Engine)),
-            (false, false, None),
+        use std::time::Duration;
+        use Trial::*;
+        for (relay, flight, original, expected, count) in [
+            (true, true, true, Some(None), 0),
+            (false, true, true, Some(Some(Flight)), 1),
+            (false, false, true, Some(Some(Original)), 2),
+            (false, false, false, None, 2),
         ] {
             let mut tried = Vec::new();
-            let result = choose(async |probe| {
-                tried.push(probe);
-                let ok = if probe == Relay { relay } else { engine };
-                Ok(Sample {
-                    elapsed: std::time::Duration::ZERO,
-                    response: if ok {
-                        Ok(())
-                    } else {
-                        Err(io::Error::other("short"))
-                    },
-                })
-            })
+            let result = choose(
+                async { sample(relay) },
+                async |trial| {
+                    tried.push(trial);
+                    sample(match trial {
+                        Flight => flight,
+                        Original => original,
+                    })
+                },
+                Duration::from_secs(1),
+            )
             .await;
             assert_eq!(result.ok(), expected);
-            assert_eq!(
-                tried,
-                if relay {
-                    vec![Relay]
-                } else {
-                    vec![Relay, Engine]
-                }
-            );
+            assert_eq!(tried, [Flight, Original][..count]);
         }
         let mut count = 0;
-        assert!(choose(async |_| {
-            count += 1;
-            Err(io::Error::other("route changed"))
-        })
+        assert!(choose(
+            async { Err(io::Error::other("route changed")) },
+            async |_| {
+                count += 1;
+                sample(true)
+            },
+            Duration::ZERO
+        )
+        .await
+        .is_err());
+        assert_eq!(count, 0);
+        assert!(choose(
+            async { sample(false) },
+            async |_| {
+                count += 1;
+                Err(io::Error::other("cleanup"))
+            },
+            Duration::ZERO
+        )
         .await
         .is_err());
         assert_eq!(count, 1);
     }
+
+    #[tokio::test]
+    async fn verified_alternative_does_not_wait_for_a_stalled_relay() {
+        use std::time::Duration;
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            choose(
+                std::future::pending(),
+                async |_| sample(true),
+                Duration::from_millis(5),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(result, Some(Trial::Flight));
+    }
+
+    #[tokio::test]
+    async fn late_relay_success_still_requires_driver_cleanup() {
+        use std::time::Duration;
+        for cleanup_ok in [true, false] {
+            let ready = tokio::sync::Notify::new();
+            let mut cleaned = false;
+            let result = choose(
+                async {
+                    ready.notified().await;
+                    sample(true)
+                },
+                async |_| {
+                    ready.notify_one();
+                    tokio::task::yield_now().await;
+                    cleaned = true;
+                    if !cleanup_ok {
+                        return Err(io::Error::other("cleanup failed"));
+                    }
+                    sample(true)
+                },
+                Duration::ZERO,
+            )
+            .await;
+            assert!(cleaned);
+            if cleanup_ok {
+                assert_eq!(result.unwrap(), None);
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
+
     const SRC: Ipv4Addr = Ipv4Addr::new(192, 168, 0, 9);
     const LOCAL: SocketAddrV4 = SocketAddrV4::new(SRC, 52102);
     const PEER: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), 443);

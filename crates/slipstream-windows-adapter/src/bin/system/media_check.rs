@@ -9,6 +9,12 @@ use std::{
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, DuplexStream, ReadBuf};
 
+#[cfg(all(
+    feature = "media-engine",
+    any(test, all(windows, target_arch = "x86_64"))
+))]
+pub(super) mod gallery;
+
 pub(super) const HOST: &str = "cdn.discordapp.com";
 pub(super) const SIZE: usize = 471_047;
 pub(super) const AVATAR_SIZE: usize = 1_268;

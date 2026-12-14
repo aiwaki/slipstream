@@ -126,6 +126,7 @@ enum Mode {
     ))]
     TrialAdaptiveMedia {
         parallel: bool,
+        gallery: bool,
     },
     TrialDiscordMedia,
     Trial,
@@ -172,11 +173,14 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
             feature = "media-engine",
             any(test, all(windows, target_arch = "x86_64"))
         ))]
-        Some(Some(flag @ ("--trial-adaptive-media" | "--trial-adaptive-parallel"))) => {
-            Mode::TrialAdaptiveMedia {
-                parallel: flag == "--trial-adaptive-parallel",
-            }
-        }
+        Some(Some(
+            flag @ ("--trial-adaptive-media"
+            | "--trial-adaptive-parallel"
+            | "--trial-adaptive-gallery"),
+        )) => Mode::TrialAdaptiveMedia {
+            parallel: flag != "--trial-adaptive-media",
+            gallery: flag == "--trial-adaptive-gallery",
+        },
         Some(Some("--trial-discord-media")) => Mode::TrialDiscordMedia,
         Some(Some("--compare-discord-media")) => {
             match args.next().as_deref().map(std::ffi::OsStr::to_str) {
@@ -329,6 +333,7 @@ fn no_implicit_activation_or_unbounded_trial() {
         "--compare-discord-flight",
         "--trial-adaptive-media",
         "--trial-adaptive-parallel",
+        "--trial-adaptive-gallery",
         "--media-engine-owner",
         "--media-engine-lifecycle",
     ] {

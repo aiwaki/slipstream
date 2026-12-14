@@ -11,12 +11,34 @@ before the adapter opened. A later snapshot was idle. The earlier check
 did not distinguish a closing connection from other active connections
 or a table error. The route and settings digest remained unchanged.
 
-A separate learning regression affects ordinary browser and system mode.
+At 00:45, [3282c7986](https://github.com/aiwaki/slipstream/actions/runs/49375782122)
+passed 106 native tests and both cleanup checks. Two trials on the same
+physical x64 PC used separate DNS selections. Each used the same peer
+for selection and the Wintun clients. Only the reserved sockets and one
+temporary /32 were admitted. No zapret, winws, pre-existing driver or Geph.
+
+| Trial | Ordinary failure | Alternative verified | Wait for idle | Wintun response times |
+|---|---:|---:|---:|---|
+| Sequential | 5,241 ms | 259 ms | 3,650 ms | Sticker 528 ms, avatar 239 ms |
+| Concurrent | 5,252 ms | 290 ms | 3,537 ms | Stickers 494 and 534 ms |
+
+Both parallel client connections had to exist before either request.
+All four Wintun transfers verified HTTP 200, length and SHA-256. Each
+trial counted two local Discord flows, zero Geph, verified adapter and
+route restoration and removed staging. Settings digests matched.
+These are client times after strategy selection. The fixed controls
+cdnjs.cloudflare.com, www.cloudflare.com, example.com, github.com,
+discord.com and media.discordapp.net did not share an IPv4 address with
+cdn.discordapp.com at lookup. No live shared-address result.
+
+A separate learning regression affected ordinary browser and system mode.
 When the same peer repeatedly delivered 300 KiB and then failed,
 provisional progress cleared the failed-peer history each time. That
 could renew one same-mode retry indefinitely. Track that retry across
 provisional address hints, and test two complete mode sweeps, a parallel
 transfer and an old ticket. Small replies cannot renew the preference.
+All 40 selected adaptive and relay tests passed over SSH, including the
+three new cases.
 
 <a id="x64-first-flight"></a>
 ## Windows x64 · Standalone full sticker, December 15

@@ -760,9 +760,12 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     }
     let sticker_trial = opts.mode == Mode::TrialDiscordMedia;
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    let parallel = matches!(opts.mode, Mode::TrialAdaptiveMedia { parallel: true });
+    let (parallel, gallery) = match opts.mode {
+        Mode::TrialAdaptiveMedia { parallel, gallery } => (parallel, gallery),
+        _ => (false, false),
+    };
     #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
-    let parallel = false;
+    let (parallel, gallery) = (false, false);
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let sticker_trial = sticker_trial || matches!(opts.mode, Mode::TrialAdaptiveMedia { .. });
     let (base, trial_peer) = if sticker_trial {
@@ -793,7 +796,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         let _ = writeln!(
             io::stdout(),
             "Selected public media strategy {}",
-            if lease.is_some() { "Flight" } else { "Relay" }
+            gateway.verified.as_ref().map_or("Relay", |v| v.name())
         );
         (gateway, lease, Some(instance))
     } else {
@@ -822,8 +825,10 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
             let run = async {
                 base.before_routes(tun.index())?;
                 if let Some(peer) = trial_peer {
-                    measurements =
-                        Some(wintun_media::trial(&mut tun, &base, gateway, peer, parallel).await?);
+                    measurements = Some(
+                        wintun_media::trial(&mut tun, &base, gateway, peer, parallel, gallery)
+                            .await?,
+                    );
                     return Ok(());
                 }
                 for &crate::routes::Net(ip, len) in &base.prefixes {

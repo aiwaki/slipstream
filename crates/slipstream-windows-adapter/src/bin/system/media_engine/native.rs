@@ -191,15 +191,52 @@ async fn probe_once(
     }
 }
 
-// This capability never outlives the internal two-file trial. Neither the
+// Keep a handle only for this disposable probe. On cancellation or a
+// truncated response, close our pending public GET promptly instead of
+// routing while its socket is still waiting for a peer FIN. A successful
+// response keeps normal TCP shutdown semantics.
+struct PendingProbe(Option<socket2::Socket>);
+impl Drop for PendingProbe {
+    fn drop(&mut self) {
+        if let Some(socket) = &self.0 {
+            let _ = socket.set_linger(Some(Duration::ZERO));
+        }
+    }
+}
+
+async fn ordinary(base: &Baseline, peer: SocketAddrV4, cancel: &AtomicBool) -> io::Result<Sample> {
+    let socket = base.uplink.tcp_socket(peer)?;
+    let result = interruptible(
+        cancel,
+        media_series::ordinary_sample(socket.connect(peer.into()), MEDIA_CONNECT, async |remote| {
+            let mut probe = PendingProbe(Some(socket2::SockRef::from(&remote).try_clone()?));
+            let sample = sample_connected(peer, remote, Probe::Relay).await?;
+            if sample.response.is_ok() {
+                probe.0 = None;
+            }
+            Ok(sample)
+        }),
+    )
+    .await?;
+    let _ = writeln!(
+        io::stderr(),
+        "Public sticker Relay {} ms verified={}",
+        result.elapsed.as_millis(),
+        result.response.is_ok()
+    );
+    Ok(result)
+}
+
+// This capability never outlives the internal public trial. Neither the
 // ordinary system mode nor a request from a browser can construct it.
 pub(crate) struct Verified {
+    trial: super::Trial,
     dir: std::path::PathBuf,
     peer: SocketAddrV4,
     index: u32,
     start: Instant,
     // WinDivert's pinned DLL must be unloaded before the next open.
-    // Only the two initial writes need the lock, not the response.
+    // Only the initial writes need the lock, not the responses.
     handshake: tokio::sync::Mutex<()>,
 }
 pub(crate) struct Lease(Owner);
@@ -225,27 +262,40 @@ pub(crate) async fn select(
         stopped?;
         cancelled(cancel)
     };
-    let choice = super::choose(async |probe| {
-        check()?;
-        if probe == Probe::Engine {
-            writeln!(
+    check()?;
+    let started = Instant::now();
+    let result = super::choose(
+        ordinary(base, peer, cancel),
+        async |trial| {
+            check()?;
+            if trial == super::Trial::Flight {
+                writeln!(
+                    io::stderr(),
+                    "TLS trial based on zapret v72.9\n{}",
+                    super::flight::NOTICE
+                )?;
+            }
+            let result = measure(dir, base, peer, cancel, trial).await;
+            check()?;
+            let sample = result?;
+            let _ = writeln!(
                 io::stderr(),
-                "TLS trial based on zapret v72.9\n{}",
-                super::flight::NOTICE
-            )?;
-        }
-        let result = probe_once(dir, base, peer, cancel, super::Trial::Flight, probe).await;
-        check()?;
-        let sample = result?;
-        let _ = writeln!(
-            io::stderr(),
-            "Public sticker {probe:?} {} ms verified={}",
-            sample.elapsed.as_millis(),
-            sample.response.is_ok()
-        );
-        Ok(sample)
-    })
-    .await?;
+                "Public sticker {trial:?} {} ms verified={}",
+                sample.elapsed.as_millis(),
+                sample.response.is_ok()
+            );
+            Ok(sample)
+        },
+        Duration::from_millis(650),
+    )
+    .await;
+    check()?;
+    let choice = result?;
+    let _ = writeln!(
+        io::stderr(),
+        "Public sticker selection {} ms",
+        started.elapsed().as_millis()
+    );
     let idle_start = Instant::now();
     interruptible(
         cancel,
@@ -258,13 +308,14 @@ pub(crate) async fn select(
         "Public sticker idle after {} ms",
         idle_start.elapsed().as_millis()
     );
-    if choice == Probe::Relay {
+    let Some(trial) = choice else {
         return Ok(None);
-    }
+    };
     let mut owner = Owner::start(dir)?;
     owner.running()?;
     Ok(Some((
         Verified {
+            trial,
             dir: dir.to_owned(),
             peer,
             index: base.uplink.index(),
@@ -276,6 +327,12 @@ pub(crate) async fn select(
 }
 
 impl Verified {
+    pub(crate) fn name(&self) -> &'static str {
+        match self.trial {
+            super::Trial::Flight => "Flight",
+            super::Trial::Original => "Original",
+        }
+    }
     pub(crate) async fn relay(
         &self,
         uplink: &crate::uplink::Uplink,
@@ -312,7 +369,7 @@ impl Verified {
         }
         let mut observer = Observer::open(&self.dir, Some(&flow))?;
         let transfer = observer
-            .deliver(&flow, &mut remote, &record, super::Trial::Flight)
+            .deliver(&flow, &mut remote, &record, self.trial)
             .await;
         observer.close()?;
         drop(handshake);

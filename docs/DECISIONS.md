@@ -31,8 +31,11 @@ the system relay.
 
 The internal x64 `--trial-adaptive-media` uses that same selection logic
 only for the two reserved Wintun clients in the [sticker trial](ROUTING_RESEARCH.md#x64-wintun-media).
-Before adding a route, try the ordinary public sticker request. On a
-transfer failure, qualify the new strategy on a fresh public connection.
+Before adding a route, give the ordinary public sticker request a 650 ms
+head start. If still pending or incomplete, qualify Flight on a fresh
+connection, then Original only if needed. Let a pending ordinary request
+finish concurrently. Always finish driver cleanup. Only the disposable
+unverified relay probe can close early on a verified alternative.
 Choose only after verifying the full response and matching hash. Setup,
 cancellation, route drift and cleanup errors stop selection. No generic
 target, persistence or use by `--start`. The selection covers one peer
@@ -46,7 +49,13 @@ reservation through selection, Wintun, driver teardown and route checks.
 The internal `--trial-adaptive-parallel` uses the same two exclusive
 clients and one peer. Both clients must connect before either starts
 downloading the sticker. Each response needs its own full verification.
-Serialize only access to the shared observer during the two handshakes.
+Serialize only access to the shared observer during handshakes.
+
+The internal x64 `--trial-adaptive-gallery` reserves 16 exclusive sockets
+on that same public peer. Connect the three avatar and twelve thumbnail
+clients before starting their requests. Follow them with one large sticker
+request. Require every response length, digest and local flow counter.
+These are Slipstream clients. Edge rendering is a separate check.
 
 <a id="windows-adapter-pressure"></a>
 ### 2026-12-15 — Windows Wintun send capacity

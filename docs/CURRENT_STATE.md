@@ -3,18 +3,17 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
-[00:36](ROUTING_RESEARCH.md#x64-auto-trial). On [2bde7f415](https://github.com/aiwaki/slipstream/actions/runs/49374042678)
-the automatic selector verified the complete sticker on the alternate
-strategy after the relay failed. The busy-peer guard stopped the test
-before Wintun opened. Preserve that check. Test bounded waiting, serial
-and concurrent transfers after matching native cleanup. No ordinary
-system-mode or Desktop result yet.
+[00:45](ROUTING_RESEARCH.md#x64-auto-trial). The verified alternative
+passed both Wintun trials on [3282c7986](https://github.com/aiwaki/slipstream/actions/runs/49375782122).
+Serial sticker and avatar 528/239 ms. Concurrent stickers 494/534 ms.
+All four hashes matched, no zapret or Geph, routes and settings restored.
+Selection and waiting for idle took about nine extra seconds. Native CI
+106 tests and both cleanup checks, SSH 40 adaptive/relay regressions.
 
 [00:26–00:29](ROUTING_RESEARCH.md#x64-first-flight). First standalone
-pass without zapret. Generated test input delivered both full 471,047-byte
-responses with matching SHA-256 (259 and 229 ms). Same-peer ordinary
-relay 0/2. [Driver cleanup on a55b254f2](https://github.com/aiwaki/slipstream/actions/runs/49371646233)
-passed, as did 40 local adaptive and relay tests via SSH.
+pass without zapret, both orders. Generated data, ordinary relay 0/2.
+[00:36](ROUTING_RESEARCH.md#x64-auto-trial). Original one-shot idle check
+blocked activation correctly. A bounded recheck resolved it at 00:45.
 
 [00:08, ordinary x64 ZIP](ROUTING_RESEARCH.md#x64-package-730d9b6b).
 `730d9b6bd` passed [102 Windows tests and both cleanup checks](https://github.com/aiwaki/slipstream/actions/runs/49368442585).
@@ -31,10 +30,10 @@ The combined TCP/TLS experiment still failed 0/2 on each path.
 A second HTTP/3 client timed out on Discord with QUIC v1, v2 and ECH.
 No zapret, Geph, install or route changes. Remote test files removed.
 
-**Next** — keep the internal engine out of releases. Verify the automatic
-trial on the same PC and restoration of the route, then address simultaneous
-requests and application tests. Skip unchanged framing, TCP ordering, ECH
-and QUIC variants.
+**Next** — keep the internal engine out of releases. Check native
+cleanup, then the [adaptive gallery](DECISIONS.md#windows-flight-trial)
+over SSH. Measure selection time separately. Shared-IP, Edge, ordinary
+system mode, Desktop, voice and streaming remain unverified.
 
 - [23:41, segmented TLS](ROUTING_RESEARCH.md#x64-media-fragments).
   The avatar passed. Sticker 23,589/471,047 bytes, all 29,095 TLS bytes
