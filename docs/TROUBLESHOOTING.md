@@ -113,6 +113,39 @@ direct Schannel GET with the packaged Rustls check. They use different
 TLS clients. A passing result elsewhere cannot establish success on
 the affected network. The regular Wintun job does not run in this mode.
 
+<a id="windows-paired-gallery"></a>
+### Verify both Discord media hosts in a single Windows trial
+
+This is an internal x64 check. It needs an elevated PowerShell window
+and the matching media-engine bundle. It temporarily routes each current
+IPv4 answer for both sites for up to 26 seconds. Run on an idle test
+machine. Leave existing system DNS and proxy settings alone. Do not run
+alongside zapret, other packet tools or a signed-in client using these
+addresses. See the [physical PC checks](ROUTING_RESEARCH.md#x64-preview-handoff).
+
+From `crates/slipstream-windows-adapter`, build the test executable first.
+
+```powershell
+cargo test --release --locked --features browser-preview --bin slipstream-windows-preview --no-run
+```
+
+Record the SHA-256 of the resulting test executable on the build host.
+Copy that file beside the verified system executable as
+`slipstream-preview-check.exe`. Set `$expected` to the recorded hash and
+`$repo` to the matching repository root. From the extracted bundle run
+
+```powershell
+& "$repo/scripts/windows-preview/test_adaptive_edge.ps1" -BothSites -PreviewGallery -ExpectedPreviewSha256 $expected
+```
+
+The test uses one clean browser profile with ordinary address resolution.
+It requires 29 images, both file hashes and 25 decoded frames per animation.
+Compare the browser and owner connection counts. They must match with zero
+Geph connections and zero relay errors. Confirm the adapter is gone and the
+original routes were restored. For a separate native control use
+`-BothSites -WindowsGallery` alone. It verifies 17 public files through
+Windows curl. Neither check covers the installed Discord client.
+
 ### DNS, partial pages and HTTP403 are different failure stages
 
 | Observed symptom | Decisive evidence | Limit of the conclusion |

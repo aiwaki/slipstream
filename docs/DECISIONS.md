@@ -98,8 +98,12 @@ each name against its own DNS set. No shared decisions. Require at least
 browser proofs for the two original files. The byte counts alone cannot
 establish completeness. No additional domains or global settings.
 
-For a multi-address trial, use completed batches to order subsequent
-probes on the same host and uplink. Each distinct verified peer has one
+For a multi-address trial, start the next check as soon as either of
+two workers finishes. Use only completed transfers on that host and
+uplink to order subsequent probes. Recheck the uplink before each new
+address. A failed or stale result stops further admissions. Drain the
+other worker and check the owner and routes even on error. Keep driver
+access serialized. Each distinct verified peer has one
 vote. If the last two distinct peers agree on a fallback, try it first
 among the alternatives, even if an older method was faster or had more
 wins. An ordinary win breaks that streak. Otherwise order alternatives

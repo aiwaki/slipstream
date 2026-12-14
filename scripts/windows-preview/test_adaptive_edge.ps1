@@ -1,10 +1,26 @@
 #Requires -Version 5.1
 # Run once from the internal x64 bundle directory. The trial owns its cleanup.
-param([switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles, [switch]$WindowsCurl, [switch]$WindowsGallery)
+param(
+    [switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles,
+    [switch]$WindowsCurl, [switch]$WindowsGallery, [switch]$PreviewGallery, [string]$ExpectedPreviewSha256
+)
 $ErrorActionPreference = 'Stop'
 
 function Get-AdaptiveProfileCount {
-    param([switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles, [switch]$WindowsCurl, [switch]$WindowsGallery)
+    param(
+        [switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles,
+        [switch]$WindowsCurl, [switch]$WindowsGallery, [switch]$PreviewGallery, [string]$ExpectedPreviewSha256
+    )
+    if ($PreviewGallery) {
+        if (!$BothSites -or $PinCurrentAnswer -or $MediaMirror -or $TwoProfiles -or $WindowsCurl -or $WindowsGallery) {
+            throw 'Use -PreviewGallery only with -BothSites and ordinary Windows DNS.'
+        }
+        if ($ExpectedPreviewSha256 -cnotmatch '\A[0-9a-fA-F]{64}\z') {
+            throw '-PreviewGallery requires -ExpectedPreviewSha256 with 64 hexadecimal digits.'
+        }
+    } elseif ($PSBoundParameters.ContainsKey('ExpectedPreviewSha256')) {
+        throw '-ExpectedPreviewSha256 requires -PreviewGallery.'
+    }
     if ($BothSites -and $MediaMirror) { throw 'Choose either -BothSites or -MediaMirror.' }
     if ($TwoProfiles -and !$BothSites) { throw '-TwoProfiles requires -BothSites.' }
     if ($WindowsGallery -and (!$BothSites -or $PinCurrentAnswer -or $TwoProfiles -or $WindowsCurl)) {
@@ -23,7 +39,7 @@ $exe = Get-Item -LiteralPath '.\slipstream-windows-system.exe'
 if ($WindowsCurl -or $WindowsGallery) {
     $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
     if (!(Test-Path -LiteralPath $curl -PathType Leaf)) { throw 'Windows curl is missing.' }
-} else {
+} elseif (!$PreviewGallery) {
     $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
     if (!(Test-Path -LiteralPath $edge -PathType Leaf)) { throw 'Microsoft Edge is missing.' }
 }
@@ -31,6 +47,34 @@ if ($WindowsCurl -or $WindowsGallery) {
 # The media mirror serves stickers but does not support embed avatars.
 $cdn = 'cdn.discordapp.com'
 $mirror = 'media.discordapp.net'
+
+function Assert-PreviewHash {
+    param([string]$Expected, [string]$Actual)
+    if ($Expected -cnotmatch '\A[0-9a-fA-F]{64}\z' -or $Actual -ine $Expected) {
+        throw 'Unexpected slipstream-preview-check.exe SHA-256.'
+    }
+}
+
+function Get-PreviewGalleryProof {
+    param([int]$ExitCode, [string[]]$Lines)
+    if ($ExitCode -ne 0) { throw "Preview gallery exited with code $ExitCode." }
+    $result = @($Lines -like '*test result:*')
+    if ($result.Count -ne 1 -or $result[0] -cnotmatch '\Atest result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in [0-9]+(?:\.[0-9]+)?s\z') {
+        throw 'Expected exactly one successful preview gallery test.'
+    }
+    $summary = @($Lines -like '*paired_gallery=*')
+    if ($summary.Count -ne 1 -or $summary[0] -cnotmatch '\Apaired_gallery=true system_media=([1-9][0-9]*) local=\1 geph=0 exit_ok=true\z') {
+        throw 'Missing or invalid preview gallery summary.'
+    }
+    return [pscustomobject]@{ Connections = [uint64]$Matches[1]; Summary = $summary[0]; Result = $result[0] }
+}
+
+function Assert-PreviewOwner {
+    param([uint64]$Connections, [string]$Report)
+    if (!$Connections -or $Report -cne "Adaptive desktop TCP $Connections local $Connections Discord $Connections Geph 0 relay errors 0") {
+        throw 'Preview gallery and system TCP counts do not match or a relay failed.'
+    }
+}
 
 # The ready address is not a per-site selection. Only use the two verified
 # preferences reported by this run, checked against their own DNS answers.
@@ -472,8 +516,19 @@ $pending = $null
 $tail = $null
 $preferred = @()
 $winners = @{}
-$client = [Diagnostics.Process]::Start($start)
+$client = $previewFile = $previewProof = $null
 try {
+    if ($PreviewGallery) {
+        # The check binary is fixed beside the owner. Hold the same file
+        # open read-only from verification until the trial has finished.
+        $preview = Get-Item -LiteralPath (Join-Path $exe.DirectoryName 'slipstream-preview-check.exe')
+        if ($preview.PSIsContainer -or ($preview.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Expected a regular slipstream-preview-check.exe in the bundle.'
+        }
+        $previewFile = [IO.File]::OpenRead($preview.FullName)
+        Assert-PreviewHash $ExpectedPreviewSha256 (Get-FileHash -InputStream $previewFile -Algorithm SHA256).Hash
+    }
+    $client = [Diagnostics.Process]::Start($start)
     $errors = $client.StandardError.ReadToEndAsync()
     $timer = [Diagnostics.Stopwatch]::StartNew()
     try {
@@ -493,7 +548,15 @@ try {
         } until ($line -cmatch '^Adaptive desktop ready ([0-9]{1,3}(?:\.[0-9]{1,3}){3})$')
         $peer = $Matches[1]
         $tail = $client.StandardOutput.ReadToEndAsync()
-        if ($WindowsGallery) {
+        if ($PreviewGallery) {
+            if ($client.HasExited) { throw 'Adaptive desktop exited before preview gallery startup.' }
+            $previewArgs = @('--ignored', '--exact', 'relay::tests::public_discord_system_gallery', '--nocapture', '--test-threads=1')
+            $output = @(& $preview.FullName @previewArgs)
+            $code = $LASTEXITCODE
+            if ($client.HasExited) { throw 'Adaptive desktop exited before the preview gallery finished.' }
+            $previewProof = Get-PreviewGalleryProof $code $output
+            Write-Host "Desktop browser gallery rc=$code $($previewProof.Summary) $($previewProof.Result)"
+        } elseif ($WindowsGallery) {
             Invoke-WindowsGallery $client
         } elseif ($WindowsCurl) {
             Invoke-OrdinaryWindows $client
@@ -528,6 +591,9 @@ try {
         if ($discord -lt 1 -or [uint64]$Matches[1] -lt $discord -or [uint64]$Matches[2] -lt $discord) {
             throw 'Unexpected adaptive desktop connection counts.'
         }
+        if ($PreviewGallery -and $null -ne $previewProof) {
+            Assert-PreviewOwner $previewProof.Connections $reports[0]
+        }
         if ($BothSites) {
             if ($PinCurrentAnswer -and ($lines -like 'Adaptive desktop preferred*')) {
                 throw 'Unexpected preferred media address after readiness.'
@@ -545,5 +611,6 @@ try {
         }
     }
 } finally {
-    $client.Dispose()
+    if ($null -ne $client) { $client.Dispose() }
+    if ($null -ne $previewFile) { $previewFile.Dispose() }
 }

@@ -7,7 +7,7 @@ $tokens = $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
 foreach ($name in 'Get-AdaptiveProfileCount', 'Get-PairedDnsRules', 'Assert-PreferredDelivery',
-    'Get-WindowsGallery', 'Test-GalleryAsset') {
+    'Get-WindowsGallery', 'Test-GalleryAsset', 'Assert-PreviewHash', 'Get-PreviewGalleryProof', 'Assert-PreviewOwner') {
     $definition = $ast.Find({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name
@@ -44,6 +44,55 @@ Assert-Rejected { Get-AdaptiveProfileCount -BothSites -WindowsGallery -WindowsCu
 Assert-Rejected { Get-AdaptiveProfileCount -BothSites -WindowsGallery -TwoProfiles } 'Use -WindowsGallery*'
 Assert-Rejected { Get-AdaptiveProfileCount -BothSites -WindowsGallery -PinCurrentAnswer } 'Use -WindowsGallery*'
 Assert-Rejected { Get-AdaptiveProfileCount -BothSites -WindowsGallery -MediaMirror } 'Choose either*'
+
+# Only the fixed, hash-checked test binary may drive the preview gallery.
+$digest = 'ab' * 32
+$previewArgs = @{ BothSites = $true; PreviewGallery = $true; ExpectedPreviewSha256 = $digest }
+if ((Get-AdaptiveProfileCount @previewArgs) -ne 1) { throw 'Wrong preview gallery delivery threshold.' }
+Assert-Rejected { Get-AdaptiveProfileCount -BothSites -PreviewGallery } '*requires -ExpectedPreviewSha256*'
+$hashArgs = @{ ExpectedPreviewSha256 = 'z' * 64 }
+Assert-Rejected { Get-AdaptiveProfileCount -BothSites -PreviewGallery @hashArgs } '*requires -ExpectedPreviewSha256*'
+$hashArgs.ExpectedPreviewSha256 = $digest
+Assert-Rejected { Get-AdaptiveProfileCount -PreviewGallery @hashArgs } 'Use -PreviewGallery*'
+Assert-Rejected { Get-AdaptiveProfileCount -BothSites @hashArgs } '*requires -PreviewGallery*'
+foreach ($option in 'PinCurrentAnswer', 'MediaMirror', 'TwoProfiles', 'WindowsCurl', 'WindowsGallery') {
+    $conflict = $previewArgs.Clone()
+    $conflict[$option] = $true
+    Assert-Rejected { Get-AdaptiveProfileCount @conflict } 'Use -PreviewGallery*'
+}
+Assert-PreviewHash $digest $digest.ToUpperInvariant()
+Assert-Rejected { Assert-PreviewHash $digest ('ac' * 32) } 'Unexpected * SHA-256.'
+Assert-Rejected { Assert-PreviewHash '' '' } 'Unexpected * SHA-256.'
+
+$summary = 'paired_gallery=true system_media=14 local=14 geph=0 exit_ok=true'
+$result = 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 110 filtered out; finished in 1.56s'
+$output = @('running 1 test', $summary, 'ok', '', $result)
+$proof = Get-PreviewGalleryProof 0 $output
+if ($proof.Connections -ne 14 -or $proof.Summary -cne $summary -or $proof.Result -cne $result) {
+    throw 'Wrong preview gallery proof.'
+}
+Assert-Rejected { Get-PreviewGalleryProof 1 $output } 'Preview gallery exited*'
+Assert-Rejected { Get-PreviewGalleryProof 0 ($output + $result) } 'Expected exactly one*'
+Assert-Rejected { Get-PreviewGalleryProof 0 ($output + $summary) } 'Missing or invalid*'
+Assert-Rejected { Get-PreviewGalleryProof 0 @($result) } 'Missing or invalid*'
+Assert-Rejected { Get-PreviewGalleryProof 0 @($summary) } 'Expected exactly one*'
+foreach ($bad in $result.Replace('1 passed','0 passed'), $result.Replace('1 passed','2 passed'),
+    $result.Replace('0 failed','1 failed'), $result.Replace('0 ignored','1 ignored')) {
+    Assert-Rejected { Get-PreviewGalleryProof 0 @($summary, $bad) } 'Expected exactly one*'
+}
+foreach ($bad in $summary.Replace('14','0'), $summary.Replace('local=14','local=13'),
+    $summary.Replace('geph=0','geph=1'), $summary.Replace('exit_ok=true','exit_ok=false'),
+    $summary.Replace('paired_gallery=true','paired_gallery=false')) {
+    Assert-Rejected { Get-PreviewGalleryProof 0 @($bad, $result) } 'Missing or invalid*'
+}
+$owner = 'Adaptive desktop TCP 14 local 14 Discord 14 Geph 0 relay errors 0'
+Assert-PreviewOwner $proof.Connections $owner
+foreach ($bad in $owner.Replace('TCP 14','TCP 15'), $owner.Replace('local 14','local 13'),
+    $owner.Replace('Discord 14','Discord 13'), $owner.Replace('14','15'),
+    $owner.Replace('Geph 0','Geph 1'), $owner.Replace('errors 0','errors 1')) {
+    Assert-Rejected { Assert-PreviewOwner $proof.Connections $bad } 'Preview gallery and system TCP*'
+}
+'Offline preview gallery hash, results and owner checks passed.'
 
 $cdn = 'cdn.discordapp.com'
 $mirror = 'media.discordapp.net'

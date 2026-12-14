@@ -3,18 +3,19 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
-[02:31–02:45, Windows x64](ROUTING_RESEARCH.md#x64-preview-handoff).
-[9510a66ad](https://github.com/aiwaki/slipstream/actions/runs/49397824354)
-passed 137 native tests and both driver cleanup checks. The PC verified
-58/58 under the preferred-address control after the in-app readiness
-delay, then 4/4 full stickers and 17/17 parallel assets with ordinary
-Windows DNS. No zapret or Geph. Scratch 34 removed after SSH recovered.
-
-The old Browser Preview layered over this build decoded 2/12 thumbnails.
-Keeping browser framing intact on a matching system route restored 12/12
-and all three avatars. The joint browser gallery verified 29/29 including
-both animations with ordinary resolution, 14 local connections. Test
-the rebuilt pair together after CI. Profiles and test directories removed.
+[02:31–02:49, Windows x64](ROUTING_RESEARCH.md#x64-preview-handoff).
+[41c2382da](https://github.com/aiwaki/slipstream/actions/runs/49400695729)
+passed 97 browser and 137 system tests, 17 fixture checks and both
+driver cleanups. Over SSH without zapret or Geph, Windows verified
+17/17 parallel assets. The old browser relay over the system trial
+decoded 2/12 thumbnails. Preserving browser framing on the exact
+system route restored 12/12 and all three avatars. Two clean profiles
+on separate runs verified 29/29 each with ordinary DNS, both hashes and
+25 frames per file. Run 43 matched all 14 local connections on both
+sides. Zero relay errors. Test files and profiles removed.
+The new scheduler removed the wait for a slower sibling in a local
+test. Check native CI, then the [paired gallery](TROUBLESHOOTING.md#windows-paired-gallery)
+on the same PC. Compare selection times separately from rendering.
 [Ranking changes](ROUTING_RESEARCH.md#x64-fresh-wins) were exercised
 synthetically. All ten physical peers selected Flight on this connection.
 

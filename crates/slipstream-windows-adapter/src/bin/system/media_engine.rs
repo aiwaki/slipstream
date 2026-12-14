@@ -3,6 +3,7 @@
 #[cfg(not(test))]
 use crate::driver;
 mod flight;
+mod schedule;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Trial {
     Original,

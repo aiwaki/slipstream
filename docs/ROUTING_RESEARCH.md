@@ -27,6 +27,24 @@ selection took 6.044 s. The system trial had zero relay errors. Some
 browser sockets closed after the page finished. Keep the two counters
 separate. See `compare-edge42.log` and `cleanup-edge42.log`.
 
+[Run 43 at 02:49](https://github.com/aiwaki/slipstream/actions/runs/49400695729)
+used the rebuilt pair at `41c2382da`. Native CI verified the 17 gallery
+fixtures, 97 browser tests, 137 system tests and both driver cleanups.
+The ignored live gallery ran separately on the physical PC. The two
+local build hashes were
+
+- System x64 `f7c610f13b6aacd031eeda54285223e9906b69dc0358e67556c1c98075225618`
+- Browser test x64 `d1a56b5261810023f3c6a6a7c16e940f15ae93d779187817e128b171de29eaa1`
+
+The gallery again verified 29/29, two files and 25 decoded alpha planes
+each. The preview and system reports agreed on 14 local connections,
+zero Geph. All 14 names matched, zero relay errors. Each of ten peers
+independently selected Flight. The head start fell from 650 ms to
+177 ms for CDN and 200 ms for Mirror. Selection took 7.178 s before
+adapter readiness, the browser test took 1.56 s after it. Original
+routes verified, settings digest unchanged, test folder removed.
+See `compare-edge43.log` and `cleanup-edge43.log`.
+
 The old browser relay split an already managed connection into several
 TLS records. The scoped system trial only admits a single intact hello.
 The [handoff](DECISIONS.md#windows-browser-media-handoff) leaves the

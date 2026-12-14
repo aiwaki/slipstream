@@ -287,6 +287,7 @@ async fn select_one(
         cancelled(cancel)
     };
     cancelled(cancel)?;
+    base.unchanged(None)?;
     let started = Instant::now();
     let result = super::choose_with_gate(
         Box::pin(ordinary(base, peer, cancel, site)),
@@ -355,56 +356,26 @@ pub(crate) async fn select(
         let stopped = driver::absent();
         super::finish_batch(vec![routes, stopped], cancelled(cancel)).map(|_| ())
     };
-    let mut strategies = super::Strategies::default();
-    let mut first_verified: Option<Instant> = None;
     let active = tokio::sync::Mutex::new(true);
     let selection_start = Instant::now();
-    // Let two ordinary head starts overlap without leaving any background
-    // worker on error. Use join, never try_join, to await both cleanups.
-    for batch in endpoints.chunks(2) {
-        check()?;
-        // Do not store two inline chains of TLS futures inside join!.
-        // The native x64 entry thread has a 1 MiB stack, also used by
-        // the executor, Windows and the certificate provider.
-        let one = |(site, peer)| {
-            Box::pin(select_one(
-                dir,
-                base,
-                peer,
-                cancel,
-                site,
-                &active,
-                strategies.plan(site),
-            ))
+    let (strategies, start) = super::schedule::qualify(
+        endpoints,
+        |(site, peer), plan| {
+            // Keep the TLS state off the native x64 entry stack.
+            Box::pin(select_one(dir, base, peer, cancel, site, &active, plan))
+        },
+        check,
+        Instant::now,
+    )
+    .await?;
+    let ordinary_only = strategies.all_relay(endpoints)?;
+    for &endpoint in endpoints {
+        let name = match strategies.trial(endpoint) {
+            None => "Relay",
+            Some(super::Trial::Flight) => "Flight",
+            Some(super::Trial::Original) => "Original",
         };
-        let results = match *batch {
-            [a, b] => {
-                let (x, y) = tokio::join!(one(a), one(b));
-                vec![x, y]
-            }
-            [a] => vec![one(a).await],
-            _ => return Err(io::ErrorKind::InvalidInput.into()),
-        };
-        let results = super::finish_batch(results, check())?;
-        let earliest = results
-            .iter()
-            .map(|(_, _, instant)| *instant)
-            .min()
-            .ok_or(io::ErrorKind::InvalidData)?;
-        let first = first_verified.get_or_insert(earliest);
-        *first = (*first).min(earliest);
-        if first.elapsed() >= Duration::from_secs(9) {
-            return Err(io::Error::other("Stale public media selection"));
-        }
-        for (&endpoint, (selected, elapsed, _)) in batch.iter().zip(results) {
-            let name = match selected {
-                None => "Relay",
-                Some(super::Trial::Flight) => "Flight",
-                Some(super::Trial::Original) => "Original",
-            };
-            let _ = writeln!(io::stdout(), "Selected public media strategy {name}");
-            strategies.record(endpoint, selected, elapsed);
-        }
+        let _ = writeln!(io::stdout(), "Selected public media strategy {name}");
     }
     let _ = writeln!(
         io::stderr(),
@@ -423,7 +394,6 @@ pub(crate) async fn select(
         "Public sticker idle after {} ms",
         idle_start.elapsed().as_millis()
     );
-    let ordinary_only = strategies.all_relay(endpoints)?;
     if endpoints.first().map(|e| e.0) != endpoints.last().map(|e| e.0) {
         for site in [Site::Cdn, Site::Mirror] {
             let label = super::label(site);
@@ -440,7 +410,6 @@ pub(crate) async fn select(
     if ordinary_only {
         return Ok(None);
     }
-    let start = first_verified.ok_or(io::ErrorKind::InvalidInput)?;
     if start.elapsed() >= Duration::from_secs(36) {
         return Err(io::Error::other("Expired public media selection"));
     }
