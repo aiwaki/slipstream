@@ -39,9 +39,10 @@ same directory and executable hash with this switch alone.
 ./scripts/windows-preview/system-smoke.ps1 -Directory $folder -ExpectedSha256 $exeHash -DiscordStandalone
 ```
 
-The script checks the zapret service, WinDivert driver and both winws
-process names before and after the attempt. The service and driver must
-be stopped or absent, with no worker running. A failed query or a change
+Before and after the request the script checks the `zapret` service,
+both driver names (`WinDivert` and `WinDivert14`) and both process names
+(`winws.exe` and `winws2.exe`). The service and drivers must be stopped
+or absent, with no worker running. A failed query or a change
 between samples makes the result inconclusive. The script leaves them
 untouched. It skips the direct comparison and requires a native build,
 Geph off and one complete, hash-verified sticker through the local relay.

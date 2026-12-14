@@ -279,6 +279,67 @@ It did not install a driver, open a listener or change Windows routes.
 | `d1214.zip` | `7920f78035976de675271e4237e9dd28aa36a4e3f1e57ecc01f7c3c8b1c700cc` |
 | `Check.exe` | `b9f4edd648508423672d716d41a13afa5b503c1d1616d6f7c4b2bd9b777fb317` |
 
+<a id="x64-no-reference"></a>
+### Physical Windows x64 after the reference stopped, December 14, 2026
+
+On the same PC via Windows App, PowerShell reported no service named
+`zapret` or `WinDivert` and no process named `winws` or `winws2` before
+and after the tests. These snapshots did not check `WinDivert14` or the
+device object. The diagnostic programs changed no services or routes.
+Both EXE hashes matched the earlier runs. Each series fixed one CDN
+address, but the two series and the earlier runs resolved independently.
+
+| Local time and order | First occurrence | Second occurrence |
+|---|---|---|
+| 17:14 relay, positions 1 and 6 | 23,590 bytes in 5,266 ms | 24,576 bytes in 5,250 ms |
+| Original record with pause, 2 and 5 | TLS EOF at 4,143 ms | TLS EOF at 4,154 ms |
+| Original record without pause, 3 and 4 | TLS EOF at 4,022 ms | TLS EOF at 4,053 ms |
+| 17:17 direct control, positions 1 and 4 | TLS reset at 4,033 ms | TLS reset at 4,039 ms |
+| Relay, 2 and 3 | 23,601 bytes in 5,256 ms | 23,601 bytes in 5,253 ms |
+
+The second preflight confirmed native x64 and Geph off. In all four
+relay attempts the upstream read timed out inside a TLS record. The
+client reported a partial record and 5,014, 5,011, 5,011 and 5,013 ms
+without HTTP body progress. The two direct sockets reported
+`ConnectionReset` during TLS. The [no-pause result](#x64-relay-isolation)
+did not survive the change in conditions. Dropping the pause or using
+a plain connection is therefore insufficient. These measurements do
+not identify who reset the direct connection or why the relay stalled.
+No transfer verified the 471,047-byte file. Neither run exercised the
+desktop app, system adapter or isolated reference.
+
+| PC report | Rechecked executable SHA-256 |
+|---|---|
+| `Desktop\d1214\Media-1797250492159.txt` | `b9f4edd648508423672d716d41a13afa5b503c1d1616d6f7c4b2bd9b777fb317` |
+| `Desktop\s1214\Slipstream-1797250618194.txt` | `07d083ed646580813466f1e5ee37e69c545ddbcb33a0a23dc73e01a85a6dfaf3` |
+
+The PC's earlier `Test14` EXE still matched [the morning archive](#windows-discord-isolated-x64-check-2026-12-14).
+It predates the read-only conflict check. Its earlier refusal to start
+was a result from the wrapper while WinDivert was registered.
+
+At 17:35 the same PC ran `Check17.exe --check-driver-conflicts` without
+elevation. The service manager reported no driver under either name
+(`WinDivert`, `WinDivert14`) and no active zapret. The device check also
+passed. This snapshot cannot establish device state during earlier
+transfers. The check did not start a driver or request the sticker.
+Repeat the checks at activation. The isolated comparison remains open.
+
+The private ZIP contained only the diagnostic from `bafa3b6a7`. Windows
+verified both hashes. The original Test14 executable remains in place.
+Seven series tests passed and the ordinary packager rejected the
+experimental executable. See `media018/pc-x64-recheck/{comparison,verification}.log`.
+
+| Private artifact on the PC | SHA-256 |
+|---|---|
+| `Desktop\x17.zip` | `d5c4eea5b4194e1d8fe1ea4782c7eab85e653802969b127d0637be8a559aca22` |
+| `Test14\Check17.exe` | `db065b6af29a61a9083e2a153e961f6d997c4098e262816c445dbf02229f3dbd` |
+
+The separate packaged sticker check previously missed an active
+`WinDivert14` driver. A simulated run incorrectly accepted a full file
+in that state. It now checks both driver names before and after the
+request. All 22 offline cases passed, including a driver active at
+entry, a late activation and a stopped registration disappearing.
+
 <a id="media-timeout-close-order"></a>
 ### An immediate retry after an incomplete record, December 14
 

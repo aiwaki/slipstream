@@ -54,8 +54,8 @@ function Get-SlipstreamReferenceState {
 function Get-SlipstreamMediaBaseline {
     # The reference can run outside its service. Read only the names and
     # status needed for this check, never process arguments or registry data.
-    $snapshot = foreach ($class in 'Win32_Service','Win32_SystemDriver') {
-        $name = if ($class -eq 'Win32_Service') { 'zapret' } else { 'WinDivert' }
+    $snapshot = foreach ($name in 'zapret','WinDivert','WinDivert14') {
+        $class = if ($name -eq 'zapret') { 'Win32_Service' } else { 'Win32_SystemDriver' }
         $matchesFound = @(Get-CimInstance -ClassName $class -Filter "Name='$name'" `
             -Property State -ErrorAction Stop)
         if ($matchesFound.Count -eq 0) { "$name absent" }

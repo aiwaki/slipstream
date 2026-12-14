@@ -84,8 +84,15 @@ function Get-CimInstance {
             if ($state -ne 'absent') { [pscustomobject]@{ State = $state } }
         }
         'Win32_SystemDriver' {
-            if ($Filter -ne "Name='WinDivert'" -or $Property -ne 'State') { throw 'Unexpected driver query.' }
-            if ($driver) { [pscustomobject]@{ State = 'Running' } }
+            if ($Property -ne 'State') { throw 'Unexpected driver property.' }
+            switch ($Filter) {
+                "Name='WinDivert'" { if ($case -eq 'driver') { [pscustomobject]@{ State = 'Running' } } }
+                "Name='WinDivert14'" {
+                    $driverState = if ($calls.Count) { $endDriver14 } else { $startDriver14 }
+                    if ($driverState -ne 'absent') { [pscustomobject]@{ State = $driverState } }
+                }
+                default { throw 'Unexpected driver query.' }
+            }
         }
         'Win32_Process' {
             if ($Filter -ne "Name='winws.exe' OR Name='winws2.exe'" -or $Property -ne 'Name') {
@@ -106,11 +113,12 @@ $exe = {
     if ($receipt) { $receipt }
 }
 foreach ($case in 'absent','stopped','active','pending','unknown','denied','driver','winws','winws2',
+                  'driver14','driver14Late','driver14Changed',
                   'late','changed','postDenied','nonzero','partial','missing','emulated','geph','arm64','throws') {
     $calls = [Collections.Generic.List[string]]::new()
     $snapshots = [Collections.Generic.List[int]]::new()
     $startState = $endState = 'Stopped'
-    $driver = $case -eq 'driver'
+    $startDriver14 = $endDriver14 = 'absent'
     $processName = $null
     $processAt = 0
     $LASTEXITCODE = 0
@@ -118,6 +126,10 @@ foreach ($case in 'absent','stopped','active','pending','unknown','denied','driv
     $receipt = 'Discord CDN: complete public sticker, 471047 bytes, SHA-256 verified. Local relay only.'
     switch ($case) {
         'absent' { $startState = $endState = 'absent' }
+        'stopped' { $startDriver14 = $endDriver14 = 'Stopped' }
+        'driver14' { $startDriver14 = 'Running' }
+        'driver14Late' { $endDriver14 = 'Running' }
+        'driver14Changed' { $startDriver14 = 'Stopped' }
         'active' { $startState = 'Running' }
         'pending' { $startState = 'Stop Pending' }
         'unknown' { $startState = 'Unknown' }
@@ -136,7 +148,7 @@ foreach ($case in 'absent','stopped','active','pending','unknown','denied','driv
     }
     $failed = $false
     try { $null = Test-SlipstreamStandaloneMedia } catch { $failed = $true }
-    $blocked = $case -in 'active','pending','unknown','denied','driver','winws','winws2'
+    $blocked = $case -in 'active','pending','unknown','denied','driver','driver14','winws','winws2'
     if ($failed -ne ($case -notin 'absent','stopped','arm64') -or $calls.Count -ne [int](!$blocked)) {
         throw "Unexpected standalone result for $case. Failed=$failed, media invocations=$($calls.Count)."
     }

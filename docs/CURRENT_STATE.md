@@ -3,26 +3,25 @@
 ## Windows — System Preview 0.1.8 candidate, December 14
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC via Windows App (RDP).**
-[At 16:30](ROUTING_RESEARCH.md#x64-both-orders) native x64, both orders on
-one CDN peer. Controls verified 471,047 bytes twice. Relay timed out at
-23,633 and 23,623 bytes. The [3.5 s loopback recovery](ROUTING_RESEARCH.md#media-record-resume)
-works, but longer waits did not restore these transfers. System tests
-66 passed, packaging 3, private launcher 3. Strict x64 Clippy passed.
-
-[At 16:36](ROUTING_RESEARCH.md#x64-relay-isolation) using the same relay I/O
-in all six requests, only one unmodified write passed twice (277/354 ms).
-The original TLS record with the header pause failed during TLS twice.
-Production framing stopped at 23,634/23,273 bytes. Both series ran with
-zapret and WinDivert active. Both still Running at 16:48. No system changes.
-Next, when the owner pauses zapret, check for remaining workers, record
-driver state and repeat the driver-free `Desktop\d1214\Check.exe` on this
-physical PC. Leave the owner's services intact. No driver lab here.
+[17:14 and 17:17](ROUTING_RESEARCH.md#x64-no-reference) same binaries,
+no zapret or WinDivert service or winws/2 process found before or after.
+0/10 complete. Direct TLS reset twice. The four relay transfers stopped
+inside a TLS record at 23,590–24,576 bytes. Sending the intact record
+without a pause also failed TLS twice. Both the [direct](ROUTING_RESEARCH.md#x64-both-orders)
+and [one-write](ROUTING_RESEARCH.md#x64-relay-isolation) controls had passed
+with zapret running. No service changes, Geph or adapter activation.
+At 17:35 the hash-verified `Check17.exe --check-driver-conflicts` found
+no registered driver, active device or running zapret service. This later
+snapshot did not test a download. Next, with [owner approval](DECISIONS.md#2026-12-14--isolated-windows-x64-sticker-check),
+repeat the conflict checks and run A–B–C on this PC. Reverse the order
+only if C alone verifies the file and cleanup succeeds.
 
 The [single sticker gate](TROUBLESHOOTING.md#windows-opens-discord-but-fails-to-load-stickers)
-for the packaged EXE checks the reference service, driver and processes
-before and after. An active driver leaves independence inconclusive.
-PowerShell 7.7.1 passed 19 offline cases and eight simulated script
-runs on macOS. No live pass yet. Desktop media, voice and streams remain open.
+for the packaged EXE now checks both `WinDivert` and `WinDivert14`
+alongside the service and processes before and after the request.
+PowerShell 7.7.1 passed 22 offline cases on macOS. The prior version also
+passed eight simulated script runs. No live pass yet. Desktop media,
+voice and streams remain open.
 
 [Silent first reply](ROUTING_RESEARCH.md#media-fin-first-byte) and
 [timeout before client close](ROUTING_RESEARCH.md#media-timeout-close-order)
@@ -77,8 +76,8 @@ At 11:53 local the approved test stopped zapret briefly. WinDivert
 remained running for all 12 checks. The wrapper skipped the diagnostic
 and restored zapret. Both services were running afterwards. At 11:56
 the reference alone verified all 471,047 bytes. No standalone result.
-Leave both services intact. The optional x64 reference comparison is
-blocked here. New lab builds can inspect conflicts before elevation.
+Leave external services intact. The [later snapshots](ROUTING_RESEARCH.md#x64-no-reference)
+supersede the morning service status. Inspect conflicts before elevation.
 The normal x64 and ARM64 packages exclude the reference executable.
 
 **[Windows TCP shutdown](ROUTING_RESEARCH.md#windows-tcp-shutdown-2026-12-14).**
