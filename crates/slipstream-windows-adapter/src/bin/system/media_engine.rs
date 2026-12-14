@@ -249,14 +249,25 @@ async fn choose(
         }
     }
     for trial in [Trial::Flight, Trial::Original] {
-        let mut candidate = std::pin::pin!(measure(trial));
+        let started = std::cell::Cell::new(false);
+        let mut candidate = std::pin::pin!(async {
+            started.set(true);
+            measure(trial).await
+        });
         let result = tokio::select! {
             biased;
             ordinary = &mut relay, if pending => {
-                pending=false;
-                let measured=candidate.await?;
-                if ordinary?.response.is_ok() { return Ok(None); }
-                measured
+                pending = false;
+                // The ordinary result may have arrived between probes.
+                // Only an already polled candidate has cleanup to finish.
+                if !started.get() {
+                    if ordinary?.response.is_ok() { return Ok(None); }
+                    candidate.await?
+                } else {
+                    let measured = candidate.await?;
+                    if ordinary?.response.is_ok() { return Ok(None); }
+                    measured
+                }
             }
             result = &mut candidate => result?,
         };
@@ -396,6 +407,28 @@ mod tests {
         .await
         .is_err());
         assert_eq!(count, 1);
+    }
+
+    #[tokio::test]
+    async fn ordinary_ready_between_checks_does_not_start_another_probe() {
+        let ready = tokio::sync::Notify::new();
+        let mut tried = Vec::new();
+        let choice = choose(
+            async {
+                ready.notified().await;
+                sample(true)
+            },
+            async |trial| {
+                tried.push(trial);
+                ready.notify_one();
+                sample(false)
+            },
+            std::time::Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        assert_eq!(choice, None);
+        assert_eq!(tried, [Trial::Flight]);
     }
 
     #[tokio::test]

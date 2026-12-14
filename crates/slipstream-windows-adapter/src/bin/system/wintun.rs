@@ -316,7 +316,14 @@ impl Tun {
         unsafe { (self.api.close)(self.adapter) };
         self.adapter = ptr::null_mut();
         if unsafe { self.luid.Value } != 0 {
-            interface::wait_for_removal(self.luid)?;
+            if let Err(removal) = interface::wait_for_removal(self.luid) {
+                return Err(match rows {
+                    Ok(()) => removal,
+                    Err(routes) => {
+                        io::Error::other(format!("{routes}. Adapter removal: {removal}"))
+                    }
+                });
+            }
         }
         rows
     }

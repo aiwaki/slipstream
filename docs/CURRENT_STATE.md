@@ -3,17 +3,18 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
+[00:53–00:55](ROUTING_RESEARCH.md#x64-auto-gallery), [c33c637ba](https://github.com/aiwaki/slipstream/actions/runs/49377508305).
+112 native tests, both driver cleanup checks. Automatic selection 1,018 ms
+plus 133 ms waiting for idle. Over SSH, Wintun verified all 3 avatars and
+12 thumbnails concurrently and the full 471,047-byte sticker again.
+Local Discord 16/16, Geph 0. No zapret. Adapter and test files removed,
+settings unchanged. Isolated headless Edge decoded 16/16 digest-matched
+copies offline. No direct Edge traffic or Discord Desktop result.
+
 [00:45](ROUTING_RESEARCH.md#x64-auto-trial). The verified alternative
 passed both Wintun trials on [3282c7986](https://github.com/aiwaki/slipstream/actions/runs/49375782122).
 Serial sticker and avatar 528/239 ms. Concurrent stickers 494/534 ms.
-All four hashes matched, no zapret or Geph, routes and settings restored.
-Selection and waiting for idle took about nine extra seconds. Native CI
-106 tests and both cleanup checks, SSH 40 adaptive/relay regressions.
-
-[00:26–00:29](ROUTING_RESEARCH.md#x64-first-flight). First standalone
-pass without zapret, both orders. Generated data, ordinary relay 0/2.
-[00:36](ROUTING_RESEARCH.md#x64-auto-trial). Original one-shot idle check
-blocked activation correctly. A bounded recheck resolved it at 00:45.
+All four hashes matched. SSH 40 adaptive/relay regressions.
 
 [00:08, ordinary x64 ZIP](ROUTING_RESEARCH.md#x64-package-730d9b6b).
 `730d9b6bd` passed [102 Windows tests and both cleanup checks](https://github.com/aiwaki/slipstream/actions/runs/49368442585).
@@ -30,10 +31,9 @@ The combined TCP/TLS experiment still failed 0/2 on each path.
 A second HTTP/3 client timed out on Discord with QUIC v1, v2 and ECH.
 No zapret, Geph, install or route changes. Remote test files removed.
 
-**Next** — keep the internal engine out of releases. Check native
-cleanup, then the [adaptive gallery](DECISIONS.md#windows-flight-trial)
-over SSH. Measure selection time separately. Shared-IP, Edge, ordinary
-system mode, Desktop, voice and streaming remain unverified.
+**Next** — keep the internal engine out of releases. Verify cancellation,
+shared-IP behavior and a real browser request on a controlled route.
+Ordinary system mode, Desktop, voice and streaming remain unverified.
 
 - [23:41, segmented TLS](ROUTING_RESEARCH.md#x64-media-fragments).
   The avatar passed. Sticker 23,589/471,047 bytes, all 29,095 TLS bytes

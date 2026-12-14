@@ -1,5 +1,40 @@
 # Routing Research Notes
 
+<a id="x64-auto-gallery"></a>
+## Windows x64 · Concurrent gallery and repeat, December 15
+
+[Windows CI on c33c637ba](https://github.com/aiwaki/slipstream/actions/runs/49377508305)
+passed all 112 tests and verified driver cleanup after both exits.
+The physical PC used the x64 build (SHA-256
+`c9b9dbdc8000def8c327445d653e730413670d3eb6f4bc1143794b677b45b812`)
+via SSH. No zapret, winws, pre-existing WinDivert or Geph.
+
+At 00:53, `--trial-adaptive-gallery` chose Flight in 1,018 ms, including
+the ordinary relay head start. Its probe verified the public sticker in
+196 ms. The ordinary probe was still pending, so it has no failure result.
+Waiting for the TCP table took another 133 ms. The 15 Wintun clients
+connected before any gallery GET started. The last row used a fresh
+connection after all thumbnails and avatars had finished.
+
+| Public asset | Verified HTTP 200 | Time per client |
+|---|---:|---:|
+| Avatars 0–2 | 3/3 | 1,803–1,834 ms |
+| Different sticker thumbnails, 160 px | 12/12 | 1,802–1,895 ms |
+| Repeat of the 471,047-byte APNG | 1/1 | 595 ms |
+
+Each client verified length and SHA-256 independently against the
+[public image pins](../crates/slipstream-windows-adapter/src/bin/system/media_check/gallery.rs)
+or the larger sticker pin. Local 16, Discord 16, Geph 0. The trial
+verified adapter removal and route restoration. Route, DNS and proxy
+settings digests matched before and after. Temporary files were removed.
+
+At 00:55 on the same PC, isolated headless Edge 159 decoded separate
+copies matching all 16 pinned SHA-256 values as three 256×256 images,
+twelve 160×160 images and one 320×320 APNG. The local page contained
+only embedded data and no network sources. The temporary profile was
+removed. This establishes image decoding only. Browser-originated
+transport and animation in the installed Discord client remain open.
+
 <a id="x64-auto-trial"></a>
 ## Windows x64 · Automatic strategy selection, December 15
 

@@ -44,6 +44,7 @@ pub(super) struct Report {
     discord: u64,
     local: u64,
     geo: u64,
+    relay_errors: u64,
     record_timeouts: u64,
     socket_record_timeouts: u64,
     partial_eof: u64,
@@ -57,6 +58,7 @@ impl Report {
             "Wintun /32 | TCP {} local {} Discord {} Geph {}",
             self.connected, self.local, self.discord, self.geo
         )?;
+        write!(out, " | Relay errors {}", self.relay_errors)?;
         if self.ordinary_relay {
             writeln!(
                 out,
@@ -211,6 +213,9 @@ pub(super) async fn trial(
     let stop = Some(Instant::now() + Duration::from_secs(26));
     tun.add_route(*peer.ip(), 32)?;
     base.unchanged(Some(index))?;
+    // Emit only after the controlled route has been installed and verified.
+    // Ctrl+C tests use this marker to distinguish setup from active teardown.
+    let _ = writeln!(io::stderr(), "Wintun public media route active");
     let requests = async {
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
         if gallery {
@@ -282,6 +287,7 @@ pub(super) async fn trial(
         discord,
         local,
         geo,
+        relay_errors: gateway.count.failed.load(Relaxed),
         record_timeouts: ends.record_timeout,
         socket_record_timeouts: ends.socket_record_timeout,
         partial_eof: ends.partial_eof,
