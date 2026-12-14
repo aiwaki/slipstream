@@ -26,12 +26,35 @@ and the same [TLS record boundary check](https://github.com/bol-van/zapret/blob/
 [Flowseal 2.0.0](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/2.0.0)
 uses a different engine. Treat it as a separate comparison.
 
+<a id="alt11-pc-files"></a>
+### Physical Windows x64, December 14 at 15:16 local
+
+Read-only comparison of the six files on disk against the pinned Flowseal
+1.9.6 ZIP. Checked SHA-256 locally. No files or service settings changed.
+
+| Files in the reference folder | Comparison |
+|---|---|
+| `general (ALT11).bat`, `lists/ipset-all.txt`, `lists/ipset-exclude.txt`, `lists/list-exclude.txt`, `lists/list-google.txt` | All five matched byte for byte |
+| `lists/list-general.txt` | Different. No match among the 14 [published revisions](https://github.com/Flowseal/zapret-discord-youtube/commits/main/lists/list-general.txt) checked through `f6e7223721`, with LF or CRLF and with or without a final newline |
+
+This leaves both media domains' membership in the local general list
+unconfirmed. The remote clipboard returned an older command, so the
+membership query did not run. The file difference alone cannot explain
+the failed transfer. Even matching files would not identify which rule
+the running process used during the earlier comparison.
+
+Windows reported x64. Both zapret and WinDivert were running. No Windows
+Sandbox executable or package, Hyper-V management service or `Get-VM`
+command was visible. The standard VirtualBox and VMware Workstation paths
+were absent. A reported hypervisor alone does not establish an available
+isolated guest. No lab driver or new executable ran on this PC.
+
 ### Where the paths diverge
 
 | Stage | What the source does | Consequence for this test |
 |---|---|---|
 | Windows I/O | [winws](https://github.com/bol-van/zapret/blob/v72.9/nfq/nfqws.c#L596-L658) receives individual network packets through [WinDivert](https://reqrypt.org/windivert-doc.html), processes them and acts on the verdict. | [Slipstream](../crates/slipstream-windows-adapter/src/bin/system/runtime.rs) receives traffic via the virtual adapter, then opens a separate upstream TCP socket. Windows determines how its writes become packets. |
-| Selection | [Profile matching](https://github.com/bol-van/zapret/blob/v72.9/nfq/desync.c#L228-L304) takes the first match. [ALT11](https://github.com/Flowseal/zapret-discord-youtube/blob/1.9.6/general%20%28ALT11%29.bat#L16-L23) has distinct domain and IP selectors on lines 20 and 22 with the same TLS actions. | Both parents are in the [general list](https://github.com/Flowseal/zapret-discord-youtube/blob/1.9.6/lists/list-general.txt#L34-L35). The archive's IP list has only a documentation address. The [service tool](https://github.com/Flowseal/zapret-discord-youtube/blob/1.9.6/service.bat#L731-L807) can change it. The live lists remain unknown. |
+| Selection | [Profile matching](https://github.com/bol-van/zapret/blob/v72.9/nfq/desync.c#L228-L304) takes the first match. [ALT11](https://github.com/Flowseal/zapret-discord-youtube/blob/1.9.6/general%20%28ALT11%29.bat#L16-L23) has distinct domain and IP selectors on lines 20 and 22 with the same TLS actions. | Both parents are in the [stock general list](https://github.com/Flowseal/zapret-discord-youtube/blob/1.9.6/lists/list-general.txt#L34-L35). The [PC copy](#alt11-pc-files) differs. The IP list matched the archive and contains only a documentation address. |
 | TLS | [Connection tracking](https://github.com/bol-van/zapret/blob/v72.9/nfq/desync.c#L1541-L1665) can assemble TCP data for the first TLS record. [TLSFindExt](https://github.com/bol-van/zapret/blob/v72.9/nfq/protocol.c#L480-L491) limits its search to that record. | TCP segmentation and TLS record boundaries are different. [Our framing](../crates/slipstream-windows-adapter/src/bin/preview/records.rs#L11-L49) splits the opening handshake across TLS records before it reaches the upstream socket. |
 | Processing | The reference profile combines a synthetic first flight and packet-level splitting. [The implementation](https://github.com/bol-van/zapret/blob/v72.9/nfq/desync.c#L1961-L2046) operates on individual packets. | A stream write schedule cannot establish equivalence. The [isolated check](../crates/slipstream-windows-adapter/src/bin/system/packet_check.rs#L120-L184) uses one reserved socket and an unchanged handshake. The child readiness message proves initialization only. |
 | Voice | [UDP classification](https://github.com/bol-van/zapret/blob/v72.9/nfq/desync.c#L3066-L3075) recognizes Discord discovery and STUN separately. | A successful TCP sticker transfer cannot qualify a voice session or a live stream. |

@@ -3,6 +3,11 @@
 ## Windows — System Preview 0.1.8 candidate, December 14
 
 **[Windows media plan](ROADMAP.md#windows-discord-media) · [ALT11 evidence](ROUTING_RESEARCH.md#alt11-windows).**
+At 15:16 the [physical x64 check](ROUTING_RESEARCH.md#alt11-pc-files)
+matched five of six files against Flowseal 1.9.6. The general domain
+list differs. Which rule ran is still unknown. Both external services
+were running. No separate native x64 test environment found on this link.
+
 The [native architecture guard](ROUTING_RESEARCH.md#native-windows-host)
 now distinguishes x64 emulation from a usable x64 driver host. Verified
 both builds on Windows 11 ARM64 without loading any driver. Normal x64
@@ -14,9 +19,8 @@ The [instrumented standalone checks](ROUTING_RESEARCH.md#media-deadlines)
 on ARM64 and emulated x64 each stopped at 23,601 of 471,047 bytes
 inside a TLS record. The earlier 18 s deadline did not recur.
 Host 63 tests, Windows 12 native and 15 emulated x64, strict Clippy passed.
-Guest clean and suspended. No install. Next, isolate the reference on
-clean x64 on this uplink. The existing WinDivert registration on the
-physical PC precludes this test there. Leave the user's services intact.
+Guest clean and suspended. No install. Next, compare both orders on
+clean x64 on this uplink. Leave the physical PC's services intact.
 No independent desktop, voice or video pass.
 
 **[Confirmed EOF before client cancellation](ROUTING_RESEARCH.md#windows-eof-before-a-retry-2026-12-14).**
