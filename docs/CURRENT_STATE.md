@@ -2,26 +2,23 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 14
 
-**[Windows media plan](ROADMAP.md#windows-discord-media) · [ALT11 evidence](ROUTING_RESEARCH.md#alt11-windows).**
-At 15:16 the [physical x64 check](ROUTING_RESEARCH.md#alt11-pc-files)
-matched five of six files against Flowseal 1.9.6. The general domain
-list differs. Which rule ran is still unknown. Both external services
-were running. No separate native x64 test environment found on this link.
+**[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC via Windows App (RDP).**
+[December 13, 23:16](ROUTING_RESEARCH.md#windows-discord-physical-pc-2026-12-13)
+on one peer with zapret active, control 471,047 bytes verified, relay
+24,473 bytes. [December 14, 15:16–15:27](ROUTING_RESEARCH.md#alt11-pc-files)
+confirmed X64, zapret and WinDivert running. The general list differs
+from Flowseal 1.9.6 but contains both Discord parent domains. Rule unknown.
+The [23,601-byte result](ROUTING_RESEARCH.md#media-deadlines) is a
+separate Windows ARM64 guest experiment, including x64 emulation.
 
-The [native architecture guard](ROUTING_RESEARCH.md#native-windows-host)
-now distinguishes x64 emulation from a usable x64 driver host. Verified
-both builds on Windows 11 ARM64 without loading any driver. Normal x64
-media diagnostics remain available. No physical x64 check of this change.
-
-[Ordered trials](ROUTING_RESEARCH.md#ordered-media) pin one peer per
-series. On clean bridged Windows ARM64 both controls reset during TLS.
-The [instrumented standalone checks](ROUTING_RESEARCH.md#media-deadlines)
-on ARM64 and emulated x64 each stopped at 23,601 of 471,047 bytes
-inside a TLS record. The earlier 18 s deadline did not recur.
-Host 63 tests, Windows 12 native and 15 emulated x64, strict Clippy passed.
-Guest clean and suspended. No install. Next, compare both orders on
-clean x64 on this uplink. Leave the physical PC's services intact.
-No independent desktop, voice or video pass.
+[New x64 ZIP and tests](ROUTING_RESEARCH.md#media-tcp-open) cover a
+refused TCP open before TLS. The mid-transfer stall remains open.
+RDP paste showed stale output, then window input returned −10005.
+No transfer. A private `Slipstream-Media-x64.zip` on Mac wraps the
+unchanged build. Next on this PC, verify ZIP, extract and run `Check.exe`
+for native preflight, `--compare-discord-media --ab` and `--ba`.
+Keep external services intact. These runs can only test coexistence.
+Standalone media, Discord Desktop, voice and streams remain unverified.
 
 **[Confirmed EOF before client cancellation](ROUTING_RESEARCH.md#windows-eof-before-a-retry-2026-12-14).**
 Retries now deprioritize the failed address before the client sees EOF.

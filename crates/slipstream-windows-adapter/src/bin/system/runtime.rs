@@ -76,6 +76,7 @@ impl Gateway {
             tls::inspect(client, self.uplink.tcp(original)).await?;
         let policy = name.as_deref().and_then(|host| self.session.classify(host));
         let mut dest = original;
+        let mut backup = None;
         if let Some(p) = policy.as_ref() {
             let protected = p.service_group.is_protected_local_bypass();
             let geo = self.geph && !protected && p.route_class == RouteClass::GeoExit;
@@ -119,6 +120,9 @@ impl Gateway {
                         .await;
                     if let Some(SocketAddr::V4(peer)) = peers.first() {
                         dest = *peer;
+                        if crate::adaptive::discord_asset(p) {
+                            backup = crate::tcp_open::media_backup(original, &peers);
+                        }
                     }
                 }
             }
@@ -132,7 +136,10 @@ impl Gateway {
                 _ => timeout(Duration::from_secs(6), self.uplink.tcp(original)).await??,
             }
         } else {
-            timeout(Duration::from_secs(8), self.uplink.tcp(original)).await??
+            crate::tcp_open::original(original, backup, |addr| {
+                Ok(self.uplink.tcp_socket(addr)?.connect(addr.into()))
+            })
+            .await?
         };
         self.count.connected.fetch_add(1, Relaxed);
         if let Some(p) = policy.filter(|p| p.service_group.is_protected_local_bypass()) {
@@ -381,15 +388,21 @@ async fn ordered_media(
                 // The driver owner must always complete its own cleanup.
                 return crate::packet_check::run(dir, base, peer, &CANCEL).await;
             }
-            let attempt = async {
-                let remote = timeout(MEDIA_CONNECT, base.uplink.tcp(peer)).await??;
-                sample_connected(peer, remote, probe).await
-            };
             #[cfg(all(feature = "packet-check", target_arch = "x86_64"))]
             if reference.is_some() {
-                return crate::packet_check::interruptible(&CANCEL, attempt).await;
+                return crate::packet_check::interruptible(&CANCEL, async {
+                    let remote = timeout(MEDIA_CONNECT, base.uplink.tcp(peer)).await??;
+                    sample_connected(peer, remote, probe).await
+                })
+                .await;
             }
-            attempt.await
+            let socket = base.uplink.tcp_socket(peer)?;
+            media_series::ordinary_sample(
+                socket.connect(peer.into()),
+                MEDIA_CONNECT,
+                async |remote| sample_connected(peer, remote, probe).await,
+            )
+            .await
         },
     )
     .await?;
@@ -496,11 +509,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         .geph
         .map(|(port, exe)| Geph::verify(port, &exe))
         .transpose()?;
-    let status = if native {
-        "Preflight passed."
-    } else {
-        "Emulated x64 on Windows ARM64. Diagnostics only. Use the ARM64 build for system mode."
-    };
+    let status = crate::preflight_label(native, std::env::consts::ARCH);
     let _ = writeln!(
         io::stdout(),
         "{status} {} IPv4 prefixes, Geph {}. No routes changed.",

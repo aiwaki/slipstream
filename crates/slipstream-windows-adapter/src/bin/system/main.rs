@@ -21,6 +21,8 @@ mod runtime;
 #[cfg(any(windows, test))]
 mod stack;
 #[cfg(any(windows, test))]
+mod tcp_open;
+#[cfg(any(windows, test))]
 mod tls;
 #[cfg(all(windows, not(test)))]
 mod uplink;
@@ -160,6 +162,30 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
         geph = Some((port, exe));
     }
     Ok(Options { mode, geph })
+}
+
+// Label the verified native match separately from emulation. Neither
+// the build name nor an RDP session identifies a physical machine.
+#[cfg(any(windows, test))]
+fn preflight_label(native: bool, arch: &str) -> &'static str {
+    match (native, arch) {
+        (true, "x86_64") => "Preflight passed. Native x64.",
+        (true, "aarch64") => "Preflight passed. Native ARM64.",
+        (false, "x86_64") => {
+            "Emulated x64 on Windows ARM64. Diagnostics only. Use the ARM64 build for system mode."
+        }
+        _ => "Unrecognized Windows architecture.",
+    }
+}
+
+#[test]
+fn preflight_distinguishes_native_x64_from_emulation() {
+    assert!(preflight_label(true, "x86_64").contains("Native x64"));
+    assert!(preflight_label(true, "aarch64").contains("Native ARM64"));
+    let emulated = preflight_label(false, "x86_64");
+    assert!(emulated.contains("Emulated x64 on Windows ARM64"));
+    assert!(!emulated.contains("Preflight passed"));
+    assert!(!preflight_label(false, "aarch64").contains("Preflight passed"));
 }
 
 #[cfg(test)]

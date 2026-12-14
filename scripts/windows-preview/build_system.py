@@ -49,8 +49,10 @@ ARM64 сборка x64 под эмуляцией подходит только �
 Один идёт напрямую, другой через локальный обработчик Slipstream. Оба
 должны получить стикер целиком. Сторонние службы остаются включёнными.
 Обычно запросы идут параллельно. Добавь --ab, чтобы сначала проверить
-прямое соединение, или --ba, чтобы начать со Slipstream. Время в отчёте
-отсчитывается после подключения TCP.
+прямое соединение, или --ba, чтобы начать со Slipstream. Время загрузки
+считается после подключения TCP. Если сервер отказал в подключении,
+сбросил его или не ответил вовремя, отчёт покажет время до ошибки TCP.
+Вторая попытка в паре всё равно состоится. Ошибка останется в результате.
 
 .\slipstream-windows-system.exe --save-discord-media https://cdn.discordapp.com/stickers/781291131828699156.png
 Сохранить публичный стикер в текущей папке по частям. Поддерживаются
@@ -91,8 +93,10 @@ Fetch the sticker twice with the same TLS client and CDN address, once
 directly and once through the local relay. Both must verify the whole file.
 Other network services may affect both requests.
 The requests normally run in parallel. Append --ab to run the direct
-request first or --ba to start with Slipstream. Timings in the ordered
-report start after each TCP connection is established.
+request first or --ba to start with Slipstream. Transfer timings start
+after TCP connects. If a TCP open is refused, reset or times out, the
+report shows time to that error. The other request still runs and the
+comparison fails.
 
 .\slipstream-windows-system.exe --save-discord-media https://cdn.discordapp.com/stickers/781291131828699156.png
 Save a public Discord sticker or emoji in parts, up to 2 MiB. Run in a

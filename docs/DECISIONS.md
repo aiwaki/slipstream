@@ -1,5 +1,21 @@
 # Decisions
 
+### 2026-12-14 — Windows Discord media TCP opens
+
+In System Preview, if the original IPv4 address ranks first for a local
+`cdn.discordapp.com` or `media.discordapp.net` connection, allow one
+other address on a refused, reset or OS-timed-out TCP open. Both must be
+distinct public IPv4 endpoints on 443 in the same freshly checked answer.
+Revalidate and bind the same uplink for each socket. Share the original
+eight-second deadline. Never retry a setup error, an existing connection
+or a transfer after any client bytes. Keep the existing two plus six
+second path when another address ranks first.
+
+The ordered A/B diagnostic must keep the original peer fixed. Record
+these TCP errors and its own connect deadline as failed samples and
+continue the pair. A route change, bind failure or endpoint mismatch
+still invalidates the run. The separate lab path retains its own checks.
+
 ### 2026-12-14 — Windows system mode requires a native host match
 
 Check both outputs of [IsWow64Process2](https://learn.microsoft.com/en-us/windows/win32/api/wow64apiset/nf-wow64apiset-iswow64process2).

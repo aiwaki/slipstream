@@ -236,11 +236,12 @@ impl Uplink {
         socket.set_nonblocking(true)?;
         Ok(socket)
     }
-    pub async fn tcp(&self, dest: SocketAddrV4) -> io::Result<TcpStream> {
+    pub(super) fn tcp_socket(&self, dest: SocketAddrV4) -> io::Result<TcpSocket> {
         let socket = self.bound(*dest.ip(), Type::STREAM)?;
-        TcpSocket::from_std_stream(socket.into())
-            .connect(dest.into())
-            .await
+        Ok(TcpSocket::from_std_stream(socket.into()))
+    }
+    pub async fn tcp(&self, dest: SocketAddrV4) -> io::Result<TcpStream> {
+        self.tcp_socket(dest)?.connect(dest.into()).await
     }
     pub fn udp(&self, dest: SocketAddrV4) -> io::Result<UdpSocket> {
         let socket = self.bound(*dest.ip(), Type::DGRAM)?;

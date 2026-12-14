@@ -21,6 +21,34 @@ pub(super) struct Sample {
     pub response: io::Result<()>,
 }
 
+// Ordinary A/B only. Bind and route checks precede this call. Peer validation
+// follows a successful connect. Failures of either still invalidate the series.
+pub(super) async fn ordinary_sample<T>(
+    connect: impl std::future::Future<Output = io::Result<T>>,
+    limit: Duration,
+    connected: impl AsyncFnOnce(T) -> io::Result<Sample>,
+) -> io::Result<Sample> {
+    let start = std::time::Instant::now();
+    let error = match tokio::time::timeout(limit, connect).await {
+        Ok(Ok(remote)) => return connected(remote).await,
+        Ok(Err(error)) => error,
+        Err(_) => io::Error::from(io::ErrorKind::TimedOut),
+    };
+    if !super::tcp_open::transient(&error) {
+        return Err(error);
+    }
+    Ok(Sample {
+        elapsed: start.elapsed(),
+        response: Err(io::Error::new(
+            error.kind(),
+            format!(
+                "TCP connect failed before TLS ({:?}): {error}",
+                error.kind()
+            ),
+        )),
+    })
+}
+
 pub(super) async fn compare(
     dest: SocketAddrV4,
     order: &[Probe],
@@ -55,7 +83,7 @@ pub(super) async fn compare(
     }
     let mut report = summary.join(". ");
     if order.len() > 1 {
-        report.insert_str(0, "Same CDN peer, sequential. ");
+        report.insert_str(0, "Same selected CDN address, sequential. ");
     }
     report.push('.');
     #[cfg(all(
@@ -111,6 +139,78 @@ mod tests {
             assert_eq!(report.matches("SHA-256 verified").count(), 1);
             assert!(report.contains("Relay 17 ms: failed (24473/471047)"));
         }
+    }
+
+    #[tokio::test]
+    async fn failed_connect_does_not_skip_or_erase_the_other_sample() {
+        for order in [
+            [Probe::Control, Probe::Relay],
+            [Probe::Relay, Probe::Control],
+        ] {
+            for failed in order {
+                for kind in [
+                    io::ErrorKind::ConnectionRefused,
+                    io::ErrorKind::ConnectionReset,
+                    io::ErrorKind::TimedOut,
+                ] {
+                    let mut observed = Vec::new();
+                    let report = compare(
+                        DEST,
+                        &order,
+                        || Ok(()),
+                        async |probe, dest| {
+                            assert_eq!(dest, DEST);
+                            observed.push(probe);
+                            let result = if probe == failed {
+                                Err(io::Error::from(kind))
+                            } else {
+                                Ok(())
+                            };
+                            ordinary_sample(
+                                std::future::ready(result),
+                                Duration::from_secs(1),
+                                async |()| Ok(ok()),
+                            )
+                            .await
+                        },
+                    )
+                    .await
+                    .unwrap_err()
+                    .to_string();
+                    assert_eq!(observed, order);
+                    assert_eq!(report.matches("SHA-256 verified").count(), 1);
+                    assert!(report.contains(&format!("TCP connect failed before TLS ({kind:?})")));
+                    assert!(!report.contains("Incomplete Discord sticker"));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn connect_deadline_is_a_sample_but_setup_errors_are_fatal() {
+        let stalled = ordinary_sample(std::future::pending(), Duration::ZERO, async |()| Ok(ok()))
+            .await
+            .unwrap();
+        let error = stalled.response.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(error.to_string().contains("TCP connect failed before TLS"));
+
+        let denied = ordinary_sample(
+            std::future::ready(Err(io::ErrorKind::PermissionDenied.into())),
+            Duration::from_secs(1),
+            async |()| Ok(ok()),
+        )
+        .await;
+        assert!(matches!(denied, Err(e) if e.kind() == io::ErrorKind::PermissionDenied));
+
+        // A timeout after connect, before the response check, is still a setup error.
+        let setup = ordinary_sample(
+            std::future::ready(Ok(())),
+            Duration::from_secs(1),
+            async |()| Err(io::ErrorKind::TimedOut.into()),
+        )
+        .await;
+        assert!(matches!(setup, Err(e) if e.kind() == io::ErrorKind::TimedOut));
     }
 
     #[tokio::test]
@@ -178,7 +278,7 @@ mod tests {
         let single = compare(DEST, &[Probe::Reference], || Ok(()), async |_, _| Ok(ok()))
             .await
             .unwrap();
-        assert!(!single.contains("Same CDN peer"));
+        assert!(!single.contains("Same selected CDN address"));
         assert!(single.contains("Driver removed"));
     }
 

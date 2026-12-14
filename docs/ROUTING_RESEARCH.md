@@ -27,7 +27,7 @@ and the same [TLS record boundary check](https://github.com/bol-van/zapret/blob/
 uses a different engine. Treat it as a separate comparison.
 
 <a id="alt11-pc-files"></a>
-### Physical Windows x64, December 14 at 15:16 local
+### Physical Windows x64 via Windows App, December 14 at 15:16 and 15:27 local
 
 Read-only comparison of the six files on disk against the pinned Flowseal
 1.9.6 ZIP. Checked SHA-256 locally. No files or service settings changed.
@@ -37,11 +37,13 @@ Read-only comparison of the six files on disk against the pinned Flowseal
 | `general (ALT11).bat`, `lists/ipset-all.txt`, `lists/ipset-exclude.txt`, `lists/list-exclude.txt`, `lists/list-google.txt` | All five matched byte for byte |
 | `lists/list-general.txt` | Different. No match among the 14 [published revisions](https://github.com/Flowseal/zapret-discord-youtube/commits/main/lists/list-general.txt) checked through `f6e7223721`, with LF or CRLF and with or without a final newline |
 
-This leaves both media domains' membership in the local general list
-unconfirmed. The remote clipboard returned an older command, so the
-membership query did not run. The file difference alone cannot explain
-the failed transfer. Even matching files would not identify which rule
-the running process used during the earlier comparison.
+The second read-only check in the RDP session confirmed both parent
+domains (`discordapp.com`, `discordapp.net`) as lines in `list-general.txt`.
+Neither full host (`cdn.discordapp.com`, `media.discordapp.net`) was a
+separate line. None of the four names appeared as lines in `list-exclude.txt`
+or `list-google.txt`. The two `-user` files checked were absent. This
+rules out missing parent entries on disk at check time. It does not show
+which rules ran during the [earlier paired transfer](#windows-discord-physical-pc-2026-12-13).
 
 Windows reported x64. Both zapret and WinDivert were running. No Windows
 Sandbox executable or package, Hyper-V management service or `Get-VM`
@@ -82,7 +84,7 @@ expose a name to that parser. The profile keeps the
 See `media018/parser-check/alt11-eligibility.json` for the static comparison.
 Runtime lists, cached names and actual rule selection on the PC remain unknown.
 
-The [paired test](../crates/slipstream-windows-adapter/src/bin/system/runtime.rs#L402-L436)
+The [paired test](../crates/slipstream-windows-adapter/src/bin/system/runtime.rs#L415-L449)
 with zapret active verified 471,047 bytes on the unchanged branch and
 24,473 bytes on the relay branch. Both came from one CDN peer using the
 same client. The branches also differ in write timing and deadlines.
@@ -120,7 +122,7 @@ change shipped. See `clock-tls/guest.log`, `credit-h2/guest.log` and
 
 The [series runner](../crates/slipstream-windows-adapter/src/bin/system/media_series.rs)
 pins one validated IPv4 peer per invocation. Each leg starts a new TCP
-connection, TLS client and relay session. Timing starts after TCP connect.
+connection, TLS client and relay session. Transfer timing starts after TCP connect.
 The address may differ between invocations. Route checks bracket each leg.
 The ordinary preview needs no reference binaries or driver activation.
 
@@ -135,6 +137,55 @@ No evidence yet for C. The ordinary packager rejected the actual x64 lab
 executable. No external service, Geph, test adapter or route before or
 after. Removed guest scratch files and suspended the VM. Local logs and
 hashes are in `crates/slipstream-windows-adapter/target/dist/system-preview/media018/same-peer/{trial4.log,sha256.txt}`.
+
+<a id="media-tcp-open"></a>
+### Windows media TCP opens, December 14
+
+In [the gateway](../crates/slipstream-windows-adapter/src/bin/system/runtime.rs),
+the branch for an original address ranked first dropped a connection on
+the first TCP refusal. A local regression test injected this refusal and
+got `ConnectionRefused` despite a second validated candidate. With
+[the fix](../crates/slipstream-windows-adapter/src/bin/system/tcp_open.rs)
+the test opened the second socket on loopback and delivered one message.
+Tests also cover a successful first open, a missing alternate, a failed
+bind, both opens failing and address eligibility.
+
+In the ordinary ordered comparison a failed TCP open now reports the time
+spent connecting and allows the other leg to run against the same address.
+The pair still fails. Tests cover both orders and both error positions.
+This only concerns failures before TLS. The physical x64 relay received
+24,473 body bytes, so it had already crossed this point. No evidence that
+the new TCP open logic fixes that interruption.
+
+Preflight now labels the [verified architecture](#native-windows-host)
+as native x64, native ARM64 or emulated x64. The label alone cannot
+identify the physical PC. The two host test configurations passed
+64 and 70 tests respectively (`system-preview`, `packet-check`).
+Strict x64 cross-Clippy passed for both. Checked the ZIP's CRC, x64 PE
+header and byte equality with the release executable. Local receipts in
+`crates/slipstream-windows-adapter/target/dist/system-preview/media018/tcp-open/`.
+
+| Ordinary x64 candidate | SHA-256 |
+|---|---|
+| `zip/Slipstream-System-Preview-x64.zip` | `495ed7318050e3faf84eb7ac57e124c2db94d2a19e20d2f6e498dcfa870a06a7` |
+| `slipstream-windows-system.exe` | `0cde50dc1889d4d1f1bed09ad265e69669ef3b4019f73cd7afc252cb0535b0e8` |
+
+At 15:35–15:38 local, Windows App showed earlier terminal output in
+the paste preview. Cancelled before execution. No new sample or ZIP
+transfer in that attempt. No changes to services, routes or Discord.
+
+At 15:45 the active PC session was still visible but macOS returned
+`−10005 noWindowsAvailable` for input. No new measurement. The private
+diagnostic ZIP `Slipstream-PC-x64/Slipstream-Media-x64.zip` in the same
+local directory has SHA-256
+`fa2fbde8d07809a2e082ea404d18364f79c8c6b33096e4d9b87c264f0cb022ca`.
+It contains the unchanged ordinary files in `app/` and a separate
+`Check.exe` built from `report-src/`. Extract before running. The helper
+checks the EXE digest and native x64 preflight, runs both orders and
+writes one new local text report. Three host tests and x64 Clippy passed.
+A host fixture with a test digest recorded a partial AB followed by full
+BA as a failure and rejected a changed executable. No Windows run yet.
+The regular preview ZIP still contains no launcher.
 
 <a id="media-deadlines"></a>
 ### Client progress at a stalled read, 2026-12-14
