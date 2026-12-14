@@ -288,7 +288,7 @@ async fn select_one(
     cancelled(cancel)?;
     let started = Instant::now();
     let result = super::choose(
-        ordinary(base, peer, cancel, site),
+        Box::pin(ordinary(base, peer, cancel, site)),
         async |trial| {
             // Ordinary checks can overlap. A driver measurement must
             // finish cleanup before another one can start, even on failure.
@@ -305,7 +305,7 @@ async fn select_one(
                     super::flight::NOTICE
                 )?;
             }
-            let result = measure(
+            let result = Box::pin(measure(
                 dir,
                 base,
                 peer,
@@ -313,7 +313,7 @@ async fn select_one(
                 trial,
                 ProbePurpose::Selection,
                 site,
-            )
+            ))
             .await;
             check()?;
             let sample = result?;
@@ -366,7 +366,10 @@ pub(crate) async fn select(
     // worker on error. Use join, never try_join, to await both cleanups.
     for batch in endpoints.chunks(2) {
         check()?;
-        let one = |(site, peer)| select_one(dir, base, peer, cancel, site, &active);
+        // Do not store two inline chains of TLS futures inside join!.
+        // The native x64 entry thread has a 1 MiB stack, also used by
+        // the executor, Windows and the certificate provider.
+        let one = |(site, peer)| Box::pin(select_one(dir, base, peer, cancel, site, &active));
         let results = match *batch {
             [a, b] => {
                 let (x, y) = tokio::join!(one(a), one(b));

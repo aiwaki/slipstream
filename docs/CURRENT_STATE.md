@@ -3,6 +3,13 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
+[01:56, paired startup](ROUTING_RESEARCH.md#x64-edge-stack).
+[725608b8f](https://github.com/aiwaki/slipstream/actions/runs/49390233224)
+passed 127 native tests and both driver cleanup checks. The PC reported
+stack overflow before Edge ran. Settings matched, scratch deleted.
+Boxed nested selection state and capped the selector at 8 KiB at build time.
+Retest the real x64 release binary before interpreting browser results.
+
 [01:40–01:41, five CDN addresses](ROUTING_RESEARCH.md#x64-edge-set).
 [11081b0f5](https://github.com/aiwaki/slipstream/actions/runs/49387046750)
 passed 123 Windows tests and both cleanup checks. All five independent

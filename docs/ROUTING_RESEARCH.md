@@ -1,5 +1,28 @@
 # Routing Research Notes
 
+<a id="x64-edge-stack"></a>
+## Windows x64 · Paired selector stack usage, December 15
+
+A separate mirror-only run at 01:51 hit the SSH command deadline.
+No browser result. The subsequent digest and seven files matched and
+the temporary directory was removed. Use length-bounded stdin and
+verify the sent check before running it.
+
+[725608b8f](https://github.com/aiwaki/slipstream/actions/runs/49390233224)
+passed 127 native tests and both Windows cleanup checks. The physical
+release build `85f880def18a50ff2291485c048653e2a0d11697a5adccf5eac26034ac8217a9`
+exited with -1073741571 before Edge readiness. Application event 1000
+at 01:56:01 reported `0xc00000fd` (stack overflow). The x64 PE reserves
+1 MiB. LLVM unwind data and PDB symbols showed 422,408 bytes allocated by
+`runtime::run` and 367,808 more by the nested selector's `block_on`.
+The corresponding largest frames before pairing were 238,728 and
+183,920 bytes. Box both legs and their inner probe futures, retain the
+same executable stack reservation and reject a selector larger than
+8 KiB at compile time. The largest frame in the new x64 build was
+155,064 bytes. Still require a paired run on the PC. Receipts in
+`compare-edge27.log` and `cleanup-edge27.log`. No adapter, driver or
+settings residue observed by the post-check.
+
 <a id="x64-edge-set"></a>
 ## Windows x64 · Every system IPv4 answer, December 15
 

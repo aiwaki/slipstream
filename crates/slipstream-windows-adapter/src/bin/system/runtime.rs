@@ -917,8 +917,21 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
                 .filter(crate::adaptive::discord_asset)
                 .ok_or_else(|| io::Error::other("Expected local Discord CDN policy"))?;
         }
-        let selected =
-            runtime.block_on(crate::media_engine::select(dir, &base, endpoints, &CANCEL))?;
+        // A regression here can overflow the Windows entry thread
+        // before any route is created. Keep the whole selector small
+        // even when a new strategy adds another TLS operation.
+        fn checked_selector<T: std::future::Future>(value: T) -> T {
+            const {
+                assert!(
+                    std::mem::size_of::<T>() <= 8192,
+                    "oversized media selection future"
+                );
+            }
+            value
+        }
+        let selected = runtime.block_on(checked_selector(crate::media_engine::select(
+            dir, &base, endpoints, &CANCEL,
+        )))?;
         let lease = selected.map(|(verified, owner)| {
             gateway.verified = Some(verified);
             owner
