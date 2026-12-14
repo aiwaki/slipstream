@@ -1,5 +1,41 @@
 # Routing Research Notes
 
+<a id="x64-proof-order"></a>
+## Windows x64 · Order by verified response time, December 15
+
+A completed fallback could wait behind resource cleanup while a sibling
+finished an ordinary response. Recording whichever reported last made
+two alternative wins appear consecutive despite a newer ordinary win
+between them. A controlled two-worker test reproduced the wrong choice.
+Order by verified completion time, ignore an older duplicate for a peer
+and keep the exact site and address on each result. The test now passes.
+No change to the set of strategies or to the sites admitted.
+
+An idle check could also wait up to 12 seconds regardless of time spent
+selecting. The 36-second proof must cover all 26 seconds of a trial.
+Limit each wait to the time still available, check immediately after a
+successful table read and check before printing preferred peers. A result
+aged exactly ten seconds is expired. 140 local tests passed, including
+the busy, expiry, out-of-order and late duplicate cases.
+
+<a id="x64-selector-networks"></a>
+## Windows x64 · Same source on two networks, December 15
+
+One public sticker trial per machine, using the same Rust sources and
+independent builds. No preference or address supplied by the operator.
+
+| Windows x64 | Strategy | Selection | Idle | Sticker | Avatar |
+|---|---|---:|---:|---:|---:|
+| Physical PC, SSH 46 | Flight | 1,065 ms | 128 ms | 537 ms | 227 ms |
+| [Hosted Windows, cfda96a07](https://github.com/aiwaki/slipstream/actions/runs/49405569136) | Relay | 225 ms | 135 ms | 608 ms | 234 ms |
+
+Each selected path delivered the expected 471,047 and 1,268 bytes with
+matching SHA-256 through Wintun. Both runs reported two local connections,
+zero Geph and zero relay errors, then verified the original routes. On the
+PC the settings digest matched and the test folder was removed. See
+`compare-single46.log` and `cleanup-single46.log`. This demonstrates
+different choices at startup. Neither test changed networks mid-session.
+
 <a id="x64-preview-repeat"></a>
 ## Windows x64 · Preserve selection age and repeat a cold load, December 15
 

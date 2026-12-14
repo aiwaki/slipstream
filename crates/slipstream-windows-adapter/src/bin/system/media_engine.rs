@@ -220,21 +220,51 @@ impl Default for ProbePlan {
     }
 }
 
+struct Proof {
+    endpoint: Endpoint,
+    decision: Decision,
+    elapsed: Duration,
+    completed_at: Instant,
+}
+
 #[derive(Default)]
 struct Strategies {
-    // At most eight peers per site. Keep qualification order, independent
-    // of IP sorting, and retain at most one observation per endpoint.
-    verified: Vec<(Endpoint, Decision, Duration)>,
+    // At most eight peers per site. Keep one result per endpoint in
+    // response order, even when parallel checks finish cleanup out of order.
+    verified: Vec<Proof>,
 }
 
 impl Strategies {
+    #[cfg(test)]
     fn record(&mut self, endpoint: Endpoint, selected: Option<Trial>, elapsed: Duration) {
-        self.verified.retain(|(peer, _, _)| *peer != endpoint);
-        self.verified.push((
-            endpoint,
-            selected.map_or(Decision::Relay, Decision::Engine),
-            elapsed,
-        ));
+        self.record_at(endpoint, selected, elapsed, Instant::now());
+    }
+
+    fn record_at(
+        &mut self,
+        endpoint: Endpoint,
+        selected: Option<Trial>,
+        elapsed: Duration,
+        completed_at: Instant,
+    ) {
+        if let Some(i) = self.verified.iter().position(|p| p.endpoint == endpoint) {
+            if self.verified[i].completed_at > completed_at {
+                return;
+            }
+            self.verified.remove(i);
+        }
+        let index = self
+            .verified
+            .partition_point(|p| p.completed_at <= completed_at);
+        self.verified.insert(
+            index,
+            Proof {
+                endpoint,
+                decision: selected.map_or(Decision::Relay, Decision::Engine),
+                elapsed,
+                completed_at,
+            },
+        );
     }
 
     // Only durations of successful transfers participate. Ties prefer
@@ -242,8 +272,8 @@ impl Strategies {
     fn preferred(&self, site: Site) -> Option<SocketAddrV4> {
         self.verified
             .iter()
-            .filter(|((s, _), _, _)| *s == site)
-            .map(|((_, addr), decision, elapsed)| (*elapsed, *decision != Decision::Relay, *addr))
+            .filter(|p| p.endpoint.0 == site)
+            .map(|p| (p.elapsed, p.decision != Decision::Relay, p.endpoint.1))
             .min()
             .map(|(_, _, peer)| peer)
     }
@@ -257,7 +287,13 @@ impl Strategies {
         let mut ordinary = false;
         let mut fastest = [Duration::MAX; 2];
         let mut recent = [Decision::Relay; 2];
-        for &((s, _), decision, elapsed) in &self.verified {
+        for &Proof {
+            endpoint: (s, _),
+            decision,
+            elapsed,
+            ..
+        } in &self.verified
+        {
             if s != site {
                 continue;
             }
@@ -294,23 +330,20 @@ impl Strategies {
     }
 
     fn trial(&self, endpoint: Endpoint) -> Option<Trial> {
-        let (_, decision, _) = self
-            .verified
-            .iter()
-            .find(|(peer, _, _)| *peer == endpoint)?;
-        match decision {
-            Decision::Engine(trial) => Some(*trial),
+        let proof = self.verified.iter().find(|p| p.endpoint == endpoint)?;
+        match proof.decision {
+            Decision::Engine(trial) => Some(trial),
             Decision::Relay => None,
         }
     }
 
     fn all_relay(&self, endpoints: &[Endpoint]) -> io::Result<bool> {
-        let mut peers: Vec<_> = self.verified.iter().map(|(peer, _, _)| *peer).collect();
+        let mut peers: Vec<_> = self.verified.iter().map(|p| p.endpoint).collect();
         peers.sort_unstable();
         if peers.is_empty() || peers != endpoints {
             return Err(io::Error::other("Incomplete public media selection"));
         }
-        Ok(self.verified.iter().all(|(_, d, _)| *d == Decision::Relay))
+        Ok(self.verified.iter().all(|p| p.decision == Decision::Relay))
     }
 }
 
@@ -546,14 +579,20 @@ type Selection = (Option<Trial>, Duration, Instant);
 
 const SELECTION_LIFETIME: Duration = Duration::from_secs(36);
 
+const TRIAL_WINDOW: Duration = Duration::from_secs(26);
+
 // A verified ordinary transfer and one using an alternative have the
 // same validity. Allow the full window only while every proof covers it.
+fn remaining_setup(first: Instant, now: Instant) -> io::Result<Duration> {
+    now.checked_duration_since(first)
+        .and_then(|age| (SELECTION_LIFETIME - TRIAL_WINDOW).checked_sub(age))
+        .filter(|remaining| !remaining.is_zero())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Expired public media selection"))
+}
+
 fn window_deadline(first: Instant, now: Instant) -> io::Result<Instant> {
-    let stop = now + Duration::from_secs(26);
-    if now < first || stop >= first + SELECTION_LIFETIME {
-        return Err(io::Error::other("Expired public media selection"));
-    }
-    Ok(stop)
+    remaining_setup(first, now)?;
+    Ok(now + TRIAL_WINDOW)
 }
 
 // The ordinary relay gets a head start. Only app-owned, independent
@@ -630,26 +669,20 @@ async fn choose_with_gate(
 // must abort without activating the adapter.
 async fn wait_idle(
     mut check: impl FnMut() -> io::Result<()>,
-    limit: std::time::Duration,
+    first: Instant,
+    now: impl Fn() -> Instant,
 ) -> io::Result<()> {
-    use tokio::time::{sleep, timeout};
-    timeout(limit, async {
-        loop {
-            match check() {
-                Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
-                    sleep(std::time::Duration::from_millis(125)).await
-                }
-                result => return result,
+    loop {
+        remaining_setup(first, now())?;
+        match check() {
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
+                let left = remaining_setup(first, now())?;
+                tokio::time::sleep(left.min(Duration::from_millis(125))).await;
             }
+            Err(e) => return Err(e),
+            Ok(()) => return remaining_setup(first, now()).map(|_| ()),
         }
-    })
-    .await
-    .map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::TimedOut,
-            "Sticker destination still busy after probes",
-        )
-    })?
+    }
 }
 
 #[cfg(test)]
@@ -811,7 +844,7 @@ mod tests {
 
     #[tokio::test]
     async fn idle_wait_requires_positive_evidence() {
-        use std::time::Duration;
+        let start = Instant::now();
         let mut calls = 0;
         wait_idle(
             || {
@@ -822,25 +855,91 @@ mod tests {
                     Ok(())
                 }
             },
-            Duration::from_secs(2),
+            start,
+            Instant::now,
         )
         .await
         .unwrap();
         assert_eq!(calls, 2);
         let invalid = wait_idle(
             || Err(io::ErrorKind::InvalidData.into()),
-            Duration::from_secs(1),
+            start,
+            Instant::now,
         )
         .await
         .unwrap_err();
         assert_eq!(invalid.kind(), io::ErrorKind::InvalidData);
-        let busy = wait_idle(
-            || Err(io::ErrorKind::AddrInUse.into()),
-            Duration::from_millis(10),
+    }
+
+    #[tokio::test]
+    async fn busy_peer_cannot_renew_or_outwait_the_oldest_proof() {
+        let first = Instant::now();
+        let limit = first + Duration::from_secs(10);
+        let nearly = limit - Duration::from_millis(1);
+        assert_eq!(
+            remaining_setup(first, nearly).unwrap(),
+            Duration::from_millis(1)
+        );
+        assert!(remaining_setup(first, limit).is_err());
+        assert!(remaining_setup(limit, first).is_err());
+        let tick = std::cell::Cell::new(0);
+        let mut calls = 0;
+        let error = wait_idle(
+            || {
+                calls += 1;
+                Err(io::ErrorKind::AddrInUse.into())
+            },
+            first,
+            || {
+                tick.set(tick.get() + 1);
+                if tick.get() < 3 {
+                    nearly
+                } else {
+                    limit
+                }
+            },
         )
         .await
         .unwrap_err();
-        assert_eq!(busy.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(calls, 1);
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(error.to_string(), "Expired public media selection");
+
+        // A successful TCP table read can itself cross the deadline.
+        for finish in [nearly, limit] {
+            let time = std::cell::Cell::new(first);
+            let result = wait_idle(
+                || {
+                    time.set(finish);
+                    Ok(())
+                },
+                first,
+                || time.get(),
+            )
+            .await;
+            assert_eq!(result.is_ok(), finish < limit);
+        }
+    }
+
+    #[test]
+    fn late_result_for_an_already_verified_peer_cannot_replace_newer_evidence() {
+        let mut history = Strategies::default();
+        let endpoint = (Site::Cdn, address(1));
+        let start = Instant::now();
+        history.record_at(
+            endpoint,
+            None,
+            Duration::from_millis(190),
+            start + Duration::from_secs(1),
+        );
+        history.record_at(
+            endpoint,
+            Some(Trial::Flight),
+            Duration::from_millis(120),
+            start,
+        );
+        assert!(history.all_relay(&[endpoint]).unwrap());
+        assert_eq!(history.plan(Site::Cdn), ProbePlan::default());
     }
 
     async fn choose(

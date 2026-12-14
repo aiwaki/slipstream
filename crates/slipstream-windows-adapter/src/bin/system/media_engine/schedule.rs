@@ -42,7 +42,9 @@ pub(super) async fn qualify<F: Future<Output = io::Result<Selection>>>(
                 remaining.set(&[]);
                 return Err(error);
             }
-            verified.borrow_mut().record(endpoint, selected, elapsed);
+            verified
+                .borrow_mut()
+                .record_at(endpoint, selected, elapsed, at);
         }
         Ok(())
     };
@@ -118,6 +120,51 @@ mod tests {
         assert_eq!(started.get(), sites.len());
         assert_eq!(running.get(), 0);
         assert!(!choices.all_relay(&sites).unwrap());
+    }
+
+    #[tokio::test]
+    async fn late_cleanup_cannot_hide_a_more_recent_ordinary_win() {
+        // One alternative completes before a sibling's ordinary transfer,
+        // but gets reported after it. The two alternatives were not a streak.
+        let start = Instant::now();
+        let endpoints = [1, 2, 3, 4, 5, 6].map(peer);
+        let release = Notify::new();
+        let cleaned = Notify::new();
+        let (release, cleaned) = (&release, &cleaned);
+        let (choices, _) = qualify(
+            &endpoints,
+            |endpoint, _| async move {
+                let n = endpoint.1.ip().octets()[3];
+                let (strategy, stamp) = match n {
+                    1..=3 => (Some(Trial::Flight), n),
+                    4 => {
+                        release.notified().await;
+                        cleaned.notify_one();
+                        (Some(Trial::Original), 4)
+                    }
+                    5 => {
+                        release.notify_one();
+                        (None, 5)
+                    }
+                    6 => {
+                        cleaned.notified().await;
+                        (Some(Trial::Original), 6)
+                    }
+                    _ => unreachable!(),
+                };
+                Ok((
+                    strategy,
+                    Duration::from_millis(200),
+                    start + Duration::from_secs(stamp.into()),
+                ))
+            },
+            || Ok(()),
+            || start + Duration::from_secs(8),
+        )
+        .await
+        .unwrap();
+        assert_eq!(choices.plan(Site::Cdn), ProbePlan::default());
+        assert_eq!(choices.plan(Site::Mirror), ProbePlan::default());
     }
 
     #[tokio::test]

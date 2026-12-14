@@ -392,7 +392,7 @@ pub(crate) async fn select(
     let idle_start = Instant::now();
     interruptible(
         cancel,
-        super::wait_idle(|| base.check_stickers_idle(), Duration::from_secs(12)),
+        super::wait_idle(|| base.check_stickers_idle(), start, Instant::now),
     )
     .await?;
     check()?;
@@ -401,6 +401,7 @@ pub(crate) async fn select(
         "Public sticker idle after {} ms",
         idle_start.elapsed().as_millis()
     );
+    super::window_deadline(start, Instant::now())?;
     if endpoints.first().map(|e| e.0) != endpoints.last().map(|e| e.0) {
         for site in [Site::Cdn, Site::Mirror] {
             let label = super::label(site);

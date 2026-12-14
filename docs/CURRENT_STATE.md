@@ -3,16 +3,23 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
+[Adaptive selection](ROUTING_RESEARCH.md#x64-proof-order) now uses response
+completion time for recent wins, including out-of-order cleanup. Stop
+waiting for busy peers when a full trial no longer fits. 140 local tests
+and x64 Clippy passed. Next, check native lifecycle and repeat on the PC.
+
+[Same selector, two networks](ROUTING_RESEARCH.md#x64-selector-networks).
+The physical PC chose Flight (1,065 ms). A separate
+[hosted Windows run](https://github.com/aiwaki/slipstream/actions/runs/49405569136)
+chose Relay (225 ms). Both verified the full sticker and avatar with zero
+Geph, zero relay errors and restored routes. No live mid-session switch.
+
 [03:09, Windows x64](ROUTING_RESEARCH.md#x64-preview-repeat).
 [802713d84](https://github.com/aiwaki/slipstream/actions/runs/49404540627)
-retains proof times across driver cleanup and ordinary-only wins.
-143 system and 97 browser tests passed on Windows with both driver
-cleanups. In one adapter window on the physical PC, two clean profiles
-six seconds apart verified 58/58, all four animation proofs, 28 local
-connections, zero relay errors. Restored routes, verified settings and
-removed the test folder. Fresh DNS on the PC had 5+5 addresses with
-no overlap. Compare the same selector on a disposable Windows runner
-using the dedicated manual `discord_selector_only` input.
+passed 143 system and 97 browser tests with both driver cleanups.
+In one adapter window on the physical PC, two clean profiles six seconds
+apart verified 58/58, four animation proofs and 28 local connections.
+Fresh DNS on the PC had 5+5 addresses with no overlap.
 
 [02:59, Windows x64](ROUTING_RESEARCH.md#x64-preview-rolling).
 [5c2aac505](https://github.com/aiwaki/slipstream/actions/runs/49402672255)

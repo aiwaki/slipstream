@@ -44,8 +44,8 @@ target, persistence or use by `--start`. The selection covers one peer
 and uplink for this trial. Shut the observer before HTTP. Join relays
 before removing the adapter and checking both cleanup results.
 
-After the probes, wait up to 12 seconds only when the TCP table reports
-a busy destination. Abort on unreadable state or a changed uplink. Repeat
+After the probes, wait only while a full trial still fits in the oldest
+proof lifetime and only when the TCP table reports a busy destination. Abort on unreadable state or a changed uplink. Repeat
 the strict idle check immediately before routing. Hold one instance
 reservation through selection, Wintun, driver teardown and route checks.
 The internal `--trial-adaptive-parallel` uses the same two exclusive
@@ -104,7 +104,10 @@ uplink to order subsequent probes. Recheck the uplink before each new
 address. A failed or stale result stops further admissions. Drain the
 other worker and check the owner and routes even on error. Keep driver
 access serialized. Each distinct verified peer has one
-vote. If the last two distinct peers agree on a fallback, try it first
+vote. Order the observations by the instant each response was verified,
+including when driver cleanup finishes out of order. An older response
+cannot replace newer evidence for the same peer. If the last two distinct
+peers agree on a fallback, try it first
 among the alternatives, even if an older method was faster or had more
 wins. An ordinary win breaks that streak. Otherwise order alternatives
 by wins, then by shortest successful transfer, keeping the initial order
