@@ -1,5 +1,30 @@
 # Routing Research Notes
 
+<a id="x64-edge-preferred"></a>
+## Windows x64 · Independent verified addresses in Edge, December 15
+
+[6f3cf08dd](https://github.com/aiwaki/slipstream/actions/runs/49392671460)
+passed 130 native tests and both driver cleanup checks. Internal x64 SHA-256
+`348039c9a7e147e4b224222990a875f6aec56bfc99e1329b085af723f5b28637`.
+PowerShell on the PC rejected swapped, duplicate, missing and malformed
+addresses before the browser check.
+
+At 02:08–02:09 all ten transfers verified independently with Flight.
+The control used `-BothSites -PinCurrentAnswer` in a fresh Edge profile.
+The browser rendered all 29 public assets. Each sticker passed both
+SHA-256 and the alpha check for 25 frames. There were 14 exact connections,
+zero unclassified names, zero relay errors, no external zapret and no
+Geph. The observed encrypted reply totals were 588,434 for the CDN and
+581,283 for the mirror. Those totals were per name. The next control must
+also check the individual preferred addresses.
+
+This isolates a difference from [the default profile test](#x64-edge-pair).
+Changing resolution for this one Edge instance can also change the visible
+TLS name. This does not isolate a unique cause or establish that a normal
+Discord Desktop session worked. No user DNS, proxy or browser preferences
+changed. The adapter was removed, settings matched and the test folder
+was deleted. See `compare-edge29.log` and `cleanup-edge29.log`.
+
 <a id="x64-edge-pair"></a>
 ## Windows x64 · Both media sites in one Edge profile, December 15
 

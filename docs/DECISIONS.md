@@ -98,6 +98,16 @@ each name against its own DNS set. No shared decisions. Require at least
 browser proofs for the two original files. The byte counts alone cannot
 establish completeness. No additional domains or global settings.
 
+For a multi-address trial, use completed batches to order subsequent
+probes on the same host and uplink. Each distinct verified peer has one
+vote. Order the two alternatives by wins, then by shortest successful
+transfer, keeping the initial order on ties. The ordinary request always
+starts first. When at least two addresses agree on an alternative and
+no other method has won, give the ordinary request the fastest observed
+transfer time bounded to 125–650 ms before overlapping probes. Restore
+650 ms on disagreement or an ordinary win. Keep all probes and verdicts
+independent per address. Discard this history with the trial.
+
 For the diagnostic paired Edge control, rank complete verified transfers
 by measured transfer time within each site, preferring ordinary delivery
 on a tie. A pending probe waiting for the shared driver can leave the queue
@@ -106,6 +116,9 @@ Only `-BothSites -PinCurrentAnswer` may give the disposable Edge profile
 two per-name addresses after checking each against its own current Windows
 DNS set. Require both proofs. Preserve the unmodified default test and
 record its result separately. No system or installed-profile setting.
+Require per-address delivery for the selected pair. Two independent
+profiles must each decode both galleries and together deliver at least
+942,094 encrypted bytes per selected endpoint within the same window.
 
 <a id="windows-adapter-pressure"></a>
 ### 2026-12-15 — Windows Wintun send capacity

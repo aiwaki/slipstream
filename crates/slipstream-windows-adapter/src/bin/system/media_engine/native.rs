@@ -277,6 +277,7 @@ async fn select_one(
     cancel: &AtomicBool,
     site: Site,
     active: &tokio::sync::Mutex<bool>,
+    plan: super::ProbePlan,
 ) -> io::Result<(Option<super::Trial>, Duration, Instant)> {
     let check = || {
         let routes = base.unchanged(None);
@@ -318,7 +319,7 @@ async fn select_one(
             );
             Ok(sample)
         },
-        Duration::from_millis(650),
+        plan,
         active,
     )
     .await;
@@ -326,8 +327,10 @@ async fn select_one(
     cancelled(cancel)?;
     let _ = writeln!(
         io::stderr(),
-        "Public sticker selection {} ms",
-        started.elapsed().as_millis()
+        "Public sticker selection {} ms {site:?} relay head start {} ms first {:?}",
+        started.elapsed().as_millis(),
+        plan.head_start.as_millis(),
+        plan.trials[0]
     );
     Ok((choice, elapsed, Instant::now()))
 }
@@ -355,6 +358,7 @@ pub(crate) async fn select(
     let mut strategies = super::Strategies::default();
     let mut first_verified: Option<Instant> = None;
     let active = tokio::sync::Mutex::new(true);
+    let selection_start = Instant::now();
     // Let two ordinary head starts overlap without leaving any background
     // worker on error. Use join, never try_join, to await both cleanups.
     for batch in endpoints.chunks(2) {
@@ -362,7 +366,17 @@ pub(crate) async fn select(
         // Do not store two inline chains of TLS futures inside join!.
         // The native x64 entry thread has a 1 MiB stack, also used by
         // the executor, Windows and the certificate provider.
-        let one = |(site, peer)| Box::pin(select_one(dir, base, peer, cancel, site, &active));
+        let one = |(site, peer)| {
+            Box::pin(select_one(
+                dir,
+                base,
+                peer,
+                cancel,
+                site,
+                &active,
+                strategies.plan(site),
+            ))
+        };
         let results = match *batch {
             [a, b] => {
                 let (x, y) = tokio::join!(one(a), one(b));
@@ -387,6 +401,11 @@ pub(crate) async fn select(
             strategies.record(endpoint, selected, elapsed);
         }
     }
+    let _ = writeln!(
+        io::stderr(),
+        "Public sticker selection total {} ms",
+        selection_start.elapsed().as_millis()
+    );
     let idle_start = Instant::now();
     interruptible(
         cancel,
@@ -401,7 +420,8 @@ pub(crate) async fn select(
     );
     let ordinary_only = strategies.all_relay(endpoints)?;
     if endpoints.first().map(|e| e.0) != endpoints.last().map(|e| e.0) {
-        for (site, label) in [(Site::Cdn, "CDN"), (Site::Mirror, "Mirror")] {
+        for site in [Site::Cdn, Site::Mirror] {
+            let label = super::label(site);
             let preferred = strategies
                 .preferred(site)
                 .ok_or(io::ErrorKind::InvalidData)?;

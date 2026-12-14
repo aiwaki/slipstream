@@ -270,28 +270,19 @@ pub(super) async fn desktop(
     let desktop = gateway.desktop.as_ref().ok_or(io::ErrorKind::InvalidData)?;
     let [exact, other_ech, other_name, unknown] =
         desktop.hellos.each_ref().map(|n| n.load(Relaxed));
-    let totals: Vec<_> = desktop.peers.iter().map(|(_, n)| n.load(Relaxed)).collect();
     let _ = writeln!(
         io::stderr(),
-        "Desktop encrypted delivery by peer {totals:?}"
+        "Desktop TLS exact {exact} different outer ECH {other_ech} other name {other_name} unknown {unknown}"
     );
-    let _=writeln!(io::stderr(), "Desktop TLS exact {exact} different outer ECH {other_ech} other name {other_name} unknown {unknown}");
-    let mut delivery = String::new();
-    let mut enough = true;
-    for site in sites {
-        let delivered: u64 = desktop
+    // No browser data or hidden host guesses. The counters belong only
+    // to exact named endpoints verified by this trial before activation.
+    let (delivery, enough) = crate::media_engine::delivery_report(
+        sites,
+        desktop
             .peers
             .iter()
-            .filter(|((s, _), _)| s == site)
-            .map(|(_, n)| n.load(Relaxed))
-            .sum();
-        enough &= delivered >= media_check::SIZE as u64;
-        let label = match site {
-            Site::Cdn => "CDN",
-            Site::Mirror => "Mirror",
-        };
-        delivery.push_str(&format!("Adaptive desktop delivery {label} {delivered}\n"));
-    }
+            .map(|(endpoint, bytes)| (*endpoint, bytes.load(Relaxed))),
+    )?;
     let errors = gateway.count.failed.load(Relaxed);
     let report = format!("{delivery}Adaptive desktop TCP {tcp} local {local} Discord {discord} Geph {geo} relay errors {errors}");
     if discord == 0 || local < discord || tcp < local || geo != 0 || !enough || errors != 0 {

@@ -1,10 +1,14 @@
 #Requires -Version 5.1
 # Run once from the internal x64 bundle directory. The trial owns its cleanup.
-param([switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites)
+param([switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles)
 $ErrorActionPreference = 'Stop'
 if ($BothSites -and $MediaMirror) {
     throw 'Choose either -BothSites or -MediaMirror.'
 }
+if ($TwoProfiles -and !($BothSites -and $PinCurrentAnswer)) {
+    throw '-TwoProfiles requires -BothSites -PinCurrentAnswer.'
+}
+$profileCount = if ($TwoProfiles) { 2 } else { 1 }
 $exe = Get-Item -LiteralPath '.\slipstream-windows-system.exe'
 $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
 if (!(Test-Path -LiteralPath $edge -PathType Leaf)) { throw 'Microsoft Edge is missing.' }
@@ -15,7 +19,7 @@ $mirror = 'media.discordapp.net'
 
 # The ready address is not a per-site selection. Only use the two verified
 # preferences reported by this run, checked against their own DNS answers.
-function Get-PairedDnsRules([string[]]$Preferred, [string[]]$CdnAnswers, [string[]]$MirrorAnswers) {
+function Get-PairedDnsRules([string[]]$Preferred, [string[]]$CdnAnswers, [string[]]$MirrorAnswers, [hashtable]$Winners = @{}) {
     $pins = @{}
     foreach ($line in $Preferred) {
         if ($line -cnotmatch '\AAdaptive desktop preferred (CDN|Mirror) ([0-9]{1,3}(?:\.[0-9]{1,3}){3})\z') {
@@ -34,15 +38,31 @@ function Get-PairedDnsRules([string[]]$Preferred, [string[]]$CdnAnswers, [string
     if ($pins.Count -ne 2) { throw 'Expected one preferred IPv4 for each media site.' }
     if ($CdnAnswers -cnotcontains $pins.CDN) { throw 'Preferred CDN IPv4 missing from current CDN DNS answers.' }
     if ($MirrorAnswers -cnotcontains $pins.Mirror) { throw 'Preferred Mirror IPv4 missing from current Mirror DNS answers.' }
+    $Winners.CDN = $pins.CDN
+    $Winners.Mirror = $pins.Mirror
     return "MAP $cdn $($pins.CDN), MAP $mirror $($pins.Mirror)"
 }
 
+function Assert-PreferredDelivery([string[]]$Lines, [hashtable]$Winners, [int]$Minimum) {
+    foreach ($site in 'CDN', 'Mirror') {
+        $ip = $Winners[$site]
+        if (!$ip) { throw "No validated preferred $site IPv4." }
+        $prefix = "Adaptive desktop peer $site $ip "
+        $rows = @($Lines -clike "$prefix*")
+        $pattern = '\A' + [regex]::Escape($prefix) + '([0-9]+)\z'
+        if ($rows.Count -ne 1 -or $rows[0] -cnotmatch $pattern -or [uint64]$Matches[1] -lt $Minimum) {
+            throw "Missing or insufficient delivery on the preferred $site IPv4."
+        }
+    }
+}
+
 <#
-Offline check: run just the two host assignments and function above, then:
+Offline check: run just the two host assignments and functions above, then:
 $a = '192.0.2.1'
 $b = '192.0.2.2'
 $pair = @("Adaptive desktop preferred Mirror $b", "Adaptive desktop preferred CDN $a")
-if ((Get-PairedDnsRules $pair $a $b) -cne "MAP $cdn $a, MAP $mirror $b") { throw 'Wrong rules' }
+$pins = @{}
+if ((Get-PairedDnsRules $pair $a $b $pins) -cne "MAP $cdn $a, MAP $mirror $b") { throw 'Wrong rules' }
 function Assert-PairRejected($rows, $first, $second) {
     try { $null = Get-PairedDnsRules $rows $first $second } catch { return }
     throw 'Accepted a mismatched or invalid pair'
@@ -52,6 +72,15 @@ Assert-PairRejected ($pair + $pair[1]) $a $b
 Assert-PairRejected @($pair[0]) $a $b
 Assert-PairRejected @($pair[0], 'Adaptive desktop preferred CDN 192.0.2.999') '192.0.2.999' $b
 Assert-PairRejected @($pair[0], 'Adaptive desktop preferred CDN 192.0.2.01') '192.0.2.01' $b
+$rows = @("Adaptive desktop peer CDN $a 942094", "Adaptive desktop peer Mirror $b 942094")
+Assert-PreferredDelivery ($rows + "Adaptive desktop peer CDN $b 10") $pins 942094
+function Assert-DeliveryRejected($sample) {
+    try { Assert-PreferredDelivery $sample $pins 942094 } catch { return }
+    throw 'Accepted an incomplete or duplicate preferred peer report'
+}
+Assert-DeliveryRejected ($rows + $rows[0])
+Assert-DeliveryRejected @($rows[0], "Adaptive desktop peer Mirror $a 942094")
+Assert-DeliveryRejected @($rows[0], "Adaptive desktop peer Mirror $b 942093")
 #>
 
 if ($BothSites) {
@@ -150,7 +179,7 @@ function untilDecoded(task, paired = false) {
 }
 
 // A partial APNG may fire onload. Both proofs must use the rendered bytes.
-function verifyPack(png, pack, proof) {
+async function verifyPack(png, pack, proof) {
     proof.proof = "http-" + png.status + "-bytes-" + png.responseText.length;
     if (png.status !== 200 || png.responseText.length !== 471047) return;
     const bytes = Uint8Array.from(png.responseText, c => c.charCodeAt(0));
@@ -162,8 +191,9 @@ function verifyPack(png, pack, proof) {
             proof.proof = hex === "3e8aec79eb0b30189b134dda40c227b64eb18cc0663e70dd9057c11885eebf4c"
                 ? "verified" : "hash-mismatch";
         });
-        untilDecoded(Promise.all([fullHash,verifyAnimation(bytes,proof)]).catch(() => {proof.frames = "error";}));
+        const checked = Promise.all([fullHash,verifyAnimation(bytes,proof)]).catch(() => {proof.frames = "error";});
         pack.src = URL.createObjectURL(new Blob([bytes], {type:"image/png"}));
+        return checked;
     }
 }
 
@@ -176,7 +206,7 @@ if (sites.length) {
         png.overrideMimeType("text/plain; charset=x-user-defined");
         png.timeout = 12000;
         await new Promise(resolve => { png.onloadend = resolve; png.send(); });
-        verifyPack(png, pack, site.dataset);
+        return verifyPack(png, pack, site.dataset);
     });
     untilDecoded(Promise.allSettled(transfers), true);
 } else {
@@ -185,7 +215,7 @@ if (sites.length) {
     png.open("GET", pack.dataset.src, false);
     png.overrideMimeType("text/plain; charset=x-user-defined");
     png.send();
-    verifyPack(png, pack, document.body.dataset);
+    untilDecoded(verifyPack(png, pack, document.body.dataset));
 }
 </script></body>
 '@
@@ -210,7 +240,8 @@ function Test-SiteDom([string]$Dom, [int]$AvatarCount, [string]$Site = '') {
         $proof -ceq 'verified' -and $frames -ceq 'verified-25')
 }
 
-function Invoke-AdaptiveEdge([string]$Peer, [Diagnostics.Process]$Owner, [string[]]$Preferred) {
+function Invoke-AdaptiveEdge([string]$Peer, [Diagnostics.Process]$Owner, [string[]]$Preferred, [hashtable]$Winners) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     if ($BothSites) {
         $first = [Net.Dns]::GetHostAddressesAsync($cdn)
         $second = [Net.Dns]::GetHostAddressesAsync($mirror)
@@ -221,7 +252,7 @@ function Invoke-AdaptiveEdge([string]$Peer, [Diagnostics.Process]$Owner, [string
             throw 'Reported IPv4 missing from both media DNS answers.'
         }
         if ($PinCurrentAnswer) {
-            $rules = Get-PairedDnsRules $Preferred $first.Result.IPAddressToString $second.Result.IPAddressToString
+            $rules = Get-PairedDnsRules $Preferred $first.Result.IPAddressToString $second.Result.IPAddressToString $Winners
         }
     } else {
         $lookup = [Net.Dns]::GetHostAddressesAsync($assetHost)
@@ -230,55 +261,84 @@ function Invoke-AdaptiveEdge([string]$Peer, [Diagnostics.Process]$Owner, [string
         }
     }
     $root = Join-Path ([IO.Path]::GetTempPath()) ('Slipstream-Edge-' + [guid]::NewGuid().ToString('N'))
+    $runs = @()
     $null = New-Item -ItemType Directory -Path $root
     try {
         $page = Join-Path $root 'media.html'
         [IO.File]::WriteAllText($page, $html)
-        $options = @("--user-data-dir=""$root\profile""", '--no-first-run', '--no-default-browser-check',
+        $options = @('--no-first-run', '--no-default-browser-check',
             '--disable-background-mode', '--disable-background-networking', '--disable-sync',
             '--headless=new', '--dump-dom', '--timeout=13000')
         if ($PinCurrentAnswer) {
             if (!$BothSites) { $rules = "MAP $assetHost $Peer" }
             $options += "--host-resolver-rules=""$rules"""
         }
-        Write-Host "Edge DNS pin $([bool]$PinCurrentAnswer)"
         $options += ([Uri]::new($page)).AbsoluteUri
-        $start = [Diagnostics.ProcessStartInfo]::new($edge, ($options -join ' '))
-        $start.UseShellExecute = $false
-        $start.RedirectStandardOutput = $true
-        $start.RedirectStandardError = $true
-        if ($Owner.HasExited) { throw 'Adaptive desktop exited before Edge startup.' }
-        $browser = [Diagnostics.Process]::Start($start)
-        try {
-            $output = $browser.StandardOutput.ReadToEndAsync()
-            $diagnostics = $browser.StandardError.ReadToEndAsync()
-            if (!$browser.WaitForExit(22000)) {
-                $browser.Kill()
-                [void]$browser.WaitForExit(2000)
-                throw 'Edge media check timed out.'
+        # Launch both cold profiles before waiting for either. DNS, browser
+        # startup and output collection must fit the owner's 26-second window.
+        $deadline = [Math]::Min(25000, 22000 + [int]$clock.ElapsedMilliseconds)
+        for ($index = 1; $index -le $profileCount; $index++) {
+            Write-Host "Edge DNS pin $([bool]$PinCurrentAnswer)"
+            $arguments = @("--user-data-dir=""$root\profile-$index""") + $options
+            $start = [Diagnostics.ProcessStartInfo]::new($edge, ($arguments -join ' '))
+            $start.UseShellExecute = $false
+            $start.RedirectStandardOutput = $true
+            $start.RedirectStandardError = $true
+            if ($Owner.HasExited) { throw 'Adaptive desktop exited before Edge startup.' }
+            if ($clock.ElapsedMilliseconds -ge $deadline) { throw 'Edge startup timed out.' }
+            $run = [pscustomobject]@{ Browser = $null; Output = $null; Diagnostics = $null }
+            $run.Browser = [Diagnostics.Process]::Start($start)
+            $runs += $run
+            $run.Output = $run.Browser.StandardOutput.ReadToEndAsync()
+            $run.Diagnostics = $run.Browser.StandardError.ReadToEndAsync()
+        }
+        $failures = @()
+        foreach ($run in $runs) {
+            $browser = $run.Browser
+            $remaining = [Math]::Max(0, $deadline - [int]$clock.ElapsedMilliseconds)
+            if (!$browser.WaitForExit($remaining)) {
+                $failures += 'Edge media check timed out.'
+                continue
             }
             if ($Owner.HasExited) { throw 'Adaptive desktop exited before Edge finished.' }
-            if ($browser.ExitCode -ne 0 -or !$output.Wait(2000) -or !$diagnostics.Wait(2000)) {
-                throw "Edge did not finish its DOM dump (exit $($browser.ExitCode))."
+            $remaining = [Math]::Max(0, $deadline - [int]$clock.ElapsedMilliseconds)
+            $streams = [Threading.Tasks.Task[]]@($run.Output, $run.Diagnostics)
+            if ($browser.ExitCode -ne 0 -or ![Threading.Tasks.Task]::WaitAll($streams, $remaining)) {
+                $failures += "Edge did not finish its DOM dump (exit $($browser.ExitCode))."
+                continue
             }
-            $dom = $output.Result
+            $dom = $run.Output.Result
             if ($BothSites) {
                 $cdnOk = Test-SiteDom $dom 3 'CDN'
                 $mirrorOk = Test-SiteDom $dom 0 'Mirror'
-                if (!$cdnOk -or !$mirrorOk) { throw 'Edge did not verify both public media galleries.' }
+                if (!$cdnOk -or !$mirrorOk) { $failures += 'Edge did not verify both public media galleries.' }
             } elseif (!(Test-SiteDom $dom $expectedAvatars)) {
                 throw "Edge did not verify all $($expectedAvatars + 13) public images."
             }
-        } finally {
-            $browser.Dispose()
         }
+        if ($failures.Count) { throw ($failures -join ' ') }
     } finally {
+        # Only the disposable browser processes are ours to terminate.
+        $stillRunning = $false
+        foreach ($run in $runs) {
+            $browser = $run.Browser
+            try {
+                if (!$browser.HasExited) {
+                    $browser.Kill()
+                    if (!$browser.WaitForExit(2000)) { $stillRunning = $true }
+                }
+            } catch {
+                if (!$browser.HasExited) { $stillRunning = $true }
+            } finally {
+                $browser.Dispose()
+            }
+        }
         # Helpers may briefly retain files in this unique profile after browser exit.
         for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath $root); $i++) {
             Remove-Item -LiteralPath $root -Force -Recurse -ErrorAction SilentlyContinue
             if (Test-Path -LiteralPath $root) { Start-Sleep -Milliseconds 150 }
         }
-        if (Test-Path -LiteralPath $root) { throw 'Temporary Edge profile cleanup failed.' }
+        if ($stillRunning -or (Test-Path -LiteralPath $root)) { throw 'Temporary Edge profile cleanup failed.' }
     }
 }
 
@@ -290,6 +350,7 @@ $start.RedirectStandardError = $true
 $pending = $null
 $tail = $null
 $preferred = @()
+$winners = @{}
 $client = [Diagnostics.Process]::Start($start)
 try {
     $errors = $client.StandardError.ReadToEndAsync()
@@ -311,7 +372,7 @@ try {
         } until ($line -cmatch '^Adaptive desktop ready ([0-9]{1,3}(?:\.[0-9]{1,3}){3})$')
         $peer = $Matches[1]
         $tail = $client.StandardOutput.ReadToEndAsync()
-        Invoke-AdaptiveEdge $peer $client $preferred
+        Invoke-AdaptiveEdge $peer $client $preferred $winners
     } catch {
         Write-Host "Adaptive desktop smoke failed. $($_.Exception.Message)"
         throw
@@ -345,13 +406,15 @@ try {
                 throw 'Unexpected preferred media address after readiness.'
             }
             if ($reports[0] -cnotmatch ' relay errors 0$') { throw 'Paired test reported relay errors.' }
+            $minimum = 471047 * $profileCount
             foreach ($site in 'CDN', 'Mirror') {
                 $delivery = @($lines -clike "Adaptive desktop delivery $site *")
                 if ($delivery.Count -ne 1 -or $delivery[0] -cnotmatch "^Adaptive desktop delivery $site ([0-9]+)$" -or
-                    [uint64]$Matches[1] -lt 471047) {
+                    [uint64]$Matches[1] -lt $minimum) {
                     throw "Missing or insufficient adaptive desktop delivery for $site."
                 }
             }
+            if ($PinCurrentAnswer) { Assert-PreferredDelivery $lines $winners $minimum }
         }
     }
 } finally {

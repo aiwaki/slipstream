@@ -3,13 +3,19 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
+[02:08–02:09, paired control](ROUTING_RESEARCH.md#x64-edge-preferred).
+[6f3cf08dd](https://github.com/aiwaki/slipstream/actions/runs/49392671460)
+passed 130 native Windows tests and both driver cleanup checks. The PC
+loaded 29/29 in one clean Edge profile with the two preferred addresses.
+Check two concurrent cold profiles, delivery on the exact selected peers
+and the new adaptive probe ordering. Default DNS and Discord Desktop open.
+
 [02:00–02:01, two-site Edge](ROUTING_RESEARCH.md#x64-edge-pair).
 [7530cc7aa](https://github.com/aiwaki/slipstream/actions/runs/49391083185)
 passed 127 native tests and both driver cleanup checks. The PC completed
 all ten probes after the [stack fix](ROUTING_RESEARCH.md#x64-edge-stack).
 Default Edge loaded the mirror 13/13, CDN 0/16. Original routes and
-settings restored, test directory removed. Compare a clean profile using
-each site's fastest verified answer. No ordinary desktop claim.
+settings restored, test directory removed. No ordinary desktop claim.
 
 Earlier controls on the PC with [one answer](ROUTING_RESEARCH.md#x64-edge-hosts)
 and [five addresses](ROUTING_RESEARCH.md#x64-edge-set) showed the same

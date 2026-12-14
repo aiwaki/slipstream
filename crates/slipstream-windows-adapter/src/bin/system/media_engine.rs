@@ -78,6 +78,47 @@ pub(crate) fn routes_for(endpoints: &[Endpoint]) -> io::Result<Vec<SocketAddrV4>
     Ok(routes)
 }
 
+// Publish the original verified public destinations only. In particular
+// the sum for a site cannot prove delivery on its preferred address.
+pub(super) fn delivery_report(
+    sites: &[Site],
+    peers: impl Iterator<Item = (Endpoint, u64)>,
+) -> io::Result<(String, bool)> {
+    use std::fmt::Write as _;
+    let mut totals = std::collections::BTreeMap::new();
+    let mut report = String::new();
+    for ((site, peer), bytes) in peers {
+        let total = totals.entry(site).or_insert(0_u64);
+        *total = total.checked_add(bytes).ok_or(io::ErrorKind::InvalidData)?;
+        if sites.len() > 1 {
+            writeln!(
+                report,
+                "Adaptive desktop peer {} {} {bytes}",
+                label(site),
+                peer.ip()
+            )
+            .map_err(io::Error::other)?;
+        }
+    }
+    if sites.is_empty() || !totals.keys().eq(sites) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut enough = true;
+    for (site, bytes) in totals {
+        enough &= bytes >= crate::media_check::SIZE as u64;
+        writeln!(report, "Adaptive desktop delivery {} {bytes}", label(site))
+            .map_err(io::Error::other)?;
+    }
+    Ok((report, enough))
+}
+
+fn label(site: Site) -> &'static str {
+    match site {
+        Site::Cdn => "CDN",
+        Site::Mirror => "Mirror",
+    }
+}
+
 // A failed qualification still requires every owner's post-check.
 // Preserve a concrete error from either leg, including cleanup failures.
 fn finish_batch<T>(results: Vec<io::Result<T>>, checked: io::Result<()>) -> io::Result<Vec<T>> {
@@ -128,6 +169,21 @@ enum Decision {
     Engine(Trial),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ProbePlan {
+    head_start: Duration,
+    trials: [Trial; 2],
+}
+
+impl Default for ProbePlan {
+    fn default() -> Self {
+        Self {
+            head_start: Duration::from_millis(650),
+            trials: [Trial::Flight, Trial::Original],
+        }
+    }
+}
+
 #[derive(Default)]
 struct Strategies(std::collections::BTreeMap<Endpoint, (Decision, Duration)>);
 
@@ -148,6 +204,43 @@ impl Strategies {
             .map(|((_, addr), (decision, elapsed))| (*elapsed, *decision != Decision::Relay, *addr))
             .min()
             .map(|(_, _, peer)| peer)
+    }
+
+    // An earlier peer can shorten the search, never certify a sibling.
+    // Count one vote per verified address within this exact name and
+    // uplink. The table is discarded when this trial ends or fails.
+    fn plan(&self, site: Site) -> ProbePlan {
+        let mut plan = ProbePlan::default();
+        let mut votes = [0usize; 2];
+        let mut ordinary = false;
+        let mut fastest = [Duration::MAX; 2];
+        for (&(s, _), &(decision, elapsed)) in &self.0 {
+            if s != site {
+                continue;
+            }
+            let slot = match decision {
+                Decision::Relay => {
+                    ordinary = true;
+                    continue;
+                }
+                Decision::Engine(Trial::Flight) => 0,
+                Decision::Engine(Trial::Original) => 1,
+            };
+            votes[slot] += 1;
+            fastest[slot] = fastest[slot].min(elapsed);
+        }
+        let score = |i: usize| (votes[i], std::cmp::Reverse(fastest[i]));
+        if score(1) > score(0) {
+            plan.trials.reverse();
+        }
+        // Only accelerate when two different addresses agree and no
+        // ordinary transfer has won. The ordinary socket stays in the race.
+        if !ordinary && votes[0].min(votes[1]) == 0 && votes[0].max(votes[1]) >= 2 {
+            plan.head_start = fastest[0]
+                .min(fastest[1])
+                .clamp(Duration::from_millis(125), plan.head_start);
+        }
+        plan
     }
 
     fn trial(&self, endpoint: Endpoint) -> Option<Trial> {
@@ -399,19 +492,19 @@ impl ProbePurpose {
 async fn choose_with_gate(
     relay: impl std::future::Future<Output = io::Result<Sample>>,
     mut measure: impl AsyncFnMut(Trial) -> io::Result<Sample>,
-    head_start: Duration,
+    plan: ProbePlan,
     active: &tokio::sync::Mutex<bool>,
 ) -> io::Result<(Option<Trial>, Duration)> {
     let mut relay = std::pin::pin!(relay);
     let mut pending = true;
-    if let Ok(result) = tokio::time::timeout(head_start, &mut relay).await {
+    if let Ok(result) = tokio::time::timeout(plan.head_start, &mut relay).await {
         pending = false;
         let sample = result?;
         if sample.response.is_ok() {
             return Ok((None, sample.elapsed));
         }
     }
-    for trial in [Trial::Flight, Trial::Original] {
+    for trial in plan.trials {
         // Waiting for another address to release its driver owns no
         // resources. A late ordinary winner can still leave the queue.
         let mut healthy = tokio::select! {
@@ -495,6 +588,34 @@ mod tests {
 
     fn address(last: u8) -> SocketAddrV4 {
         SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, last), 443)
+    }
+
+    #[test]
+    fn report_separates_shared_ips_and_short_mirror_delivery() {
+        let a = address(1);
+        let b = address(2);
+        let sites = [Site::Cdn, Site::Mirror];
+        let counts = [
+            ((Site::Cdn, a), 0),
+            ((Site::Cdn, b), 942_094),
+            ((Site::Mirror, a), 471_046),
+        ];
+        let (report, enough) = delivery_report(&sites, counts.into_iter()).unwrap();
+        assert!(!enough);
+        assert_eq!(
+            report.lines().collect::<Vec<_>>(),
+            [
+                "Adaptive desktop peer CDN 1.1.1.1 0",
+                "Adaptive desktop peer CDN 1.1.1.2 942094",
+                "Adaptive desktop peer Mirror 1.1.1.1 471046",
+                "Adaptive desktop delivery CDN 942094",
+                "Adaptive desktop delivery Mirror 471046",
+            ]
+        );
+        assert!(delivery_report(&sites, counts[..2].iter().copied()).is_err());
+        let (single, enough) = delivery_report(&sites[..1], counts[..2].iter().copied()).unwrap();
+        assert!(enough);
+        assert_eq!(single, "Adaptive desktop delivery CDN 942094\n");
     }
 
     #[test]
@@ -616,9 +737,17 @@ mod tests {
         measure: impl AsyncFnMut(Trial) -> io::Result<Sample>,
         head_start: Duration,
     ) -> io::Result<Option<Trial>> {
-        choose_with_gate(relay, measure, head_start, &tokio::sync::Mutex::new(true))
-            .await
-            .map(|(trial, _)| trial)
+        choose_with_gate(
+            relay,
+            measure,
+            ProbePlan {
+                head_start,
+                ..Default::default()
+            },
+            &tokio::sync::Mutex::new(true),
+        )
+        .await
+        .map(|(trial, _)| trial)
     }
 
     #[test]
@@ -639,6 +768,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn learned_order_changes_on_a_full_success_but_never_skips_verification() {
+        let mut history = Strategies::default();
+        let site = Site::Cdn;
+        let mut observed = Vec::new();
+        let gate = tokio::sync::Mutex::new(true);
+        // First peer only works with Original. Next peer tries that first.
+        // On the third it fails, so Flight must still be tried.
+        for (ip, winner) in [
+            (1, Trial::Original),
+            (2, Trial::Original),
+            (3, Trial::Flight),
+        ] {
+            let plan = history.plan(site);
+            assert_eq!(history.trial((site, address(ip))), None);
+            assert_eq!(history.plan(Site::Mirror), ProbePlan::default());
+            assert_eq!(
+                plan.head_start,
+                Duration::from_millis(if ip == 3 { 330 } else { 650 })
+            );
+            let (selected, time) = choose_with_gate(
+                async { sample(false) },
+                async |trial| {
+                    observed.push((ip, trial));
+                    let mut transfer = sample(trial == winner)?;
+                    transfer.elapsed = Duration::from_millis(330);
+                    Ok(transfer)
+                },
+                plan,
+                &gate,
+            )
+            .await
+            .unwrap();
+            assert_eq!(selected, Some(winner));
+            history.record((site, address(ip)), selected, time);
+        }
+        assert_eq!(
+            observed,
+            [
+                (1, Trial::Flight),
+                (1, Trial::Original),
+                (2, Trial::Original),
+                (3, Trial::Original),
+                (3, Trial::Flight)
+            ]
+        );
+        assert_eq!(
+            history.plan(site).head_start,
+            ProbePlan::default().head_start
+        );
+        assert!(choose_with_gate(
+            async { sample(false) },
+            async |_| sample(false),
+            history.plan(site),
+            &gate
+        )
+        .await
+        .is_err());
+        assert_eq!(Strategies::default().plan(site), ProbePlan::default());
+    }
+
+    #[tokio::test]
+    async fn ordinary_can_recover_after_a_run_of_alternative_wins() {
+        let mut history = Strategies::default();
+        for n in 1..=2 {
+            history.record(
+                (Site::Mirror, address(n)),
+                Some(Trial::Original),
+                Duration::from_millis(10),
+            );
+        }
+        let plan = history.plan(Site::Mirror);
+        assert_eq!(plan.head_start, Duration::from_millis(125));
+        let (choice, elapsed) = choose_with_gate(
+            async { sample(true) },
+            async |_| panic!("unnecessary fallback"),
+            plan,
+            &tokio::sync::Mutex::new(true),
+        )
+        .await
+        .unwrap();
+        assert_eq!(choice, None);
+        history.record((Site::Mirror, address(3)), choice, elapsed);
+        assert_eq!(
+            history.plan(Site::Mirror).head_start,
+            ProbePlan::default().head_start
+        );
+    }
+
+    #[tokio::test]
     async fn late_ordinary_success_exits_a_busy_queue_without_a_second_get() {
         use tokio::sync::{Mutex, Notify};
         let gate = Mutex::new(true);
@@ -652,7 +870,10 @@ mod tests {
                 Ok(result)
             },
             async |_| panic!("no second GET required"),
-            Duration::ZERO,
+            ProbePlan {
+                head_start: Duration::ZERO,
+                ..Default::default()
+            },
             &gate
         ));
         assert!(tokio::time::timeout(Duration::from_millis(20), &mut run)
@@ -673,7 +894,10 @@ mod tests {
         let error = choose_with_gate(
             async { sample(false) },
             async |_| Err(io::Error::other("cleanup failed")),
-            Duration::ZERO,
+            ProbePlan {
+                head_start: Duration::ZERO,
+                ..Default::default()
+            },
             &gate,
         )
         .await
@@ -682,7 +906,10 @@ mod tests {
         assert!(choose_with_gate(
             async { sample(false) },
             async |_| panic!("another attempt after fatal cleanup failure"),
-            Duration::ZERO,
+            ProbePlan {
+                head_start: Duration::ZERO,
+                ..Default::default()
+            },
             &gate
         )
         .await
