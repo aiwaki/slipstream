@@ -2,11 +2,13 @@
 //! fixed public fixtures are requested. Defer console output until cleanup.
 use super::*;
 use crate::{media_check, stack::MediaScope};
-use tokio::net::TcpSocket;
+use tokio::{net::TcpSocket, sync::Barrier};
 
 pub(super) struct Report {
     sticker: Sample,
-    avatar: Sample,
+    second: Sample,
+    parallel: bool,
+    ordinary_relay: bool,
     connected: u64,
     discord: u64,
     local: u64,
@@ -19,12 +21,26 @@ pub(super) struct Report {
 impl Report {
     pub(super) fn print(self) -> io::Result<()> {
         let mut out = io::stdout().lock();
-        writeln!(out, "Wintun /32 | TCP {} local {} Discord {} Geph {} | TLS record deadline {} socket timeout {} partial EOF {}",
-            self.connected, self.local, self.discord, self.geo, self.record_timeouts, self.socket_record_timeouts, self.partial_eof)?;
-        for (name, size, sample) in [
-            ("Sticker", media_check::SIZE, &self.sticker),
-            ("Avatar", media_check::AVATAR_SIZE, &self.avatar),
-        ] {
+        write!(
+            out,
+            "Wintun /32 | TCP {} local {} Discord {} Geph {}",
+            self.connected, self.local, self.discord, self.geo
+        )?;
+        if self.ordinary_relay {
+            writeln!(
+                out,
+                " | TLS record deadline {} socket timeout {} partial EOF {}",
+                self.record_timeouts, self.socket_record_timeouts, self.partial_eof
+            )?;
+        } else {
+            writeln!(out, " | TLS relay counters N/A")?;
+        }
+        let second = if self.parallel {
+            ("Sticker 2", media_check::SIZE, &self.second)
+        } else {
+            ("Avatar", media_check::AVATAR_SIZE, &self.second)
+        };
+        for (name, size, sample) in [("Sticker", media_check::SIZE, &self.sticker), second] {
             write!(out, "{name} {} ms | ", sample.elapsed.as_millis())?;
             match &sample.response {
                 Ok(()) => writeln!(out, "{size} bytes, SHA-256 verified")?,
@@ -37,7 +53,7 @@ impl Report {
             ));
         }
         self.sticker.response?;
-        self.avatar.response
+        self.second.response
     }
 }
 
@@ -55,6 +71,7 @@ async fn measure(
     (socket, source): (TcpSocket, SocketAddrV4),
     peer: SocketAddrV4,
     sticker: bool,
+    ready: Option<&Barrier>,
 ) -> Sample {
     let mut progress = media_check::CheckProgress::default();
     let start = Instant::now();
@@ -66,6 +83,9 @@ async fn measure(
             || stream.peer_addr()? != SocketAddr::V4(peer)
         {
             return Err(io::Error::other("Unexpected Wintun client endpoint"));
+        }
+        if let Some(b) = ready {
+            b.wait().await;
         }
         if sticker {
             media_check::fetch(stream, &mut progress).await
@@ -87,16 +107,17 @@ pub(super) async fn trial(
     base: &Baseline,
     mut gateway: Gateway,
     peer: SocketAddrV4,
+    parallel: bool,
 ) -> io::Result<Report> {
     let sticker = reserve()?;
-    let avatar = reserve()?;
+    let second = reserve()?;
     // Keep each exclusive port reserved even if its connect fails, times out
     // or the first download finishes long before the second.
     let _ports = [
         socket2::SockRef::from(&sticker.0).try_clone()?,
-        socket2::SockRef::from(&avatar.0).try_clone()?,
+        socket2::SockRef::from(&second.0).try_clone()?,
     ];
-    if sticker.1 == avatar.1
+    if sticker.1 == second.1
         || gateway.geph
         || base.prefixes.as_slice() != [crate::routes::Net(*peer.ip(), 32)]
     {
@@ -104,7 +125,7 @@ pub(super) async fn trial(
     }
     gateway.media_scope = Some(MediaScope {
         peer,
-        sources: [sticker.1, avatar.1],
+        sources: [sticker.1, second.1],
     });
     let gateway = Arc::new(gateway);
     let index = tun.index();
@@ -116,16 +137,25 @@ pub(super) async fn trial(
     tun.add_route(*peer.ip(), 32)?;
     base.unchanged(Some(index))?;
     let requests = async {
-        let first = measure(sticker, peer, true).await;
+        if parallel {
+            // Require both reserved Wintun connections to be established
+            // before starting either public download.
+            let ready = Barrier::new(2);
+            return Ok(tokio::join!(
+                measure(sticker, peer, true, Some(&ready)),
+                measure(second, peer, true, Some(&ready))
+            ));
+        }
+        let first = measure(sticker, peer, true, None).await;
         base.unchanged(Some(index))?;
         if done(stop) {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        let second = measure(avatar, peer, false).await;
+        let second = measure(second, peer, false, None).await;
         io::Result::Ok((first, second))
     };
     let mut driver = std::pin::pin!(pump(tun, base, gateway.clone(), stop));
-    let (sticker, avatar) = tokio::select! {
+    let (sticker, second) = tokio::select! {
         biased;
         result = &mut driver => {
             result?;
@@ -145,7 +175,12 @@ pub(super) async fn trial(
     let ends = gateway.session.relay_ends();
     Ok(Report {
         sticker,
-        avatar,
+        second,
+        parallel,
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        ordinary_relay: gateway.verified.is_none(),
+        #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
+        ordinary_relay: true,
         connected: gateway.count.connected.load(Relaxed),
         discord: gateway.count.discord.load(Relaxed),
         local: gateway.count.local.load(Relaxed),

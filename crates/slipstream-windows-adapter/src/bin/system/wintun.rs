@@ -185,7 +185,10 @@ impl Tun {
     pub(super) fn open(artifacts: &Path) -> io::Result<Self> {
         check_architecture(&crate::Mode::Start)?;
         require_elevation()?;
-        let instance = acquire(INSTANCE)?;
+        Self::open_reserved(artifacts, acquire(INSTANCE)?)
+    }
+
+    pub(super) fn open_reserved(artifacts: &Path, instance: OwnedHandle) -> io::Result<Self> {
         let pinned = api::admit(artifacts)?;
         interface::check_address()?;
         let api = Api::load(pinned)?;

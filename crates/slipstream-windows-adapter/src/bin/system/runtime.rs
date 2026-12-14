@@ -760,7 +760,11 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     }
     let sticker_trial = opts.mode == Mode::TrialDiscordMedia;
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    let sticker_trial = sticker_trial || opts.mode == Mode::TrialAdaptiveMedia;
+    let parallel = matches!(opts.mode, Mode::TrialAdaptiveMedia { parallel: true });
+    #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
+    let parallel = false;
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let sticker_trial = sticker_trial || matches!(opts.mode, Mode::TrialAdaptiveMedia { .. });
     let (base, trial_peer) = if sticker_trial {
         let dest = runtime.block_on(async { timeout(MEDIA_CONNECT, media_target()).await? })?;
         (base.for_sticker(dest)?, Some(dest))
@@ -772,8 +776,8 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    let (gateway, lease) = if opts.mode == Mode::TrialAdaptiveMedia {
-        let _instance = Tun::exclusive_check()?;
+    let (gateway, lease, reservation) = if matches!(opts.mode, Mode::TrialAdaptiveMedia { .. }) {
+        let instance = Tun::exclusive_check()?;
         let peer = trial_peer.ok_or(io::ErrorKind::InvalidInput)?;
         let mut gateway = gateway;
         gateway
@@ -791,13 +795,24 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
             "Selected public media strategy {}",
             if lease.is_some() { "Flight" } else { "Relay" }
         );
-        (gateway, lease)
+        (gateway, lease, Some(instance))
     } else {
-        (gateway, None)
+        (gateway, None, None)
     };
     let open = if CANCEL.load(Relaxed) {
         Err(io::ErrorKind::Interrupted.into())
     } else {
+        // Keep the original reservation until after driver cleanup and
+        // route verification, including when opening the adapter fails.
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        if let Some(instance) = reservation.as_ref() {
+            instance
+                .try_clone()
+                .and_then(|held| Tun::open_reserved(dir, held))
+        } else {
+            Tun::open(dir)
+        }
+        #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
         Tun::open(dir)
     };
     let mut measurements = None;
@@ -807,7 +822,8 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
             let run = async {
                 base.before_routes(tun.index())?;
                 if let Some(peer) = trial_peer {
-                    measurements = Some(wintun_media::trial(&mut tun, &base, gateway, peer).await?);
+                    measurements =
+                        Some(wintun_media::trial(&mut tun, &base, gateway, peer, parallel).await?);
                     return Ok(());
                 }
                 for &crate::routes::Net(ip, len) in &base.prefixes {

@@ -1,5 +1,23 @@
 # Routing Research Notes
 
+<a id="x64-auto-trial"></a>
+## Windows x64 · Automatic strategy selection, December 15
+
+At 00:36 on the physical PC, [2bde7f415](https://github.com/aiwaki/slipstream/actions/runs/49374042678)
+passed native driver cleanup on both exits. Over SSH, the ordinary
+relay did not complete in 5,599 ms. The candidate returned the verified
+471,047-byte sticker in 231 ms. Windows then failed the idle-peer check
+before the adapter opened. A later snapshot was idle. The earlier check
+did not distinguish a closing connection from other active connections
+or a table error. The route and settings digest remained unchanged.
+
+A separate learning regression affects ordinary browser and system mode.
+When the same peer repeatedly delivered 300 KiB and then failed,
+provisional progress cleared the failed-peer history each time. That
+could renew one same-mode retry indefinitely. Track that retry across
+provisional address hints, and test two complete mode sweeps, a parallel
+transfer and an old ticket. Small replies cannot renew the preference.
+
 <a id="x64-first-flight"></a>
 ## Windows x64 · Standalone full sticker, December 15
 

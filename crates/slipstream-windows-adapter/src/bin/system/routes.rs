@@ -83,17 +83,17 @@ pub(super) fn sticker_route(
 // IPv4 BASIC_CONNECTIONS is a DWORD count followed by five DWORDs per
 // connection. uplink.rs checks the offsets against the Windows bindings.
 // Match every port, including the peer of an inbound remote desktop session.
-pub(super) fn sticker_tcp_idle(ip: Ipv4Addr, words: &[u32]) -> bool {
-    let Some((&count, data)) = words.split_first() else {
-        return false;
-    };
+pub(super) fn sticker_tcp_idle(ip: Ipv4Addr, words: &[u32]) -> Option<bool> {
+    let (&count, data) = words.split_first()?;
     let rows = data.chunks_exact(5);
     if count as usize > rows.len() {
-        return false;
+        return None;
     }
     let remote = u32::from_ne_bytes(ip.octets());
-    rows.take(count as usize)
-        .all(|row| row[3] != remote || matches!(row[0], 1 | 11)) // CLOSED, TIME_WAIT
+    Some(
+        rows.take(count as usize)
+            .all(|row| row[3] != remote || matches!(row[0], 1 | 11)),
+    ) // CLOSED, TIME_WAIT
 }
 
 #[cfg(test)]
@@ -130,17 +130,17 @@ mod tests {
     fn sticker_does_not_displace_existing_connections() {
         let ip = Ipv4Addr::new(1, 2, 3, 4);
         let peer = u32::from_ne_bytes(ip.octets());
-        assert!(!sticker_tcp_idle(ip, &[]));
-        assert!(!sticker_tcp_idle(ip, &[u32::MAX]));
-        assert!(!sticker_tcp_idle(ip, &[1, 5, 0, 0, peer]));
-        assert!(sticker_tcp_idle(ip, &[0]));
+        assert_eq!(sticker_tcp_idle(ip, &[]), None);
+        assert_eq!(sticker_tcp_idle(ip, &[u32::MAX]), None);
+        assert_eq!(sticker_tcp_idle(ip, &[1, 5, 0, 0, peer]), None);
+        assert_eq!(sticker_tcp_idle(ip, &[0]), Some(true));
         let mut table = [2, 5, peer, 0, 0, 0, 5, 0, 3389u16.to_be() as u32, peer, 0];
-        for state in [0, 1, 3, 5, 8, 11, 12] {
+        for state in 0..=12 {
             table[6] = state;
-            assert_eq!(sticker_tcp_idle(ip, &table), matches!(state, 1 | 11));
+            assert_eq!(sticker_tcp_idle(ip, &table), Some(matches!(state, 1 | 11)));
         }
         table[9] = peer.wrapping_add(1);
-        assert!(sticker_tcp_idle(ip, &table));
+        assert_eq!(sticker_tcp_idle(ip, &table), Some(true));
     }
 
     #[test]

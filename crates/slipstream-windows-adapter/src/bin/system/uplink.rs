@@ -127,11 +127,17 @@ fn require_idle_peer(ip: Ipv4Addr) -> io::Result<()> {
         };
         match result {
             ERROR_INSUFFICIENT_BUFFER if size > bytes => bytes = size,
-            ERROR_SUCCESS if size <= bytes => {
-                if sticker_tcp_idle(ip, &table[..size as usize / WORD]) {
-                    return Ok(());
+            ERROR_SUCCESS if size <= bytes && size as usize % WORD == 0 => {
+                match sticker_tcp_idle(ip, &table[..size as usize / WORD]) {
+                    Some(true) => return Ok(()),
+                    Some(false) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::AddrInUse,
+                            "Sticker destination has active connections",
+                        ))
+                    }
+                    None => break,
                 }
-                break;
             }
             _ => break,
         }

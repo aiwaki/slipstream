@@ -3,15 +3,18 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
+[00:36](ROUTING_RESEARCH.md#x64-auto-trial). On [2bde7f415](https://github.com/aiwaki/slipstream/actions/runs/49374042678)
+the automatic selector verified the complete sticker on the alternate
+strategy after the relay failed. The busy-peer guard stopped the test
+before Wintun opened. Preserve that check. Test bounded waiting, serial
+and concurrent transfers after matching native cleanup. No ordinary
+system-mode or Desktop result yet.
+
 [00:26–00:29](ROUTING_RESEARCH.md#x64-first-flight). First standalone
 pass without zapret. Generated test input delivered both full 471,047-byte
 responses with matching SHA-256 (259 and 229 ms). Same-peer ordinary
 relay 0/2. [Driver cleanup on a55b254f2](https://github.com/aiwaki/slipstream/actions/runs/49371646233)
 passed, as did 40 local adaptive and relay tests via SSH.
-The passing generated input was a one-source-line variation on that build.
-The internal [automatic trial](DECISIONS.md#windows-flight-trial)
-now uses that variation. Check matching native cleanup before Wintun.
-No ordinary system-mode or Desktop result yet.
 
 [00:08, ordinary x64 ZIP](ROUTING_RESEARCH.md#x64-package-730d9b6b).
 `730d9b6bd` passed [102 Windows tests and both cleanup checks](https://github.com/aiwaki/slipstream/actions/runs/49368442585).

@@ -198,6 +198,9 @@ pub(crate) struct Verified {
     peer: SocketAddrV4,
     index: u32,
     start: Instant,
+    // WinDivert's pinned DLL must be unloaded before the next open.
+    // Only the two initial writes need the lock, not the response.
+    handshake: tokio::sync::Mutex<()>,
 }
 pub(crate) struct Lease(Owner);
 
@@ -243,7 +246,18 @@ pub(crate) async fn select(
         Ok(sample)
     })
     .await?;
-    base.check_sticker_idle()?;
+    let idle_start = Instant::now();
+    interruptible(
+        cancel,
+        super::wait_idle(|| base.check_sticker_idle(), Duration::from_secs(12)),
+    )
+    .await?;
+    check()?;
+    let _ = writeln!(
+        io::stderr(),
+        "Public sticker idle after {} ms",
+        idle_start.elapsed().as_millis()
+    );
     if choice == Probe::Relay {
         return Ok(None);
     }
@@ -255,6 +269,7 @@ pub(crate) async fn select(
             peer,
             index: base.uplink.index(),
             start: Instant::now(),
+            handshake: tokio::sync::Mutex::new(()),
         },
         Lease(owner),
     )))
@@ -284,13 +299,23 @@ impl Verified {
         let flow = Flow::new(self.index, source, local, peer)?;
         let socket = TcpSocket::from_std_stream(reservation.try_clone()?.into());
         let mut remote = timeout(MEDIA_CONNECT, socket.connect(peer.into())).await??;
+        if remote.local_addr()? != SocketAddr::V4(local)
+            || remote.peer_addr()? != SocketAddr::V4(peer)
+        {
+            return Err(io::Error::other("Verified media socket mismatch"));
+        }
         remote.set_nodelay(true)?;
         let record = timeout(Duration::from_secs(2), read_hello(&mut stream)).await??;
+        let handshake = self.handshake.lock().await;
+        if self.start.elapsed() >= Duration::from_secs(36) {
+            return Err(io::Error::other("Expired media result"));
+        }
         let mut observer = Observer::open(&self.dir, Some(&flow))?;
         let transfer = observer
             .deliver(&flow, &mut remote, &record, super::Trial::Flight)
             .await;
         observer.close()?;
+        drop(handshake);
         transfer?;
         drop(reservation);
         connected();

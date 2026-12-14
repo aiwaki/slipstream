@@ -249,9 +249,70 @@ async fn choose(
     ))
 }
 
+// Even after dropping the probe, Windows can still report an active FIN.
+// Wait only on a confirmed busy peer. An invalid table or changed route
+// must abort without activating the adapter.
+async fn wait_idle(
+    mut check: impl FnMut() -> io::Result<()>,
+    limit: std::time::Duration,
+) -> io::Result<()> {
+    use tokio::time::{sleep, timeout};
+    timeout(limit, async {
+        loop {
+            match check() {
+                Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
+                    sleep(std::time::Duration::from_millis(125)).await
+                }
+                result => return result,
+            }
+        }
+    })
+    .await
+    .map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            "Sticker destination still busy after probes",
+        )
+    })?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn idle_wait_requires_positive_evidence() {
+        use std::time::Duration;
+        let mut calls = 0;
+        wait_idle(
+            || {
+                calls += 1;
+                if calls == 1 {
+                    Err(io::ErrorKind::AddrInUse.into())
+                } else {
+                    Ok(())
+                }
+            },
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        assert_eq!(calls, 2);
+        let invalid = wait_idle(
+            || Err(io::ErrorKind::InvalidData.into()),
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(invalid.kind(), io::ErrorKind::InvalidData);
+        let busy = wait_idle(
+            || Err(io::ErrorKind::AddrInUse.into()),
+            Duration::from_millis(10),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(busy.kind(), io::ErrorKind::TimedOut);
+    }
+
     #[tokio::test]
     async fn selection_uses_full_results_and_stops_on_setup_or_cleanup_errors() {
         use crate::{media_series::Sample, Probe::*};

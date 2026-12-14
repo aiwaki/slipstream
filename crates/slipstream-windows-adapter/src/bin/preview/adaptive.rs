@@ -84,6 +84,9 @@ impl Entry {
 struct MediaModes {
     recent: Vec<MediaProgress>,
     exhausted: Vec<Mode>,
+    // A provisional address hint can clear the last failed peer without
+    // restoring the one retry allowed after a truncated transfer.
+    retry_used: bool,
 }
 
 struct MediaProgress {
@@ -103,6 +106,7 @@ impl MediaModes {
     }
 
     fn next(&mut self, failed: Mode, now: Instant) -> Mode {
+        self.retry_used = false;
         // Keep the normal sweep even when one mode used to carry large
         // transfers. Only reconsider a failed mode after trying all three.
         self.exhausted.push(failed);
@@ -143,6 +147,10 @@ struct Peers {
 }
 
 impl Peers {
+    fn owns_progress(&self, transfer: &Transport) -> bool {
+        transfer.hint_id.is_some() && self.hint_id == transfer.hint_id && self.good == transfer.peer
+    }
+
     // Neither promote an address absent from the current answer nor
     // filter out a legitimate answer when all choices have failed.
     fn rank(&self, endpoints: &mut [SocketAddr]) {
@@ -434,11 +442,7 @@ impl Learning {
         if entry.attempt != attempt {
             // Revoke only our own provisional preference. A stale failure
             // must never demote a peer, change mode or advance the ticket.
-            if outcome == Outcome::Failure
-                && transport.hint_id.is_some()
-                && entry.peers.hint_id == transport.hint_id
-                && entry.peers.good == transport.peer
-            {
+            if outcome == Outcome::Failure && entry.peers.owns_progress(&transport) {
                 entry.peers.good = None;
                 entry.peers.hint_id = None;
             }
@@ -459,10 +463,11 @@ impl Learning {
             Outcome::Ignore => return false,
             Outcome::Progress => {
                 entry.short_close = false;
-                // Progress can mean just 32 KiB. Only a transfer that
-                // crossed the live hint threshold may prolong a media mode.
-                if !discord_asset(policy) || transport.hint_id.is_some() {
+                // Progress can mean just 32 KiB. Only the current large
+                // transfer can renew a media mode and its one retry.
+                if !discord_asset(policy) || entry.peers.owns_progress(&transport) {
                     entry.expires = now + MEMORY;
+                    entry.media.retry_used = false;
                 }
                 return false;
             }
@@ -495,7 +500,8 @@ impl Learning {
             }
         }
         let mut peers = std::mem::take(&mut entry.peers);
-        let first_address_failure = peers.failed.is_empty();
+        let media_asset = discord_asset(policy);
+        let allow_retry = peers.failed.is_empty() && !(media_asset && entry.media.retry_used);
         if let Some(peer) = transport.peer {
             peers.demote(peer);
         }
@@ -505,12 +511,15 @@ impl Learning {
         let next = if policy.route_class == RouteClass::LocalBypass
             && transport.peer.is_some()
             && (peers.good.is_some()
-                || (first_address_failure
+                || (allow_retry
                     && (transport.received >= 4096
-                        || (discord_asset(policy) && attempt.mode == Mode::Split5))))
+                        || (media_asset && attempt.mode == Mode::Split5))))
         {
+            if media_asset && peers.good.is_none() {
+                entry.media.retry_used = true;
+            }
             attempt.mode
-        } else if discord_asset(policy) {
+        } else if media_asset {
             entry.media.next(attempt.mode, now)
         } else {
             attempt
@@ -693,6 +702,114 @@ mod tests {
                 ..Transport::default()
             },
         ));
+    }
+
+    fn large_transfer(peer: SocketAddr, hint: u64) -> Transport {
+        Transport {
+            peer: Some(peer),
+            hint_id: Some(hint),
+            received: 300 * 1024,
+            ..Transport::default()
+        }
+    }
+
+    #[test]
+    fn repeated_large_failures_on_one_media_peer_still_sweep_all_modes() {
+        let now = Instant::now();
+        let peer = SocketAddr::from(([1, 1, 1, 1], 443));
+        for host in ["cdn.discordapp.com", "media.discordapp.net"] {
+            let policy = route(host);
+            let mut book = Learning::default();
+            for mode in [Mode::Split5, Mode::Split64, Mode::Split16].repeat(2) {
+                for _ in 0..2 {
+                    let ticket = book.begin(&policy, now).unwrap();
+                    assert_eq!(ticket.mode, mode, "{host}");
+                    let hint = book.progressing(&policy, ticket, now, peer).unwrap();
+                    assert!(book.finish(
+                        &policy,
+                        ticket,
+                        Outcome::Failure,
+                        now,
+                        large_transfer(peer, hint),
+                    ));
+                    assert_eq!(book.entries[host].peers.failed, [peer]);
+                    assert!(book.entries[host].media.recent.is_empty());
+                }
+            }
+            assert_eq!(book.begin(&policy, now).unwrap().mode, Mode::Split5);
+        }
+    }
+
+    #[test]
+    fn only_current_large_media_progress_renews_expiry_and_retry() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(10);
+        let policy = route("cdn.discordapp.com");
+        let peer = SocketAddr::from(([1, 1, 1, 1], 443));
+        for current in [false, true] {
+            let mut book = Learning::default();
+            fail_peer(&mut book, &policy, now, peer);
+            let ticket = book.begin(&policy, now).unwrap();
+            let old = book.progressing(&policy, ticket, later, peer).unwrap();
+            let owner = book.progressing(&policy, ticket, later, peer).unwrap();
+            assert!(!book.finish(
+                &policy,
+                ticket,
+                Outcome::Progress,
+                later,
+                large_transfer(peer, if current { owner } else { old }),
+            ));
+            let entry = &book.entries[&policy.host];
+            assert_eq!(entry.expires, if current { later } else { now } + MEMORY);
+            assert_eq!(entry.peers.hint_id, Some(owner));
+            let failed = if current {
+                book.progressing(&policy, ticket, later, peer).unwrap()
+            } else {
+                owner
+            };
+            assert!(book.finish(
+                &policy,
+                ticket,
+                Outcome::Failure,
+                later,
+                large_transfer(peer, failed),
+            ));
+            let expected = if current { Mode::Split5 } else { Mode::Split64 };
+            assert_eq!(book.begin(&policy, later).unwrap().mode, expected);
+        }
+    }
+
+    #[test]
+    fn spent_media_retry_still_protects_parallel_progress_without_renewing_a_stale_ticket() {
+        let now = Instant::now();
+        let policy = route("media.discordapp.net");
+        let [a, b] = [1, 2].map(|n| SocketAddr::from(([1, 1, 1, n], 443)));
+        let mut book = Learning::default();
+        fail_peer(&mut book, &policy, now, a);
+        let ticket = book.begin(&policy, now).unwrap();
+        let first = book.progressing(&policy, ticket, now, a).unwrap();
+        let other = book.progressing(&policy, ticket, now, b).unwrap();
+        assert!(book.finish(
+            &policy,
+            ticket,
+            Outcome::Failure,
+            now,
+            large_transfer(a, first)
+        ));
+        let next = book.begin(&policy, now).unwrap();
+        assert_ne!(ticket, next);
+        assert_eq!(next.mode, ticket.mode);
+        assert_eq!(book.entries[&policy.host].peers.good, Some(b));
+        assert!(!book.finish(
+            &policy,
+            ticket,
+            Outcome::Progress,
+            now + Duration::from_secs(1),
+            large_transfer(b, other),
+        ));
+        let entry = &book.entries[&policy.host];
+        assert_eq!(entry.expires, now + MEMORY);
+        assert!(entry.media.retry_used);
     }
 
     #[test]

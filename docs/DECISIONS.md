@@ -39,6 +39,15 @@ target, persistence or use by `--start`. The selection covers one peer
 and uplink for this trial. Shut the observer before HTTP. Join relays
 before removing the adapter and checking both cleanup results.
 
+After the probes, wait up to 12 seconds only when the TCP table reports
+a busy destination. Abort on unreadable state or a changed uplink. Repeat
+the strict idle check immediately before routing. Hold one instance
+reservation through selection, Wintun, driver teardown and route checks.
+The internal `--trial-adaptive-parallel` uses the same two exclusive
+clients and one peer. Both clients must connect before either starts
+downloading the sticker. Each response needs its own full verification.
+Serialize only access to the shared observer during the two handshakes.
+
 <a id="windows-adapter-pressure"></a>
 ### 2026-12-15 — Windows Wintun send capacity
 
