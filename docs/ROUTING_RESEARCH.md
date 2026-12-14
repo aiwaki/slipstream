@@ -63,6 +63,15 @@ isolated guest. No lab driver or new executable ran on this PC.
 
 ### What we reproduced offline
 
+At `c31d9dd89`, all seven TLS processing options in the
+[isolated reference](../crates/slipstream-windows-adapter/src/bin/system/packet_check.rs#L87-L104)
+matched both ALT11 rules above after normalizing paths. The binary
+fixture in the archive also matched the [pinned digest](../crates/slipstream-windows-adapter/src/bin/system/packet_check/stage.rs#L45-L47).
+The reference replaces service-wide selection with one test connection.
+It can test whether the combined actions suffice for the sticker. A pass
+cannot identify which individual action mattered or show that the
+ordinary relay has the same behavior.
+
 Rechecked all ten synthetic Rustls samples in `media018/parser-check/`.
 For each host, concatenating the handshake fragments gave byte-identical
 messages across all five layouts. The fixture uses the same `first_record`
