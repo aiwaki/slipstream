@@ -67,6 +67,7 @@ struct Entry {
     direct_retry: Option<Instant>,
     short_close: bool,
     peers: Peers,
+    media: MediaModes,
 }
 
 impl Entry {
@@ -74,6 +75,57 @@ impl Entry {
         self.parallel_progress == Some(attempt)
             && self.peers.good.is_none()
             && !self.peers.failed.contains(&peer)
+    }
+}
+
+// Only the two local Discord asset hosts can populate these lists. At most
+// one observation per split mode, ordered by arrival under the learning lock.
+#[derive(Default)]
+struct MediaModes {
+    recent: Vec<MediaProgress>,
+    exhausted: Vec<Mode>,
+}
+
+struct MediaProgress {
+    mode: Mode,
+    hint: u64,
+    expires: Instant,
+}
+
+impl MediaModes {
+    fn progressing(&mut self, mode: Mode, hint: u64, now: Instant) {
+        self.recent.retain(|p| p.mode != mode);
+        self.recent.push(MediaProgress {
+            mode,
+            hint,
+            expires: now + MEMORY,
+        });
+    }
+
+    fn next(&mut self, failed: Mode, now: Instant) -> Mode {
+        // Keep the normal sweep even when one mode used to carry large
+        // transfers. Only reconsider a failed mode after trying all three.
+        self.exhausted.push(failed);
+        if self.exhausted.len() == 3 {
+            self.exhausted.clear();
+        }
+        let first = failed.next(true);
+        let second = first.next(true);
+        self.recent.retain(|p| now < p.expires);
+        let next = self
+            .recent
+            .iter()
+            .rev()
+            .map(|p| p.mode)
+            .find(|mode| *mode != failed && !self.exhausted.contains(mode))
+            .unwrap_or(if self.exhausted.contains(&first) {
+                second
+            } else {
+                first
+            });
+        // A return to a mode needs fresh evidence to earn priority again.
+        self.recent.retain(|p| p.mode != next);
+        next
     }
 }
 
@@ -215,6 +267,7 @@ impl Learning {
                 parallel_progress: None,
                 short_close: false,
                 peers: Peers::default(),
+                media: MediaModes::default(),
             },
         );
         Some(attempt)
@@ -330,6 +383,13 @@ impl Learning {
             self.next_hint = self.next_hint.wrapping_add(1);
             self.next_hint
         });
+        // Only the current ticket may teach framing. A late parallel
+        // transfer can still recover its address preference above.
+        if entry.attempt == attempt && discord_asset(policy) {
+            if let Some(hint) = entry.peers.hint_id {
+                entry.media.progressing(attempt.mode, hint, now);
+            }
+        }
         entry.peers.hint_id
     }
 
@@ -364,6 +424,13 @@ impl Learning {
         if now >= entry.expires {
             return false;
         }
+        // A transfer can fail after crossing 256 KiB. Even a late failure
+        // may withdraw its own observation, never a newer one.
+        if outcome == Outcome::Failure && discord_asset(policy) {
+            if let Some(hint) = transport.hint_id {
+                entry.media.recent.retain(|p| p.hint != hint);
+            }
+        }
         if entry.attempt != attempt {
             // Revoke only our own provisional preference. A stale failure
             // must never demote a peer, change mode or advance the ticket.
@@ -392,7 +459,11 @@ impl Learning {
             Outcome::Ignore => return false,
             Outcome::Progress => {
                 entry.short_close = false;
-                entry.expires = now + MEMORY;
+                // Progress can mean just 32 KiB. Only a transfer that
+                // crossed the live hint threshold may prolong a media mode.
+                if !discord_asset(policy) || transport.hint_id.is_some() {
+                    entry.expires = now + MEMORY;
+                }
                 return false;
             }
             // A whole avatar can be smaller than one TLS record. A clean
@@ -439,6 +510,8 @@ impl Learning {
                         || (discord_asset(policy) && attempt.mode == Mode::Split5))))
         {
             attempt.mode
+        } else if discord_asset(policy) {
+            entry.media.next(attempt.mode, now)
         } else {
             attempt
                 .mode
@@ -453,6 +526,7 @@ impl Learning {
             && next == attempt.mode
             && peers.good.is_none())
         .then_some(attempt);
+        let media = std::mem::take(&mut entry.media);
         let attempt = self.ticket(next);
         self.entries.insert(
             policy.host.clone(),
@@ -463,6 +537,7 @@ impl Learning {
                 parallel_progress,
                 short_close: false,
                 peers,
+                media,
             },
         );
         true
@@ -618,6 +693,119 @@ mod tests {
                 ..Transport::default()
             },
         ));
+    }
+
+    #[test]
+    fn discord_assets_prefer_recent_large_transfers_without_skipping_a_mode() {
+        let now = Instant::now();
+        let [a, b] = [1, 2].map(|n| SocketAddr::from(([1, 1, 1, n], 443)));
+        for host in [
+            "cdn.discordapp.com",
+            "media.discordapp.net",
+            "gateway.discord.gg",
+        ] {
+            let policy = route(host);
+            let mut book = Learning::default();
+            let first = book.begin(&policy, now).unwrap();
+            book.progressing(&policy, first, now, b).unwrap();
+            fail_peer(&mut book, &policy, now, a);
+            fail_peer(&mut book, &policy, now, b);
+            let second = book.begin(&policy, now).unwrap();
+            assert_eq!(second.mode, Mode::Split64);
+            book.progressing(&policy, second, now, b).unwrap();
+            // These are failures of other transfers. Keep both observations.
+            fail_peer(&mut book, &policy, now, b);
+            assert_eq!(book.begin(&policy, now).unwrap().mode, Mode::Split16);
+            assert_eq!(book.progressing(&policy, first, now, b), None);
+            // Every mode still gets a turn, and old evidence is consumed.
+            let expected = if discord_asset(&policy) {
+                [Mode::Split64, Mode::Split5, Mode::Split16, Mode::Split5]
+            } else {
+                [Mode::Split5, Mode::Split64, Mode::Split16, Mode::Split5]
+            };
+            for mode in expected {
+                fail_peer(&mut book, &policy, now, a);
+                assert_eq!(book.begin(&policy, now).unwrap().mode, mode, "{host}");
+            }
+        }
+    }
+
+    #[test]
+    fn discord_mode_progress_expires_independently_and_only_its_owner_can_revoke_it() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1);
+        let policy = route("cdn.discordapp.com");
+        let [a, b] = [1, 2].map(|n| SocketAddr::from(([1, 1, 1, n], 443)));
+        for (latest, end, expected) in [
+            (false, later, Mode::Split64),
+            (true, later, Mode::Split5),
+            (false, now + MEMORY, Mode::Split5),
+        ] {
+            let mut book = Learning::default();
+            fail_peer(&mut book, &policy, now, a);
+            fail_peer(&mut book, &policy, now, b);
+            let ticket = book.begin(&policy, now).unwrap();
+            assert_eq!(ticket.mode, Mode::Split64);
+            let old = book.progressing(&policy, ticket, now, b).unwrap();
+            let owner = book.progressing(&policy, ticket, now, b).unwrap();
+            fail_peer(&mut book, &policy, later, b);
+            let current = book.begin(&policy, later).unwrap();
+            assert_eq!(current.mode, Mode::Split16);
+            assert!(!book.finish(
+                &policy,
+                ticket,
+                Outcome::Failure,
+                later,
+                Transport {
+                    peer: Some(b),
+                    hint_id: Some(if latest { owner } else { old }),
+                    received: 300 * 1024,
+                    ..Transport::default()
+                },
+            ));
+            assert_eq!(book.begin(&policy, end), Some(current));
+            fail_peer(&mut book, &policy, end, a);
+            assert_eq!(book.begin(&policy, end).unwrap().mode, expected);
+        }
+    }
+
+    #[test]
+    fn short_clean_replies_cannot_keep_a_discord_media_mode_alive() {
+        let now = Instant::now();
+        let [a, b] = [1, 2].map(|n| SocketAddr::from(([1, 1, 1, n], 443)));
+        for (host, large, renew) in [
+            ("cdn.discordapp.com", false, false),
+            ("media.discordapp.net", false, false),
+            ("cdn.discordapp.com", true, true),
+            ("gateway.discord.gg", false, true),
+        ] {
+            let mut book = Learning::default();
+            let policy = route(host);
+            fail_peer(&mut book, &policy, now, a);
+            fail_peer(&mut book, &policy, now, b);
+            let ticket = book.begin(&policy, now).unwrap();
+            assert_eq!(ticket.mode, Mode::Split64);
+            let later = now + MEMORY - Duration::from_secs(1);
+            let hint_id = large.then(|| book.progressing(&policy, ticket, later, b).unwrap());
+            assert!(!book.finish(
+                &policy,
+                ticket,
+                Outcome::Progress,
+                later,
+                Transport {
+                    peer: Some(b),
+                    hint_id,
+                    received: if large { 256 * 1024 } else { 256 * 1024 - 1 },
+                    ..Transport::default()
+                },
+            ));
+            let fresh = book.begin(&policy, now + MEMORY).unwrap();
+            if renew {
+                assert_eq!(fresh, ticket);
+            } else {
+                assert_eq!(fresh.mode, Mode::Split5);
+            }
+        }
     }
 
     #[test]
@@ -818,11 +1006,13 @@ mod tests {
             let entry = &book.entries[&policy.host];
             assert_eq!(entry.attempt, ticket);
             assert_eq!(entry.peers.hint_id, Some(owner));
+            assert_eq!(entry.media.recent.last().unwrap().hint, owner);
             let mut answer = [b, a];
             book.rank(&policy, now, &mut answer);
             assert_eq!(answer, [a, b]);
             assert!(book.finish(&policy, ticket, Outcome::Failure, now, failed(owner)));
             assert_eq!(book.entries[&policy.host].peers.failed, [a]);
+            assert!(book.entries[&policy.host].media.recent.is_empty());
             book.rank(&policy, now, &mut answer);
             assert_eq!(answer, [b, a]);
         }
@@ -901,6 +1091,7 @@ mod tests {
                     let owner = book.progressing(&policy, first, now, b);
                     let other = book.progressing(&policy, first, now, b);
                     assert!(other.is_none());
+                    assert!(book.entries[&policy.host].media.recent.is_empty());
                     (owner, other)
                 };
                 assert!(owner.is_some());

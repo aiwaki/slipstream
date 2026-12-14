@@ -1,5 +1,5 @@
-//! Hold only the two original TCP segments of the app's public test connection.
-//! Never change payload, sequence numbers, endpoints or packet lifetime.
+//! Only the two captured writes of the owned sticker client are eligible.
+//! Original changes their order only. Flight is a separate internal test.
 //! Close the active handle before the HTTP request. A separate read-only
 //! handle counts incoming data until completion or the transfer deadline.
 use super::{stage::DLL, Flow, Ingress};
@@ -41,7 +41,7 @@ type Close = unsafe extern "system" fn(HANDLE) -> i32;
 
 // WINDIVERT_ADDRESS, NETWORK union field first. Only the interface is used.
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Address {
     stamp: i64,
     flags: u32,
@@ -231,6 +231,9 @@ impl Observer {
     }
 
     fn release(&self, mut part: Segment) -> io::Result<()> {
+        self.send(&mut part)
+    }
+    fn send(&self, part: &mut Segment) -> io::Result<()> {
         let n = part.bytes.len() as u32;
         // The original socket may rely on checksum offload. Complete it
         // locally before returning those same bytes to the network stack.
@@ -261,6 +264,7 @@ impl Observer {
         flow: &Flow,
         socket: &mut tokio::net::TcpStream,
         record: &[u8],
+        trial: super::Trial,
     ) -> io::Result<()> {
         use tokio::io::AsyncWriteExt;
         let info = crate::relay::socket_observer::Snapshot::sample(
@@ -271,7 +275,10 @@ impl Observer {
             .validated_info()
             .ok_or_else(|| io::Error::other("Media socket MSS unavailable"))?
             .Mss;
-        let (first, last) = record.split_at(super::first_write(record, mss as usize)?);
+        let (first, last) = record.split_at(match trial {
+            super::Trial::Original => super::first_write(record, mss as usize)?,
+            super::Trial::Flight => super::flight::split(record, mss as usize)?,
+        });
         if socket.local_addr()? != flow.local.into() || socket.peer_addr()? != flow.peer.into() {
             return Err(io::Error::other("Wrong media socket"));
         }
@@ -281,6 +288,19 @@ impl Observer {
         let b = self.capture(flow, last)?;
         if !super::adjacent(a.sequence, first.len(), b.sequence) {
             return Err(io::Error::other("Non-contiguous ClientHello segments"));
+        }
+        if trial == super::Trial::Flight {
+            let flight = super::flight::Flight::prepare(flow, a.address.interface, &a.bytes)?;
+            // Fixed, bounded trial on our own public sticker connection.
+            // No other transmissions until the active handle has closed.
+            let mut part = a;
+            part.bytes = flight.preface;
+            for _ in 0..8 {
+                self.send(&mut part)?;
+            }
+            part.bytes = flight.first;
+            self.release(part)?;
+            return self.release(b);
         }
         // Observe SACKs passively. Waiting here perturbs Windows' own
         // retransmission timing and cannot certify a complete response.

@@ -1,5 +1,33 @@
 # Decisions
 
+<a id="windows-media-selection"></a>
+### 2026-12-15 — Windows media strategy feedback
+
+For the two exact local Discord asset hosts, keep a separate history of
+framing modes with at least 256 KiB of complete TLS records delivered.
+An observation lasts five minutes at most. A failed transfer can revoke
+only its own observation. Finish each sweep before reconsidering an
+exhausted mode. Prefer a recent alternative once, then require fresh
+progress. Keep DNS ranking separate. A short response cannot renew the
+mode or certify a complete image. No extra request or replay.
+
+<a id="windows-flight-trial"></a>
+### 2026-12-15 — Windows x64, separate internal sticker trial
+
+Keep the [original experiment](#windows-media-engine) unchanged. In the
+same internal feature, `--compare-discord-flight` compares the ordinary
+relay with an independent implementation of the first-flight combination
+from [the reference](ROUTING_RESEARCH.md#alt11-windows) on the same
+public sticker. Only this diagnostic can use a generated test record.
+Use fresh local rustls data with a reserved example name. No Flowseal
+binary fixture, service, lists, external application flows or configurable
+destination. Require the exact owned interface, socket and handshake,
+bounded segment sizes and the supported negotiated timestamp layout.
+Return an error on mismatch. The same driver owner, cancellation,
+post-checks and two full single-response checks apply. No new driver in
+either preview. A laboratory result alone cannot enable a strategy in
+the system relay.
+
 <a id="windows-adapter-pressure"></a>
 ### 2026-12-15 — Windows Wintun send capacity
 

@@ -2,6 +2,12 @@
 //! to the public Discord fixture is eligible. No generic filter or URL input.
 #[cfg(not(test))]
 use crate::driver;
+mod flight;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Trial {
+    Original,
+    Flight,
+}
 #[cfg(not(test))]
 mod native;
 #[cfg(not(test))]
@@ -418,11 +424,14 @@ mod tests {
                 assert!(first_write(&hello[..len], 1400).is_err());
             }
             if name == crate::media_check::HOST {
+                assert_eq!(flight::split(&hello, 1400).unwrap(), 1);
+                assert!(flight::split(&hello, 664).is_err());
                 let (a, b) = hello.split_at(first_write(&hello, 1400).unwrap());
                 assert!(!a.is_empty() && !b.is_empty());
                 assert_eq!([a, b].concat(), hello);
             } else {
                 assert!(first_write(&hello, 1400).is_err());
+                assert!(flight::split(&hello, 1400).is_err());
             }
         }
     }

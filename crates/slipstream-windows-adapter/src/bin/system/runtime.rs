@@ -661,8 +661,11 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         return result;
     }
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    if opts.mode == Mode::CompareEngine {
-        writeln!(io::stdout(), "SLIPSTREAM_INTERNAL_MEDIA_ENGINE_V1")?;
+    if let Mode::CompareEngine(trial) = opts.mode {
+        writeln!(
+            io::stdout(),
+            "SLIPSTREAM_INTERNAL_MEDIA_ENGINE_V1 {trial:?}"
+        )?;
         let _instance = Tun::exclusive_check()?;
         if unsafe { SetConsoleCtrlHandler(Some(cancel), 1) } == 0 {
             return Err(io::Error::last_os_error());
@@ -674,7 +677,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
                 .filter(crate::adaptive::discord_asset)
                 .ok_or_else(|| io::Error::other("Expected local Discord CDN policy"))?;
             let dest = timeout(MEDIA_CONNECT, media_target()).await??;
-            let report = crate::media_engine::compare(dir, &base, dest, &CANCEL).await?;
+            let report = crate::media_engine::compare(dir, &base, dest, &CANCEL, trial).await?;
             writeln!(io::stdout(), "{report} Desktop not tested.")
         });
         CLOSED.store(true, Relaxed);

@@ -66,7 +66,15 @@ pub(crate) async fn compare(
     base: &Baseline,
     dest: SocketAddrV4,
     cancel: &AtomicBool,
+    trial: super::Trial,
 ) -> io::Result<String> {
+    if trial == super::Trial::Flight {
+        writeln!(
+            io::stderr(),
+            "TLS trial based on zapret v72.9\n{}",
+            super::flight::NOTICE
+        )?;
+    }
     media_series::compare(
         dest,
         &ENGINE_ORDER,
@@ -91,7 +99,7 @@ pub(crate) async fn compare(
                 )
                 .await
             }
-            Probe::Engine => measure(dir, base, peer, cancel).await,
+            Probe::Engine => measure(dir, base, peer, cancel, trial).await,
             _ => Err(io::Error::other("Unexpected media engine comparison leg")),
         },
     )
@@ -103,6 +111,7 @@ async fn measure(
     base: &Baseline,
     peer: SocketAddrV4,
     cancel: &AtomicBool,
+    trial: super::Trial,
 ) -> io::Result<Sample> {
     let (reservation, source) = base.uplink.reserve_check(peer)?;
     let local = reservation
@@ -147,7 +156,7 @@ async fn measure(
                 let mut record = header.to_vec();
                 record.resize(5 + len, 0);
                 stream.read_exact(&mut record[5..]).await?;
-                let delivered = observer.deliver(&flow, &mut remote, &record).await;
+                let delivered = observer.deliver(&flow, &mut remote, &record, trial).await;
                 let close = observer.finish_transmit();
                 seen = close.and(delivered);
                 if seen.is_err() {

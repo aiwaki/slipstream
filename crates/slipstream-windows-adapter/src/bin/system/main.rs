@@ -96,7 +96,7 @@ enum Mode {
         feature = "media-engine",
         any(test, all(windows, target_arch = "x86_64"))
     ))]
-    CompareEngine,
+    CompareEngine(media_engine::Trial),
     #[cfg(all(
         feature = "media-engine",
         any(test, all(windows, target_arch = "x86_64"))
@@ -143,7 +143,14 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
             feature = "media-engine",
             any(test, all(windows, target_arch = "x86_64"))
         ))]
-        Some(Some("--compare-discord-engine")) => Mode::CompareEngine,
+        Some(Some("--compare-discord-engine")) => {
+            Mode::CompareEngine(media_engine::Trial::Original)
+        }
+        #[cfg(all(
+            feature = "media-engine",
+            any(test, all(windows, target_arch = "x86_64"))
+        ))]
+        Some(Some("--compare-discord-flight")) => Mode::CompareEngine(media_engine::Trial::Flight),
         #[cfg(all(
             feature = "media-engine",
             any(test, all(windows, target_arch = "x86_64"))
@@ -303,6 +310,7 @@ fn no_implicit_activation_or_unbounded_trial() {
     assert!(trial.geph.is_none());
     for flag in [
         "--compare-discord-engine",
+        "--compare-discord-flight",
         "--media-engine-owner",
         "--media-engine-lifecycle",
     ] {

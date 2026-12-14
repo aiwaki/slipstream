@@ -2,6 +2,11 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 15
 
+**00:21 local.** Working on [adaptive media selection](DECISIONS.md#windows-media-selection)
+and a [separate sticker trial](DECISIONS.md#windows-flight-trial).
+Before a physical trial confirm native cleanup on the matching source.
+No desktop or system-mode acceptance yet.
+
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
 [00:08, ordinary x64 ZIP](ROUTING_RESEARCH.md#x64-package-730d9b6b).
 `730d9b6bd` passed [102 Windows tests and both cleanup checks](https://github.com/aiwaki/slipstream/actions/runs/49368442585).
