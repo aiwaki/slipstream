@@ -1,6 +1,7 @@
 // Standalone recovery owns its HTTPS requests. No Discord sessions or app data.
 use super::media_check::HOST;
 use sha2::{Digest, Sha256};
+use std::fs;
 use std::io::{self, Write};
 use tokio::time::{timeout, Duration};
 mod chunk;
@@ -93,9 +94,10 @@ impl Image {
         if !valid {
             return Err(io::Error::other("Image format mismatch"));
         }
-        let mut f = std::fs::File::create_new(&self.output)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
+        save_new(&self.output, |f| {
+            f.write_all(bytes)?;
+            f.sync_all()
+        })?;
         println!(
             "Saved {} ({} bytes), SHA-256 {:x}",
             self.output,
@@ -104,6 +106,49 @@ impl Image {
         );
         Ok(())
     }
+}
+
+// Never expose a partial image or unlink a file that blocked creation.
+fn save_new(
+    output: &str,
+    write_and_sync: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    for slot in 0..32 {
+        let temp = format!("{output}.{}.{slot}.tmp", std::process::id());
+        let mut file = match fs::File::create_new(&temp) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        let ready = write_and_sync(&mut file);
+        drop(file);
+        let result = ready.and_then(|_| publish_new(&temp, output));
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        return result;
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
+#[cfg(windows)]
+fn publish_new(temp: &str, output: &str) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let (from, to) = (wide(temp), wide(output));
+    // SAFETY: Both NUL-terminated buffers live through the synchronous call.
+    // Same directory, no replacement and no cross-volume copy fallback.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn publish_new(temp: &str, output: &str) -> io::Result<()> {
+    // Host tests need the same no-replace semantics as the Windows CLI.
+    fs::hard_link(temp, output)?;
+    fs::remove_file(temp)
 }
 
 async fn part(

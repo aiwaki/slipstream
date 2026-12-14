@@ -1,5 +1,93 @@
 # Routing Research Notes
 
+<a id="x64-media-delivery"></a>
+## Windows Discord · Partial writes and file publication, December 14
+
+The client accepted three bytes of a seven-byte reply before closing.
+The old relay reported zero. The new counter advances on each successful
+write, even if the next one fails or the task is cancelled. Only a
+completed block contributes to TLS learning. The deadline covers the
+entire block. This does not explain an empty upstream receive queue.
+
+The separate save command used to create its destination before writing.
+A write or sync failure could leave a truncated file blocking another
+attempt. It now writes a new temporary file in the same directory and
+syncs it before [renaming without replacement](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw).
+Tests cover failed writes, failed sync, retry, a busy temporary name and
+a destination created during the save.
+
+At 21:55–21:57, 31 relay and 10 save tests passed on the physical
+Windows x64 PC over SSH. Two public page tests were ignored. The two
+host suites passed 152 tests with four ignored. Local release executable
+SHA-256 `b576b1500119e55a9959ee0ec19b26f850e4a8d5c440bca1e062f146c2aef315`.
+Both commands passed package preflight. Neither activated Wintun or Geph.
+No reference service, process or driver found before or after.
+
+| Command | Result on the physical PC |
+|---|---|
+| `--check-discord-media` | Exit 1. Body stopped at 23,601/471,047. Read and forwarded 29,066 encrypted bytes. The last read with data was at 267 ms. At 5,268 ms the queue was empty, the peek would have blocked and the local record deadline had fired. |
+| `--save-discord-media` | Exit 0 in 6,748 ms. Independently checked the file on disk against 471,047 bytes and SHA-256 `3e8aec79eb0b30189b134dda40c227b64eb18cc0663e70dd9057c11885eebf4c`. |
+
+Temporary Windows directories removed. Desktop rendering remains unverified.
+Receipts under the adapter's `target/dist/system-preview/media018/` include
+`delivery-x64/{before,checks,cross,release,actual}.log` and
+`ss-delivery-{preview,system}/native.log`.
+
+<a id="x64-media-data-segments"></a>
+## Windows Discord · The same segment count at different offsets, December 14
+
+21:46–21:51, physical AMD64 PC over SSH. No zapret, winws/2 or
+WinDivert/14 before or after each test. Each transfer used a fresh
+verified TLS connection and one HTTP/1.1 GET for the public 471,047-byte
+animation. No Wintun activation, Geph, driver, route or DNS changes.
+The test programs checked the uplink, used only their own connections
+and were removed from Windows after verification.
+
+On one current CDN IPv4 peer, only the requested receive buffer changed.
+The [Windows TCP counters](https://learn.microsoft.com/en-us/windows/win32/api/tcpestats/ns-tcpestats-tcp_estats_data_rod_v0)
+count segments carrying data in each direction. They started at zero
+and were sampled on the final read with data, at the read deadline and
+after a nonblocking peek. The last three samples agreed on every leg.
+
+| Receive buffer readback | Body bytes | TLS bytes read and forwarded | Data segments in + out | Elapsed ms |
+|---:|---:|---:|---:|---:|
+| 65,536 | 23,589 | 29,063 | 22 + 3 | 5,262 |
+| 1,024 | 5,310 | 10,495 | 21 + 4 | 3,755 |
+| 1,024 | 5,306 | 10,496 | 21 + 4 | 3,504 |
+| 65,536 | 24,609 | 30,238 | 22 + 3 | 5,386 |
+
+All four sent 493 data bytes. At timeout the receive queue, reassembly
+backlog and unacknowledged writes were empty. The peek would have blocked.
+This argues against a fixed file offset or a 24 KiB relay buffer.
+It resembles the [Mac observation](#windows-discord-same-uplink-comparison-2026-12-13)
+with different OS counters. These samples cannot identify who stopped
+delivery or establish an on-wire limit. Do not use 25 as a routing rule.
+
+Two other controls gave no viable alternative. On each asset hostname
+the system resolver's HTTPS record listed the same five IPv4 addresses
+as its A records. In a separate same-peer comparison the ordinary relay
+received 23,601 body bytes twice. Changing the first write to a complete
+TLS record twice produced a reset before HTTP. No final segment count
+was available on the resets.
+
+Four independent client requests then shared a single System Preview
+gateway and its in-memory learning. This time the production selector
+chose both the peer and the mode. Peer numbers are local indices.
+
+| Request | Peer | Mode | Body bytes | TLS bytes read and forwarded | Data segments in + out |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 0 | 5 | 23,601 | 29,132 | 22 + 3 |
+| 2 | 1 | 5 | 24,959 | 30,270 | 22 + 3 |
+| 3 | 2 | 64 | 24,473 | 29,907 | 22 + 3 |
+| 4 | 3 | 16 | 24,484 | 30,237 | 22 + 3 |
+
+Learning switched candidates. Each response still stalled inside a
+TLS record. The local read deadline fired once per request. No complete
+response, successful desktop test or release candidate resulted.
+Local receipts under the adapter's `target/dist/system-preview/media018/`
+are `ss-rx-count/ordered.log`, `ss-address-check/compare.log`,
+`ss-record-boundary/ordered.log` and `ss-live-modes/session.log`.
+
 <a id="x64-media-https"></a>
 ## Windows Discord · One GET with negotiated ECH, December 14
 

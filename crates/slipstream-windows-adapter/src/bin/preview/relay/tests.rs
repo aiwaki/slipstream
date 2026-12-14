@@ -1378,7 +1378,7 @@ async fn media_read_distinguishes_socket_timeout_from_record_deadline() {
         let error = pump(
             partial.as_slice().chain(tail),
             tokio::io::sink(),
-            PumpStart::Reply(&progress),
+            PumpStart::Reply(&progress, &Mutex::new(Stats::default())),
             |bytes| {
                 progress.lock().unwrap().downstream.record(bytes);
                 Some(Duration::from_millis(10))
@@ -1699,6 +1699,45 @@ async fn check_parallel_media_recovery(open_failed: bool) {
     let stats = s.stats.lock().unwrap();
     assert_eq!(stats.ends.partial_eof, if open_failed { 1 } else { 2 });
     assert_eq!(stats.switches, 1);
+}
+
+#[tokio::test]
+async fn media_delivery_counts_only_the_accepted_prefix_on_error_or_cancellation() {
+    for cancel in [false, true] {
+        let s = session();
+        let policy = s.classify("cdn.discordapp.com").unwrap();
+        let (outbound, mut server) = pair().await;
+        let mut hello = [0; 105];
+        hello[..9].copy_from_slice(&[22, 3, 1, 0, 100, 1, 0, 0, 96]);
+        let (writer, mut reader) = tokio::io::duplex(3);
+        let client = tokio::io::join(hello.as_slice(), writer);
+        timeout(Duration::from_secs(3), async {
+            let relay = s.relay_tls(client, outbound, &policy);
+            tokio::pin!(relay);
+            tokio::select! {
+                _ = &mut relay => panic!("relay ended before the client read"),
+                _ = async {
+                    server.read_to_end(&mut Vec::new()).await.unwrap();
+                    server.write_all(&[23, 3, 3, 0, 2, 1, 2]).await.unwrap();
+                    let mut prefix = [0; 3];
+                    reader.read_exact(&mut prefix).await.unwrap();
+                    assert_eq!(prefix, [23, 3, 3]);
+                } => {}
+            }
+            // The writer cannot be polled again until after the client closes.
+            drop(reader);
+            if !cancel {
+                relay.await;
+            }
+        })
+        .await
+        .unwrap();
+        let stats = s.stats.lock().unwrap();
+        assert_eq!(stats.received, 3);
+        assert_eq!(stats.ends.cancelled, u64::from(cancel));
+        assert_eq!(stats.ends.delivery_error, u64::from(!cancel));
+        assert_eq!((stats.active, stats.switches), (0, 0));
+    }
 }
 
 #[tokio::test]

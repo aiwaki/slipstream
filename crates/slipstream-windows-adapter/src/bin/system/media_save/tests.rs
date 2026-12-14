@@ -101,29 +101,75 @@ async fn rejects_changed_etag_or_total_even_with_a_complete_body() {
     }
 }
 
+const GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff\
+    ,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+
+fn temporary_gif() -> (std::path::PathBuf, Image) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let mut image = Image::parse(EMOJI).unwrap();
+    let dir = loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("slipstream-gif-{}-{n}", std::process::id()));
+        match fs::create_dir(&dir) {
+            Ok(()) => break dir,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("{error}"),
+        }
+    };
+    image.output = dir.join(&image.output).to_str().unwrap().to_owned();
+    (dir, image)
+}
+
 #[test]
 fn rejects_truncated_gif_before_creation_and_never_replaces_a_file() {
-    use std::{
-        fs,
-        time::{SystemTime, UNIX_EPOCH},
-    };
-    let mut image = Image::parse(EMOJI).unwrap();
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!("slipstream-{}-{nonce}.gif", std::process::id()));
-    image.output = path.to_str().unwrap().to_owned();
-    let gif = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff\
-                ,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
-    assert!(image.save(&gif[..gif.len() - 1]).is_err());
-    assert!(!path.exists());
-    image.save(gif).unwrap();
-    let mut replacement = *gif;
+    let (dir, image) = temporary_gif();
+    assert!(image.save(&GIF[..GIF.len() - 1]).is_err());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    image.save(GIF).unwrap();
+    let mut replacement = GIF.to_vec();
     replacement[4] = b'7';
     let second = image.save(&replacement);
-    let bytes = fs::read(&path);
-    fs::remove_file(&path).unwrap();
     assert_eq!(second.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
-    assert_eq!(bytes.unwrap(), gif);
+    assert_eq!(fs::read(&image.output).unwrap(), GIF);
+    fs::remove_file(&image.output).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn failed_write_or_sync_leaves_no_partial_file_and_allows_retry() {
+    let (dir, image) = temporary_gif();
+    for (length, failure) in [(6, "write"), (GIF.len(), "sync")] {
+        let error = save_new(&image.output, |file| {
+            file.write_all(&GIF[..length])?;
+            assert!(!std::path::Path::new(&image.output).exists());
+            Err(io::Error::other(failure))
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), failure);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    }
+    image.save(GIF).unwrap();
+    assert_eq!(fs::read(&image.output).unwrap(), GIF);
+    fs::remove_file(&image.output).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn preserves_existing_temp_and_destination_created_during_save() {
+    let (dir, image) = temporary_gif();
+    let existing = format!("{}.{}.0.tmp", image.output, std::process::id());
+    fs::write(&existing, b"existing").unwrap();
+    let error = save_new(&image.output, |file| {
+        file.write_all(GIF)?;
+        file.sync_all()?;
+        fs::write(&image.output, b"other")
+    })
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&existing).unwrap(), b"existing");
+    assert_eq!(fs::read(&image.output).unwrap(), b"other");
+    fs::remove_file(existing).unwrap();
+    fs::remove_file(&image.output).unwrap();
+    fs::remove_dir(dir).unwrap();
 }

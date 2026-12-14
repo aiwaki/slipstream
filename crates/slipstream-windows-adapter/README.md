@@ -33,8 +33,10 @@ command can save the same public sticker in parts.
 .\slipstream-windows-system.exe --save-discord-media https://cdn.discordapp.com/stickers/781291131828699156.png
 ```
 
-Run it without elevation from a writable folder. It creates a new file
-in the current directory and prints the size and SHA-256. It accepts
+Run it without elevation from a writable folder. It writes and syncs a
+temporary file before giving it the final name in the current directory.
+You can retry after a failed write. On success it prints the size and
+SHA-256. It accepts
 public numeric sticker and emoji URLs at `https://cdn.discordapp.com`
 (PNG, WebP and GIF emoji), a single optional `?size=` parameter and
 the six built-in avatar PNGs. The limit is 2 MiB. Private attachments,

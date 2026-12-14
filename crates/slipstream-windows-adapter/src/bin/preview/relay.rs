@@ -594,16 +594,15 @@ impl Session {
         // A failed TCP open can also free a preference without a strategy
         // switch. Avoid locking the host table on every record.
         let mut seen_changes = (0, 0);
+        let current_changes = || {
+            let stats = self.stats.lock().unwrap();
+            (stats.switches, stats.media_open_revocations)
+        };
         let download = pump(
             sr,
             &mut cw,
-            PumpStart::Reply(progress),
+            PumpStart::Reply(progress, &self.stats),
             |bytes| {
-                let changes = {
-                    let mut stats = self.stats.lock().unwrap();
-                    stats.received += bytes.len() as u64;
-                    (stats.switches, stats.media_open_revocations)
-                };
                 let mut p = progress.lock().unwrap();
                 p.record(true);
                 if let Some(attempt) = attempt {
@@ -616,7 +615,7 @@ impl Session {
                     // A final drain after an upload error cannot replace
                     // a healthy parallel transfer's address preference.
                     if !p.upload_failed && before < PROGRESS && after >= PROGRESS {
-                        seen_changes = changes;
+                        seen_changes = current_changes();
                         #[cfg(test)]
                         if let Some(id) = label {
                             eprintln!("discord peer={id} received >=256 KiB");
@@ -632,11 +631,11 @@ impl Session {
                     } else if !p.upload_failed
                         && after > before
                         && p.hint_id.is_some()
-                        && seen_changes != changes
                         && discord_asset(policy)
                     {
-                        seen_changes = changes;
-                        if let Some(peer) = peer {
+                        let changes = current_changes();
+                        if let Some(peer) = peer.filter(|_| changes != seen_changes) {
+                            seen_changes = changes;
                             let restored = self.learning.lock().unwrap().resume_progress(
                                 policy,
                                 attempt,
@@ -894,7 +893,7 @@ async fn gather_first_burst(
 enum PumpStart<'a> {
     Immediate,
     Gather,
-    Reply(&'a Mutex<Progress>),
+    Reply(&'a Mutex<Progress>, &'a Mutex<Stats>),
 }
 
 impl PumpStart<'_> {
@@ -924,7 +923,7 @@ async fn pump(
         let result = if let Some(duration) = gap {
             timeout(duration, read).await.unwrap_or_else(|_| {
                 // A socket can itself return TimedOut before this timer fires.
-                if let PumpStart::Reply(progress) = start {
+                if let PumpStart::Reply(progress, _) = start {
                     progress.lock().unwrap().read_gap_expired = true;
                 }
                 Err(io::ErrorKind::TimedOut.into())
@@ -948,9 +947,9 @@ async fn pump(
                 start = PumpStart::Immediate;
                 gather_first_burst(&mut reader, &mut buffer, &mut n).await
             }
-            PumpStart::Reply(progress) => {
-                // Stop the hello deadline on read. Count bytes and TLS
-                // records only after the client accepts the entire write.
+            PumpStart::Reply(progress, _) => {
+                // Stop the hello deadline on read. Only a complete write
+                // contributes to TLS progress and peer learning below.
                 let mut p = progress.lock().unwrap();
                 if !p.replied {
                     p.record(true);
@@ -960,9 +959,28 @@ async fn pump(
             }
             PumpStart::Immediate => None,
         };
-        timeout(IO_TIMEOUT, writer.write_all(&buffer[..n])).await??;
+        if let PumpStart::Reply(_, stats) = start {
+            // Count each accepted prefix before the next await. A failed
+            // or cancelled write_all would otherwise lose its byte count.
+            // Keep one deadline for the entire block, including short writes.
+            timeout(IO_TIMEOUT, async {
+                let mut remaining = &buffer[..n];
+                while !remaining.is_empty() {
+                    let written = writer.write(remaining).await?;
+                    if written == 0 {
+                        return Err(io::Error::from(io::ErrorKind::WriteZero));
+                    }
+                    stats.lock().unwrap().received += written as u64;
+                    remaining = &remaining[written..];
+                }
+                Ok(())
+            })
+            .await??;
+        } else {
+            timeout(IO_TIMEOUT, writer.write_all(&buffer[..n])).await??;
+        }
         gap = sent(&buffer[..n]);
-        if let PumpStart::Reply(progress) = start {
+        if let PumpStart::Reply(progress, _) = start {
             let mut p = progress.lock().unwrap();
             p.delivering = false;
             if p.upload_failed {

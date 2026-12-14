@@ -3,32 +3,30 @@
 ## Windows — System Preview 0.1.8 candidate, December 14
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
-[21:43, one request through the patched relay](ROUTING_RESEARCH.md#x64-media-https).
-Same peer and client. Verified TLS 1.3 and HTTP 200 in both trials.
-Ordinary TLS stopped at 23,097 bytes and accepted ECH at 22,232 of
-471,047. No ECH changes shipped. Do not repeat this pair.
+At [21:57](ROUTING_RESEARCH.md#x64-media-delivery) the release binary
+failed the single GET at 23,601 of 471,047 bytes. The socket delivered
+29,066 encrypted bytes, all forwarded. Only the separate range save
+verified the entire PNG on disk. Fixed the partial-write counter and
+publication of incomplete files. Native x64 passed 41 selected tests.
+Elevated SSH is available outside the interactive desktop. No zapret,
+Geph, user deployment or route changes in these trials.
 
-[21:36–21:38, TCP open failure](ROUTING_RESEARCH.md#x64-media-open-progress).
-Fixed lost preference for a live parallel download when another TCP
-open failed. Regression reproduced before the change. Native x64 passed
-20/20 selected tests over SSH. No install or route changes. The separate
-range downloader verified the PNG in 58 connections before the fix.
+**Next** — require a complete single HTTPS response on this uplink
+in both orders with a new standalone approach. Wintun, the Edge gallery,
+Discord Desktop, voice and streams remain open. No automatic replay.
 
-[21:26–21:33, TCP receive statistics and final peek](ROUTING_RESEARCH.md#x64-media-reassembly).
-Five media peers failed the single GET. All readable bytes were delivered.
-One socket had out-of-order data pending reassembly. Elevated SSH works
-on the physical x64 PC, outside the interactive desktop. No zapret.
-Next, qualify a different standalone transport on a single complete GET
-in both orders. Wintun, gallery, Discord Desktop, voice and streams remain open.
-
-[20:51, overlapping downloads](ROUTING_RESEARCH.md#x64-media-parallel-hint).
-Fixed lost peer preference after a parallel download failed. Native x64
-passed 17/17 selected tests over SSH without zapret. The release-mode GET
-still stalled at 23,623/471,047 bytes. All 29,191 encrypted bytes read
-were forwarded. No install or route changes. Next evidence needed is a
-complete response on the physical uplink without a reference service.
-Keep the gallery and interactive desktop gates open. The SSH session
-at that time could not test the logged-in Discord desktop.
+- [21:46–21:51](ROUTING_RESEARCH.md#x64-media-data-segments). All eight
+  samples stopped at 25 TCP data segments across directions. The file
+  offsets varied from 5,306 to 24,959. Peer and mode rotation worked.
+  Do not repeat buffer, first-write, address hint or rotation trials.
+- [21:43](ROUTING_RESEARCH.md#x64-media-https). Ordinary TLS and accepted
+  ECH both stalled on the same address. No ECH changes shipped.
+- [21:26–21:33](ROUTING_RESEARCH.md#x64-media-reassembly). No complete
+  GET on five media peers. One had data pending reassembly.
+- Fixed lost preference for a live parallel download on a
+  [failed TCP open](ROUTING_RESEARCH.md#x64-media-open-progress)
+  and a [parallel transfer failure](ROUTING_RESEARCH.md#x64-media-parallel-hint).
+  Native x64 passed 20 and 17 selected tests respectively.
 
 [20:35–20:44, path controls](ROUTING_RESEARCH.md#x64-media-path-controls).
 The animation stalled at 24,970/471,047 bytes even after a confirmed
