@@ -11,6 +11,20 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+// Read-only snapshot. Keep the two activation-time checks even if this
+// succeeds, since a different program may acquire the driver at any time.
+#[cfg(not(test))]
+pub(super) fn check_conflicts() -> io::Result<()> {
+    driver::absent().map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "Cannot confirm an isolated packet check. Leave external services running. {error}"
+            ),
+        )
+    })
+}
+
 fn check_cancel(cancel: &AtomicBool) -> io::Result<()> {
     if cancel.load(Ordering::Relaxed) {
         Err(io::Error::new(

@@ -2,15 +2,23 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 14
 
+**[Standalone Discord media](ROUTING_RESEARCH.md#windows-standalone-media-2026-12-14).**
+Native ARM64, bridged Windows 11, no zapret, WinDivert, Geph or preview
+adapter. Same CDN peer, six single GET attempts. The current relay stopped
+at 23,612/471,047 bytes. One alternative stopped at 24,609, four failed
+during TLS. No new layout shipped. Guest cleaned up and suspended.
+Next, test an independent local transport in Slipstream. Require the full
+verified GET before the desktop picker, voice and stream checks. A helper
+download or a working external service cannot pass the standalone gate.
+
 **[Physical x64 sticker check](ROUTING_RESEARCH.md#windows-discord-isolated-x64-check-2026-12-14).**
-The installed reference winws.exe SHA-256 matches the diagnostic copy.
-At 00:48 local both zapret and WinDivert were running. No service changes.
-The original x64 ZIP from `3c88e4911` is on the PC, SHA-256 verified.
-Offline staging, cancellation and job tests passed on the guest. VM suspended.
-Await owner approval for one elevated test with zapret briefly stopped.
-If WinDivert remains registered or active, leave it alone and restore zapret.
-Restore zapret on every exit. Require 471,047 verified bytes with no external
-service, then test Discord Desktop. Voice and streams remain open.
+At 11:53 local the approved test stopped zapret briefly. WinDivert
+remained running for all 12 checks. The wrapper skipped the diagnostic
+and restored zapret. Both services were running afterwards. At 11:56
+the reference alone verified all 471,047 bytes. No standalone result.
+Leave both services intact. The optional x64 reference comparison is
+blocked here. New lab builds can inspect conflicts before elevation.
+The normal x64 and ARM64 packages exclude the reference executable.
 
 **[Windows TCP shutdown](ROUTING_RESEARCH.md#windows-tcp-shutdown-2026-12-14).**
 Fixed buffer loss in both directions, stranded workers after reset and

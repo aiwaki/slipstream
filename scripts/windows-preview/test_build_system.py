@@ -84,6 +84,11 @@ class SystemPackageTests(unittest.TestCase):
             b"-discord-packets--check-discord-",
             b"WinDivert.dll",
             b"WinDivert64.sys",
+            b"--check-driver-conflicts",
+            b"winws.exe",
+            b"WinWS2.EXE",
+            "WinWs.exe".encode("utf-16-le"),
+            "WINDIVERT.dll".encode("utf-16-le"),
         ):
             with self.subTest(marker=marker):
                 client.write_bytes(normal + marker)

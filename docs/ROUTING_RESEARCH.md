@@ -1,5 +1,40 @@
 # Routing Research Notes
 
+## Windows standalone media, 2026-12-14
+
+Used a temporary build of the local relay from `586b3eb1d` on native
+Windows 11 ARM64 in bridged mode. Checked for zapret, winws, winws2,
+WinDivert, Geph and preview adapters and routes before and after the
+test. No matches. No host proxy, login, driver activation or HTTP ranges.
+Each trial used an independent Rustls client for the same public sticker,
+one validated IPv4 peer, the same uplink and the full SHA-256 verifier.
+Only the way the initial handshake was written varied.
+
+| First flight | Result |
+|---|---|
+| Current local relay | 23,612 of 471,047 bytes |
+| Single TLS record, two or three writes | Both failed during TLS |
+| Two TLS records, one write or separate writes | Both failed during TLS |
+| Two TLS records, first header sent separately | 24,609 of 471,047 bytes |
+
+Both interrupted bodies timed out inside a TLS record. The observations
+do not establish a fixed byte limit. No variant qualified. These trials
+tested the relay without an active system adapter or Discord Desktop.
+Removed the guest scratch directory, confirmed zero remaining test
+processes and restored the suspended VM. Local evidence under
+`crates/slipstream-windows-adapter/target/dist/system-preview/media018/`
+includes `independent/{guest,restored}.log` and the temporary test source.
+
+The x64 lab now has a read-only `--check-driver-conflicts` mode. It uses
+the same service and device checks before Wintun, elevation checks or DNS.
+The active experiment repeats the checks before staging and driver creation.
+The guest tested the no-conflict path under x64 emulation. The physical PC
+used the earlier wrapper, so the new executable's refusal there is untested.
+The normal build rejects that command. The package builder also rejects
+winws and winws2 executable names in ASCII or UTF-16LE. It accepted the
+previous normal x64 and ARM64 inputs and refused the real experimental x64
+executable. See `driver-conflicts/{archive-check,package-after,clippy}.log`.
+
 ## Windows TCP shutdown, 2026-12-14
 
 The in-memory TCP stack reproduced three failures without external traffic.
@@ -43,8 +78,8 @@ On the physical PC, PowerShell 7 reported SHA-256
 for `zapret-discord-youtube\bin\winws.exe` at 00:47 local on December 14.
 This matches the pinned x64 binary. It does not prove a match for every
 installed dependency or runtime rule. At 00:48 both the reference service
-and WinDivert were running. Neither was stopped. An existing driver
-registration prevents this standalone check even if the driver is idle.
+and WinDivert were running. An existing driver registration prevents
+this standalone check even if the driver is idle.
 
 The experiment keeps the test client's TLS handshake intact. It covers
 one reserved local socket and the selected public CDN peer. The child
@@ -66,8 +101,24 @@ before it disappears. Forced process termination remains unqualified.
 
 Windows App returned an unspecified error copying an earlier ZIP alone.
 Copying a folder containing the rebuilt ZIP worked. PowerShell 7 on the
-physical PC verified the same SHA-256 as on the Mac. The external service
-has not been changed. No standalone download result yet.
+physical PC verified the same ZIP and executable SHA-256 as on the Mac.
+The driver signature was valid.
+
+At 11:53 local the approved wrapper briefly stopped only the reference
+service. WinDivert remained running in 12 checks spaced 250 ms apart.
+The wrapper skipped the executable from `3c88e4911` and restored zapret
+in its cleanup block. Both services reported Running. No driver was
+started, stopped or removed by the test. The registered driver's file
+matched the diagnostic pin, SHA-256
+`8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2`.
+Matching files do not establish ownership.
+
+At 11:56 with zapret running, curl fetched the public sticker in
+0.363391 s (HTTP 200, exit 0, 471,047 bytes, SHA-256
+`3e8aec79eb0b30189b134dda40c227b64eb18cc0663e70dd9057c11885eebf4c`).
+This verifies the restored reference only. The standalone experiment
+has no download result. Repeating the service stop on this PC cannot
+establish a clean baseline while the driver registration remains.
 
 | Private artifact | SHA-256 |
 |---|---|

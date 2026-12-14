@@ -73,6 +73,11 @@ enum Mode {
         any(test, all(windows, target_arch = "x86_64"))
     ))]
     CheckDiscordPackets,
+    #[cfg(all(
+        feature = "packet-check",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    CheckDriverConflicts,
     SaveDiscordMedia(media_save::Image),
     Trial,
     Start,
@@ -98,6 +103,11 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
             any(test, all(windows, target_arch = "x86_64"))
         ))]
         Some(Some("--check-discord-packets")) => Mode::CheckDiscordPackets,
+        #[cfg(all(
+            feature = "packet-check",
+            any(test, all(windows, target_arch = "x86_64"))
+        ))]
+        Some(Some("--check-driver-conflicts")) => Mode::CheckDriverConflicts,
         Some(Some("--save-discord-media")) => Mode::SaveDiscordMedia(
             args.next()
                 .and_then(|v| media_save::Image::parse(v.to_str()?))
@@ -147,12 +157,20 @@ fn no_implicit_activation_or_unbounded_trial() {
     assert_eq!(comparison.mode, Mode::CompareDiscordMedia);
     assert!(comparison.geph.is_none());
     #[cfg(feature = "packet-check")]
-    assert_eq!(
-        parse("--check-discord-packets").unwrap().mode,
-        Mode::CheckDiscordPackets
-    );
+    {
+        assert_eq!(
+            parse("--check-discord-packets").unwrap().mode,
+            Mode::CheckDiscordPackets
+        );
+        let inspection = parse("--check-driver-conflicts").unwrap();
+        assert_eq!(inspection.mode, Mode::CheckDriverConflicts);
+        assert!(inspection.geph.is_none());
+    }
     #[cfg(not(feature = "packet-check"))]
-    assert!(parse("--check-discord-packets").is_err());
+    {
+        assert!(parse("--check-discord-packets").is_err());
+        assert!(parse("--check-driver-conflicts").is_err());
+    }
     let trial = parse("--trial 90").unwrap();
     assert_eq!(trial.mode, Mode::Trial);
     assert!(trial.geph.is_none());
@@ -164,6 +182,9 @@ fn no_implicit_activation_or_unbounded_trial() {
         "--trial 90 --start",
         "--start --trial 90",
         "--check --start",
+        "--check-driver-conflicts --start",
+        "--check-driver-conflicts --check-discord-packets",
+        "--check-driver-conflicts --geph-exe C:\\test.exe --geph-socks-port 8080",
         "--check-discord-packets --start",
         "--check-discord-packets --trial 90",
         "--check-discord-packets https://example.com/",

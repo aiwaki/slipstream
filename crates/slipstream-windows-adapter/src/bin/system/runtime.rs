@@ -381,6 +381,19 @@ async fn timeout_media(gateway: &Gateway, image: &crate::media_save::Image) -> i
 }
 
 pub(super) fn run(opts: Options) -> io::Result<()> {
+    #[cfg(all(feature = "packet-check", target_arch = "x86_64"))]
+    if matches!(
+        opts.mode,
+        Mode::CheckDriverConflicts | Mode::CheckDiscordPackets
+    ) {
+        crate::packet_check::check_conflicts()?;
+        if opts.mode == Mode::CheckDriverConflicts {
+            return writeln!(
+                io::stdout(),
+                "No WinDivert or zapret conflict detected. No driver started or download tested."
+            );
+        }
+    }
     let exe = std::env::current_exe()?;
     let dir = exe
         .parent()
