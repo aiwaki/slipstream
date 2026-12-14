@@ -19,6 +19,42 @@ pub(super) const HOST: &str = "cdn.discordapp.com";
 pub(super) const SIZE: usize = 471_047;
 pub(super) const AVATAR_SIZE: usize = 1_268;
 
+// Only the public sticker has a second approved endpoint. The caller
+// selects a site, never a request, certificate name or URL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Site {
+    Cdn,
+    #[cfg(all(
+        feature = "media-engine",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    Mirror,
+}
+
+impl Site {
+    pub(crate) fn host(self) -> &'static str {
+        match self {
+            Self::Cdn => HOST,
+            #[cfg(all(
+                feature = "media-engine",
+                any(test, all(windows, target_arch = "x86_64"))
+            ))]
+            Self::Mirror => "media.discordapp.net",
+        }
+    }
+
+    fn sticker(self) -> Asset<'static> {
+        match self {
+            Self::Cdn => STICKER,
+            #[cfg(all(feature = "media-engine", any(test, all(windows, target_arch = "x86_64"))))]
+            Self::Mirror => Asset {
+                request: b"GET /stickers/781291131828699156.png HTTP/1.1\r\nHost: media.discordapp.net\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+                ..STICKER
+            },
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Asset<'a> {
     name: &'static str,
@@ -189,6 +225,13 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for MeasuredClient<'_, S> {
 pub(super) async fn open<S: AsyncRead + AsyncWrite + Unpin>(
     client: S,
 ) -> io::Result<tokio_rustls::client::TlsStream<S>> {
+    open_site(client, Site::Cdn).await
+}
+
+async fn open_site<S: AsyncRead + AsyncWrite + Unpin>(
+    client: S,
+    site: Site,
+) -> io::Result<tokio_rustls::client::TlsStream<S>> {
     use tokio_rustls::{rustls, TlsConnector};
     let mut config = rustls::ClientConfig::builder_with_provider(
         rustls::crypto::ring::default_provider().into(),
@@ -201,7 +244,10 @@ pub(super) async fn open<S: AsyncRead + AsyncWrite + Unpin>(
     .with_no_client_auth();
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     let connector = TlsConnector::from(std::sync::Arc::new(config));
-    let name = HOST.try_into().map_err(|_| io::ErrorKind::InvalidInput)?;
+    let name = site
+        .host()
+        .try_into()
+        .map_err(|_| io::ErrorKind::InvalidInput)?;
     connector
         .connect(name, client)
         .await
@@ -213,7 +259,15 @@ pub(super) async fn fetch(
     client: impl AsyncRead + AsyncWrite + Unpin,
     progress: &mut CheckProgress,
 ) -> io::Result<()> {
-    fetch_asset(client, progress, STICKER).await
+    fetch_site(client, progress, Site::Cdn).await
+}
+
+pub(crate) async fn fetch_site(
+    client: impl AsyncRead + AsyncWrite + Unpin,
+    progress: &mut CheckProgress,
+    site: Site,
+) -> io::Result<()> {
+    fetch_at(client, progress, site, site.sticker()).await
 }
 
 #[cfg(all(windows, not(test)))]
@@ -230,16 +284,28 @@ async fn fetch_asset(
     progress: &mut CheckProgress,
     asset: Asset<'static>,
 ) -> io::Result<()> {
+    fetch_at(client, progress, Site::Cdn, asset).await
+}
+
+async fn fetch_at(
+    client: impl AsyncRead + AsyncWrite + Unpin,
+    progress: &mut CheckProgress,
+    site: Site,
+    asset: Asset<'static>,
+) -> io::Result<()> {
     use tokio::io::AsyncWriteExt;
 
     *progress = CheckProgress {
         asset,
         ..Default::default()
     };
-    let mut tls = open(MeasuredClient {
-        client,
-        records: &mut progress.records,
-    })
+    let mut tls = open_site(
+        MeasuredClient {
+            client,
+            records: &mut progress.records,
+        },
+        site,
+    )
     .await?;
     tls.write_all(asset.request).await?;
     tls.flush().await?;
@@ -339,6 +405,42 @@ async fn verify_with_progress(
 mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
+
+    #[tokio::test]
+    async fn sticker_sites_pin_http_host_tls_name_and_content() {
+        async fn check(site: Site, host: &'static str) {
+            let (client, server) = tokio::io::duplex(8192);
+            let mut progress = CheckProgress::default();
+            let inspect = async move {
+                let (sni, replay, _) =
+                    crate::tls::inspect(server, std::future::pending(), |_| true)
+                        .await
+                        .unwrap();
+                assert_eq!(sni.as_deref(), Some(host));
+                drop(replay); // No certificate, so this must not become a successful fetch.
+            };
+            let (response, ()) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                tokio::join!(fetch_site(client, &mut progress, site), inspect)
+            })
+            .await
+            .unwrap();
+            assert!(response.is_err());
+            assert!(progress.body.is_none());
+            assert_eq!(site.host(), host);
+            assert_eq!(progress.asset.request, format!(
+                "GET /stickers/781291131828699156.png HTTP/1.1\r\nHost: {host}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+            ).as_bytes());
+            assert_eq!(progress.asset.size, 471_047);
+            assert_eq!(
+                progress.asset.sha,
+                "3e8aec79eb0b30189b134dda40c227b64eb18cc0663e70dd9057c11885eebf4c"
+            );
+        }
+
+        check(Site::Cdn, "cdn.discordapp.com").await;
+        #[cfg(feature = "media-engine")]
+        check(Site::Mirror, "media.discordapp.net").await;
+    }
 
     #[tokio::test]
     async fn meter_preserves_request_writes_and_half_close() {

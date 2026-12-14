@@ -5,7 +5,7 @@ use crate::{
     connect,
     datagrams::Datagrams,
     geph::Geph,
-    media_check::media_exchange,
+    media_check::{media_exchange, Site},
     media_series::{self, Probe, Sample},
     relay::Session,
     stack::{flush_to_adapter, Stack},
@@ -67,7 +67,9 @@ struct Gateway {
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     verified: Option<crate::media_engine::Verified>,
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    desktop_peer: Option<SocketAddrV4>,
+    desktop_peer: Option<(SocketAddrV4, Site)>,
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    desktop_hellos: [AtomicU64; 4],
 }
 impl Gateway {
     async fn relay(&self, mut client: DuplexStream, original: SocketAddrV4) -> io::Result<()> {
@@ -79,7 +81,7 @@ impl Gateway {
             return Err(io::Error::other("Unexpected trial destination"));
         }
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-        if let Some(peer) = self.desktop_peer {
+        if let Some((peer, _)) = self.desktop_peer {
             if self.geph
                 || self.media_scope.is_some()
                 || peer.ip() != original.ip()
@@ -105,9 +107,11 @@ impl Gateway {
             .await?;
         let policy = name.as_deref().and_then(|host| self.session.classify(host));
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-        if let Some(peer) = self.desktop_peer {
+        if let Some((peer, site)) = self.desktop_peer {
+            let admission = client.desktop_hello(site);
+            self.desktop_hellos[admission as usize].fetch_add(1, Relaxed);
             if peer != original
-                || !client.desktop_cdn()
+                || admission != tls::DesktopHello::Exact
                 || !policy.as_ref().is_some_and(crate::adaptive::discord_asset)
             {
                 // A /32 may serve unrelated names. Preserve a server-first
@@ -131,7 +135,9 @@ impl Gateway {
         }
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
         if let Some(verified) = &self.verified {
-            if self.media_scope.is_none() && self.desktop_peer != Some(original) {
+            if self.media_scope.is_none()
+                && self.desktop_peer.map(|(remote, _)| remote) != Some(original)
+            {
                 return Err(io::Error::other("Expected scoped Wintun media test"));
             }
             drop(preconnected);
@@ -340,7 +346,7 @@ async fn pump_packets(
             #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
             if gateway
                 .desktop_peer
-                .is_some_and(|peer| data.get(16..20) != Some(peer.ip().octets().as_slice()))
+                .is_some_and(|(peer, _)| data.get(16..20) != Some(peer.ip().octets().as_slice()))
             {
                 continue;
             }
@@ -426,7 +432,10 @@ async fn pump_packets(
 }
 
 async fn media_target() -> io::Result<SocketAddrV4> {
-    connect::resolve(format!("{}.", crate::media_check::HOST), true)
+    site_target(Site::Cdn).await
+}
+async fn site_target(site: Site) -> io::Result<SocketAddrV4> {
+    connect::resolve(format!("{}.", site.host()), true)
         .await
         .map_err(io::Error::other)?
         .into_iter()
@@ -480,8 +489,17 @@ pub(super) const MEDIA_CONNECT: Duration = Duration::from_secs(6);
 // and (for the reference) driver startup are outside the response clock.
 pub(super) async fn sample_connected(
     dest: SocketAddrV4,
+    remote: tokio::net::TcpStream,
+    probe: Probe,
+) -> io::Result<Sample> {
+    sample_site(dest, remote, probe, Site::Cdn).await
+}
+
+pub(super) async fn sample_site(
+    dest: SocketAddrV4,
     mut remote: tokio::net::TcpStream,
     probe: Probe,
+    site: Site,
 ) -> io::Result<Sample> {
     use crate::media_check::{self, CheckProgress};
     if remote.peer_addr()? != SocketAddr::V4(dest) {
@@ -489,7 +507,7 @@ pub(super) async fn sample_connected(
     }
     let session = Session::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), "", None);
     let policy = session
-        .classify(media_check::HOST)
+        .classify(site.host())
         .filter(crate::adaptive::discord_asset)
         .ok_or_else(|| io::Error::other("Expected local Discord CDN policy"))?;
     remote.set_nodelay(true)?;
@@ -500,7 +518,7 @@ pub(super) async fn sample_connected(
     let mut progress = CheckProgress::default();
     let start = Instant::now();
     let transfer = media_exchange(
-        async |client| media_check::fetch(client, &mut progress).await,
+        async |client| media_check::fetch_site(client, &mut progress, site).await,
         async |mut stream| {
             if probe == Probe::Relay {
                 session.relay_tls(stream, remote, &policy).await;
@@ -696,6 +714,8 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         verified: None,
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
         desktop_peer: None,
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        desktop_hellos: Default::default(),
         geph: geph.is_some(),
         uplink: base.uplink,
         count: Count::default(),
@@ -812,12 +832,17 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let adaptive = matches!(
         opts.mode,
-        Mode::TrialAdaptiveMedia { .. } | Mode::TrialAdaptiveDesktop
+        Mode::TrialAdaptiveMedia { .. } | Mode::TrialAdaptiveDesktop(_)
     );
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let sticker_trial = sticker_trial || adaptive;
+    let site = match opts.mode {
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        Mode::TrialAdaptiveDesktop(site) => site,
+        _ => Site::Cdn,
+    };
     let (base, trial_peer) = if sticker_trial {
-        let dest = runtime.block_on(async { timeout(MEDIA_CONNECT, media_target()).await? })?;
+        let dest = runtime.block_on(async { timeout(MEDIA_CONNECT, site_target(site)).await? })?;
         (base.for_sticker(dest)?, Some(dest))
     } else {
         (base, None)
@@ -833,10 +858,11 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         let mut gateway = gateway;
         gateway
             .session
-            .classify(crate::media_check::HOST)
+            .classify(site.host())
             .filter(crate::adaptive::discord_asset)
             .ok_or_else(|| io::Error::other("Expected local Discord CDN policy"))?;
-        let selected = runtime.block_on(crate::media_engine::select(dir, &base, peer, &CANCEL))?;
+        let selected =
+            runtime.block_on(crate::media_engine::select(dir, &base, peer, &CANCEL, site))?;
         let lease = selected.map(|(verified, owner)| {
             gateway.verified = Some(verified);
             owner
@@ -876,9 +902,10 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
                 base.before_routes(tun.index())?;
                 if let Some(peer) = trial_peer {
                     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-                    if opts.mode == Mode::TrialAdaptiveDesktop {
-                        desktop_report =
-                            Some(wintun_media::desktop(&mut tun, &base, gateway, peer).await?);
+                    if let Mode::TrialAdaptiveDesktop(site) = opts.mode {
+                        desktop_report = Some(
+                            wintun_media::desktop(&mut tun, &base, gateway, peer, site).await?,
+                        );
                         return Ok(());
                     }
                     measurements = Some(

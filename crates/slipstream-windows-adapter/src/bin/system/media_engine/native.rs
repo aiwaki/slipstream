@@ -1,8 +1,8 @@
 use super::{driver, observe::Observer, owner::Owner, Flow, ProbePurpose};
 use crate::{
-    media_check::{self, CheckProgress},
+    media_check::{self, CheckProgress, Site},
     media_series::{self, Probe, Sample, ENGINE_ORDER},
-    runtime::{sample_connected, MEDIA_CONNECT},
+    runtime::{sample_connected, sample_site, MEDIA_CONNECT},
     uplink::Baseline,
 };
 use std::{
@@ -98,6 +98,7 @@ async fn measure(
     cancel: &AtomicBool,
     trial: super::Trial,
     purpose: ProbePurpose,
+    site: Site,
 ) -> io::Result<Sample> {
     let (reservation, source) = base.uplink.reserve_check(peer)?;
     let local = reservation
@@ -116,7 +117,7 @@ async fn measure(
         remote.set_nodelay(true)?;
         let session = crate::relay::Session::new(SocketAddr::from(([127, 0, 0, 1], 0)), "", None);
         let policy = session
-            .classify(media_check::HOST)
+            .classify(site.host())
             .filter(crate::adaptive::discord_asset)
             .ok_or_else(|| io::Error::other("Discord media policy unavailable"))?;
         crate::relay::configure_media_retransmission(&remote, &policy);
@@ -125,10 +126,12 @@ async fn measure(
         let start = Instant::now();
         let mut seen = Err(io::Error::other("No confirmed TCP delivery"));
         let exchange = media_check::media_exchange(
-            async |client| media_check::fetch(client, &mut progress).await,
+            async |client| media_check::fetch_site(client, &mut progress, site).await,
             async |mut stream| {
                 let record = read_hello(&mut stream).await?;
-                let delivered = observer.deliver(&flow, &mut remote, &record, trial).await;
+                let delivered = observer
+                    .deliver(&flow, &mut remote, &record, trial, site)
+                    .await;
                 let close = observer.finish_transmit();
                 seen = close.and(delivered);
                 if seen.is_err() {
@@ -189,7 +192,18 @@ async fn probe_once(
             )
             .await
         }
-        Probe::Engine => measure(dir, base, peer, cancel, trial, ProbePurpose::Comparison).await,
+        Probe::Engine => {
+            measure(
+                dir,
+                base,
+                peer,
+                cancel,
+                trial,
+                ProbePurpose::Comparison,
+                Site::Cdn,
+            )
+            .await
+        }
         _ => Err(io::Error::other("Unexpected media engine comparison leg")),
     }
 }
@@ -207,13 +221,18 @@ impl Drop for PendingProbe {
     }
 }
 
-async fn ordinary(base: &Baseline, peer: SocketAddrV4, cancel: &AtomicBool) -> io::Result<Sample> {
+async fn ordinary(
+    base: &Baseline,
+    peer: SocketAddrV4,
+    cancel: &AtomicBool,
+    site: Site,
+) -> io::Result<Sample> {
     let socket = base.uplink.tcp_socket(peer)?;
     let result = interruptible(
         cancel,
         media_series::ordinary_sample(socket.connect(peer.into()), MEDIA_CONNECT, async |remote| {
             let mut probe = PendingProbe(Some(socket2::SockRef::from(&remote).try_clone()?));
-            let sample = sample_connected(peer, remote, Probe::Relay).await?;
+            let sample = sample_site(peer, remote, Probe::Relay, site).await?;
             if sample.response.is_ok() {
                 probe.0 = None;
             }
@@ -233,6 +252,7 @@ async fn ordinary(base: &Baseline, peer: SocketAddrV4, cancel: &AtomicBool) -> i
 // This capability never outlives the internal public trial. Neither the
 // ordinary system mode nor a request from a browser can construct it.
 pub(crate) struct Verified {
+    site: Site,
     trial: super::Trial,
     dir: std::path::PathBuf,
     peer: SocketAddrV4,
@@ -257,6 +277,7 @@ pub(crate) async fn select(
     base: &Baseline,
     peer: SocketAddrV4,
     cancel: &AtomicBool,
+    site: Site,
 ) -> io::Result<Option<(Verified, Lease)>> {
     let check = || {
         let routes = base.unchanged(None);
@@ -268,7 +289,7 @@ pub(crate) async fn select(
     check()?;
     let started = Instant::now();
     let result = super::choose(
-        ordinary(base, peer, cancel),
+        ordinary(base, peer, cancel, site),
         async |trial| {
             check()?;
             if trial == super::Trial::Flight {
@@ -278,7 +299,16 @@ pub(crate) async fn select(
                     super::flight::NOTICE
                 )?;
             }
-            let result = measure(dir, base, peer, cancel, trial, ProbePurpose::Selection).await;
+            let result = measure(
+                dir,
+                base,
+                peer,
+                cancel,
+                trial,
+                ProbePurpose::Selection,
+                site,
+            )
+            .await;
             check()?;
             let sample = result?;
             let _ = writeln!(
@@ -318,6 +348,7 @@ pub(crate) async fn select(
     owner.running()?;
     Ok(Some((
         Verified {
+            site,
             trial,
             dir: dir.to_owned(),
             peer,
@@ -372,7 +403,7 @@ impl Verified {
         }
         let mut observer = Observer::open(&self.dir, Some(&flow))?;
         let transfer = observer
-            .deliver(&flow, &mut remote, &record, self.trial)
+            .deliver(&flow, &mut remote, &record, self.trial, self.site)
             .await;
         observer.close()?;
         drop(handshake);

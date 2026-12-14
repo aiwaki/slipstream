@@ -1,3 +1,4 @@
+use crate::media_check::Site;
 #[tokio::test]
 async fn desktop_cdn_rejects_ambiguous_or_incomplete_hellos_without_losing_bytes() {
     let name = sni(b"cdn.discordapp.com");
@@ -18,7 +19,7 @@ async fn desktop_cdn_rejects_ambiguous_or_incomplete_hellos_without_losing_bytes
         client.write_all(&wire).await.unwrap();
         client.shutdown().await.unwrap();
         let (_, mut replay) = inspect_now(stream).await.unwrap();
-        assert!(!replay.desktop_cdn());
+        assert!(replay.desktop_hello(Site::Cdn) != DesktopHello::Exact);
         let mut got = Vec::new();
         replay.read_to_end(&mut got).await.unwrap();
         assert_eq!(got, wire);
@@ -53,7 +54,7 @@ async fn desktop_same_ip_late_unrelated_hello_preserves_request_and_reply_after_
                 let (_, replay, original) = inspect(stream, dial, media).await.unwrap();
                 (replay, original.unwrap())
             };
-            assert_eq!(replay.desktop_cdn(), cdn);
+            assert_eq!(replay.desktop_hello(Site::Cdn) == DesktopHello::Exact, cdn);
             tokio::io::copy_bidirectional(&mut replay, &mut remote)
                 .await
                 .unwrap();
@@ -99,7 +100,18 @@ async fn desktop_outer_extension_keeps_the_exact_name_and_every_byte() {
         client.write_all(&wire).await.unwrap();
         client.shutdown().await.unwrap();
         let (_, mut replay) = inspect_now(stream).await.unwrap();
-        assert_eq!(replay.desktop_cdn(), eligible);
+        assert_eq!(
+            replay.desktop_hello(Site::Cdn),
+            if eligible {
+                DesktopHello::Exact
+            } else {
+                DesktopHello::OtherEch
+            }
+        );
+        assert_eq!(
+            replay.desktop_hello(Site::Mirror) == DesktopHello::Exact,
+            name == Site::Mirror.host()
+        );
         let mut got = Vec::new();
         replay.read_to_end(&mut got).await.unwrap();
         assert_eq!(got, wire);

@@ -184,6 +184,7 @@ pub(super) async fn desktop(
     base: &Baseline,
     mut gateway: Gateway,
     peer: SocketAddrV4,
+    site: Site,
 ) -> io::Result<String> {
     if gateway.geph
         || gateway.media_scope.is_some()
@@ -191,7 +192,7 @@ pub(super) async fn desktop(
         || base.prefixes.as_slice() != [crate::routes::Net(*peer.ip(), 32)]
         || !timeout(
             MEDIA_CONNECT,
-            connect::resolve(format!("{}.", media_check::HOST), true),
+            connect::resolve(format!("{}.", site.host()), true),
         )
         .await?
         .map_err(io::Error::other)?
@@ -199,7 +200,7 @@ pub(super) async fn desktop(
     {
         return Err(io::Error::other("Desktop media endpoint changed"));
     }
-    gateway.desktop_peer = Some(peer);
+    gateway.desktop_peer = Some((peer, site));
     let gateway = Arc::new(gateway);
     base.check_sticker_idle()?;
     if CANCEL.load(Relaxed) {
@@ -215,6 +216,9 @@ pub(super) async fn desktop(
         return Err(io::ErrorKind::Interrupted.into());
     }
     let (tcp, local, discord, geo) = counts(&gateway);
+    let [exact, other_ech, other_name, unknown] =
+        gateway.desktop_hellos.each_ref().map(|n| n.load(Relaxed));
+    let _=writeln!(io::stderr(), "Desktop TLS exact {exact} different outer ECH {other_ech} other name {other_name} unknown {unknown}");
     let errors = gateway.count.failed.load(Relaxed);
     let report = format!("Adaptive desktop TCP {tcp} local {local} Discord {discord} Geph {geo} relay errors {errors}");
     if discord == 0 || local < discord || tcp < local || geo != 0 {

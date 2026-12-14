@@ -75,6 +75,15 @@ No user profile, system DNS or proxy change. Report counters only after
 the adapter and driver are gone. Require the ephemeral Edge profile to
 load all 16 public assets and verify the full sticker hash.
 
+The separate `--trial-adaptive-mirror` uses only the same public
+sticker on `media.discordapp.net`. Bind DNS, TLS name, HTTP Host,
+strategy selection and subsequent admission to one exact site and
+peer per run. Do not reuse a CDN observation on the mirror or vice
+versa. Count exact, unmatched outer ECH, other and unclassified names
+without recording any names or client data. The browser check defaults
+to ordinary resolution. A disposable single-answer run is a control.
+Compare all 25 APNG frames and the file digest in both modes.
+
 <a id="windows-adapter-pressure"></a>
 ### 2026-12-15 — Windows Wintun send capacity
 

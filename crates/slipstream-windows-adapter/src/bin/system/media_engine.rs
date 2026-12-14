@@ -23,6 +23,7 @@ pub(super) fn guard(dir: &std::path::Path) -> std::io::Result<()> {
     owner::guard(dir)
 }
 
+use crate::media_check::Site;
 use std::{
     io,
     net::{Ipv4Addr, SocketAddrV4},
@@ -202,15 +203,15 @@ fn adjacent(first: u32, len: usize, next: u32) -> bool {
 }
 
 // The diagnostic owns the whole record, including the TLS handshake.
-fn first_write(record: &[u8], mss: usize) -> io::Result<usize> {
+fn first_write(record: &[u8], mss: usize, site: Site) -> io::Result<usize> {
     let bad = || io::Error::other("Unexpected Discord fixture ClientHello");
     if !matches!(record, [22, 3, 1..=3, _, _, 1, ..])
         || record.len() != 5 + u16::from_be_bytes([record[3], record[4]]) as usize
-        || crate::tls::hello(&record[5..]).as_deref() != Some(crate::media_check::HOST)
+        || crate::tls::hello(&record[5..]).as_deref() != Some(site.host())
     {
         return Err(bad());
     }
-    let name = crate::media_check::HOST.as_bytes();
+    let name = site.host().as_bytes();
     let mut offsets = record
         .windows(name.len())
         .enumerate()
@@ -757,16 +758,16 @@ mod tests {
         let min = hello.len().div_ceil(2);
         for mss in [0, min - 1, min, 1200, 1400, 1460, 9000] {
             if mss < min {
-                assert!(first_write(&hello, mss).is_err());
-                assert!(flight::split(&hello, mss).is_err());
+                assert!(first_write(&hello, mss, Site::Cdn).is_err());
+                assert!(flight::split(&hello, mss, Site::Cdn).is_err());
                 continue;
             }
-            let split = first_write(&hello, mss).unwrap();
+            let split = first_write(&hello, mss, Site::Cdn).unwrap();
             let (a, b) = hello.split_at(split);
             assert!((1..=mss.min(1460)).contains(&a.len()));
             assert!((1..=mss.min(1460)).contains(&b.len()));
             assert_eq!([a, b].concat(), hello);
-            let (a, b, rest) = flight::split(&hello, mss).unwrap();
+            let (a, b, rest) = flight::split(&hello, mss, Site::Cdn).unwrap();
             assert_eq!(a, [22]);
             assert_eq!(b.len(), mss.min(1460));
             assert!(!rest.is_empty() && rest.len() <= mss.min(1460));
@@ -783,27 +784,31 @@ mod tests {
                 .with_root_certificates(RootCertStore::empty())
                 .with_no_client_auth(),
         );
-        for name in [crate::media_check::HOST, "other.example"] {
+        for name in [Site::Cdn.host(), Site::Mirror.host(), "other.example"] {
             let mut hello = Vec::new();
             ClientConnection::new(config.clone(), name.try_into().unwrap())
                 .unwrap()
                 .write_tls(&mut hello)
                 .unwrap();
             for len in 0..hello.len() {
-                assert!(first_write(&hello[..len], 1400).is_err());
+                assert!(first_write(&hello[..len], 1400, Site::Cdn).is_err());
             }
+            assert_eq!(
+                flight::split(&hello, 1400, Site::Mirror).is_ok(),
+                name == Site::Mirror.host()
+            );
             if name == crate::media_check::HOST {
-                let (a, b, rest) = flight::split(&hello, 1400).unwrap();
+                let (a, b, rest) = flight::split(&hello, 1400, Site::Cdn).unwrap();
                 assert_eq!(a, [22]);
                 assert!(rest.is_empty());
                 assert_eq!([a, b].concat(), hello);
-                assert!(flight::split(&hello, 664).is_err());
-                let (a, b) = hello.split_at(first_write(&hello, 1400).unwrap());
+                assert!(flight::split(&hello, 664, Site::Cdn).is_err());
+                let (a, b) = hello.split_at(first_write(&hello, 1400, Site::Cdn).unwrap());
                 assert!(!a.is_empty() && !b.is_empty());
                 assert_eq!([a, b].concat(), hello);
             } else {
-                assert!(first_write(&hello, 1400).is_err());
-                assert!(flight::split(&hello, 1400).is_err());
+                assert!(first_write(&hello, 1400, Site::Cdn).is_err());
+                assert!(flight::split(&hello, 1400, Site::Cdn).is_err());
             }
         }
     }

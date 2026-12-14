@@ -1,5 +1,35 @@
 # Routing Research Notes
 
+<a id="x64-edge-frames"></a>
+## Windows x64 · Edge DNS and animation, December 15
+
+[3d4c89fa8](https://github.com/aiwaki/slipstream/actions/runs/49382360870),
+SHA-256 `460aaa2bd7c64f9bd1c42ec1d31940f260b29075e2269d21e0309dfd04e92fff`.
+119 native tests and both cleanup checks passed. The selector now
+retains a late ordinary success after an alternative's transient TCP
+open error. Failed cleanup remains fatal. The Edge check accepts a
+well-framed outer ECH extension with an exact public name and writes
+the remaining bytes of a large verified hello after closing observation.
+
+On the same physical x64 PC, fresh profiles, same public peer,
+Flight selected independently each time. One page load per profile.
+
+| Local time | Edge resolver | Decoded | Wintun local Discord / TCP | Additional evidence |
+|---|---|---|---|---|
+| 01:17 | Single current answer | 16/16 | 7/7 | Full sticker SHA-256, 0 relay errors |
+| 01:21 | Default | 0/16 | 0/7 | Seven pass-through errors |
+| 01:23 | Single current answer | 16/16 | 7/7 | SHA-256, 25 frames, 0 relay errors |
+
+The updated check decodes the original HTTP response using ImageDecoder.
+It hashes the 320 × 320 alpha plane for each frame in order and compares
+the combined digest to an independent local decode. The same bytes must
+pass the file digest. This establishes frame availability in Edge.
+Discord Desktop playback is still open. No user browser, global DNS or
+external proxy changes. No reference service or Geph. Route and settings
+digests matched before and after each run. Logs next to the first Edge
+receipts below are `compare-edge20.log` through `compare-edge22.log`,
+their cleanup logs and the offline `frames-check2.log`.
+
 <a id="x64-edge-first"></a>
 ## Windows x64 · Edge on the live /32, December 15
 

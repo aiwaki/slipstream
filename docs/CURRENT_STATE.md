@@ -3,6 +3,14 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
+[01:17–01:23, Edge](ROUTING_RESEARCH.md#x64-edge-frames).
+[3d4c89fa8](https://github.com/aiwaki/slipstream/actions/runs/49382360870)
+passed 119 native tests and both driver cleanup checks. With one current
+answer pinned in a disposable Edge profile, 3/3 avatars, 12/12 thumbnails,
+471,047-byte sticker and 25 decoded frames passed. With ordinary DNS, 0/16.
+Seven TCP connections used pass-through. No zapret or Geph. All settings
+restored. No Discord Desktop or release result.
+
 [01:12, real Edge](ROUTING_RESEARCH.md#x64-edge-first).
 [2d1af5b67](https://github.com/aiwaki/slipstream/actions/runs/49381236015)
 passed 115 native tests and both cleanup checks. The public probe passed,
@@ -42,11 +50,10 @@ The combined TCP/TLS experiment still failed 0/2 on each path.
 A second HTTP/3 client timed out on Discord with QUIC v1, v2 and ECH.
 No zapret, Geph, install or route changes. Remote test files removed.
 
-**Next** — validate the internal x64 single-peer Edge check on
-Windows after native driver cleanup CI. The browser test uses a fresh
-profile and one current DNS answer. Verify unrelated names on that same
-peer separately. Do not equate public images with Discord Desktop,
-voice, streaming or release readiness.
+**Next** — check unpinned Edge on both Discord asset hosts separately.
+Compare exact and unmatched outer names via aggregate counters. No
+strategy for an unknown name or different peer, no shared-IP learning.
+The engine stays internal pending ordinary desktop and cleanup evidence.
 
 - [23:41, segmented TLS](ROUTING_RESEARCH.md#x64-media-fragments).
   The avatar passed. Sticker 23,589/471,047 bytes, all 29,095 TLS bytes

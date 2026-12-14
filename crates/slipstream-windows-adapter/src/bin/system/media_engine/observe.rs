@@ -265,6 +265,7 @@ impl Observer {
         socket: &mut tokio::net::TcpStream,
         record: &[u8],
         trial: super::Trial,
+        site: super::Site,
     ) -> io::Result<()> {
         use tokio::io::AsyncWriteExt;
         let info = crate::relay::socket_observer::Snapshot::sample(
@@ -277,10 +278,10 @@ impl Observer {
             .Mss;
         let (first, last, rest) = match trial {
             super::Trial::Original => {
-                let (a, b) = record.split_at(super::first_write(record, mss as usize)?);
+                let (a, b) = record.split_at(super::first_write(record, mss as usize, site)?);
                 (a, b, &[][..])
             }
-            super::Trial::Flight => super::flight::split(record, mss as usize)?,
+            super::Trial::Flight => super::flight::split(record, mss as usize, site)?,
         };
         if socket.local_addr()? != flow.local.into() || socket.peer_addr()? != flow.peer.into() {
             return Err(io::Error::other("Wrong media socket"));

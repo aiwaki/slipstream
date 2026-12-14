@@ -100,16 +100,36 @@ pub(super) struct Replay {
     offset: usize,
 }
 
+#[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum DesktopHello {
+    Exact,
+    OtherEch,
+    OtherName,
+    Unknown,
+}
+
 impl Replay {
     // A name shared with a protected service is insufficient. A desktop
     // request must have one complete, unambiguous hello on the verified
     // endpoint. RFC 9849 section 6.2 permits GREASE with a clear public
     // name. Never infer an inner name, redirect or learn from this hint.
     #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
-    pub(super) fn desktop_cdn(&self) -> bool {
-        matches!(self.prefix.as_slice(), [22, 3, 1..=3, hi, lo, body @ ..]
-            if self.offset == 0 && usize::from(u16::from_be_bytes([*hi,*lo])) == body.len()
-                && parse_hello(body, true).as_deref() == Some(crate::media_check::HOST))
+    pub(super) fn desktop_hello(&self, site: crate::media_check::Site) -> DesktopHello {
+        if let [22, 3, 1..=3, hi, lo, body @ ..] = self.prefix.as_slice() {
+            if self.offset == 0 && usize::from(u16::from_be_bytes([*hi, *lo])) == body.len() {
+                if let Some((name, ech)) = parse_hello(body, true) {
+                    return if name == site.host() {
+                        DesktopHello::Exact
+                    } else if ech {
+                        DesktopHello::OtherEch
+                    } else {
+                        DesktopHello::OtherName
+                    };
+                }
+            }
+        }
+        DesktopHello::Unknown
     }
 
     fn new(client: DuplexStream, prefix: Vec<u8>) -> Self {
@@ -249,10 +269,10 @@ fn short_vector<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
 }
 
 pub(super) fn hello(body: &[u8]) -> Option<String> {
-    parse_hello(body, false)
+    parse_hello(body, false).map(|(name, _)| name)
 }
 
-fn parse_hello(mut body: &[u8], desktop: bool) -> Option<String> {
+fn parse_hello(mut body: &[u8], desktop: bool) -> Option<(String, bool)> {
     // At most 16 KiB, so the high byte of the 24-bit length must be zero.
     if take(&mut body, 2)? != [1, 0]
         || usize::from(word(&mut body)?) != body.len()
@@ -302,7 +322,7 @@ fn parse_hello(mut body: &[u8], desktop: bool) -> Option<String> {
             }
         }
     }
-    host
+    host.map(|name| (name, seen.contains(&0xfe0d)))
 }
 
 fn hostname(raw: &[u8]) -> Option<String> {

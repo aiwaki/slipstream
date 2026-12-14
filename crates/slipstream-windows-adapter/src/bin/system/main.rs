@@ -132,7 +132,7 @@ enum Mode {
         feature = "media-engine",
         any(test, all(windows, target_arch = "x86_64"))
     ))]
-    TrialAdaptiveDesktop,
+    TrialAdaptiveDesktop(media_check::Site),
     TrialDiscordMedia,
     Trial,
     Start,
@@ -190,7 +190,16 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
             feature = "media-engine",
             any(test, all(windows, target_arch = "x86_64"))
         ))]
-        Some(Some("--trial-adaptive-desktop")) => Mode::TrialAdaptiveDesktop,
+        Some(Some("--trial-adaptive-desktop")) => {
+            Mode::TrialAdaptiveDesktop(media_check::Site::Cdn)
+        }
+        #[cfg(all(
+            feature = "media-engine",
+            any(test, all(windows, target_arch = "x86_64"))
+        ))]
+        Some(Some("--trial-adaptive-mirror")) => {
+            Mode::TrialAdaptiveDesktop(media_check::Site::Mirror)
+        }
         Some(Some("--trial-discord-media")) => Mode::TrialDiscordMedia,
         Some(Some("--compare-discord-media")) => {
             match args.next().as_deref().map(std::ffi::OsStr::to_str) {
@@ -345,6 +354,7 @@ fn no_implicit_activation_or_unbounded_trial() {
         "--trial-adaptive-parallel",
         "--trial-adaptive-gallery",
         "--trial-adaptive-desktop",
+        "--trial-adaptive-mirror",
         "--media-engine-owner",
         "--media-engine-lifecycle",
     ] {

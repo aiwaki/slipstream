@@ -59,8 +59,12 @@ fn fixture() -> io::Result<Vec<u8>> {
 // Verify the entire single record before producing any slices. Browsers
 // can send a larger hello than the sticker probe. Pass the untouched
 // remainder through ordinary TCP after closing the observer.
-pub(super) fn split(record: &[u8], mss: usize) -> io::Result<(&[u8], &[u8], &[u8])> {
-    super::first_write(record, mss)?;
+pub(super) fn split(
+    record: &[u8],
+    mss: usize,
+    site: super::Site,
+) -> io::Result<(&[u8], &[u8], &[u8])> {
+    super::first_write(record, mss, site)?;
     let limit = mss.min(1460);
     if limit < SIZE + 1 {
         return Err(invalid());
@@ -151,7 +155,7 @@ mod tests {
         assert_eq!(&b[24..32], &p[44..52]);
         assert_eq!(a[24..28], 1u32.wrapping_sub(600_000).to_be_bytes());
         assert_ne!(fixture().unwrap(), t);
-        assert!(split(t, 1460).is_err());
+        assert!(split(t, 1460, crate::media_check::Site::Cdn).is_err());
         assert!(NOTICE.contains("2016-2024 bol-van"));
     }
     #[test]
