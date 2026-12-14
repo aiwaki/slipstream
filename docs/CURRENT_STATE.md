@@ -5,8 +5,10 @@
 **[Windows media plan](ROADMAP.md#windows-discord-media) · [ALT11 evidence](ROUTING_RESEARCH.md#alt11-windows).**
 [Ordered trials](ROUTING_RESEARCH.md#ordered-media) pin one peer per
 series. On clean bridged Windows ARM64 both controls reset during TLS.
-Slipstream stalled at 23,612 and 23,589 of 471,047 bytes. No order passed.
-Host 57 tests, Windows 10 native and 13 emulated x64, packaging 3 passed.
+The [instrumented standalone checks](ROUTING_RESEARCH.md#media-deadlines)
+on ARM64 and emulated x64 each stopped at 23,601 of 471,047 bytes
+inside a TLS record. The earlier 18 s deadline did not recur.
+Host 63 tests, Windows 12 native and 15 emulated x64, strict Clippy passed.
 Guest clean and suspended. No install. Next, isolate the reference on
 clean x64 on this uplink. The existing WinDivert registration on the
 physical PC precludes this test there. Leave the user's services intact.

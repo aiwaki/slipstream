@@ -49,7 +49,7 @@ mod geph;
 #[allow(dead_code)]
 #[path = "../preview/owner.rs"]
 mod owner;
-#[cfg(all(windows, not(test)))]
+#[cfg(any(windows, test))]
 #[allow(dead_code)]
 #[path = "../preview/records.rs"]
 mod records;

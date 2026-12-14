@@ -1,8 +1,13 @@
 //! Explicit standalone check for one public animation. A status code or
 //! a decodable first frame alone does not establish a complete response.
 use sha2::{Digest, Sha256};
-use std::io;
-use tokio::io::{AsyncRead, AsyncReadExt, DuplexStream};
+use std::{
+    io,
+    pin::Pin,
+    task::{Context, Poll},
+    time::Instant,
+};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, DuplexStream, ReadBuf};
 
 pub(super) const HOST: &str = "cdn.discordapp.com";
 pub(super) const SIZE: usize = 471_047;
@@ -53,27 +58,100 @@ pub(super) fn comparison_result(control: io::Result<()>, local: io::Result<()>) 
     Ok(())
 }
 
-// Keep this outside the timed future. Only report body bytes after all
-// framing checks, never TLS bytes or a count inferred from the relay.
+// Both observations survive cancellation of the timed future. Only the
+// HTTP verifier can count body bytes. Record boundaries describe what
+// the diagnostic TLS client read, not the state of the peer or network.
 #[derive(Default)]
-pub(super) struct CheckProgress(Option<usize>);
+pub(super) struct CheckProgress {
+    body: Option<(usize, Instant)>,
+    records: crate::records::Downstream,
+}
 
 impl CheckProgress {
     pub(super) fn deadline_error(&self) -> io::Error {
-        let message = match self.0 {
-            Some(n) => format!(
+        let message = match self.body {
+            Some((n, _)) => format!(
                 "Incomplete Discord sticker: {n}/{SIZE} bytes (Discord media check timed out)"
             ),
-            None => "Discord media check timed out before validated response headers".into(),
+            None => "Discord media check timed out before validated response headers".to_owned(),
         };
-        io::Error::new(io::ErrorKind::TimedOut, message)
+        self.describe(io::Error::new(io::ErrorKind::TimedOut, message))
+    }
+
+    fn describe(&self, error: io::Error) -> io::Error {
+        let Some((_, last)) = self.body else {
+            return error;
+        };
+        let frame = if self.records.truncated() {
+            "partial TLS record"
+        } else if self.records.bytes != 0 && self.records.progress_bytes() == self.records.bytes {
+            "TLS record boundary"
+        } else {
+            "TLS framing unknown"
+        };
+        io::Error::new(
+            error.kind(),
+            format!(
+                "{error} (client: {frame}, no HTTP progress for {} ms)",
+                last.elapsed().as_millis()
+            ),
+        )
+    }
+}
+
+// Only wraps the public single-response diagnostic. Forward writes and
+// account for newly read bytes once, including a split five-byte header.
+struct MeasuredClient<'a> {
+    client: DuplexStream,
+    records: &'a mut crate::records::Downstream,
+}
+
+impl AsyncRead for MeasuredClient<'_> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let before = buf.filled().len();
+        let result = Pin::new(&mut this.client).poll_read(cx, buf);
+        if let Poll::Ready(Ok(())) = result {
+            this.records.record(&buf.filled()[before..]);
+        }
+        result
+    }
+}
+
+impl AsyncWrite for MeasuredClient<'_> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.client).poll_write(cx, buf)
+    }
+    fn is_write_vectored(&self) -> bool {
+        self.client.is_write_vectored()
+    }
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.client).poll_write_vectored(cx, bufs)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.client).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.client).poll_shutdown(cx)
     }
 }
 
 #[cfg(all(windows, not(test)))]
-pub(super) async fn open(
-    client: tokio::io::DuplexStream,
-) -> io::Result<tokio_rustls::client::TlsStream<tokio::io::DuplexStream>> {
+pub(super) async fn open<S: AsyncRead + AsyncWrite + Unpin>(
+    client: S,
+) -> io::Result<tokio_rustls::client::TlsStream<S>> {
     use tokio_rustls::{rustls, TlsConnector};
     let mut config = rustls::ClientConfig::builder_with_provider(
         rustls::crypto::ring::default_provider().into(),
@@ -99,23 +177,29 @@ pub(super) async fn fetch(
     progress: &mut CheckProgress,
 ) -> io::Result<()> {
     use tokio::io::AsyncWriteExt;
-    let mut tls = open(client).await?;
+
+    let mut tls = open(MeasuredClient {
+        client,
+        records: &mut progress.records,
+    })
+    .await?;
     tls.write_all(b"GET /stickers/781291131828699156.png HTTP/1.1\r\nHost: cdn.discordapp.com\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n").await?;
     tls.flush().await?;
     verify_with_progress(
         tls,
         SIZE,
         "3e8aec79eb0b30189b134dda40c227b64eb18cc0663e70dd9057c11885eebf4c",
-        progress,
+        &mut progress.body,
     )
     .await
+    .map_err(|error| progress.describe(error))
 }
 
 async fn verify_with_progress(
     mut stream: impl AsyncRead + Unpin,
     length: usize,
     sha: &str,
-    progress: &mut CheckProgress,
+    progress: &mut Option<(usize, Instant)>,
 ) -> io::Result<()> {
     let mut buf = [0; 16 * 1024];
     let mut used = 0;
@@ -165,7 +249,7 @@ async fn verify_with_progress(
     let mut hash = Sha256::new();
     hash.update(&buf[offset..used]);
     let mut received = used - offset;
-    progress.0 = Some(received);
+    *progress = Some((received, Instant::now()));
     while received < length {
         let incomplete = |kind| {
             io::Error::new(
@@ -182,7 +266,7 @@ async fn verify_with_progress(
         }
         hash.update(&buf[..n]);
         received += n;
-        progress.0 = Some(received);
+        *progress = Some((received, Instant::now()));
     }
     if received != length || format!("{:x}", hash.finalize()) != sha {
         return Err(io::Error::other("Public Discord sticker SHA-256 mismatch"));
@@ -195,9 +279,75 @@ mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
 
+    #[tokio::test]
+    async fn meter_preserves_request_writes_and_half_close() {
+        let (client, mut peer) = tokio::io::duplex(128);
+        let vectored = client.is_write_vectored();
+        let mut records = crate::records::Downstream::default();
+        let mut meter = MeasuredClient {
+            client,
+            records: &mut records,
+        };
+        assert_eq!(meter.is_write_vectored(), vectored);
+        let bufs = [io::IoSlice::new(b"first"), io::IoSlice::new(b"second")];
+        assert_eq!(meter.write_vectored(&bufs).await.unwrap(), 11);
+        meter.write_all(b"third").await.unwrap();
+        meter.flush().await.unwrap();
+        meter.shutdown().await.unwrap();
+        let mut request = Vec::new();
+        peer.read_to_end(&mut request).await.unwrap();
+        assert_eq!(request, b"firstsecondthird");
+        assert_eq!(records.bytes, 0);
+    }
+
+    #[tokio::test]
+    async fn diagnostic_read_preserves_bytes_and_classifies_only_the_consumed_frames() {
+        let (mut client, mut peer) = tokio::io::duplex(128);
+        let mut progress = CheckProgress {
+            body: Some((23_589, Instant::now())),
+            ..Default::default()
+        };
+        assert!(progress
+            .deadline_error()
+            .to_string()
+            .contains("TLS framing unknown"));
+        let record = [23, 3, 3, 0, 3, 1, 2, 3];
+        for (part, expected) in [
+            (&record[..2], "partial TLS record"),
+            (&record[2..6], "partial TLS record"),
+            (&record[6..], "TLS record boundary"),
+            (&record[..5], "partial TLS record"),
+        ] {
+            peer.write_all(part).await.unwrap();
+            let mut meter = MeasuredClient {
+                client,
+                records: &mut progress.records,
+            };
+            let mut input = [0; 32];
+            let mut read = ReadBuf::new(&mut input);
+            read.put_slice(b"old");
+            std::future::poll_fn(|cx| Pin::new(&mut meter).poll_read(cx, &mut read))
+                .await
+                .unwrap();
+            assert_eq!(&read.filled()[3..], part);
+            client = meter.client;
+            let status = progress.deadline_error().to_string();
+            assert!(status.contains(expected), "{status}");
+            assert!(status.contains("23589/471047"));
+            assert!(status.contains("no HTTP progress for"));
+        }
+        assert_eq!(progress.records.bytes, 13);
+    }
+
     #[test]
     fn comparison_never_promotes_partial_success() {
-        let short = || Err(CheckProgress(Some(23_623)).deadline_error());
+        let short = || {
+            let progress = CheckProgress {
+                body: Some((23_623, Instant::now())),
+                ..Default::default()
+            };
+            Err(progress.deadline_error())
+        };
         for (control, local, expected) in [
             (Ok(()), Ok(()), 2),
             (Ok(()), short(), 1),
@@ -228,11 +378,11 @@ mod tests {
             let mut progress = CheckProgress::default();
             assert!(tokio::time::timeout(
                 std::time::Duration::from_millis(30),
-                verify_with_progress(reader, SIZE, "", &mut progress)
+                verify_with_progress(reader, SIZE, "", &mut progress.body)
             )
             .await
             .is_err());
-            assert_eq!(progress.0, expected);
+            assert_eq!(progress.body.map(|p| p.0), expected);
             let err = progress.deadline_error();
             assert_eq!(err.kind(), io::ErrorKind::TimedOut);
             assert_eq!(err.to_string().contains("/471047"), expected.is_some());
@@ -240,7 +390,7 @@ mod tests {
     }
 
     async fn verify(stream: impl AsyncRead + Unpin, length: usize, sha: &str) -> io::Result<()> {
-        verify_with_progress(stream, length, sha, &mut CheckProgress::default()).await
+        verify_with_progress(stream, length, sha, &mut None).await
     }
 
     async fn reset_after_body(body: &[u8], sha: &str) -> io::Result<()> {

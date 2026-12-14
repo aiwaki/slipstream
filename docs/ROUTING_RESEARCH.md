@@ -59,7 +59,7 @@ expose a name to that parser. The profile keeps the
 See `media018/parser-check/alt11-eligibility.json` for the static comparison.
 Runtime lists, cached names and actual rule selection on the PC remain unknown.
 
-The [paired test](../crates/slipstream-windows-adapter/src/bin/system/runtime.rs#L311-L345)
+The [paired test](../crates/slipstream-windows-adapter/src/bin/system/runtime.rs#L402-L436)
 with zapret active verified 471,047 bytes on the unchanged branch and
 24,473 bytes on the relay branch. Both came from one CDN peer using the
 same client. The branches also differ in write timing and deadlines.
@@ -112,6 +112,33 @@ No evidence yet for C. The ordinary packager rejected the actual x64 lab
 executable. No external service, Geph, test adapter or route before or
 after. Removed guest scratch files and suspended the VM. Local logs and
 hashes are in `crates/slipstream-windows-adapter/target/dist/system-preview/media018/same-peer/{trial4.log,sha256.txt}`.
+
+<a id="media-deadlines"></a>
+### Client progress at a stalled read, 2026-12-14
+
+The [public sticker check](../crates/slipstream-windows-adapter/src/bin/system/media_check.rs)
+reports the record state at the test TLS client and time since it received
+the validated headers or the last body bytes. The counter sees only bytes
+read by this client. It cannot say which network component stopped delivery.
+No user traffic instrumentation, policy changes or shorter idle timers.
+
+| Windows 11 ARM64, bridged | Body bytes of 471,047 | Time since last HTTP progress |
+|---|---:|---:|
+| A then B, relay | 23,262 | 3,069 ms |
+| B then A, relay | 23,623 | 3,044 ms |
+| Native ARM64 through the ordinary gateway | 23,601 | 3,150 ms |
+| Emulated x64 through the ordinary gateway | 23,601 | 3,067 ms |
+
+All four reported an incomplete TLS record at the client and a relay read
+timeout inside a record. Both unmodified controls reset during TLS. The
+18 s result above did not recur. Keep its original classification. The
+standalone checks each resolved independently. Neither involved the
+desktop app, a driver or Geph. Windows temporarily held the x64 image
+after exit. A separate cleanup verified zero related processes, removed
+only that run's scratch folder and confirmed the clean network baseline.
+The VM returned to suspended. Local receipts in
+`crates/slipstream-windows-adapter/target/dist/system-preview/media018/media-deadlines/`
+include `trial.log`, `standalone.log`, `cleanup.log` and `sha256.txt`.
 
 ## Windows EOF before a retry, 2026-12-14
 
