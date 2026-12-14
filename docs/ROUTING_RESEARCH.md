@@ -1,5 +1,54 @@
 # Routing Research Notes
 
+## Windows pending reply on upload failure, 2026-12-14
+
+On a reused connection, an upstream write error cancelled the other
+half of `try_join!` while it was delivering a buffered response. A
+128-byte client pipe reproduced the loss. Only 129 of the 1,029 bytes
+reached the reader. Retain the pending write and its original deadline,
+finish that buffer once and return the upstream error. Do not start
+another read, replay an upload or promote a failed address.
+
+The regression also puts 16 complete records before the pending reply.
+The last write crosses 256 KiB. All 262,869 bytes arrived in order,
+one upload error was counted and the healthy parallel peer remained
+preferred. The focused host relay suite passed 30 tests with four live
+tests skipped. Nine Windows release tests passed natively on ARM64 and
+nine under x64 emulation. The emulated executable was initially busy
+during removal. Verified its digest and confirmed cleanup separately.
+
+The new unsigned ARM64 System Preview ZIP passed preflight. Its
+`--check-discord-media` command stopped at 23,240 of 471,047 bytes
+inside an upstream TLS record. This single GET still fails before any
+client-side drain could help. No adapter or route was activated.
+Local evidence in `crates/slipstream-windows-adapter/target/dist/system-preview/media018/relay-drain/`
+includes `red.log`, `red-hint.log`, `green-relay.log`,
+`{arm64,x64}-windows.log`, `cleanup.log`, `arm64-product-vm.log` and
+the two uninstalled test ZIPs in `zip/`.
+
+## Windows Discord socket controls, 2026-12-14
+
+Separate native ARM64 diagnostics in the bridged Windows guest, with
+fresh connections, one public sticker, the same IPv4 peer per comparison
+and verified TLS. No external service, Geph, host forwarding, HTTP ranges,
+driver activation or global network changes.
+
+| Test | Body bytes of 471,047 |
+|---|---:|
+| Current TCP socket | 23,589 |
+| Timestamps confirmed by socket readback and MSS change | 24,470 |
+| Send the GET three seconds after TLS | 22,254 |
+| ConnectEx control | 22,254 |
+| TCP Fast Open enabled on the socket, two connections | 24,620 and 23,623 |
+
+In the first three trials Windows reported zero retransmitted outbound
+bytes. Four of five socket retransmission variants failed before HTTP.
+The fifth stalled at 23,590 bytes. ConnectEx accepted the initial writes
+with TCP Fast Open enabled. That alone cannot confirm peer support.
+Both full initial writes timed out before validated response headers.
+No experimental setting was added to the product. Local receipts in
+`media018/socket-delivery/arm64.log` and `media018/fast-connect/readback-vm.log`.
+
 ## Windows standalone media, 2026-12-14
 
 Used a temporary build of the local relay from `586b3eb1d` on native

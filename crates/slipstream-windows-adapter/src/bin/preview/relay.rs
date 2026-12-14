@@ -514,7 +514,12 @@ impl Session {
                     // Remember a live large transfer before an HTTP/2 session
                     // closes. No HTTP or application result is inferred.
                     const PROGRESS: u64 = 256 * 1024;
-                    if before < PROGRESS && p.downstream.progress_bytes() >= PROGRESS {
+                    // A final drain after an upload error cannot replace
+                    // a healthy parallel transfer's address preference.
+                    if !p.upload_failed
+                        && before < PROGRESS
+                        && p.downstream.progress_bytes() >= PROGRESS
+                    {
                         #[cfg(test)]
                         if let Some(id) = label {
                             eprintln!("discord peer={id} received >=256 KiB");
@@ -541,13 +546,30 @@ impl Session {
         let download = async {
             let result = download.await;
             if result.is_err() {
-                progress.lock().unwrap().download_failed = true;
+                let mut p = progress.lock().unwrap();
+                // A failed final drain must not hide the upstream write
+                // error that triggered it.
+                p.download_failed = !p.upload_failed;
             }
             result
         };
-        let result = tokio::select! {
-            result=async{tokio::try_join!(upload,download)}=>result.map(|_|()),
-            _=watch(progress)=>Err(io::ErrorKind::TimedOut.into()),
+        let result = {
+            tokio::pin!(download);
+            let result = tokio::select! {
+                result = async { tokio::try_join!(upload, &mut download) } => result.map(|_| ()),
+                _ = watch(progress) => Err(io::ErrorKind::TimedOut.into()),
+            };
+            // A reused socket can fail an upload while a previous reply is
+            // blocked on the client. Resume only that in-flight write, with
+            // its original timeout and cursor. Keep the upload error above.
+            let drain = {
+                let p = progress.lock().unwrap();
+                p.upload_failed && p.delivering
+            };
+            if drain {
+                let _ = download.await;
+            }
+            result
         };
         let p = progress.lock().unwrap();
         self.stats
@@ -618,6 +640,7 @@ struct Progress {
     server_first: bool,
     server_eof: bool,
     server_failed: bool,
+    delivering: bool,
     download_failed: bool,
     downstream: records::Downstream,
 }
@@ -633,6 +656,7 @@ impl Default for Progress {
             server_first: false,
             server_eof: false,
             server_failed: false,
+            delivering: false,
             download_failed: false,
             downstream: records::Downstream::default(),
         }
@@ -800,7 +824,7 @@ impl PumpStart<'_> {
 async fn pump(
     mut reader: impl AsyncRead + Unpin,
     mut writer: impl AsyncWrite + Unpin,
-    mut first: PumpStart<'_>,
+    mut start: PumpStart<'_>,
     mut sent: impl FnMut(&[u8]) -> Option<Duration>,
     input_closed: impl FnOnce(bool),
 ) -> io::Result<()> {
@@ -829,18 +853,32 @@ async fn pump(
             input_closed(false);
             return writer.shutdown().await;
         }
-        let trailing = match std::mem::replace(&mut first, PumpStart::Immediate) {
-            PumpStart::Gather => gather_first_burst(&mut reader, &mut buffer, &mut n).await,
+        let trailing = match start {
+            PumpStart::Gather => {
+                start = PumpStart::Immediate;
+                gather_first_burst(&mut reader, &mut buffer, &mut n).await
+            }
             PumpStart::Reply(progress) => {
                 // Stop the hello deadline on read. Count bytes and TLS
                 // records only after the client accepts the entire write.
-                progress.lock().unwrap().record(true);
+                let mut p = progress.lock().unwrap();
+                if !p.replied {
+                    p.record(true);
+                }
+                p.delivering = true;
                 None
             }
             PumpStart::Immediate => None,
         };
         timeout(IO_TIMEOUT, writer.write_all(&buffer[..n])).await??;
         gap = sent(&buffer[..n]);
+        if let PumpStart::Reply(progress) = start {
+            let mut p = progress.lock().unwrap();
+            p.delivering = false;
+            if p.upload_failed {
+                return Ok(());
+            }
+        }
         if let Some(result) = trailing {
             input_closed(result.is_err());
             result?;

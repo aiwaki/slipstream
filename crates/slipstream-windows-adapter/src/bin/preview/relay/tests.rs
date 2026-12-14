@@ -1210,6 +1210,64 @@ impl AsyncRead for ReadFault {
 }
 
 #[tokio::test]
+async fn media_upstream_write_error_preserves_pending_client_delivery() {
+    let s = session();
+    let policy = s.classify("cdn.discordapp.com").unwrap();
+    let (mut client, inbound) = tokio::io::duplex(128);
+    let (outbound, mut server) = pair().await;
+    let peer = outbound.peer_addr().unwrap();
+    let healthy = "127.0.0.2:443".parse().unwrap();
+    let unused = "127.0.0.3:443".parse().unwrap();
+    {
+        let mut book = s.learning.lock().unwrap();
+        let attempt = book.begin(&policy, Instant::now()).unwrap();
+        book.progressing(&policy, attempt, Instant::now(), healthy);
+    }
+    let control = outbound.into_std().unwrap();
+    let outbound = TcpStream::from_std(control.try_clone().unwrap()).unwrap();
+    let mut hello = [0; 105];
+    hello[..9].copy_from_slice(&[22, 3, 1, 0, 100, 1, 0, 0, 96]);
+    let mut reply = [7; 1029];
+    reply[..5].copy_from_slice(&[23, 3, 3, 4, 0]);
+    // The final write would normally cross the live address hint threshold.
+    let mut record = vec![0; 16_365];
+    record[..5].copy_from_slice(&[23, 3, 3, 0x3f, 0xe8]);
+    let prefix = record.repeat(16);
+    timeout(Duration::from_secs(5), async {
+        tokio::join!(s.relay_tls(inbound, outbound, &policy), async {
+            client.write_all(&hello).await.unwrap();
+            server.read_exact(&mut [0; 115]).await.unwrap();
+            let mut first = vec![0; prefix.len()];
+            tokio::try_join!(server.write_all(&prefix), client.read_exact(&mut first)).unwrap();
+            assert_eq!(first, prefix);
+            server.write_all(&reply).await.unwrap();
+            // The response exceeds the client pipe. Stop reading while a
+            // reused socket fails on its next upload, leaving the server
+            // open to ensure cleanup doesn't wait for a new read or FIN.
+            let mut received = vec![client.read_u8().await.unwrap()];
+            control.shutdown(std::net::Shutdown::Write).unwrap();
+            client.write_all(b"next").await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            client.read_to_end(&mut received).await.unwrap();
+            assert_eq!(received.len(), reply.len());
+            assert_eq!(received, reply);
+        });
+    })
+    .await
+    .unwrap();
+    let mut peers = [unused, healthy, peer];
+    s.learning
+        .lock()
+        .unwrap()
+        .rank(&policy, Instant::now(), &mut peers);
+    assert_eq!(peers, [healthy, unused, peer]);
+    let stats = s.stats.lock().unwrap();
+    assert_eq!(stats.ends.upload_error, 1);
+    assert_eq!(stats.received, (prefix.len() + reply.len()) as u64);
+    assert_eq!((stats.active, stats.failed, stats.switches), (0, 1, 1));
+}
+
+#[tokio::test]
 async fn reused_media_write_error_withdraws_only_the_failed_peer() {
     for (frames, client_reset) in [(2, false), (16, false), (16, true)] {
         let s = session();
