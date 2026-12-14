@@ -1,5 +1,23 @@
 # Routing Research Notes
 
+<a id="x64-desktop-ownership"></a>
+## Windows x64 · Shared destination, December 15
+
+A policy mismatch could count as an exact match in the diagnostics even
+though the relay forwarded it unchanged. The trial now parses the outer
+name once for desktop admission. It credits only the verified endpoint
+whose name matches the approved local policy. Unknown or unrelated
+connections retain the original socket and never receive delivery credit.
+
+The [loopback test](../crates/slipstream-windows-adapter/src/bin/system/tls/desktop_tests.rs)
+uses the same admission and ordinary forwarding functions as the gateway.
+Five clients share one listening socket. Only the two matching sites get
+their own response bytes counted. A delayed unrelated name, a connection
+without an approved policy and a mirror outside its own address set all
+round-trip unchanged after a client FIN. The delayed client reuses its
+open connection. This checks local forwarding, not a naturally shared
+public address or a signed-in client.
+
 <a id="x64-proof-order"></a>
 ## Windows x64 · Order by verified response time, December 15
 
@@ -17,6 +35,17 @@ Limit each wait to the time still available, check immediately after a
 successful table read and check before printing preferred peers. A result
 aged exactly ten seconds is expired. 140 local tests passed, including
 the busy, expiry, out-of-order and late duplicate cases.
+
+[e3303092b](https://github.com/aiwaki/slipstream/actions/runs/49406954200)
+passed 146 native system tests, 97 browser tests and both driver cleanup
+cases. Physical PC run 47 used system SHA-256
+`7fcf63a546b741d0798b0031530e1c3994a62c9e6dbda4c6037e12b2fb598dcc`.
+Flight won all ten independent checks (5.956 s total, idle 129 ms).
+Two fresh Browser Preview galleries six seconds apart passed 29/29
+each (1.77 s and 1.86 s after readiness). All 28 exact connections were
+local. No zapret, Geph or relay errors. Original routes verified,
+settings digest unchanged, test folder removed. See `compare-edge47.log`
+and `cleanup-edge47.log`.
 
 <a id="x64-selector-networks"></a>
 ## Windows x64 · Same source on two networks, December 15

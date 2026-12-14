@@ -1,4 +1,17 @@
 use crate::media_check::Site;
+use std::net::SocketAddrV4;
+
+fn cdn_only(replay: &mut Replay) -> DesktopHello {
+    let peer = SocketAddrV4::new([127, 0, 0, 1].into(), 443);
+    replay
+        .desktop_admit(
+            peer,
+            &[((Site::Cdn, peer), Arc::default())],
+            Some(Site::Cdn.host()),
+        )
+        .0
+}
+
 #[tokio::test]
 async fn desktop_counts_only_accepted_response_bytes_on_its_own_stream() {
     let (reader, writer) = duplex(3);
@@ -37,7 +50,7 @@ async fn desktop_cdn_rejects_ambiguous_or_incomplete_hellos_without_losing_bytes
         client.write_all(&wire).await.unwrap();
         client.shutdown().await.unwrap();
         let (_, mut replay) = inspect_now(stream).await.unwrap();
-        assert!(replay.desktop_hello(Site::Cdn) != DesktopHello::Exact);
+        assert_ne!(cdn_only(&mut replay), DesktopHello::Exact);
         let mut got = Vec::new();
         replay.read_to_end(&mut got).await.unwrap();
         assert_eq!(got, wire);
@@ -46,13 +59,23 @@ async fn desktop_cdn_rejects_ambiguous_or_incomplete_hellos_without_losing_bytes
 
 #[tokio::test]
 async fn desktop_same_ip_late_unrelated_hello_preserves_request_and_reply_after_fin() {
-    async fn flow((upstream, mut peer): (TcpStream, TcpStream), name: &[u8], cdn: bool) {
+    async fn flow(
+        (upstream, mut peer): (TcpStream, TcpStream),
+        name: &[u8],
+        local: Option<Site>,
+        expected: Option<Site>,
+        counters: &[(crate::media_engine::Endpoint, Arc<AtomicU64>)],
+        delayed: bool,
+    ) {
+        let std::net::SocketAddr::V4(original) = upstream.peer_addr().unwrap() else {
+            unreachable!()
+        };
         let (mut client, stream) = duplex(3);
         let mut wire = record(&sni(name));
         wire.extend([20, 3, 3, 0, 1, 1, 23, 3, 3, 0, 2, 42, 43]);
         let (tx, rx) = tokio::sync::oneshot::channel();
         let send = async {
-            if !cdn {
+            if delayed {
                 rx.await.unwrap(); // Wait for the speculative connection.
             }
             client.write_all(&wire).await.unwrap();
@@ -62,20 +85,31 @@ async fn desktop_same_ip_late_unrelated_hello_preserves_request_and_reply_after_
             assert_eq!(reply, name);
         };
         let forward = async {
-            let (mut replay, mut remote) = if cdn {
-                (inspect_now(stream).await.unwrap().1, upstream)
-            } else {
-                let dial = async {
-                    tx.send(()).unwrap();
-                    Ok(upstream)
-                };
-                let (_, replay, original) = inspect(stream, dial, media).await.unwrap();
-                (replay, original.unwrap())
+            let mut socket = Some(upstream);
+            let dial = async {
+                assert!(delayed);
+                tx.send(()).unwrap();
+                Ok(socket.take().unwrap())
             };
-            assert_eq!(replay.desktop_hello(Site::Cdn) == DesktopHello::Exact, cdn);
-            tokio::io::copy_bidirectional(&mut replay, &mut remote)
-                .await
-                .unwrap();
+            let (_, mut replay, early) = inspect(stream, dial, media).await.unwrap();
+            let (kind, admitted) = replay.desktop_admit(original, counters, local.map(Site::host));
+            assert_eq!(admitted, expected);
+            assert_eq!(kind == DesktopHello::Exact, expected.is_some());
+            if admitted.is_some() {
+                let mut remote = socket.take().unwrap();
+                tokio::io::copy_bidirectional(&mut replay, &mut remote)
+                    .await
+                    .unwrap();
+            } else {
+                let mut connections = 0;
+                let ordinary =
+                    async { Ok(socket.take().expect("second dial on a live connection")) };
+                replay
+                    .forward_original(early, ordinary, || connections += 1)
+                    .await
+                    .unwrap();
+                assert_eq!(connections, 1);
+            }
         };
         let respond = async {
             let mut got = Vec::new();
@@ -86,17 +120,38 @@ async fn desktop_same_ip_late_unrelated_hello_preserves_request_and_reply_after_
         };
         tokio::join!(send, forward, respond);
     }
-    let a = tcp_pair().await;
-    let b = tcp_pair().await;
-    assert_eq!(a.0.peer_addr().unwrap().ip(), b.0.peer_addr().unwrap().ip());
-    timeout(Duration::from_secs(6), async {
+    // All clients share the same listening socket, including its port.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let std::net::SocketAddr::V4(addr) = listener.local_addr().unwrap() else {
+        unreachable!()
+    };
+    let pair = async || {
+        let (remote, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
+        (remote.unwrap(), accepted.unwrap().0)
+    };
+    let [cdn, mirror] = [Site::Cdn, Site::Mirror].map(Some);
+    let peers = [Site::Cdn, Site::Mirror].map(|s| ((s, addr), Arc::<AtomicU64>::default()));
+    let (a, b, c, d, e) = (
+        pair().await,
+        pair().await,
+        pair().await,
+        pair().await,
+        pair().await,
+    );
+    timeout(Duration::from_secs(8), async {
         tokio::join!(
-            flow(a, b"cdn.discordapp.com", true),
-            flow(b, b"example.org", false)
+            flow(a, b"cdn.discordapp.com", cdn, cdn, &peers, false),
+            flow(b, b"example.org", None, None, &peers, true),
+            flow(c, b"media.discordapp.net", mirror, mirror, &peers, false),
+            flow(d, b"cdn.discordapp.com", None, None, &peers, false),
+            flow(e, b"media.discordapp.net", mirror, None, &peers[..1], false),
         );
     })
     .await
     .unwrap();
+    for ((site, _), counter) in peers {
+        assert_eq!(counter.load(Ordering::Relaxed), site.host().len() as u64);
+    }
 }
 
 #[tokio::test]
@@ -119,16 +174,23 @@ async fn desktop_outer_extension_keeps_the_exact_name_and_every_byte() {
         client.shutdown().await.unwrap();
         let (_, mut replay) = inspect_now(stream).await.unwrap();
         assert_eq!(
-            replay.desktop_hello(Site::Cdn),
+            cdn_only(&mut replay),
             if eligible {
                 DesktopHello::Exact
             } else {
                 DesktopHello::OtherEch
             }
         );
+        let peer = SocketAddrV4::new([127, 0, 0, 1].into(), 443);
         assert_eq!(
-            replay.desktop_hello(Site::Mirror) == DesktopHello::Exact,
-            name == Site::Mirror.host()
+            replay
+                .desktop_admit(
+                    peer,
+                    &[((Site::Mirror, peer), Arc::default())],
+                    Some(Site::Mirror.host())
+                )
+                .1,
+            (name == Site::Mirror.host()).then_some(Site::Mirror)
         );
         let mut got = Vec::new();
         replay.read_to_end(&mut got).await.unwrap();

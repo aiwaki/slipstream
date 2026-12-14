@@ -129,21 +129,61 @@ impl Replay {
     // endpoint. RFC 9849 section 6.2 permits GREASE with a clear public
     // name. Never infer an inner name, redirect or learn from this hint.
     #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
-    pub(super) fn desktop_hello(&self, site: crate::media_check::Site) -> DesktopHello {
+    fn desktop_identity(&self) -> Option<(String, bool)> {
         if let [22, 3, 1..=3, hi, lo, body @ ..] = self.prefix.as_slice() {
             if self.offset == 0 && usize::from(u16::from_be_bytes([*hi, *lo])) == body.len() {
-                if let Some((name, ech)) = parse_hello(body, true) {
-                    return if name == site.host() {
-                        DesktopHello::Exact
-                    } else if ech {
-                        DesktopHello::OtherEch
-                    } else {
-                        DesktopHello::OtherName
-                    };
-                }
+                return parse_hello(body, true);
             }
         }
-        DesktopHello::Unknown
+        None
+    }
+
+    // One /32 may serve both trial sites and other applications. An
+    // approved name alone cannot borrow a different site's DNS result.
+    #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+    pub(super) fn desktop_admit(
+        &mut self,
+        original: std::net::SocketAddrV4,
+        peers: &[(crate::media_engine::Endpoint, Arc<AtomicU64>)],
+        approved_host: Option<&str>,
+    ) -> (DesktopHello, Option<crate::media_check::Site>) {
+        let Some((name, ech)) = self.desktop_identity() else {
+            return (DesktopHello::Unknown, None);
+        };
+        if let Some(((site, _), counter)) = peers
+            .iter()
+            .find(|((site, peer), _)| *peer == original && site.host() == name)
+        {
+            if approved_host == Some(site.host()) {
+                self.count_delivery(counter.clone());
+                return (DesktopHello::Exact, Some(*site));
+            }
+            return (DesktopHello::Unknown, None);
+        }
+        let other = if ech {
+            DesktopHello::OtherEch
+        } else {
+            DesktopHello::OtherName
+        };
+        (other, None)
+    }
+
+    // Forward every buffered byte exactly once. Keep a server-first socket
+    // when inspection already opened one, and propagate both half-closes.
+    #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+    pub(super) async fn forward_original(
+        &mut self,
+        preconnected: Option<TcpStream>,
+        dial: impl std::future::Future<Output = io::Result<TcpStream>>,
+        connected: impl FnOnce(),
+    ) -> io::Result<()> {
+        let mut remote = match preconnected {
+            Some(socket) => socket,
+            None => timeout(Duration::from_secs(8), dial).await??,
+        };
+        connected();
+        tokio::io::copy_bidirectional(self, &mut remote).await?;
+        Ok(())
     }
 
     fn new(client: DuplexStream, prefix: Vec<u8>) -> Self {

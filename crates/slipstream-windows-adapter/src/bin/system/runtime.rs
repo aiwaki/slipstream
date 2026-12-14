@@ -115,39 +115,20 @@ impl Gateway {
         let policy = name.as_deref().and_then(|host| self.session.classify(host));
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
         let site = if let Some(desktop) = &self.desktop {
-            // An address can serve both names. Match the exact outer name
-            // against its own DNS answer, never the union of routes.
-            let applicable = desktop
-                .peers
-                .iter()
-                .filter(|((_, addr), _)| *addr == original);
-            let mut matching = None;
-            let mut admission = tls::DesktopHello::Unknown;
-            for ((site, _), counter) in applicable {
-                admission = client.desktop_hello(*site);
-                if admission == tls::DesktopHello::Exact
-                    && policy
-                        .as_ref()
-                        .is_some_and(|p| crate::adaptive::discord_asset(p) && p.host == site.host())
-                {
-                    matching = Some((*site, counter));
-                    break;
-                }
-            }
+            let approved_host = policy
+                .as_ref()
+                .filter(|p| crate::adaptive::discord_asset(p))
+                .map(|p| p.host.as_str());
+            let (admission, matching) =
+                client.desktop_admit(original, &desktop.peers, approved_host);
             desktop.hellos[admission as usize].fetch_add(1, Relaxed);
-            let Some((site, count)) = matching else {
-                // A /32 may serve unrelated names. Preserve a server-first
-                // response and every byte read during inspection. No learning,
-                // alternate destination or media strategy on this path.
-                let mut remote = match preconnected {
-                    Some(socket) => socket,
-                    None => timeout(Duration::from_secs(8), self.uplink.tcp(original)).await??,
-                };
-                self.count.connected.fetch_add(1, Relaxed);
-                copy_bidirectional(&mut client, &mut remote).await?;
-                return Ok(());
+            let Some(site) = matching else {
+                return client
+                    .forward_original(preconnected, self.uplink.tcp(original), || {
+                        self.count.connected.fetch_add(1, Relaxed);
+                    })
+                    .await;
             };
-            client.count_delivery(count.clone());
             site
         } else {
             Site::Cdn

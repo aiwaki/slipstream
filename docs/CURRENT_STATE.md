@@ -3,10 +3,17 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
+[Shared-address admission](ROUTING_RESEARCH.md#x64-desktop-ownership) uses
+the same routing decision and original-socket forwarding in the trial
+and a five-connection loopback check. Local tests and x64 Clippy passed.
+Next, verify on native Windows and the physical PC.
+
 [Adaptive selection](ROUTING_RESEARCH.md#x64-proof-order) now uses response
 completion time for recent wins, including out-of-order cleanup. Stop
-waiting for busy peers when a full trial no longer fits. 140 local tests
-and x64 Clippy passed. Next, check native lifecycle and repeat on the PC.
+waiting for busy peers when a full trial no longer fits.
+[e3303092b](https://github.com/aiwaki/slipstream/actions/runs/49406954200)
+passed 146 system and 97 browser tests, plus both cleanup scenarios.
+PC run 47 passed 58/58, all 28 exact, no relay errors. Restored routes.
 
 [Same selector, two networks](ROUTING_RESEARCH.md#x64-selector-networks).
 The physical PC chose Flight (1,065 ms). A separate
