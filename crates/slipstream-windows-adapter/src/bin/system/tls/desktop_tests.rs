@@ -102,13 +102,18 @@ async fn desktop_same_ip_late_unrelated_hello_preserves_request_and_reply_after_
                     .unwrap();
             } else {
                 let mut connections = 0;
+                let stats = Forwarded::default();
                 let ordinary =
                     async { Ok(socket.take().expect("second dial on a live connection")) };
                 replay
-                    .forward_original(early, ordinary, || connections += 1)
+                    .forward_original(early, ordinary, || connections += 1, &stats)
                     .await
                     .unwrap();
                 assert_eq!(connections, 1);
+                assert_eq!(
+                    stats.report(1),
+                    "empty 0 request-only 0 reply-only 0 both 1 errors 0 unfinished 0"
+                );
             }
         };
         let respond = async {
@@ -196,4 +201,44 @@ async fn desktop_outer_extension_keeps_the_exact_name_and_every_byte() {
         replay.read_to_end(&mut got).await.unwrap();
         assert_eq!(got, wire);
     }
+}
+
+#[tokio::test]
+async fn empty_passthrough_needs_two_finished_halves_and_no_payload() {
+    let stats = Forwarded::default();
+    for (request, reply) in [(b"".as_slice(), b"".as_slice()), (b"a", b""), (b"", b"b")] {
+        let (mut client, stream) = duplex(8);
+        let (upstream, mut peer) = tcp_pair().await;
+        client.write_all(request).await.unwrap();
+        client.shutdown().await.unwrap();
+        peer.write_all(reply).await.unwrap();
+        peer.shutdown().await.unwrap();
+        let mut replay = Replay::new(stream, vec![]);
+        replay
+            .forward_original(None, async { Ok(upstream) }, || (), &stats)
+            .await
+            .unwrap();
+        let mut received = Vec::new();
+        client.read_to_end(&mut received).await.unwrap();
+        assert_eq!(received, reply);
+        received.clear();
+        peer.read_to_end(&mut received).await.unwrap();
+        assert_eq!(received, request);
+    }
+    let (_client, stream) = duplex(8);
+    let mut replay = Replay::new(stream, vec![]);
+    let failed = replay
+        .forward_original(
+            None,
+            async { Err(io::ErrorKind::ConnectionRefused.into()) },
+            || panic!("no socket"),
+            &stats,
+        )
+        .await;
+    assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::ConnectionRefused);
+    // A fifth attempt with no outcome has not finished.
+    assert_eq!(
+        stats.report(5),
+        "empty 1 request-only 1 reply-only 1 both 0 errors 1 unfinished 1"
+    );
 }

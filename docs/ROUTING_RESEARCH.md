@@ -18,6 +18,28 @@ round-trip unchanged after a client FIN. The delayed client reuses its
 open connection. This checks local forwarding, not a naturally shared
 public address or a signed-in client.
 
+[fbff72e90](https://github.com/aiwaki/slipstream/actions/runs/49408224290)
+passed 146 native system tests, 97 browser tests and both driver cleanup
+cases. The physical x64 system binary in both runs had SHA-256
+`92e5c12c65ae608bab623eb2ffd7e074e4dcd3c51a532fe6ebb7a0f359a72f06`.
+
+- SSH 48. Both Browser Preview galleries verified 29/29 (1.95 and 1.96 s)
+  but the strict ownership check failed. The system observed 38 TCP
+  connections, including 28 exact matches, 10 unknown and no relay
+  errors. The two gallery processes accounted for 14 exact connections
+  each. No evidence that the extra connections were empty.
+- SSH 49. Stock Edge, ordinary DNS, two cold profiles. The CDN failed
+  0/32 and the mirror passed 26/26. TLS showed 14 exact, 14 other outer
+  ECH, zero unknown and 14 relay errors. No conclusion about hidden
+  names or which service originated any individual connection.
+
+Both verified original routes, unchanged settings and folder removal.
+See `compare-edge48.log` and `compare-edge49.log`. To separate the two
+outcomes, count completed copies for each non-admitted category by
+direction, failed copies and unfinished tasks. Only two clean EOFs
+with zero bytes both ways count as empty. Retain the strict equal-count
+check. Do not collect addresses, client data or names for these counters.
+
 <a id="x64-proof-order"></a>
 ## Windows x64 · Order by verified response time, December 15
 

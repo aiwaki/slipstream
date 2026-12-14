@@ -231,6 +231,7 @@ pub(super) async fn desktop(
         ready_ip: *peer.ip(),
         peers: scoped.into_iter().map(|p| (p, Arc::default())).collect(),
         hellos: Default::default(),
+        forwarded: Default::default(),
     });
     let gateway = Arc::new(gateway);
     let stop = Some(
@@ -268,6 +269,16 @@ pub(super) async fn desktop(
         io::stderr(),
         "Desktop TLS exact {exact} different outer ECH {other_ech} other name {other_name} unknown {unknown}"
     );
+    for (category, label, count) in [
+        (tls::DesktopHello::Unknown, "unknown", unknown),
+        (tls::DesktopHello::OtherName, "other-name", other_name),
+        (tls::DesktopHello::OtherEch, "outer-ECH", other_ech),
+    ] {
+        if count > 0 {
+            let summary = desktop.forwarded[category as usize].report(count);
+            let _ = writeln!(io::stderr(), "Desktop passthrough {label} {summary}");
+        }
+    }
     // No browser data or hidden host guesses. The counters belong only
     // to exact named endpoints verified by this trial before activation.
     let (delivery, enough) = crate::media_engine::delivery_report(

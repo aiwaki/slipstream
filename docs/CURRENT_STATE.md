@@ -3,10 +3,15 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
-[Shared-address admission](ROUTING_RESEARCH.md#x64-desktop-ownership) uses
-the same routing decision and original-socket forwarding in the trial
-and a five-connection loopback check. Local tests and x64 Clippy passed.
-Next, verify on native Windows and the physical PC.
+[Shared-address admission](ROUTING_RESEARCH.md#x64-desktop-ownership)
+passed on loopback with five clients and on
+[Windows](https://github.com/aiwaki/slipstream/actions/runs/49408224290).
+On the PC, both galleries rendered 29/29 but run 48 failed strict ownership
+(38 TCP, 28 expected, 10 unknown). Stock Edge run 49 reproduced 0/32 CDN,
+26/26 mirror and 14 different outer ECH connections. Original routes
+and settings verified. Aggregate counters now distinguish empty copies
+from successful payload transfer, error and cancellation. Local tests
+passed. Check native cleanup, then inspect these outcomes on the PC.
 
 [Adaptive selection](ROUTING_RESEARCH.md#x64-proof-order) now uses response
 completion time for recent wins, including out-of-order cleanup. Stop
@@ -47,8 +52,7 @@ synthetically. All ten physical peers selected Flight on this connection.
 
 [Stock Edge](ROUTING_RESEARCH.md#x64-edge-readiness) without the preview
 or preferred-address control still has a separate unresolved case.
-The last run returned 0/32 CDN and 26/26 mirror. Never infer an encrypted
-host from an IP. The selector remains an internal trial. Normal system
+Never infer an encrypted host from an IP. The selector remains an internal trial. Normal system
 start, shared-address live isolation, Desktop, calls and streams remain open.
 SSH session 0 cannot verify the Discord UI in session 1. Next, qualify
 unrelated traffic on a naturally shared address and first and repeated

@@ -116,6 +116,45 @@ pub(super) enum DesktopHello {
     Unknown,
 }
 
+// Aggregate outcomes only. Do not retain client addresses, hostnames or
+// payloads. An interrupted or failed copy is never an empty connection.
+#[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+#[derive(Default)]
+pub(super) struct Forwarded {
+    empty: AtomicU64,
+    request_only: AtomicU64,
+    reply_only: AtomicU64,
+    both: AtomicU64,
+    errors: AtomicU64,
+}
+
+#[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+impl Forwarded {
+    fn record(&self, result: &io::Result<(u64, u64)>) {
+        let count = match result {
+            Ok((0, 0)) => &self.empty,
+            Ok((_, 0)) => &self.request_only,
+            Ok((0, _)) => &self.reply_only,
+            Ok(_) => &self.both,
+            Err(_) => &self.errors,
+        };
+        count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn report(&self, started: u64) -> String {
+        let [empty, request, reply, both, errors] = [
+            &self.empty,
+            &self.request_only,
+            &self.reply_only,
+            &self.both,
+            &self.errors,
+        ]
+        .map(|n| n.load(Ordering::Relaxed));
+        let unfinished = started.saturating_sub(empty + request + reply + both + errors);
+        format!("empty {empty} request-only {request} reply-only {reply} both {both} errors {errors} unfinished {unfinished}")
+    }
+}
+
 impl Replay {
     // Count only successfully queued encrypted response bytes. No client
     // identifiers, timestamps or request data leave the stream.
@@ -176,14 +215,19 @@ impl Replay {
         preconnected: Option<TcpStream>,
         dial: impl std::future::Future<Output = io::Result<TcpStream>>,
         connected: impl FnOnce(),
+        stats: &Forwarded,
     ) -> io::Result<()> {
-        let mut remote = match preconnected {
-            Some(socket) => socket,
-            None => timeout(Duration::from_secs(8), dial).await??,
-        };
-        connected();
-        tokio::io::copy_bidirectional(self, &mut remote).await?;
-        Ok(())
+        let result = async {
+            let mut remote = match preconnected {
+                Some(socket) => socket,
+                None => timeout(Duration::from_secs(8), dial).await??,
+            };
+            connected();
+            tokio::io::copy_bidirectional(self, &mut remote).await
+        }
+        .await;
+        stats.record(&result);
+        result.map(|_| ())
     }
 
     fn new(client: DuplexStream, prefix: Vec<u8>) -> Self {

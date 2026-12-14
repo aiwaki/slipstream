@@ -63,6 +63,7 @@ struct Desktop {
     ready_ip: Ipv4Addr,
     peers: Vec<(crate::media_engine::Endpoint, Arc<AtomicU64>)>,
     hellos: [AtomicU64; 4],
+    forwarded: [tls::Forwarded; 4],
 }
 
 struct Gateway {
@@ -124,9 +125,14 @@ impl Gateway {
             desktop.hellos[admission as usize].fetch_add(1, Relaxed);
             let Some(site) = matching else {
                 return client
-                    .forward_original(preconnected, self.uplink.tcp(original), || {
-                        self.count.connected.fetch_add(1, Relaxed);
-                    })
+                    .forward_original(
+                        preconnected,
+                        self.uplink.tcp(original),
+                        || {
+                            self.count.connected.fetch_add(1, Relaxed);
+                        },
+                        &desktop.forwarded[admission as usize],
+                    )
                     .await;
             };
             site
