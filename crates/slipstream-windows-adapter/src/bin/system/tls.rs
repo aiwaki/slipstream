@@ -4,6 +4,11 @@
 use std::collections::HashSet;
 use std::io;
 use std::pin::Pin;
+#[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, DuplexStream, ReadBuf};
@@ -98,6 +103,8 @@ pub(super) struct Replay {
     client: DuplexStream,
     prefix: Vec<u8>,
     offset: usize,
+    #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+    delivered: Option<Arc<AtomicU64>>,
 }
 
 #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
@@ -110,6 +117,13 @@ pub(super) enum DesktopHello {
 }
 
 impl Replay {
+    // Count only successfully queued encrypted response bytes. No client
+    // identifiers, timestamps or request data leave the stream.
+    #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+    pub(super) fn count_delivery(&mut self, counter: Arc<AtomicU64>) {
+        self.delivered = Some(counter);
+    }
+
     // A name shared with a protected service is insufficient. A desktop
     // request must have one complete, unambiguous hello on the verified
     // endpoint. RFC 9849 section 6.2 permits GREASE with a clear public
@@ -137,6 +151,8 @@ impl Replay {
             client,
             prefix,
             offset: 0,
+            #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+            delivered: None,
         }
     }
 }
@@ -169,7 +185,12 @@ impl AsyncWrite for Replay {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.client).poll_write(cx, buf)
+        let result = Pin::new(&mut self.client).poll_write(cx, buf);
+        #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+        if let (Poll::Ready(Ok(n)), Some(delivered)) = (&result, &self.delivered) {
+            delivered.fetch_add(*n as u64, Ordering::Relaxed);
+        }
+        result
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {

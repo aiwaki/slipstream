@@ -253,9 +253,8 @@ async fn ordinary(
 // ordinary system mode nor a request from a browser can construct it.
 pub(crate) struct Verified {
     site: Site,
-    trial: super::Trial,
+    strategies: super::Strategies,
     dir: std::path::PathBuf,
-    peer: SocketAddrV4,
     index: u32,
     start: Instant,
     // WinDivert's pinned DLL must be unloaded before the next open.
@@ -272,13 +271,13 @@ impl Lease {
     }
 }
 
-pub(crate) async fn select(
+async fn select_one(
     dir: &Path,
     base: &Baseline,
     peer: SocketAddrV4,
     cancel: &AtomicBool,
     site: Site,
-) -> io::Result<Option<(Verified, Lease)>> {
+) -> io::Result<Option<super::Trial>> {
     let check = || {
         let routes = base.unchanged(None);
         let stopped = driver::absent();
@@ -332,7 +331,7 @@ pub(crate) async fn select(
     let idle_start = Instant::now();
     interruptible(
         cancel,
-        super::wait_idle(|| base.check_sticker_idle(), Duration::from_secs(12)),
+        super::wait_idle(|| base.check_stickers_idle(), Duration::from_secs(12)),
     )
     .await?;
     check()?;
@@ -341,19 +340,57 @@ pub(crate) async fn select(
         "Public sticker idle after {} ms",
         idle_start.elapsed().as_millis()
     );
-    let Some(trial) = choice else {
+    Ok(choice)
+}
+
+// All trials share one owner and a handshake lock. Each verified
+// strategy stays attached to its own peer. An ordinary result on one
+// address never authorizes a different strategy on that connection.
+pub(crate) async fn select(
+    dir: &Path,
+    base: &Baseline,
+    peers: &[SocketAddrV4],
+    cancel: &AtomicBool,
+    site: Site,
+) -> io::Result<Option<(Verified, Lease)>> {
+    if super::peers(peers.to_vec())? != peers
+        || !base
+            .prefixes
+            .iter()
+            .copied()
+            .eq(peers.iter().map(|p| crate::routes::Net(*p.ip(), 32)))
+    {
+        return Err(io::Error::other("Media selection outside trial routes"));
+    }
+    let mut strategies = super::Strategies::default();
+    let mut first_verified = None;
+    for &peer in peers {
+        cancelled(cancel)?;
+        let selected = select_one(dir, base, peer, cancel, site).await?;
+        let first = first_verified.get_or_insert_with(Instant::now);
+        if first.elapsed() >= Duration::from_secs(9) {
+            return Err(io::Error::other("Stale public media selection"));
+        }
+        let name = match selected {
+            None => "Relay",
+            Some(super::Trial::Flight) => "Flight",
+            Some(super::Trial::Original) => "Original",
+        };
+        let _ = writeln!(io::stdout(), "Selected public media strategy {name}");
+        strategies.record(peer, selected);
+    }
+    if strategies.all_relay(peers)? {
         return Ok(None);
-    };
+    }
     let mut owner = Owner::start(dir)?;
     owner.running()?;
     Ok(Some((
         Verified {
             site,
-            trial,
+            strategies,
             dir: dir.to_owned(),
-            peer,
             index: base.uplink.index(),
-            start: Instant::now(),
+            start: first_verified.ok_or(io::ErrorKind::InvalidInput)?,
             handshake: tokio::sync::Mutex::new(()),
         },
         Lease(owner),
@@ -361,11 +398,12 @@ pub(crate) async fn select(
 }
 
 impl Verified {
-    pub(crate) fn name(&self) -> &'static str {
-        match self.trial {
-            super::Trial::Flight => "Flight",
-            super::Trial::Original => "Original",
-        }
+    pub(crate) fn strategy(&self, peer: SocketAddrV4) -> Option<super::Trial> {
+        self.strategies.trial(peer)
+    }
+
+    pub(crate) fn covers_window(&self, window: Duration) -> bool {
+        self.start.elapsed().saturating_add(window) < Duration::from_secs(36)
     }
     pub(crate) async fn relay(
         &self,
@@ -374,10 +412,10 @@ impl Verified {
         mut stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
         connected: impl FnOnce(),
     ) -> io::Result<()> {
-        if self.peer != peer
-            || uplink.index() != self.index
-            || self.start.elapsed() >= Duration::from_secs(36)
-        {
+        let trial = self
+            .strategy(peer)
+            .ok_or_else(|| io::Error::other("Unverified Discord peer"))?;
+        if uplink.index() != self.index || self.start.elapsed() >= Duration::from_secs(36) {
             return Err(io::Error::other("Expired or mismatched media result"));
         }
         // Never reuse the speculative connection. Only an exclusively
@@ -403,7 +441,7 @@ impl Verified {
         }
         let mut observer = Observer::open(&self.dir, Some(&flow))?;
         let transfer = observer
-            .deliver(&flow, &mut remote, &record, self.trial, self.site)
+            .deliver(&flow, &mut remote, &record, trial, self.site)
             .await;
         observer.close()?;
         drop(handshake);

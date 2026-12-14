@@ -176,39 +176,81 @@ async fn gallery_wave(sockets: Vec<Reserved>, peer: SocketAddrV4) -> Vec<(Fixtur
     samples
 }
 
-// Only the internal observer can request this short, single-address
-// window. Never admit a peer by IP alone to the verified strategy.
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+pub(super) async fn addresses(site: Site) -> io::Result<Vec<SocketAddrV4>> {
+    let all = timeout(
+        MEDIA_CONNECT,
+        connect::resolve(format!("{}.", site.host()), true),
+    )
+    .await?
+    .map_err(io::Error::other)?;
+    // The common connector caps mixed IPv4/IPv6 lists. Never treat a
+    // possibly truncated result as a complete desktop routing scope.
+    if all.len() >= connect::MAX_ENDPOINTS {
+        return Err(io::Error::other("Ambiguous Discord DNS answer size"));
+    }
+    crate::media_engine::peers(
+        all.into_iter()
+            .filter_map(|a| match a {
+                SocketAddr::V4(peer) => Some(peer),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+// Check the complete current set again after probes. DNS order can
+// change, but a missing or new address invalidates the whole trial.
 #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
 pub(super) async fn desktop(
     tun: &mut Tun,
     base: &Baseline,
     mut gateway: Gateway,
-    peer: SocketAddrV4,
+    peers: Vec<SocketAddrV4>,
     site: Site,
 ) -> io::Result<String> {
+    let window = Duration::from_secs(26);
     if gateway.geph
         || gateway.media_scope.is_some()
-        || peer.port() != 443
-        || base.prefixes.as_slice() != [crate::routes::Net(*peer.ip(), 32)]
-        || !timeout(
-            MEDIA_CONNECT,
-            connect::resolve(format!("{}.", site.host()), true),
-        )
-        .await?
-        .map_err(io::Error::other)?
-        .contains(&SocketAddr::V4(peer))
+        || !base
+            .prefixes
+            .iter()
+            .copied()
+            .eq(peers.iter().map(|p| crate::routes::Net(*p.ip(), 32)))
+        || addresses(site).await? != peers
+        || gateway
+            .verified
+            .as_ref()
+            .is_some_and(|v| !v.covers_window(window))
     {
-        return Err(io::Error::other("Desktop media endpoint changed"));
+        return Err(io::Error::other(
+            "Desktop media endpoints changed or expired",
+        ));
     }
-    gateway.desktop_peer = Some((peer, site));
+    let peer = *peers.first().ok_or(io::ErrorKind::InvalidInput)?;
+    gateway.desktop = Some(Desktop {
+        site,
+        peers: peers.into_iter().map(|p| (p, Arc::default())).collect(),
+        hellos: Default::default(),
+    });
     let gateway = Arc::new(gateway);
-    base.check_sticker_idle()?;
-    if CANCEL.load(Relaxed) {
+    let stop = Some(Instant::now() + window);
+    for (installed, &crate::routes::Net(ip, len)) in base.prefixes.iter().enumerate() {
+        base.check_remaining_idle(installed)?;
+        if done(stop) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        tun.add_route(ip, len)?;
+    }
+    base.unchanged(Some(tun.index()))?;
+    if done(stop) {
         return Err(io::ErrorKind::Interrupted.into());
     }
-    let stop = Some(Instant::now() + Duration::from_secs(26));
-    tun.add_route(*peer.ip(), 32)?;
-    base.unchanged(Some(tun.index()))?;
+    writeln!(
+        io::stdout(),
+        "Adaptive desktop addresses {}",
+        base.prefixes.len()
+    )?;
     writeln!(io::stdout(), "Adaptive desktop ready {}", peer.ip())?;
     io::stdout().flush()?;
     pump(tun, base, gateway.clone(), stop).await?;
@@ -216,8 +258,14 @@ pub(super) async fn desktop(
         return Err(io::ErrorKind::Interrupted.into());
     }
     let (tcp, local, discord, geo) = counts(&gateway);
+    let desktop = gateway.desktop.as_ref().ok_or(io::ErrorKind::InvalidData)?;
     let [exact, other_ech, other_name, unknown] =
-        gateway.desktop_hellos.each_ref().map(|n| n.load(Relaxed));
+        desktop.hellos.each_ref().map(|n| n.load(Relaxed));
+    let totals: Vec<_> = desktop.peers.iter().map(|(_, n)| n.load(Relaxed)).collect();
+    let _ = writeln!(
+        io::stderr(),
+        "Desktop encrypted delivery by peer {totals:?}"
+    );
     let _=writeln!(io::stderr(), "Desktop TLS exact {exact} different outer ECH {other_ech} other name {other_name} unknown {unknown}");
     let errors = gateway.count.failed.load(Relaxed);
     let report = format!("Adaptive desktop TCP {tcp} local {local} Discord {discord} Geph {geo} relay errors {errors}");

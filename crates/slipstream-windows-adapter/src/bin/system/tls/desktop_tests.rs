@@ -1,5 +1,23 @@
 use crate::media_check::Site;
 #[tokio::test]
+async fn desktop_counts_only_accepted_response_bytes_on_its_own_stream() {
+    let (reader, writer) = duplex(3);
+    let mut stream = Replay::new(writer, vec![]);
+    let count = Arc::new(AtomicU64::default());
+    stream.count_delivery(count.clone());
+    assert_eq!(stream.write(b"abcdef").await.unwrap(), 3);
+    assert_eq!(count.load(Ordering::Relaxed), 3);
+    drop(reader);
+    assert!(stream.write(b"def").await.is_err());
+    let (_other, writer) = duplex(32);
+    Replay::new(writer, vec![])
+        .write_all(b"other")
+        .await
+        .unwrap();
+    assert_eq!(count.load(Ordering::Relaxed), 3);
+}
+
+#[tokio::test]
 async fn desktop_cdn_rejects_ambiguous_or_incomplete_hellos_without_losing_bytes() {
     let name = sni(b"cdn.discordapp.com");
     let hello = record(&name);

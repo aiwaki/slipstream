@@ -60,9 +60,13 @@ request. Require every response length, digest and local flow counter.
 These are Slipstream clients. Edge rendering is a separate check.
 
 The internal x64 `--trial-adaptive-desktop` checks a browser on the
-same verified peer for 26 seconds. Revalidate DNS membership, the idle
-peer and the original uplink before the single /32. It affects all
-clients of this IP during the window. Only a clear single-record
+verified IPv4 set of one site for 26 seconds. Use one to eight distinct
+public answers. Refuse ambiguous truncation at the connector cap.
+Require a full probe for each address and keep each selection separate.
+Recheck the complete set and original uplink, then check all remaining
+addresses are idle before adding each /32. Stop on any change and remove
+partial routes. These routes affect every client of the corresponding
+IPs during the window. Only a clear single-record
 ClientHello with the exact public Discord CDN name on the verified peer
 and local policy can reach the selected relay. An outer ECH extension
 can be GREASE. Preserve the entire opaque extension and never infer an
@@ -78,9 +82,10 @@ load all 16 public assets and verify the full sticker hash.
 The separate `--trial-adaptive-mirror` uses only the same public
 sticker on `media.discordapp.net`. Bind DNS, TLS name, HTTP Host,
 strategy selection and subsequent admission to one exact site and
-peer per run. Do not reuse a CDN observation on the mirror or vice
+peer per decision. Do not reuse a CDN observation on the mirror or vice
 versa. Count exact, unmatched outer ECH, other and unclassified names
-without recording any names or client data. The browser check defaults
+without recording any names or client data. Report aggregate encrypted
+reply bytes per peer on admitted connections. The browser check defaults
 to ordinary resolution. A disposable single-answer run is a control.
 Compare all 25 APNG frames and the file digest in both modes.
 

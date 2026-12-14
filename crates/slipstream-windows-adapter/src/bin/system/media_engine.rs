@@ -28,6 +28,70 @@ use std::{
     io,
     net::{Ipv4Addr, SocketAddrV4},
 };
+// Use only the DNS answer of one fixed site, never a subnet or a
+// configured list. Reject unusable or oversized sets without truncation.
+pub(crate) fn peers(mut addresses: Vec<SocketAddrV4>) -> io::Result<Vec<SocketAddrV4>> {
+    addresses.sort_unstable();
+    addresses.dedup();
+    if !(1..=8).contains(&addresses.len())
+        || addresses
+            .iter()
+            .any(|a| a.port() != 443 || !crate::public_ip(*a.ip()))
+    {
+        return Err(io::Error::other("Unexpected Discord media DNS scope"));
+    }
+    Ok(addresses)
+}
+
+#[test]
+fn desktop_dns_requires_the_whole_valid_set_independent_of_order() {
+    let a = SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), 443);
+    let b = SocketAddrV4::new(Ipv4Addr::new(8, 8, 8, 8), 443);
+    assert_eq!(peers(vec![b, a, b]).unwrap(), vec![a, b]);
+    for invalid in [
+        vec![],
+        vec![a, SocketAddrV4::new(*b.ip(), 8443)],
+        vec![a, SocketAddrV4::new(Ipv4Addr::LOCALHOST, 443)],
+        (1..=9)
+            .map(|i| SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, i), 443))
+            .collect(),
+    ] {
+        assert!(peers(invalid).is_err());
+    }
+}
+
+// A successful ordinary transfer is a decision, not a missing entry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Decision {
+    Relay,
+    Engine(Trial),
+}
+
+#[derive(Default)]
+struct Strategies(std::collections::BTreeMap<SocketAddrV4, Decision>);
+
+impl Strategies {
+    fn record(&mut self, peer: SocketAddrV4, selected: Option<Trial>) {
+        self.0
+            .insert(peer, selected.map_or(Decision::Relay, Decision::Engine));
+    }
+
+    fn trial(&self, peer: SocketAddrV4) -> Option<Trial> {
+        match self.0.get(&peer) {
+            Some(Decision::Engine(trial)) => Some(*trial),
+            Some(Decision::Relay) | None => None,
+        }
+    }
+
+    fn all_relay(&self, peers: &[SocketAddrV4]) -> io::Result<bool> {
+        // The expected DNS set is sorted and deduplicated by peers().
+        if peers.is_empty() || !self.0.keys().eq(peers) {
+            return Err(io::Error::other("Incomplete public media selection"));
+        }
+        Ok(self.0.values().all(|d| *d == Decision::Relay))
+    }
+}
+
 struct Flow {
     local: SocketAddrV4,
     peer: SocketAddrV4,
@@ -337,6 +401,28 @@ async fn wait_idle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_selection_is_per_peer_and_requires_positive_relay_evidence() {
+        let address = |last| SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, last), 443);
+        let [a, b, c, other] = [1, 2, 3, 4].map(address);
+        let mut choices = Strategies::default();
+        assert!(choices.all_relay(&[]).is_err());
+        assert!(choices.all_relay(&[a]).is_err());
+        choices.record(b, None);
+        assert!(choices.all_relay(&[b]).unwrap());
+        assert!(choices.all_relay(&[a, b]).is_err());
+        choices.record(a, Some(Trial::Flight));
+        choices.record(c, Some(Trial::Original));
+        assert!(!choices.all_relay(&[a, b, c]).unwrap());
+        assert!(choices.all_relay(&[a, b, other]).is_err());
+        assert_eq!(choices.trial(a), Some(Trial::Flight));
+        assert_eq!(choices.trial(b), None);
+        assert_eq!(choices.trial(c), Some(Trial::Original));
+        assert_eq!(choices.trial(other), None);
+        assert_eq!(choices.trial(SocketAddrV4::new(*a.ip(), 8443)), None);
+    }
+
     #[tokio::test]
     async fn idle_wait_requires_positive_evidence() {
         use std::time::Duration;

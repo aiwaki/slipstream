@@ -87,6 +87,8 @@ pub(super) struct Baseline {
     originals: Vec<Row>,
     pub prefixes: Vec<Net>,
     sample: Ipv4Addr,
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    desktop_peers: Vec<Ipv4Addr>,
     pub uplink: Uplink,
 }
 #[derive(Clone, Copy)]
@@ -96,7 +98,7 @@ pub(super) struct Uplink {
 }
 
 // Use only the basic IPv4 connection table. No PID, module, or traffic data.
-fn require_idle_peer(ip: Ipv4Addr) -> io::Result<()> {
+fn require_idle_peers(ips: &[Ipv4Addr]) -> io::Result<()> {
     const WORD: usize = size_of::<u32>();
     const _: () = {
         assert!(align_of::<MIB_TCPTABLE>() == align_of::<u32>());
@@ -107,7 +109,7 @@ fn require_idle_peer(ip: Ipv4Addr) -> io::Result<()> {
         assert!(MIB_TCP_STATE_CLOSED == 1 && MIB_TCP_STATE_TIME_WAIT == 11);
     };
     let mut bytes = 16 * 1024u32;
-    for _ in 0..3 {
+    'read: for _ in 0..3 {
         if bytes > 4 * 1024 * 1024 {
             break;
         }
@@ -128,16 +130,20 @@ fn require_idle_peer(ip: Ipv4Addr) -> io::Result<()> {
         match result {
             ERROR_INSUFFICIENT_BUFFER if size > bytes => bytes = size,
             ERROR_SUCCESS if size <= bytes && size as usize % WORD == 0 => {
-                match sticker_tcp_idle(ip, &table[..size as usize / WORD]) {
-                    Some(true) => return Ok(()),
-                    Some(false) => {
-                        return Err(io::Error::new(
-                            io::ErrorKind::AddrInUse,
-                            "Sticker destination has active connections",
-                        ))
+                // Use the same TCP snapshot for every selected destination.
+                for &ip in ips {
+                    match sticker_tcp_idle(ip, &table[..size as usize / WORD]) {
+                        Some(true) => {}
+                        Some(false) => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::AddrInUse,
+                                "Sticker destination has active connections",
+                            ))
+                        }
+                        None => break 'read,
                     }
-                    None => break,
                 }
+                return Ok(());
             }
             _ => break,
         }
@@ -188,6 +194,8 @@ impl Baseline {
             originals,
             prefixes,
             sample,
+            #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+            desktop_peers: Vec::new(),
             uplink,
         })
     }
@@ -199,19 +207,96 @@ impl Baseline {
             originals: self.originals.clone(),
             prefixes: vec![route],
             sample: route.0,
+            #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+            desktop_peers: Vec::new(),
             uplink: self.uplink,
         };
         narrowed.check_sticker_idle()?;
         Ok(narrowed)
     }
 
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    pub(super) fn for_stickers(&self, peers: &[SocketAddrV4]) -> io::Result<Self> {
+        if !(1..=8).contains(&peers.len()) {
+            return Err(io::Error::other("Invalid desktop sticker peer count"));
+        }
+        let mut prefixes = Vec::with_capacity(peers.len());
+        for &peer in peers {
+            let route = sticker_route(peer, &self.prefixes, self.originals.iter().map(|r| r.0))
+                .ok_or_else(|| {
+                    io::Error::other("Sticker destination is outside the default route")
+                })?;
+            if prefixes.contains(&route) {
+                return Err(io::Error::other("Duplicate desktop sticker peer"));
+            }
+            prefixes.push(route);
+        }
+        self.unchanged(None)?;
+        let narrowed = Self {
+            originals: self.originals.clone(),
+            sample: prefixes[0].0,
+            desktop_peers: prefixes.iter().map(|n| n.0).collect(),
+            prefixes,
+            uplink: self.uplink,
+        };
+        narrowed.check_stickers_idle()?;
+        Ok(narrowed)
+    }
+
+    // Keep an independent list of exact addresses for the desktop trial.
+    // The ordinary prefix plan still requires just one representative lookup.
+    fn samples(&self) -> &[Ipv4Addr] {
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        if !self.desktop_peers.is_empty() {
+            return &self.desktop_peers;
+        }
+        std::slice::from_ref(&self.sample)
+    }
+
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    fn check_sticker_scope(&self) -> io::Result<()> {
+        if !self
+            .prefixes
+            .iter()
+            .copied()
+            .eq(self.samples().iter().map(|&ip| Net(ip, 32)))
+        {
+            return Err(io::Error::other("Expected exact sticker routes"));
+        }
+        Ok(())
+    }
+
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    pub(super) fn check_stickers_idle(&self) -> io::Result<()> {
+        self.check_remaining_idle(0)
+    }
+
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    pub(super) fn check_remaining_idle(&self, installed: usize) -> io::Result<()> {
+        self.check_sticker_scope()?;
+        let remaining = self
+            .samples()
+            .get(installed..)
+            .filter(|s| !s.is_empty())
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        for &ip in remaining {
+            self.check_default(ip)?;
+        }
+        require_idle_peers(remaining)
+    }
+
     // Repeat after before_routes and immediately before adding the /32.
     // Unlike the constrained lookup, this checks the OS-selected source.
     pub(super) fn check_sticker_idle(&self) -> io::Result<()> {
-        if self.prefixes.as_slice() != [Net(self.sample, 32)] {
+        if self.samples().len() != 1 || self.prefixes.as_slice() != [Net(self.sample, 32)] {
             return Err(io::Error::other("Expected a single sticker route"));
         }
-        let selected = observe(self.sample.into()).map_err(io::Error::other)?;
+        self.check_default(self.sample)?;
+        require_idle_peers(std::slice::from_ref(&self.sample))
+    }
+
+    fn check_default(&self, ip: Ipv4Addr) -> io::Result<()> {
+        let selected = observe(ip.into()).map_err(io::Error::other)?;
         if selected.egress_interface() != self.uplink.iface
             || selected.source_address() != IpAddr::V4(self.uplink.source)
             || selected.route_is_loopback()
@@ -219,7 +304,30 @@ impl Baseline {
         {
             return Err(io::Error::other("Sticker destination changed uplink"));
         }
-        require_idle_peer(self.sample)
+        Ok(())
+    }
+
+    fn validate_uplink(&self, active: Option<u32>) -> io::Result<()> {
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        if !self.desktop_peers.is_empty() {
+            self.check_sticker_scope()?;
+        }
+        for &ip in self.samples() {
+            if let Some(tun) = active {
+                let selected = observe(ip.into()).map_err(io::Error::other)?;
+                if selected.egress_interface().index != tun
+                    || selected.source_address() != IpAddr::V4(super::ADDRESS)
+                {
+                    return Err(io::Error::other("capture route not active"));
+                }
+            }
+            #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+            if active.is_none() && !self.desktop_peers.is_empty() {
+                self.check_default(ip)?;
+            }
+            self.uplink.validate(ip)?;
+        }
+        Ok(())
     }
 
     pub fn before_routes(&self, tun: u32) -> io::Result<()> {
@@ -228,7 +336,7 @@ impl Baseline {
         if tun == self.uplink.iface.index || tun == 0 || current != self.originals {
             return Err(io::Error::other("routes changed during startup"));
         }
-        self.uplink.validate(self.sample)
+        self.validate_uplink(None)
     }
     pub fn unchanged(&self, active: Option<u32>) -> io::Result<()> {
         let mut current = rows()?;
@@ -236,13 +344,10 @@ impl Baseline {
             if tun == self.uplink.iface.index || tun == 0 {
                 return Err(io::Error::other("uplink conflicts with capture"));
             }
-            let selected = observe(self.sample.into()).map_err(io::Error::other)?;
-            if selected.egress_interface().index != tun
-                || selected.source_address() != IpAddr::V4(super::ADDRESS)
-                || !self
-                    .prefixes
-                    .iter()
-                    .all(|n| current.iter().any(|r| r.1 == tun && r.0 == *n))
+            if !self
+                .prefixes
+                .iter()
+                .all(|n| current.iter().any(|r| r.1 == tun && r.0 == *n))
             {
                 return Err(io::Error::other("capture route not active"));
             }
@@ -251,7 +356,7 @@ impl Baseline {
         if current != self.originals {
             return Err(io::Error::other("external routes changed, ending session"));
         }
-        self.uplink.validate(self.sample)
+        self.validate_uplink(active)
     }
 }
 impl Uplink {

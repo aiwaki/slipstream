@@ -1,5 +1,28 @@
 # Routing Research Notes
 
+<a id="x64-edge-hosts"></a>
+## Windows x64 · One route with ordinary browser DNS, December 15
+
+[000daf2e7](https://github.com/aiwaki/slipstream/actions/runs/49384883908)
+passed 120 native tests and both cleanup checks. Internal x64 SHA-256
+`08417abb9b1f30125f96fa8152d8d463244ab7971f83436331b366e6b4d718ba`.
+Each run verified the fixed public sticker, selected Flight for one
+address, then started a fresh Edge profile using ordinary DNS.
+
+| Local time | Site | Avatars | WebP | Full APNG | Exact TLS names / TCP |
+|---|---|---|---|---|---|
+| 01:29 | cdn.discordapp.com | 0/3 | 9/12 | Failed | 6/6 |
+| 01:31 | media.discordapp.net | Not served | 12/12 | SHA-256 and 25 frames passed | 7/7 |
+
+Both runs reported zero relay errors. Every observed name matched.
+The counts cannot show which requests missed the single route.
+The failure could include connections to other addresses. Compare a
+complete fresh DNS set before attributing the result to one cause.
+No zapret, external Geph or proxy. Adapter and driver removed, settings
+digests matched and scratch files removed. Receipts under
+`target/dist/system-preview/media018/engine-native/continuity/` in the
+adapter crate, `compare-edge23.log` and `compare-edge24.log`.
+
 <a id="x64-edge-frames"></a>
 ## Windows x64 · Edge DNS and animation, December 15
 

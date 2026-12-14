@@ -14,7 +14,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio::time::{timeout, timeout_at, Duration, Instant};
 
-const MAX_ENDPOINTS: usize = 16;
+pub(super) const MAX_ENDPOINTS: usize = 16;
 const DNS_TIMEOUT: Duration = Duration::from_secs(6);
 const CONNECT_DEADLINE_MS: u64 = 8_000;
 // Keep four of the runtime's blocking workers available for local socket

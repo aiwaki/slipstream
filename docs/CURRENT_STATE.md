@@ -3,20 +3,17 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
-[01:17–01:23, Edge](ROUTING_RESEARCH.md#x64-edge-frames).
-[3d4c89fa8](https://github.com/aiwaki/slipstream/actions/runs/49382360870)
-passed 119 native tests and both driver cleanup checks. With one current
-answer pinned in a disposable Edge profile, 3/3 avatars, 12/12 thumbnails,
-471,047-byte sticker and 25 decoded frames passed. With ordinary DNS, 0/16.
-Seven TCP connections used pass-through. No zapret or Geph. All settings
-restored. No Discord Desktop or release result.
+[01:29–01:31, default Edge DNS](ROUTING_RESEARCH.md#x64-edge-hosts).
+[000daf2e7](https://github.com/aiwaki/slipstream/actions/runs/49384883908)
+passed 120 native tests and both driver cleanup checks. With one /32
+the CDN served 9/16, the mirror served 13/13 with all animation frames.
+All observed TCP names matched. No zapret or Geph. Settings restored.
 
-[01:12, real Edge](ROUTING_RESEARCH.md#x64-edge-first).
-[2d1af5b67](https://github.com/aiwaki/slipstream/actions/runs/49381236015)
-passed 115 native tests and both cleanup checks. The public probe passed,
-but none of 20 Edge connections reached the strategy. 0/16. All settings
-restored. A local Edge control sent an outer extension with a visible test
-name and a 1,797-byte record. Retest after the admission and size fixes.
+[01:17–01:23](ROUTING_RESEARCH.md#x64-edge-frames).
+[3d4c89fa8](https://github.com/aiwaki/slipstream/actions/runs/49382360870)
+passed 119 native tests and both cleanup checks. With one answer pinned
+in a disposable Edge profile, 3/3 avatars, 12/12 thumbnails, full sticker
+and 25 frames passed. Default DNS 0/16. Seven pass-through connections.
 
 [01:01–01:02](ROUTING_RESEARCH.md#x64-auto-interrupt), [da1b89cde](https://github.com/aiwaki/slipstream/actions/runs/49379173665).
 113 native tests and both driver cleanup checks. After Ctrl+C on an active
@@ -50,10 +47,9 @@ The combined TCP/TLS experiment still failed 0/2 on each path.
 A second HTTP/3 client timed out on Discord with QUIC v1, v2 and ECH.
 No zapret, Geph, install or route changes. Remote test files removed.
 
-**Next** — check unpinned Edge on both Discord asset hosts separately.
-Compare exact and unmatched outer names via aggregate counters. No
-strategy for an unknown name or different peer, no shared-IP learning.
-The engine stays internal pending ordinary desktop and cleanup evidence.
+**Next** — qualify every IPv4 in the current DNS answer separately,
+then check each host in Edge with ordinary DNS. Compare delivered byte
+counts and complete browser results. No Discord Desktop or release result.
 
 - [23:41, segmented TLS](ROUTING_RESEARCH.md#x64-media-fragments).
   The avatar passed. Sticker 23,589/471,047 bytes, all 29,095 TLS bytes
