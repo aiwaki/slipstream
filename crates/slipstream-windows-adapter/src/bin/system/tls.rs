@@ -101,6 +101,16 @@ pub(super) struct Replay {
 }
 
 impl Replay {
+    // A name shared with a protected service is insufficient. A desktop
+    // request must have one complete, unambiguous hello on the verified
+    // endpoint. Leave encrypted names and fragmented records untouched.
+    #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+    pub(super) fn desktop_cdn(&self) -> bool {
+        matches!(self.prefix.as_slice(), [22, 3, 1..=3, hi, lo, body @ ..]
+            if self.offset == 0 && usize::from(u16::from_be_bytes([*hi,*lo])) == body.len()
+                && parse_hello(body, true).as_deref() == Some(crate::media_check::HOST))
+    }
+
     fn new(client: DuplexStream, prefix: Vec<u8>) -> Self {
         Self {
             client,
@@ -237,7 +247,11 @@ fn short_vector<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
     take(input, size)
 }
 
-pub(super) fn hello(mut body: &[u8]) -> Option<String> {
+pub(super) fn hello(body: &[u8]) -> Option<String> {
+    parse_hello(body, false)
+}
+
+fn parse_hello(mut body: &[u8], reject_ech: bool) -> Option<String> {
     // At most 16 KiB, so the high byte of the 24-bit length must be zero.
     if take(&mut body, 2)? != [1, 0]
         || usize::from(word(&mut body)?) != body.len()
@@ -261,7 +275,7 @@ pub(super) fn hello(mut body: &[u8]) -> Option<String> {
     let mut host = None;
     while !extensions.is_empty() {
         let kind = word(&mut extensions)?;
-        if !seen.insert(kind) {
+        if (reject_ech && kind == 0xfe0d) || !seen.insert(kind) {
             return None;
         }
         let mut data = vector(&mut extensions)?;
@@ -310,6 +324,9 @@ fn hostname(raw: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
     use tokio::io::{duplex, AsyncWriteExt};
+
+    #[cfg(feature = "media-engine")]
+    include!("tls/desktop_tests.rs");
 
     fn media(name: &str) -> bool {
         matches!(name, "cdn.discordapp.com" | "media.discordapp.net")

@@ -35,10 +35,11 @@ The combined TCP/TLS experiment still failed 0/2 on each path.
 A second HTTP/3 client timed out on Discord with QUIC v1, v2 and ECH.
 No zapret, Geph, install or route changes. Remote test files removed.
 
-**Next** — keep the internal engine out of releases. Verify a real
-browser request and same-address isolation. None of the live control
-hosts shared a Discord CDN IP. Keep the public tests separate from
-Desktop, voice and streaming. No ordinary system release result.
+**Next** — validate the internal x64 single-peer Edge check on
+Windows after native driver cleanup CI. The browser test uses a fresh
+profile and one current DNS answer. Verify unrelated names on that same
+peer separately. Do not equate public images with Discord Desktop,
+voice, streaming or release readiness.
 
 - [23:41, segmented TLS](ROUTING_RESEARCH.md#x64-media-fragments).
   The avatar passed. Sticker 23,589/471,047 bytes, all 29,095 TLS bytes

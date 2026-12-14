@@ -66,6 +66,8 @@ struct Gateway {
     media_scope: Option<crate::stack::MediaScope>,
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     verified: Option<crate::media_engine::Verified>,
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    desktop_peer: Option<SocketAddrV4>,
 }
 impl Gateway {
     async fn relay(&self, mut client: DuplexStream, original: SocketAddrV4) -> io::Result<()> {
@@ -75,6 +77,16 @@ impl Gateway {
             .is_some_and(|scope| scope.peer != original)
         {
             return Err(io::Error::other("Unexpected trial destination"));
+        }
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        if let Some(peer) = self.desktop_peer {
+            if self.geph
+                || self.media_scope.is_some()
+                || peer.ip() != original.ip()
+                || peer.port() != 443
+            {
+                return Err(io::Error::other("Unexpected desktop trial scope"));
+            }
         }
         if original.port() != 443 {
             let mut remote = timeout(Duration::from_secs(8), self.uplink.tcp(original)).await??;
@@ -92,6 +104,24 @@ impl Gateway {
             })
             .await?;
         let policy = name.as_deref().and_then(|host| self.session.classify(host));
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        if let Some(peer) = self.desktop_peer {
+            if peer != original
+                || !client.desktop_cdn()
+                || !policy.as_ref().is_some_and(crate::adaptive::discord_asset)
+            {
+                // A /32 may serve unrelated names. Preserve a server-first
+                // response and every byte read during inspection. No learning,
+                // alternate destination or media strategy on this path.
+                let mut remote = match preconnected {
+                    Some(socket) => socket,
+                    None => timeout(Duration::from_secs(8), self.uplink.tcp(original)).await??,
+                };
+                self.count.connected.fetch_add(1, Relaxed);
+                copy_bidirectional(&mut client, &mut remote).await?;
+                return Ok(());
+            }
+        }
         if self.media_scope.is_some()
             && (self.geph
                 || name.as_deref() != Some(crate::media_check::HOST)
@@ -101,8 +131,8 @@ impl Gateway {
         }
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
         if let Some(verified) = &self.verified {
-            if self.media_scope.is_none() {
-                return Err(io::Error::other("Expected reserved Wintun media test"));
+            if self.media_scope.is_none() && self.desktop_peer != Some(original) {
+                return Err(io::Error::other("Expected scoped Wintun media test"));
             }
             drop(preconnected);
             // Count the connected stream before pumping. The local client
@@ -116,6 +146,10 @@ impl Gateway {
                 .await?;
             return Ok(());
         }
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        let fixed_peer = self.media_scope.is_some() || self.desktop_peer.is_some();
+        #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
+        let fixed_peer = self.media_scope.is_some();
         let mut dest = original;
         let mut backup = None;
         let mut preferred = None;
@@ -125,7 +159,7 @@ impl Gateway {
             if geo
                 || (p.service_group == ServiceGroup::Discord
                     && preconnected.is_none()
-                    && self.media_scope.is_none())
+                    && !fixed_peer)
             {
                 // Outer SNI alone is never permission to redirect a socket.
                 // All endpoints must be public, with the original IP included.
@@ -200,7 +234,7 @@ impl Gateway {
         } else {
             crate::tcp_open::original(original, backup, prepare).await?
         };
-        if self.media_scope.is_some() && remote.peer_addr()? != SocketAddr::V4(original) {
+        if fixed_peer && remote.peer_addr()? != SocketAddr::V4(original) {
             return Err(io::Error::other("Discord trial upstream changed"));
         }
         self.count.connected.fetch_add(1, Relaxed);
@@ -303,6 +337,13 @@ async fn pump_packets(
         let mut busy = false;
         for i in 0..128 {
             let Some(data) = tun.recv()? else { break };
+            #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+            if gateway
+                .desktop_peer
+                .is_some_and(|peer| data.get(16..20) != Some(peer.ip().octets().as_slice()))
+            {
+                continue;
+            }
             if let Some(scope) = &gateway.media_scope {
                 if !scope.accepts(&data) {
                     if data.get(16..20) == Some(scope.peer.ip().octets().as_slice()) {
@@ -653,6 +694,8 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         media_scope: None,
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
         verified: None,
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        desktop_peer: None,
         geph: geph.is_some(),
         uplink: base.uplink,
         count: Count::default(),
@@ -767,7 +810,12 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
     let (parallel, gallery) = (false, false);
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    let sticker_trial = sticker_trial || matches!(opts.mode, Mode::TrialAdaptiveMedia { .. });
+    let adaptive = matches!(
+        opts.mode,
+        Mode::TrialAdaptiveMedia { .. } | Mode::TrialAdaptiveDesktop
+    );
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let sticker_trial = sticker_trial || adaptive;
     let (base, trial_peer) = if sticker_trial {
         let dest = runtime.block_on(async { timeout(MEDIA_CONNECT, media_target()).await? })?;
         (base.for_sticker(dest)?, Some(dest))
@@ -779,7 +827,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    let (gateway, lease, reservation) = if matches!(opts.mode, Mode::TrialAdaptiveMedia { .. }) {
+    let (gateway, lease, reservation) = if adaptive {
         let instance = Tun::exclusive_check()?;
         let peer = trial_peer.ok_or(io::ErrorKind::InvalidInput)?;
         let mut gateway = gateway;
@@ -818,6 +866,8 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
         Tun::open(dir)
     };
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let mut desktop_report = None;
     let mut measurements = None;
     let (result, cleanup) = match open {
         Ok(mut tun) => {
@@ -825,6 +875,12 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
             let run = async {
                 base.before_routes(tun.index())?;
                 if let Some(peer) = trial_peer {
+                    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+                    if opts.mode == Mode::TrialAdaptiveDesktop {
+                        desktop_report =
+                            Some(wintun_media::desktop(&mut tun, &base, gateway, peer).await?);
+                        return Ok(());
+                    }
                     measurements = Some(
                         wintun_media::trial(&mut tun, &base, gateway, peer, parallel, gallery)
                             .await?,
@@ -865,6 +921,10 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     }
     let result = with_cleanup(result, cleanup.unwrap_or(Ok(())), "Wintun cleanup");
     with_cleanup(result, restored, "IPv4 route verification")?;
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    if let Some(report) = desktop_report {
+        writeln!(io::stdout(), "{report}")?;
+    }
     match measurements {
         Some(report) => report.print(),
         None => Ok(()),

@@ -57,6 +57,18 @@ clients before starting their requests. Follow them with one large sticker
 request. Require every response length, digest and local flow counter.
 These are Slipstream clients. Edge rendering is a separate check.
 
+The internal x64 `--trial-adaptive-desktop` checks a browser on the
+same verified peer for 26 seconds. Revalidate DNS membership, the idle
+peer and the original uplink before the single /32. It affects all
+clients of this IP during the window. Only a clear single-record
+ClientHello for the exact Discord CDN on the verified peer and local
+policy can reach the selected relay. Forward other names, encrypted
+hellos and unknown streams to the original destination with their
+original bytes. Keep UDP forwarding and the reserved trials unchanged.
+No user profile, system DNS or proxy change. Report counters only after
+the adapter and driver are gone. Require the ephemeral Edge profile to
+load all 16 public assets and verify the full sticker hash.
+
 <a id="windows-adapter-pressure"></a>
 ### 2026-12-15 — Windows Wintun send capacity
 
