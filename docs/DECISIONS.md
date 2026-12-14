@@ -216,12 +216,20 @@ late progress override a newer good address or a change of mode.
 ### 2026-12-13 — Foreground Windows System Preview
 
 The `system-preview` binary is a separate, optional user-initiated test
-path. It runs in the foreground with elevation for `--trial 90` or
-`--start`. The no-argument command and `--check` only verify artifacts
+path. It runs in the foreground with elevation for `--trial 90`,
+`--trial-discord-media` or `--start`. The no-argument command and `--check` only verify artifacts
 and inspect the uplink. No activation by the service, at login, during
 installation, or after a crash. Never open an existing adapter or remove
 the shared driver. Require one native image of the right architecture,
 the pinned Wintun archive, DLL, publisher and license, and a single owner.
+
+The [Discord media trial](ROUTING_RESEARCH.md#x64-wintun-media) is opt-in.
+Reserve two exclusive source ports and one otherwise idle CDN IPv4 address
+reachable through the default uplink. Refuse an existing more specific
+route, route drift or competing traffic to the address. Admit only those
+two TCP connections. No other destinations, automatic retries of requests
+or Geph. Limit the transfer window to 26 seconds. Report a pass only after
+the adapter is gone, the route baseline matches and both bodies verify.
 
 On an unambiguous IPv4 uplink install only temporary, disjoint public
 prefixes. Keep existing more-specific routes, exclude nonpublic space and

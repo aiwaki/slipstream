@@ -1,6 +1,6 @@
 //! Outbound sockets must keep the original interface and source. No host
 //! routes to a resolver, no changes to gateways, and no Wintun recapture.
-use super::routes::{plan, Net};
+use super::routes::{plan, sticker_route, sticker_tcp_idle, Net};
 use slipstream_windows_adapter::packet_egress::{
     observe_windows_packet_route as observe,
     observe_windows_packet_route_on_interface as constrained,
@@ -8,11 +8,16 @@ use slipstream_windows_adapter::packet_egress::{
 };
 use socket2::{Domain, Socket, Type};
 use std::io;
+use std::mem::{align_of, offset_of, size_of};
 use std::net::{IpAddr, Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::os::windows::io::AsRawSocket;
 use tokio::net::{TcpSocket, TcpStream};
 use windows_sys::Win32::{
-    NetworkManagement::IpHelper::{FreeMibTable, GetIpForwardTable2, MIB_IPFORWARD_TABLE2},
+    Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS},
+    NetworkManagement::IpHelper::{
+        FreeMibTable, GetExtendedTcpTable, GetIpForwardTable2, MIB_IPFORWARD_TABLE2, MIB_TCPROW_LH,
+        MIB_TCPTABLE, MIB_TCP_STATE_CLOSED, MIB_TCP_STATE_TIME_WAIT, TCP_TABLE_BASIC_CONNECTIONS,
+    },
     Networking::WinSock::{
         getsockopt, setsockopt, WSAGetLastError, AF_INET, IPPROTO_IP, IP_UNICAST_IF, SOCKET,
     },
@@ -89,6 +94,53 @@ pub(super) struct Uplink {
     source: Ipv4Addr,
     iface: Interface,
 }
+
+// Use only the basic IPv4 connection table. No PID, module, or traffic data.
+fn require_idle_peer(ip: Ipv4Addr) -> io::Result<()> {
+    const WORD: usize = size_of::<u32>();
+    const _: () = {
+        assert!(align_of::<MIB_TCPTABLE>() == align_of::<u32>());
+        assert!(offset_of!(MIB_TCPTABLE, table) == WORD);
+        assert!(size_of::<MIB_TCPROW_LH>() == 5 * WORD);
+        assert!(offset_of!(MIB_TCPROW_LH, Anonymous) == 0);
+        assert!(offset_of!(MIB_TCPROW_LH, dwRemoteAddr) == 3 * WORD);
+        assert!(MIB_TCP_STATE_CLOSED == 1 && MIB_TCP_STATE_TIME_WAIT == 11);
+    };
+    let mut bytes = 16 * 1024u32;
+    for _ in 0..3 {
+        if bytes > 4 * 1024 * 1024 {
+            break;
+        }
+        let mut table = vec![0u32; (bytes as usize).div_ceil(WORD)];
+        let mut size = bytes;
+        // SAFETY: the aligned writable buffer holds at least size bytes.
+        // The helper may request a larger buffer as connections change.
+        let result = unsafe {
+            GetExtendedTcpTable(
+                table.as_mut_ptr().cast(),
+                &mut size,
+                0,
+                AF_INET.into(),
+                TCP_TABLE_BASIC_CONNECTIONS,
+                0,
+            )
+        };
+        match result {
+            ERROR_INSUFFICIENT_BUFFER if size > bytes => bytes = size,
+            ERROR_SUCCESS if size <= bytes => {
+                if sticker_tcp_idle(ip, &table[..size as usize / WORD]) {
+                    return Ok(());
+                }
+                break;
+            }
+            _ => break,
+        }
+    }
+    Err(io::Error::other(
+        "Cannot confirm an idle sticker destination",
+    ))
+}
+
 impl Baseline {
     pub fn read() -> io::Result<Self> {
         let originals = rows()?;
@@ -133,6 +185,37 @@ impl Baseline {
             uplink,
         })
     }
+    pub(super) fn for_sticker(&self, dest: SocketAddrV4) -> io::Result<Self> {
+        let route = sticker_route(dest, &self.prefixes, self.originals.iter().map(|r| r.0))
+            .ok_or_else(|| io::Error::other("Sticker destination is outside the default route"))?;
+        self.unchanged(None)?;
+        let narrowed = Self {
+            originals: self.originals.clone(),
+            prefixes: vec![route],
+            sample: route.0,
+            uplink: self.uplink,
+        };
+        narrowed.check_sticker_idle()?;
+        Ok(narrowed)
+    }
+
+    // Repeat after before_routes and immediately before adding the /32.
+    // Unlike the constrained lookup, this checks the OS-selected source.
+    pub(super) fn check_sticker_idle(&self) -> io::Result<()> {
+        if self.prefixes.as_slice() != [Net(self.sample, 32)] {
+            return Err(io::Error::other("Expected a single sticker route"));
+        }
+        let selected = observe(self.sample.into()).map_err(io::Error::other)?;
+        if selected.egress_interface() != self.uplink.iface
+            || selected.source_address() != IpAddr::V4(self.uplink.source)
+            || selected.route_is_loopback()
+            || selected.route_prefix() != "0.0.0.0/0"
+        {
+            return Err(io::Error::other("Sticker destination changed uplink"));
+        }
+        require_idle_peer(self.sample)
+    }
+
     pub fn before_routes(&self, tun: u32) -> io::Result<()> {
         let mut current = rows()?;
         current.retain(|r| r.1 != tun);
@@ -169,6 +252,11 @@ impl Uplink {
     #[cfg(all(feature = "packet-check", target_arch = "x86_64", not(test)))]
     pub(super) fn reserve_check(&self, dest: SocketAddrV4) -> io::Result<(Socket, Ipv4Addr)> {
         let socket = self.socket(*dest.ip(), Type::STREAM)?;
+        Self::exclusive(&socket)?;
+        Ok((self.bind(socket)?, self.source))
+    }
+
+    pub(super) fn exclusive(socket: &impl AsRawSocket) -> io::Result<()> {
         use windows_sys::Win32::Networking::WinSock::{SOL_SOCKET, SO_EXCLUSIVEADDRUSE};
         let yes = 1i32;
         // Request exclusive ownership *before* bind. No address reuse for
@@ -185,7 +273,7 @@ impl Uplink {
         {
             return Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
         }
-        Ok((self.bind(socket)?, self.source))
+        Ok(())
     }
 
     fn validate(&self, ip: Ipv4Addr) -> io::Result<()> {

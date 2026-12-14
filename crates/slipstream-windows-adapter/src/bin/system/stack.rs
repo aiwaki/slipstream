@@ -488,6 +488,23 @@ enum Admission {
     Fragment,
 }
 
+// A host route also attracts other applications using the same CDN address.
+// Only our two reserved TCP tuples may enter the trial's stack.
+pub(super) struct MediaScope {
+    pub peer: SocketAddrV4,
+    pub sources: [SocketAddrV4; 2],
+}
+
+impl MediaScope {
+    pub fn accepts(&self, bytes: &[u8]) -> bool {
+        matches!(
+            admit(bytes, *self.sources[0].ip()),
+            Some(Admission::Syn((src, dst)) | Admission::Tcp((src, dst)) | Admission::Reset((src, dst)))
+                if self.sources.contains(&src) && dst == self.peer
+        )
+    }
+}
+
 fn admit(bytes: &[u8], source: Ipv4Addr) -> Option<Admission> {
     let ip = Ipv4Packet::new_checked(bytes).ok()?;
     if ip.version() != 4

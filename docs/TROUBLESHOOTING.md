@@ -9,6 +9,20 @@ From the extracted System Preview directory, run
 public animation. No login, administrator access or route changes are
 needed. Use this same command on each network being compared.
 
+To include the Windows TCP stack and Wintun, use the native System Preview
+build in an elevated PowerShell window. Run
+`./slipstream-windows-system.exe --trial-discord-media` on its own. This
+temporarily routes one CDN address for up to 26 seconds and can interrupt
+other traffic to that address. The shared driver may remain installed.
+Keep zapret and other packet tools inactive. Verify their state before
+and after. See the [x64 trial](ROUTING_RESEARCH.md#x64-wintun-media).
+
+Expect adapter removal and route restoration, two local Discord TCP
+connections, zero Geph connections and two verified hashes. A busy peer
+or a route change invalidates the run. A short animation with an upstream
+record timeout means the relay was still waiting for bytes from the server.
+Check the full animation even if the avatar or the first frame renders.
+
 If Windows curl succeeds while the relay stalls, run
 `./slipstream-windows-system.exe --compare-discord-media`. Both downloads
 use Rustls, HTTP/1.1 and the same validated IPv4 address on the same

@@ -348,7 +348,7 @@ mod tests {
         assert!(native_build(X64, ARM64, X64).is_err());
         let native = native_build(UNKNOWN, ARM64, X64).unwrap();
         assert!(!native);
-        for mode in [Mode::Trial, Mode::Start] {
+        for mode in [Mode::Trial, Mode::Start, Mode::TrialDiscordMedia] {
             assert!(check_mode(true, &mode).is_ok());
             assert!(check_mode(native, &mode).is_err());
         }

@@ -1,5 +1,6 @@
 //! Single owner runs the packet loop. Tasks own only the in-memory TCP half
 //! and explicitly bound upstream socket. No adapter handle escapes the loop.
+mod wintun_media;
 use crate::{
     connect,
     datagrams::Datagrams,
@@ -63,9 +64,17 @@ struct Gateway {
     uplink: Uplink,
     geph: bool,
     count: Count,
+    media_scope: Option<crate::stack::MediaScope>,
 }
 impl Gateway {
     async fn relay(&self, mut client: DuplexStream, original: SocketAddrV4) -> io::Result<()> {
+        if self
+            .media_scope
+            .as_ref()
+            .is_some_and(|scope| scope.peer != original)
+        {
+            return Err(io::Error::other("Unexpected trial destination"));
+        }
         if original.port() != 443 {
             let mut remote = timeout(Duration::from_secs(8), self.uplink.tcp(original)).await??;
             self.count.connected.fetch_add(1, Relaxed);
@@ -75,12 +84,23 @@ impl Gateway {
         let (name, mut client, preconnected) =
             tls::inspect(client, self.uplink.tcp(original)).await?;
         let policy = name.as_deref().and_then(|host| self.session.classify(host));
+        if self.media_scope.is_some()
+            && (self.geph
+                || name.as_deref() != Some(crate::media_check::HOST)
+                || !policy.as_ref().is_some_and(crate::adaptive::discord_asset))
+        {
+            return Err(io::Error::other("Expected local Discord CDN policy"));
+        }
         let mut dest = original;
         let mut backup = None;
         if let Some(p) = policy.as_ref() {
             let protected = p.service_group.is_protected_local_bypass();
             let geo = self.geph && !protected && p.route_class == RouteClass::GeoExit;
-            if geo || (p.service_group == ServiceGroup::Discord && preconnected.is_none()) {
+            if geo
+                || (p.service_group == ServiceGroup::Discord
+                    && preconnected.is_none()
+                    && self.media_scope.is_none())
+            {
                 // Outer SNI alone is never permission to redirect a socket.
                 // All endpoints must be public, with the original IP included.
                 let answer = timeout(
@@ -141,6 +161,9 @@ impl Gateway {
             })
             .await?
         };
+        if self.media_scope.is_some() && remote.peer_addr()? != SocketAddr::V4(original) {
+            return Err(io::Error::other("Discord trial upstream changed"));
+        }
         self.count.connected.fetch_add(1, Relaxed);
         if let Some(p) = policy.filter(|p| p.service_group.is_protected_local_bypass()) {
             self.count.local.fetch_add(1, Relaxed);
@@ -221,6 +244,16 @@ async fn pump(
         let mut busy = false;
         for i in 0..128 {
             let Some(data) = tun.recv()? else { break };
+            if let Some(scope) = &gateway.media_scope {
+                if !scope.accepts(&data) {
+                    if data.get(16..20) == Some(scope.peer.ip().octets().as_slice()) {
+                        return Err(io::Error::other(
+                            "Unexpected traffic to trial IP, ending trial",
+                        ));
+                    }
+                    continue;
+                }
+            }
             stack.ingest(&data);
             packets += 1;
             busy = i == 127;
@@ -251,7 +284,7 @@ async fn pump(
                 }
             });
         }
-        if now >= print {
+        if now >= print && gateway.media_scope.is_none() {
             let c = &gateway.count;
             let _=writeln!(io::stdout(),"IPv4 active | packets {packets} drops {drops} | TCP {} errors {} local {} Discord {} Geph {} | UDP sent {} received {} drops {}",
                 c.connected.load(Relaxed),c.failed.load(Relaxed),c.local.load(Relaxed),c.discord.load(Relaxed),c.geo.load(Relaxed),udp.sent,udp.received,udp.dropped);
@@ -267,7 +300,9 @@ async fn pump(
     }
     report_discovery(&udp);
     flows.shutdown().await;
-    report_tls();
+    if gateway.media_scope.is_none() {
+        report_tls();
+    }
     Ok(())
 }
 
@@ -519,12 +554,13 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     if opts.mode == Mode::Check {
         return Ok(());
     }
-    let gateway = Arc::new(Gateway {
+    let gateway = Gateway {
+        media_scope: None,
         geph: geph.is_some(),
         uplink: base.uplink,
         count: Count::default(),
         session: Session::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), "", geph),
-    });
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .max_blocking_threads(connect::BLOCKING_WORKERS)
@@ -592,30 +628,46 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         let transfer = result.map_err(|_| progress.deadline_error())?;
         return transfer.map_err(|error| local_media_error(&gateway.session, error));
     }
+    let (base, trial_peer) = if opts.mode == Mode::TrialDiscordMedia {
+        let dest = runtime.block_on(async { timeout(MEDIA_CONNECT, media_target()).await? })?;
+        (base.for_sticker(dest)?, Some(dest))
+    } else {
+        (base, None)
+    };
     // SAFETY: static handler, installed once for this foreground process.
     if unsafe { SetConsoleCtrlHandler(Some(cancel), 1) } == 0 {
         return Err(io::Error::last_os_error());
     }
     let mut tun = Tun::open(dir)?;
     let stop = (opts.mode == Mode::Trial).then(|| Instant::now() + Duration::from_secs(90));
+    let mut measurements = None;
     let result = runtime.block_on(async {
         base.before_routes(tun.index())?;
+        if let Some(peer) = trial_peer {
+            measurements = Some(wintun_media::trial(&mut tun, &base, gateway, peer).await?);
+            return Ok(());
+        }
         for &crate::routes::Net(ip, len) in &base.prefixes {
             if done(stop) {
                 return Ok(());
             }
             tun.add_route(ip, len)?;
         }
-        pump(&mut tun, &base, gateway, stop).await
+        pump(&mut tun, &base, Arc::new(gateway), stop).await
     });
     let cleanup = tun.close();
     CLOSED.store(true, Relaxed);
     runtime.shutdown_timeout(Duration::from_secs(2));
+    let restored = base.unchanged(None);
     cleanup?;
-    base.unchanged(None)?;
+    restored?;
     let _ = writeln!(
         io::stdout(),
         "Adapter removed. Original IPv4 routes verified."
     );
-    result
+    result?;
+    match measurements {
+        Some(report) => report.print(),
+        None => Ok(()),
+    }
 }

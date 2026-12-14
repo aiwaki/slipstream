@@ -63,10 +63,16 @@ CDN. Сначала напрямую, затем дважды через Slipstr
 не перезаписывается. Загрузка работает отдельно от приложения Discord.
 Запускай из обычной папки с правом записи, без прав администратора.
 
-Для следующих двух команд открой PowerShell от имени администратора.
+Для следующих трёх команд открой PowerShell от имени администратора.
 Они временно меняют маршруты Windows и могут прервать текущие соединения.
 Обрабатывается только TCP и UDP к публичным адресам IPv4. Системные
 настройки прокси и DNS сохраняются. По умолчанию Geph выключен.
+
+.\slipstream-windows-system.exe --trial-discord-media
+Проверка стикера и аватара через Wintun без Geph. На время проверки
+выделяется один IPv4-адрес CDN. Другие запросы к нему могут прерваться.
+Через 26 секунд или раньше тест завершается и проверяет возврат маршрутов.
+Общий драйвер Wintun может остаться в системе после удаления адаптера.
 
 .\slipstream-windows-system.exe --trial 90
 Проверка на 90 секунд с автоматической остановкой.
@@ -109,10 +115,16 @@ Save a public Discord sticker or emoji in parts, up to 2 MiB. Run in a
 writable folder without elevation. This creates a new file in the current
 folder, never overwrites an existing file and runs separately from Discord.
 
-The next two commands require an elevated PowerShell window. They temporarily
+The next three commands require an elevated PowerShell window. They temporarily
 change Windows routes and may interrupt existing connections. Only TCP and UDP
 to public IPv4 addresses are covered. System proxy and DNS settings stay
 unchanged. Geph is off by default.
+
+.\slipstream-windows-system.exe --trial-discord-media
+Check a public sticker and avatar through Wintun without Geph. The trial
+reserves one CDN IPv4 address and may interrupt other requests to it. It
+stops within 26 seconds, then checks route restoration. The shared Wintun
+driver may remain installed after the test adapter is removed.
 
 .\slipstream-windows-system.exe --trial 90
 Run for 90 seconds and stop automatically.

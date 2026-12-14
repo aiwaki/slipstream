@@ -1,4 +1,4 @@
-//! Explicit standalone check for one public animation. A status code or
+//! Single-response checks for a public animation and avatar. A status code or
 //! a decodable first frame alone does not establish a complete response.
 use sha2::{Digest, Sha256};
 use std::{
@@ -11,6 +11,35 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, DuplexStream, ReadBuf};
 
 pub(super) const HOST: &str = "cdn.discordapp.com";
 pub(super) const SIZE: usize = 471_047;
+pub(super) const AVATAR_SIZE: usize = 1_268;
+
+#[derive(Clone, Copy)]
+struct Asset<'a> {
+    name: &'static str,
+    request: &'static [u8],
+    size: usize,
+    sha: &'a str,
+}
+
+const STICKER: Asset<'static> = Asset {
+    name: "sticker",
+    request: b"GET /stickers/781291131828699156.png HTTP/1.1\r\nHost: cdn.discordapp.com\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+    size: SIZE,
+    sha: "3e8aec79eb0b30189b134dda40c227b64eb18cc0663e70dd9057c11885eebf4c",
+};
+
+const AVATAR: Asset<'static> = Asset {
+    name: "avatar",
+    request: b"GET /embed/avatars/0.png HTTP/1.1\r\nHost: cdn.discordapp.com\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+    size: AVATAR_SIZE,
+    sha: "2b4a9c8f3fc1e08227a34e42518a289c6b1229bec46b32bd44e32a1038447d3b",
+};
+
+impl Default for Asset<'static> {
+    fn default() -> Self {
+        STICKER
+    }
+}
 
 pub(super) async fn media_exchange<T>(
     fetch: impl AsyncFnOnce(DuplexStream) -> io::Result<T>,
@@ -63,6 +92,7 @@ pub(super) fn comparison_result(control: io::Result<()>, local: io::Result<()>) 
 // the diagnostic TLS client read, not the state of the peer or network.
 #[derive(Default)]
 pub(super) struct CheckProgress {
+    asset: Asset<'static>,
     body: Option<(usize, Instant)>,
     records: crate::records::Downstream,
 }
@@ -71,7 +101,8 @@ impl CheckProgress {
     pub(super) fn deadline_error(&self) -> io::Error {
         let message = match self.body {
             Some((n, _)) => format!(
-                "Incomplete Discord sticker: {n}/{SIZE} bytes (Discord media check timed out)"
+                "Incomplete Discord {}: {n}/{} bytes (Discord media check timed out)",
+                self.asset.name, self.asset.size
             ),
             None => "Discord media check timed out before validated response headers".to_owned(),
         };
@@ -101,12 +132,12 @@ impl CheckProgress {
 
 // Only wraps the public single-response diagnostic. Forward writes and
 // account for newly read bytes once, including a split five-byte header.
-struct MeasuredClient<'a> {
-    client: DuplexStream,
+struct MeasuredClient<'a, S> {
+    client: S,
     records: &'a mut crate::records::Downstream,
 }
 
-impl AsyncRead for MeasuredClient<'_> {
+impl<S: AsyncRead + Unpin> AsyncRead for MeasuredClient<'_, S> {
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -122,7 +153,7 @@ impl AsyncRead for MeasuredClient<'_> {
     }
 }
 
-impl AsyncWrite for MeasuredClient<'_> {
+impl<S: AsyncWrite + Unpin> AsyncWrite for MeasuredClient<'_, S> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -173,34 +204,51 @@ pub(super) async fn open<S: AsyncRead + AsyncWrite + Unpin>(
 
 #[cfg(all(windows, not(test)))]
 pub(super) async fn fetch(
-    client: tokio::io::DuplexStream,
+    client: impl AsyncRead + AsyncWrite + Unpin,
     progress: &mut CheckProgress,
+) -> io::Result<()> {
+    fetch_asset(client, progress, STICKER).await
+}
+
+#[cfg(all(windows, not(test)))]
+pub(super) async fn fetch_avatar(
+    client: impl AsyncRead + AsyncWrite + Unpin,
+    progress: &mut CheckProgress,
+) -> io::Result<()> {
+    fetch_asset(client, progress, AVATAR).await
+}
+
+#[cfg(all(windows, not(test)))]
+async fn fetch_asset(
+    client: impl AsyncRead + AsyncWrite + Unpin,
+    progress: &mut CheckProgress,
+    asset: Asset<'static>,
 ) -> io::Result<()> {
     use tokio::io::AsyncWriteExt;
 
+    *progress = CheckProgress {
+        asset,
+        ..Default::default()
+    };
     let mut tls = open(MeasuredClient {
         client,
         records: &mut progress.records,
     })
     .await?;
-    tls.write_all(b"GET /stickers/781291131828699156.png HTTP/1.1\r\nHost: cdn.discordapp.com\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n").await?;
+    tls.write_all(asset.request).await?;
     tls.flush().await?;
-    verify_with_progress(
-        tls,
-        SIZE,
-        "3e8aec79eb0b30189b134dda40c227b64eb18cc0663e70dd9057c11885eebf4c",
-        &mut progress.body,
-    )
-    .await
-    .map_err(|error| progress.describe(error))
+    verify_with_progress(tls, asset, &mut progress.body)
+        .await
+        .map_err(|error| progress.describe(error))
 }
 
 async fn verify_with_progress(
     mut stream: impl AsyncRead + Unpin,
-    length: usize,
-    sha: &str,
+    asset: Asset<'_>,
     progress: &mut Option<(usize, Instant)>,
 ) -> io::Result<()> {
+    let length = asset.size;
+    let name = asset.name;
     let mut buf = [0; 16 * 1024];
     let mut used = 0;
     let offset = loop {
@@ -243,9 +291,9 @@ async fn verify_with_progress(
                         && !h.value.eq_ignore_ascii_case(b"identity"))
             })
         {
-            return Err(io::Error::other(
-                "Unexpected Discord CDN framing or public sticker size",
-            ));
+            return Err(io::Error::other(format!(
+                "Unexpected Discord CDN framing or public {name} size"
+            )));
         }
         break offset;
     };
@@ -260,21 +308,23 @@ async fn verify_with_progress(
             let kind = error.kind();
             io::Error::new(
                 kind,
-                format!("Incomplete Discord sticker: {received}/{length} bytes (HTTP body read: {kind:?})"),
+                format!("Incomplete Discord {name}: {received}/{length} bytes (HTTP body read: {kind:?})"),
             )
         })?;
         if n == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
-                format!("Incomplete Discord sticker: {received}/{length} bytes (HTTP body EOF)"),
+                format!("Incomplete Discord {name}: {received}/{length} bytes (HTTP body EOF)"),
             ));
         }
         hash.update(&buf[..n]);
         received += n;
         *progress = Some((received, Instant::now()));
     }
-    if received != length || format!("{:x}", hash.finalize()) != sha {
-        return Err(io::Error::other("Public Discord sticker SHA-256 mismatch"));
+    if received != length || format!("{:x}", hash.finalize()) != asset.sha {
+        return Err(io::Error::other(format!(
+            "Public Discord {name} SHA-256 mismatch"
+        )));
     }
     Ok(())
 }
@@ -383,7 +433,7 @@ mod tests {
             let mut progress = CheckProgress::default();
             assert!(tokio::time::timeout(
                 std::time::Duration::from_millis(30),
-                verify_with_progress(reader, SIZE, "", &mut progress.body)
+                verify_with_progress(reader, STICKER, &mut progress.body)
             )
             .await
             .is_err());
@@ -395,7 +445,41 @@ mod tests {
     }
 
     async fn verify(stream: impl AsyncRead + Unpin, length: usize, sha: &str) -> io::Result<()> {
-        verify_with_progress(stream, length, sha, &mut None).await
+        verify_with_progress(
+            stream,
+            Asset {
+                size: length,
+                sha,
+                ..STICKER
+            },
+            &mut None,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn avatar_requires_its_own_length_and_digest() {
+        assert!(AVATAR
+            .request
+            .starts_with(b"GET /embed/avatars/0.png HTTP/1.1\r\n"));
+        let mut response =
+            b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 1268\r\n\r\n".to_vec();
+        let mut progress = CheckProgress {
+            asset: AVATAR,
+            ..Default::default()
+        };
+        response.extend_from_slice(b"png");
+        let error = verify_with_progress(response.as_slice(), AVATAR, &mut progress.body)
+            .await
+            .unwrap_err();
+        for error in [error, progress.deadline_error()] {
+            assert!(error.to_string().contains("avatar: 3/1268"));
+        }
+        response.resize(response.len() + AVATAR_SIZE - 3, 0);
+        let error = verify_with_progress(response.as_slice(), AVATAR, &mut None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("avatar SHA-256 mismatch"));
     }
 
     async fn reset_after_body(body: &[u8], sha: &str) -> io::Result<()> {

@@ -86,6 +86,7 @@ enum Mode {
     ))]
     CheckDriverConflicts,
     SaveDiscordMedia(media_save::Image),
+    TrialDiscordMedia,
     Trial,
     Start,
 }
@@ -99,11 +100,12 @@ struct Options {
 #[cfg(any(windows, test))]
 fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Result<Options> {
     let usage = || {
-        std::io::Error::other("Usage: --check | --check-discord-media | --compare-discord-media [--ab | --ba | --both-orders] | --save-discord-media PUBLIC_URL | --trial 90 | --start [--geph-exe ABSOLUTE_PATH --geph-socks-port PORT]")
+        std::io::Error::other("Usage: --check | --check-discord-media | --compare-discord-media [--ab | --ba | --both-orders] | --save-discord-media PUBLIC_URL | --trial-discord-media | --trial 90 | --start [--geph-exe ABSOLUTE_PATH --geph-socks-port PORT]")
     };
     let mode = match args.next().as_deref().map(std::ffi::OsStr::to_str) {
         None | Some(Some("--check")) => Mode::Check,
         Some(Some("--check-discord-media")) => Mode::CheckDiscordMedia,
+        Some(Some("--trial-discord-media")) => Mode::TrialDiscordMedia,
         Some(Some("--compare-discord-media")) => {
             match args.next().as_deref().map(std::ffi::OsStr::to_str) {
                 None => Mode::CompareDiscordMedia,
@@ -250,12 +252,20 @@ fn no_implicit_activation_or_unbounded_trial() {
     let trial = parse("--trial 90").unwrap();
     assert_eq!(trial.mode, Mode::Trial);
     assert!(trial.geph.is_none());
+    let media = parse("--trial-discord-media").unwrap();
+    assert_eq!(media.mode, Mode::TrialDiscordMedia);
+    assert!(media.geph.is_none());
     assert_eq!(parse("--start").unwrap().mode, Mode::Start);
     for args in [
         "--trial",
         "--trial 0",
         "--trial 900",
         "--trial 90 --start",
+        "--trial-discord-media --start",
+        "--trial-discord-media 90",
+        "--trial-discord-media https://example.com/",
+        "--trial-discord-media --geph-exe C:\\test.exe --geph-socks-port 8080",
+        "--check --trial-discord-media",
         "--start --trial 90",
         "--check --start",
         "--check-driver-conflicts --start",

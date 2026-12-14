@@ -1,5 +1,46 @@
 # Routing Research Notes
 
+<a id="x64-wintun-media"></a>
+## Windows Discord · Wintun on the physical x64 PC, December 14
+
+The [earlier x64 relay failures](#x64-no-reference) used in-memory clients.
+In System Preview, Wintun carries packets between Windows and
+[`Stack`](../crates/slipstream-windows-adapter/src/bin/system/stack.rs).
+[`Gateway::relay`](../crates/slipstream-windows-adapter/src/bin/system/runtime.rs)
+opens a separate Windows socket bound to the original interface and source.
+Changing only the adapter leaves this upstream connection in place. The
+previous 24,354-byte Wintun result was on ARM64 in Parallels.
+
+[`--trial-discord-media`](../crates/slipstream-windows-adapter/src/bin/system/runtime/wintun_media.rs)
+uses the real Windows TCP client, packet loop, local Discord policy and
+upstream socket. It resolves one CDN address, adds only its /32 and makes
+two independent HTTPS GETs. The 471,047-byte animation runs first and
+the 1,268-byte default avatar second. Both need status 200, exact framing,
+length and SHA-256. A successful small image cannot qualify the animation.
+The upstream TLS counters cover the whole trial. The trial does not open
+Discord, inspect its sessions or establish whether a chat renders.
+
+At 18:06 in Windows App, the physical PC reported native x64, Geph off,
+116 available prefixes and no route change. The preflight found no
+`zapret`, `WinDivert`, `WinDivert14`, `winws` or `winws2`. PowerShell 7
+verified the local test ZIP against SHA-256
+`7d990c7afbdc56f4ab08fb90c95e3377f11fe3382f6bc3746b21329db28a5395`.
+The local wrapper verified the System Preview EXE against
+`500c3324ce3651db3bff26dfa29c011b6117b8d9923f1147167e786739d134d6`.
+Use the .NET hash implementation in this wrapper because Windows PowerShell
+could not resolve `Get-FileHash` in the first attempt. The standard preview
+ZIP has no wrapper. Preflight alone neither activates Wintun nor transfers
+either fixture.
+
+The local release build used `system-preview` alone. All 70 system tests
+passed on the build host, plus three packaging tests. The optional
+`packet-check` configuration passed 76 tests on the host. Strict x64
+Clippy covered the executable and test targets. ARM64 passed a cross-check.
+Local evidence is under `target/dist/system-preview/media018/tun18/` in
+the Windows adapter crate. On the physical PC the verified test directory
+is `Desktop\w19`. Only `Check.cmd` has run there. `Trial.cmd` is the
+separate elevated check with a before/after service snapshot.
+
 <a id="alt11-windows"></a>
 ## Windows Discord · What the working ALT11 comparison establishes
 

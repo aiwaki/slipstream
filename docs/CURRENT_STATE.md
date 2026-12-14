@@ -3,6 +3,13 @@
 ## Windows — System Preview 0.1.8 candidate, December 14
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC via Windows App (RDP).**
+At 18:06 the native x64 [Wintun media trial](ROUTING_RESEARCH.md#x64-wintun-media)
+passed preflight only. EXE and local test ZIP hashes matched. No zapret,
+WinDivert, WinDivert14 or winws/2 detected. No routes changed.
+Next, run the single-address trial with elevation on this PC and verify
+cleanup, both file hashes and continued absence of the reference. Keep
+the packet comparison and full-system trial off. No desktop media pass yet.
+
 [17:14 and 17:17](ROUTING_RESEARCH.md#x64-no-reference) same binaries,
 no zapret or WinDivert service or winws/2 process found before or after.
 0/10 complete. Direct TLS reset twice. The four relay transfers stopped
@@ -12,9 +19,8 @@ and [one-write](ROUTING_RESEARCH.md#x64-relay-isolation) controls had passed
 with zapret running. No service changes, Geph or adapter activation.
 At 17:35 the hash-verified `Check17.exe --check-driver-conflicts` found
 no registered driver, active device or running zapret service. This later
-snapshot did not test a download. Next, with [owner approval](DECISIONS.md#2026-12-14--isolated-windows-x64-sticker-check),
-repeat the conflict checks and run A–B–C on this PC. Reverse the order
-only if C alone verifies the file and cleanup succeeds.
+snapshot did not test a download. The [separate comparison](DECISIONS.md#2026-12-14--isolated-windows-x64-sticker-check)
+is deferred while testing Slipstream alone.
 
 The [single sticker gate](TROUBLESHOOTING.md#windows-opens-discord-but-fails-to-load-stickers)
 for the packaged EXE now checks both `WinDivert` and `WinDivert14`

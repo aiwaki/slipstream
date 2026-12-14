@@ -81,6 +81,35 @@ fn handshake_relay() -> (Client, Stack, SocketHandle, TcpRelay) {
     (client, server, handle, relay)
 }
 
+#[test]
+fn media_trial_admits_only_reserved_tcp_connections() {
+    let mut client = Client::new();
+    let mut scope = MediaScope {
+        peer: REMOTE,
+        sources: [31000, 31001].map(|port| SocketAddrV4::new(SOURCE, port)),
+    };
+    for port in [31000, 31001, 31002] {
+        client.tcp(port);
+    }
+    let udp = client.udp(31000);
+    client
+        .sockets
+        .get_mut::<udp::Socket>(udp)
+        .send_slice(b"test", REMOTE)
+        .unwrap();
+    client
+        .iface
+        .poll(Clock::from_millis(0), &mut client.link, &mut client.sockets);
+    let packets = &client.link.outbound;
+    assert_eq!(packets.len(), 4);
+    assert_eq!(packets.iter().filter(|p| scope.accepts(p)).count(), 2);
+    scope.peer.set_port(80);
+    assert!(packets.iter().all(|p| !scope.accepts(p)));
+    scope.peer = SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), 443);
+    assert!(packets.iter().all(|p| !scope.accepts(p)));
+    assert!(!scope.accepts(&[]));
+}
+
 #[tokio::test]
 async fn concurrent_same_peer_syns_keep_separate_streams() {
     let mut server = Stack::new(SOURCE);
