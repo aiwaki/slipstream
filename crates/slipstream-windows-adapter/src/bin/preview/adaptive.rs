@@ -61,12 +61,20 @@ pub(super) struct Attempt {
 
 struct Entry {
     attempt: Attempt,
-    // Only the immediately preceding Discord ticket may supply a late hint.
+    // One eligible ticket for late progress after a failed transfer or open.
     parallel_progress: Option<Attempt>,
     expires: Instant,
     direct_retry: Option<Instant>,
     short_close: bool,
     peers: Peers,
+}
+
+impl Entry {
+    fn can_resume(&self, attempt: Attempt, peer: SocketAddr) -> bool {
+        self.parallel_progress == Some(attempt)
+            && self.peers.good.is_none()
+            && !self.peers.failed.contains(&peer)
+    }
 }
 
 #[derive(Default)]
@@ -283,9 +291,9 @@ impl Learning {
         now: Instant,
         peer: SocketAddr,
         hint: u64,
-    ) {
+    ) -> bool {
         let Some(entry) = self.entries.get_mut(&policy.host) else {
-            return;
+            return false;
         };
         if discord_asset(policy)
             && now < entry.expires
@@ -293,7 +301,12 @@ impl Learning {
             && entry.peers.hint_id == Some(hint)
         {
             entry.peers.demote(peer);
+            // A connect failure does not advance the strategy ticket. Let
+            // another active transfer on this ticket fill the vacancy.
+            entry.parallel_progress = Some(entry.attempt);
+            return true;
         }
+        false
     }
 
     pub(super) fn progressing(
@@ -304,10 +317,7 @@ impl Learning {
         peer: SocketAddr,
     ) -> Option<u64> {
         let entry = self.entries.get_mut(&policy.host)?;
-        let parallel = entry.parallel_progress == Some(attempt)
-            && entry.peers.good.is_none()
-            && !entry.peers.failed.contains(&peer);
-        if now >= entry.expires || (entry.attempt != attempt && !parallel) {
+        if now >= entry.expires || (entry.attempt != attempt && !entry.can_resume(attempt, peer)) {
             return None;
         }
         entry.parallel_progress = None;
@@ -324,8 +334,8 @@ impl Learning {
     }
 
     // A media transfer can have crossed the hint threshold before a
-    // competing peer won and then failed. Only the single parallel ticket
-    // admitted by finish() may reclaim a vacancy on fresh progress.
+    // competing peer won and then failed. A connect failure can admit
+    // the current ticket, so check the vacancy and failed peers here too.
     pub(super) fn resume_progress(
         &mut self,
         policy: &RoutePolicyResult,
@@ -333,7 +343,8 @@ impl Learning {
         now: Instant,
         peer: SocketAddr,
     ) -> Option<u64> {
-        if self.entries.get(&policy.host)?.parallel_progress != Some(attempt) {
+        let entry = self.entries.get(&policy.host)?;
+        if !entry.can_resume(attempt, peer) {
             return None;
         }
         self.progressing(policy, attempt, now, peer)
@@ -690,13 +701,23 @@ mod tests {
             let old = book.progressing(&policy, attempt, now, a).unwrap();
             assert_eq!(rank(&mut book), (a, Some(old)));
             let new = book.progressing(&policy, attempt, now, a).unwrap();
-            book.media_open_failed(&policy, now, a, old);
-            book.media_open_failed(&policy, now, b, new);
-            book.media_open_failed(&policy, now + MEMORY, a, new);
+            assert!(!book.media_open_failed(&policy, now, a, old));
+            assert!(!book.media_open_failed(&policy, now, b, new));
+            assert!(!book.media_open_failed(&policy, now + MEMORY, a, new));
             assert_eq!(rank(&mut book), (a, Some(new)));
-            book.media_open_failed(&policy, now, a, new);
+            let expiry = book.entries[host].expires;
+            assert!(book.media_open_failed(&policy, now, a, new));
+            assert!(!book.media_open_failed(&policy, now, a, new));
             assert_eq!(rank(&mut book), (c, None));
             assert_eq!(book.begin(&policy, now), Some(attempt));
+            assert_eq!(book.resume_progress(&policy, attempt, now, a), None);
+            assert_eq!(book.resume_progress(&policy, attempt, now, b), None);
+            assert_eq!(book.resume_progress(&policy, attempt, expiry, c), None);
+            let recovered = book.resume_progress(&policy, attempt, now, c).unwrap();
+            assert_ne!(recovered, new);
+            assert_eq!(rank(&mut book), (c, Some(recovered)));
+            assert_eq!(book.entries[host].expires, expiry);
+            assert_eq!(book.resume_progress(&policy, attempt, now, c), None);
         }
     }
 

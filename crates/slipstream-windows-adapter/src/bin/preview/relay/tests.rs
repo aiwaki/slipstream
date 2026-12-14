@@ -33,7 +33,7 @@ async fn media_observer_preserves_the_stream_and_publishes_only_on_drop() {
     let (trace, forwarded) = s.media_observation().unwrap();
     assert!(trace.starts_with("TCP last_data "));
     assert!(trace.contains("\nTCP reader_end "));
-    assert!(trace.ends_with(" socket_end=eof read=7"));
+    assert!(trace.ends_with(" end_peek=skipped socket_end=eof read=7"));
     assert_eq!(s.media_socket_error(), None);
     assert!(!trace.contains("fixture"));
     assert_eq!(forwarded, 0);
@@ -65,7 +65,7 @@ async fn media_observer_distinguishes_peer_reset_from_dropped_pending_read() {
             let (trace, _) = s.media_observation().unwrap();
             let code = error.raw_os_error().expect("native Winsock error");
             assert!(trace.ends_with(&format!(
-                " socket_end=ConnectionReset os_code={code} read=7"
+                " end_peek=skipped socket_end=ConnectionReset os_code={code} read=7"
             )));
         } else {
             assert!(timeout(Duration::from_millis(50), reader.read_u8())
@@ -74,8 +74,41 @@ async fn media_observer_distinguishes_peer_reset_from_dropped_pending_read() {
             drop(reader);
             assert_eq!(s.media_socket_error(), None);
             let (trace, _) = s.media_observation().unwrap();
-            assert!(trace.ends_with(" socket_end=unobserved read=7"));
+            assert!(trace.ends_with(" end_peek=would_block socket_end=unobserved read=7"));
         }
+    }
+}
+
+#[cfg(all(windows, feature = "system-preview"))]
+#[tokio::test]
+async fn media_observer_final_peek_preserves_pending_data_and_distinguishes_fin() {
+    for (send, expected) in [(true, "readable"), (false, "eof")] {
+        let mut s = session();
+        s.media_trace = Some(Default::default());
+        let (mut client, mut peer) = pair().await;
+        if send {
+            peer.write_all(b"fixture").await.unwrap();
+        }
+        peer.shutdown().await.unwrap();
+        let pending = timeout(Duration::from_secs(2), client.peek(&mut [0]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pending, usize::from(send));
+        let (reader, _) = client.split();
+        drop(socket_observer::Observed::new(
+            reader,
+            s.media_trace.as_ref(),
+        ));
+        let (trace, _) = s.media_observation().unwrap();
+        assert!(trace.ends_with(&format!(
+            " end_peek={expected} socket_end=unobserved read=0"
+        )));
+        assert!(!trace.contains("fixture"));
+        assert_eq!(s.media_socket_error(), None);
+        let mut buf = vec![];
+        client.read_to_end(&mut buf).await.unwrap();
+        assert_eq!(buf, if send { &b"fixture"[..] } else { &[] });
     }
 }
 
@@ -1569,6 +1602,15 @@ async fn media_cancel_during_final_delivery_keeps_upstream_failure() {
 
 #[tokio::test]
 async fn media_live_download_reclaims_a_vacant_hint_only_after_another_record() {
+    check_parallel_media_recovery(false).await;
+}
+
+#[tokio::test]
+async fn media_live_download_reclaims_a_hint_after_another_tcp_open_fails() {
+    check_parallel_media_recovery(true).await;
+}
+
+async fn check_parallel_media_recovery(open_failed: bool) {
     let s = session();
     let policy = s.classify("cdn.discordapp.com").unwrap();
     let (mut client, inbound) = tokio::io::duplex(8192);
@@ -1616,9 +1658,19 @@ async fn media_live_download_reclaims_a_vacant_hint_only_after_another_record() 
                 server.write_all(&record).await.unwrap();
                 client.read_exact(&mut [0; 6]).await.unwrap();
                 assert_eq!(rank(), (b, hint));
-                server_b.write_all(&record[..5]).await.unwrap();
-                server_b.shutdown().await.unwrap();
-                second.read_to_end(&mut Vec::new()).await.unwrap();
+                if open_failed {
+                    // A third connection tried to use B's preference. B's
+                    // existing stream can still deliver data but cannot
+                    // immediately undo the failed open to that same peer.
+                    s.media_open_failed(&policy, b, hint.unwrap());
+                    server_b.write_all(&record).await.unwrap();
+                    second.read_exact(&mut [0; 6]).await.unwrap();
+                    assert_eq!(s.stats.lock().unwrap().switches, 0);
+                } else {
+                    server_b.write_all(&record[..5]).await.unwrap();
+                    server_b.shutdown().await.unwrap();
+                    second.read_to_end(&mut Vec::new()).await.unwrap();
+                }
                 server.write_all(&record[..5]).await.unwrap();
                 client.read_exact(&mut [0; 5]).await.unwrap();
                 assert_eq!(rank(), (c, None));
@@ -1628,6 +1680,12 @@ async fn media_live_download_reclaims_a_vacant_hint_only_after_another_record() 
                 assert_eq!(selected, a);
                 assert!(restored.is_some());
                 assert_ne!(restored, original);
+                if open_failed {
+                    s.media_open_failed(&policy, b, hint.unwrap());
+                    assert_eq!(rank(), (a, restored));
+                    second.shutdown().await.unwrap();
+                    server_b.shutdown().await.unwrap();
+                }
                 // A subsequent truncation can withdraw only this restored hint.
                 server.write_all(&record[..5]).await.unwrap();
                 server.shutdown().await.unwrap();
@@ -1639,7 +1697,8 @@ async fn media_live_download_reclaims_a_vacant_hint_only_after_another_record() 
     .await
     .unwrap();
     let stats = s.stats.lock().unwrap();
-    assert_eq!((stats.ends.partial_eof, stats.switches), (2, 1));
+    assert_eq!(stats.ends.partial_eof, if open_failed { 1 } else { 2 });
+    assert_eq!(stats.switches, 1);
 }
 
 #[tokio::test]

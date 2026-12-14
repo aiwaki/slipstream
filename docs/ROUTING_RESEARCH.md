@@ -1,5 +1,154 @@
 # Routing Research Notes
 
+<a id="x64-media-https"></a>
+## Windows Discord · One GET with negotiated ECH, December 14
+
+21:40–21:43 on the physical x64 PC, no zapret or WinDivert. The configured
+Windows resolver returned an HTTPS record for each media host. Only
+`cdn.discordapp.com` advertised a public ECH configuration in this sample.
+A temporary client used that configuration with certificate verification
+and no fallback. A separate direct connection timed out during TLS after
+14 seconds. It had no address pin shared with the following pair.
+
+The pair used one validated CDN IPv4 address, the original uplink, the
+same local relay and two fresh connections. An isolated Go 1.26.2 client
+used standard [TLS](https://pkg.go.dev/crypto/tls@go1.26.2#ConnectionState)
+over private pipes, no listener or account. It sent one HTTP/1.1 GET per
+connection after verifying the server. Both received HTTP 200 with a
+declared length of 471,047 bytes.
+
+| TLS 1.3 client | Body received | Encrypted bytes read and forwarded | Final peek |
+|---|---:|---:|---|
+| Ordinary | 23,097 | 29,121 | would_block |
+| ECH accepted | 22,232 | 28,222 | would_block |
+
+Both failed the full-file check. No reverse-order run, change to TLS in
+the product or change to DNS settings. The client controls ECH. Neither
+measurement establishes which device or service stopped delivery.
+Verified removal of temporary Windows files. Local logs in the adapter's
+`target/dist/system-preview/media018/` include `ss-media-https/first.log`,
+`ss-cdn-client/first.log` and `ss-native-pair/first.log` (pair exit 1).
+
+<a id="x64-media-open-progress"></a>
+## Windows Discord · Live peer after a failed TCP open, December 14
+
+Two concurrent downloads on A and B delivered over 256 KiB each.
+B was preferred. A new TCP open to B failed before reaching the relay.
+The [earlier recovery](#x64-media-parallel-hint) only noticed a strategy
+ticket change, so the next complete record from A left the preference
+empty. The new two-socket regression failed at `restored.is_some()`.
+
+Both previews now notify active downloads when a matching TCP failure
+withdraws a live media preference. The strategy and expiry stay unchanged.
+Only a still-eligible transfer on a different, nonfailed address can
+reclaim the vacancy on a new complete record. A late failure cannot
+withdraw its replacement. The parallel tests also exercise a partial
+record, the failed peer still sending, and the original EOF case.
+
+At 21:37 the physical x64 PC passed 20 selected native tests over SSH.
+Local preview tests passed 75 with four ignored. Windows x64 Clippy
+passed for both previews. The earlier single-response stalls below
+256 KiB never exercise this recovery. No installed app was replaced.
+
+At 21:36, before this change, an isolated x64 client called the existing
+`timeout_media` range downloader with one public PNG. The in-memory
+result matched 471,047 bytes and SHA-256
+`3e8aec79eb0b30189b134dda40c227b64eb18cc0663e70dd9057c11885eebf4c`
+after 10,443 ms, 58 local Discord connections and zero Geph connections.
+This only verifies the opt-in downloader. The desktop client's TLS
+stream cannot be divided into additional HTTP requests by the relay.
+
+<a id="x64-media-reassembly"></a>
+## Windows Discord · Reassembly and readable bytes, December 14
+
+21:30–21:31, physical x64 PC. Five fresh connections to the current
+IPv4 endpoints for `media.discordapp.net`, one verified TLS GET per
+connection for the public animation. All five timed out inside a TLS
+record with 16,785–24,493 body bytes. The instrumented client sampled
+EStats only for its own sockets. At the final peek all five showed
+`would_block`, no readable bytes, and identical through, read and
+forwarded counts. The receive counters were stable across the peek.
+
+| Sample | DataBytesIn | ThruBytesReceived | Relay forwarded | CurReasmQueue | CurAppRQueue |
+|---|---:|---:|---:|---:|---:|
+| 0 | 30,210 | 28,816 | 28,816 | 0 | 0 |
+| 1 | 29,183 | 29,183 | 29,183 | 0 | 0 |
+| 2 | 27,890 | 22,194 | 22,194 | 7,120 | 0 |
+| 3 | 27,758 | 27,758 | 27,758 | 0 | 0 |
+| 4 | 30,042 | 30,042 | 30,042 | 0 | 0 |
+
+Sample 2 had one duplicate acknowledgement and data awaiting TCP
+reassembly. The [queue measurement](https://learn.microsoft.com/en-us/windows/win32/api/tcpestats/ns-tcpestats-tcp_estats_rec_rod_v0)
+spans sequence numbers. It does not measure bytes missing from the file.
+[DataBytesIn](https://learn.microsoft.com/en-us/windows/win32/api/tcpestats/ns-tcpestats-tcp_estats_data_rod_v0)
+includes retransmissions. Sample 0 also had a difference but no
+reassembly backlog. No evidence of readable data left behind by the
+relay in these five runs. The point of interruption remains unknown.
+
+At 21:32, on one fresh `cdn.discordapp.com` address, starting TLS after
+two or seven seconds of idle TCP did not restore delivery. The original
+TLS controls timed out before validated headers at 18 seconds. The
+normal relay stopped at 23,623 and 24,476 bytes.
+
+All of the above PC checks verified the executable hash and the absence
+of zapret, winws/2 and WinDivert/14 before and after each run. Temporary
+executables were removed. No driver, desktop session or network changes.
+Local logs under `crates/slipstream-windows-adapter/target/dist/system-preview/media018/`
+include `ss-media-rx/full.log`, `ss-media-idle/first.log`,
+`ss-asset-save/first.log`, `ss-open-recovery/native.log` and
+`parallel-open-x64/{before,after,full,clippy}.log`.
+
+<a id="x64-media-receive-counters"></a>
+## Windows Discord · Receive statistics on one socket, December 14
+
+At 21:26 on the physical x64 PC a new SSH session could enable EStats
+for one connection in the temporary media probe. It fetched one public
+sticker using the local TLS relay. No zapret, winws or WinDivert was
+active at either check. Network settings were unchanged and the remote
+probe was removed after the run.
+
+At 253 ms and 5,267 ms, Windows reported 22 data segments and 29,229
+bytes in both `DataBytesIn` and `ThruBytesReceived`. The final relay
+counts were `read=forwarded=29229`. Both queue samples were empty and
+the advertised receive window was 65,535 bytes. The local read deadline
+expired inside a TLS record after 5,014 ms without HTTP progress.
+Only 23,601 of 471,047 body bytes arrived.
+
+The receive counters stopped growing in this sample. It cannot identify
+where delivery stopped, or explain the [earlier mismatch](#x64-media-final-peek).
+This probe predates the final socket peek. Record both observations on
+the same connection before drawing a conclusion about that mismatch.
+
+<a id="x64-media-final-peek"></a>
+## Windows Discord · Final socket read over SSH, December 14
+
+On the physical x64 PC the configured SSH login had a standard token.
+At 21:14 a temporary probe tried to [enable TCP receive statistics](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-setpertcpconnectionestats)
+on its own socket. Windows returned error 5 before the probe sent a GET.
+At 21:16 a separate read-only probe reported all three groups unavailable
+and completed the measurement. HTTP body progress stopped at 8,052 bytes.
+The [TCP counter](https://learn.microsoft.com/en-us/windows/win32/api/mstcpip/ns-mstcpip-tcp_info_v0)
+rose from 13,182 to 30,270 bytes. The relay read and forwarded 13,182.
+The readable queue was empty at both samples. No evidence identifies
+the reason for the difference.
+
+The [diagnostic reader](../crates/slipstream-windows-adapter/src/bin/preview/relay/socket_observer.rs)
+now checks the nonblocking socket once with [MSG_PEEK](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-recv)
+if the relay observed neither EOF nor a read error. The result is a
+separate snapshot. Only `--check-discord-media` collects it. No data
+is consumed or logged. At 21:18 seven native tests passed, including
+unread data, pending read, EOF and reset. Strict cross-Clippy passed.
+The release check stopped at 23,589/471,047 body bytes. At 5,243 ms
+`end_peek=would_block` and `bytes_in=read=forwarded=30104`. No additional
+byte was readable then. The earlier mismatch did not recur in this test.
+
+No zapret, winws/2 or WinDivert/14 before or after. No use of Geph,
+new privileges, driver activation or route changes. Windows scratch files
+were verified and removed. Logs under
+`crates/slipstream-windows-adapter/target/dist/system-preview/media018/`
+are `ss-tcp-check/nonadmin.log` and
+`reader-peek-x64/{system-check.log,native-observer.log,strict.log,remote-SHA256SUMS}`.
+
 <a id="x64-media-parallel-hint"></a>
 ## Windows Discord · Parallel transfers and the external socket, December 14
 

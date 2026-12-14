@@ -3,14 +3,32 @@
 ## Windows — System Preview 0.1.8 candidate, December 14
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
+[21:43, one request through the patched relay](ROUTING_RESEARCH.md#x64-media-https).
+Same peer and client. Verified TLS 1.3 and HTTP 200 in both trials.
+Ordinary TLS stopped at 23,097 bytes and accepted ECH at 22,232 of
+471,047. No ECH changes shipped. Do not repeat this pair.
+
+[21:36–21:38, TCP open failure](ROUTING_RESEARCH.md#x64-media-open-progress).
+Fixed lost preference for a live parallel download when another TCP
+open failed. Regression reproduced before the change. Native x64 passed
+20/20 selected tests over SSH. No install or route changes. The separate
+range downloader verified the PNG in 58 connections before the fix.
+
+[21:26–21:33, TCP receive statistics and final peek](ROUTING_RESEARCH.md#x64-media-reassembly).
+Five media peers failed the single GET. All readable bytes were delivered.
+One socket had out-of-order data pending reassembly. Elevated SSH works
+on the physical x64 PC, outside the interactive desktop. No zapret.
+Next, qualify a different standalone transport on a single complete GET
+in both orders. Wintun, gallery, Discord Desktop, voice and streams remain open.
+
 [20:51, overlapping downloads](ROUTING_RESEARCH.md#x64-media-parallel-hint).
 Fixed lost peer preference after a parallel download failed. Native x64
 passed 17/17 selected tests over SSH without zapret. The release-mode GET
 still stalled at 23,623/471,047 bytes. All 29,191 encrypted bytes read
 were forwarded. No install or route changes. Next evidence needed is a
 complete response on the physical uplink without a reference service.
-Keep the gallery and interactive desktop gates open. The non-elevated
-SSH session cannot test the logged-in Discord desktop.
+Keep the gallery and interactive desktop gates open. The SSH session
+at that time could not test the logged-in Discord desktop.
 
 [20:35–20:44, path controls](ROUTING_RESEARCH.md#x64-media-path-controls).
 The animation stalled at 24,970/471,047 bytes even after a confirmed
@@ -19,7 +37,7 @@ SHA-256 with the same client and three initial write patterns. No
 general 24 KiB cap in those tests. The socket MTU readback did not
 change the advertised MSS. No transport variant qualified.
 The owner requires a standalone PC test over SSH without zapret.
-Keep the reference driver out of this run. The current standard SSH
+Keep the reference driver out of this run. That standard SSH
 session has no interactive desktop. No deployment or network changes.
 
 [20:29–20:34, late socket close](ROUTING_RESEARCH.md#x64-media-late-close).

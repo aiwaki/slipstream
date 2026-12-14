@@ -7,6 +7,9 @@ the other can [regain preference](ROUTING_RESEARCH.md#x64-media-parallel-hint)
 only after delivering another complete record. Use the existing one-ticket
 window for parallel progress. No replacement of a newer hint, promotion of
 a failed peer, change of strategy or extension of the original expiry.
+If a new TCP open withdraws that exact preference before a relay starts,
+allow [the same recovery on the current ticket](ROUTING_RESEARCH.md#x64-media-open-progress).
+Count a withdrawal separately from a strategy switch.
 
 For local `cdn.discordapp.com` and `media.discordapp.net` only, rotate
 parallel selections when every address in the fresh answer has failed.

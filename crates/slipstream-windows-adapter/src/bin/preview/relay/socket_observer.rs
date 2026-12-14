@@ -195,9 +195,25 @@ impl Drop for Observed<'_> {
             .map(|s| s.report("last_data"))
             .unwrap_or_else(|| "TCP no_data".into());
         let (terminal, read_error) = trace.terminal.describe();
+        // A rise in TCP_INFO.BytesIn doesn't establish that another read
+        // would succeed. Check the nonblocking socket independently of the
+        // runtime's readiness cache only after the diagnostic stops reading.
+        // Keep this separate from the relay's actual terminal read result.
+        let peek = match trace.terminal {
+            ReadEnd::Unobserved => {
+                let socket = socket2::SockRef::from(self.reader.as_ref());
+                match socket.peek(&mut [std::mem::MaybeUninit::uninit()]) {
+                    Ok(0) => "eof".to_owned(),
+                    Ok(_) => "readable".to_owned(),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => "would_block".to_owned(),
+                    Err(e) => format!("error_{:?}", e.kind()),
+                }
+            }
+            ReadEnd::Eof | ReadEnd::Error(..) => "skipped".to_owned(),
+        };
         let _ = trace.output.set(Report {
             counters: format!(
-                "{last}\n{} socket_end={terminal} read={}",
+                "{last}\n{} end_peek={peek} socket_end={terminal} read={}",
                 end.report("reader_end"),
                 trace.read
             ),

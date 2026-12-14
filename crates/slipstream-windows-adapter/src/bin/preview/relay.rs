@@ -38,6 +38,8 @@ struct Stats {
     unsupported: u64,
     local: u64,
     switches: u64,
+    #[serde(skip)]
+    media_open_revocations: u64,
     geph: u64,
     geph_enabled: bool,
     last_error: Option<&'static str>,
@@ -333,10 +335,14 @@ impl Session {
         peer: SocketAddr,
         hint: u64,
     ) {
-        self.learning
-            .lock()
-            .unwrap()
-            .media_open_failed(policy, Instant::now(), peer, hint);
+        let revoked =
+            self.learning
+                .lock()
+                .unwrap()
+                .media_open_failed(policy, Instant::now(), peer, hint);
+        if revoked {
+            self.stats.lock().unwrap().media_open_revocations += 1;
+        }
     }
 
     /// Only the selected Geph client can open a reviewed geo-exit route.
@@ -585,18 +591,18 @@ impl Session {
                 );
             }
         };
-        // A parallel ticket can only become eligible after finish() advances
-        // a strategy ticket. Avoid locking the host table on every record.
-        let mut seen_switches = 0;
+        // A failed TCP open can also free a preference without a strategy
+        // switch. Avoid locking the host table on every record.
+        let mut seen_changes = (0, 0);
         let download = pump(
             sr,
             &mut cw,
             PumpStart::Reply(progress),
             |bytes| {
-                let switches = {
+                let changes = {
                     let mut stats = self.stats.lock().unwrap();
                     stats.received += bytes.len() as u64;
-                    stats.switches
+                    (stats.switches, stats.media_open_revocations)
                 };
                 let mut p = progress.lock().unwrap();
                 p.record(true);
@@ -610,7 +616,7 @@ impl Session {
                     // A final drain after an upload error cannot replace
                     // a healthy parallel transfer's address preference.
                     if !p.upload_failed && before < PROGRESS && after >= PROGRESS {
-                        seen_switches = switches;
+                        seen_changes = changes;
                         #[cfg(test)]
                         if let Some(id) = label {
                             eprintln!("discord peer={id} received >=256 KiB");
@@ -626,10 +632,10 @@ impl Session {
                     } else if !p.upload_failed
                         && after > before
                         && p.hint_id.is_some()
-                        && seen_switches != switches
+                        && seen_changes != changes
                         && discord_asset(policy)
                     {
-                        seen_switches = switches;
+                        seen_changes = changes;
                         if let Some(peer) = peer {
                             let restored = self.learning.lock().unwrap().resume_progress(
                                 policy,
