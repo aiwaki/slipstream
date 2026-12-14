@@ -3,11 +3,13 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
-[00:06, adapter output](ROUTING_RESEARCH.md#x64-tun-output).
-A transient full ring dropped a middle fragment in the fixture.
-All four native x64 checks passed after the repair. No live Wintun
-overflow was observed or induced. [CI for the preceding handoff fixes](https://github.com/aiwaki/slipstream/actions/runs/49367518015)
-passed 99 tests and both driver cleanup cases on `84c790562`.
+[00:08, ordinary x64 ZIP](ROUTING_RESEARCH.md#x64-package-730d9b6b).
+`730d9b6bd` passed [102 Windows tests and both cleanup checks](https://github.com/aiwaki/slipstream/actions/runs/49368442585).
+Over SSH, package preflight and a separately saved 160 px WebP passed.
+The single GET stopped at 23,623/471,047 bytes. Windows received
+29,157 encrypted bytes, all forwarded. No live desktop qualification.
+[00:06, adapter output](ROUTING_RESEARCH.md#x64-tun-output) passed 4/4
+native tests with simulated ring pressure.
 
 [23:48–23:53, queue and handoff fixes](ROUTING_RESEARCH.md#x64-media-queues).
 28/28 selected tests passed on this PC, including UDP queue pressure,

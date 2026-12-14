@@ -1,5 +1,29 @@
 # Routing Research Notes
 
+<a id="x64-package-730d9b6b"></a>
+## Windows x64 · Standalone archive from 730d9b6bd, December 15
+
+Built the ordinary `system-preview` binary without the internal packet
+or media engine features. The [native CI job](https://github.com/aiwaki/slipstream/actions/runs/49368442585)
+tested the same source with the internal feature enabled. It passed
+102 tests and verified driver cleanup after both exits. Separately,
+the extracted five-file archive was checked by hash and run via SSH
+on the physical x64 PC at 00:08. No zapret, winws, WinDivert or Geph
+in the test. Preflight passed. No adapter, external settings or
+application install changed. Removed the test files from the PC.
+
+| Check | Result |
+|---|---|
+| `--check-discord-media`, one request for the public PNG | 23,623/471,047 body bytes. The socket and relay both counted 29,157 bytes at 238 and 5,255 ms. No bytes queued. The client timed out within a TLS record. |
+| Separate `--save-discord-media`, same public sticker ID, 160 px WebP | 6,114 bytes matched the previous SHA-256. Decoded at 160 × 160 with alpha after copying back. This only tests the thumbnail saver. |
+
+The archive is unsigned and local. Receipts under the adapter's
+`target/dist/system-preview/730d9b6b/` include `source.txt`, `SHA256SUMS`,
+`test-x64.log` and `thumb.webp`. ZIP SHA-256
+`6d5d8dfdbc5c81c153894fc7977bc2e0f9ad466f5863bbc1887460cd85f240c2`.
+Do not count this as an installed app test. The next media candidate
+must improve the single-response result on this same connection.
+
 <a id="x64-tun-output"></a>
 ## Windows x64 · Delivery to the adapter under pressure, December 15
 
