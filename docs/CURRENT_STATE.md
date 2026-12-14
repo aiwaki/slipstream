@@ -14,8 +14,9 @@ reported 23,601 bytes. Only the guest ran x64 under emulation.
 
 [At 15:58 on the same PC](ROUTING_RESEARCH.md#media-record-resume) the
 old x64 pair verified the 471,047-byte control again. The relay stopped
-at 23,589 bytes with zapret still running. The new build fixes an early
-close on a 3.5 s mid-record pause in a local test. No PC result yet.
+at 23,589 bytes with zapret still running. With an imposed 3.5 s pause
+inside a TLS 1.3 record on loopback, `698306c89` verified the full file
+where `c03117566` closed early. New build on the PC still pending.
 RDP input works again, file paste unavailable. Next, transfer the new
 `record-delay/Slipstream-Media-PC-x64/Slipstream-Media-x64.zip` from Mac,
 verify, extract and run `Check.exe` for native x64 preflight and both

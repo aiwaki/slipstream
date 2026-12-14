@@ -174,6 +174,31 @@ involved in either test. A [15 s wait on ARM64](#windows-discord-upstream-reads-
 also stalled. If the x64 read now simply expires after five seconds,
 investigate the missing upstream data instead of increasing the timeout.
 
+A second test used actual TLS 1.3 over two loopback sockets on macOS.
+The client verified a temporary localhost certificate without installing
+it. Both runs passed opaque traffic through `Session::relay_tls` with
+the CDN policy and independent builds of `c03117566` and `698306c89`.
+The HTTP server used the saved APNG whose SHA-256 matches the public
+sticker fixture. It deliberately completed records for 23,589 body bytes
+before pausing at different offsets in the next encrypted record. This
+value was an input to the test. It is not evidence that the actual CDN
+paused for this duration.
+
+| Version | Pause position and duration | HTTP body | Client elapsed | Relay result |
+|---|---|---:|---:|---|
+| Before | 4,096 bytes into record, 3.5 s | 23,589 | 3.011 s | Read timeout |
+| After | 4,096 bytes into record, 3.5 s | 471,047 | 3.517 s | SHA-256 verified by client |
+| After | Two bytes into header, 3.5 s | 471,047 | 3.511 s | SHA-256 verified by client |
+| After | At boundary, 5.7 s | 471,047 | 5.715 s | SHA-256 verified by client |
+| After | 4,096 bytes into record, 5.7 s | 23,589 | 5.011 s | Read timeout |
+
+All five relays returned to zero active connections. Local fixture and
+receipts in `record-delay/full-tls/{fixture.py,result.json}`. The two
+source trees require separate Cargo target directories. Reusing the
+same target initially produced identical test binaries. Discarded those
+before measuring and checked that only the second isolated binary
+listed the new media test.
+
 Host tests passed 65 in each preview plus the separate 12 s deadline
 case. Three live browser tests remained skipped. Both previews passed
 strict x64 cross-Clippy. Receipts in
