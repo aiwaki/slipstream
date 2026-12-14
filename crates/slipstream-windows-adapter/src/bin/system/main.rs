@@ -18,7 +18,7 @@ mod runtime;
 mod stack;
 #[cfg(any(windows, test))]
 mod tls;
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 mod uplink;
 #[cfg(windows)]
 mod wintun;
@@ -54,7 +54,7 @@ mod records;
 #[path = "../preview/relay.rs"]
 mod relay;
 
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 const ADDRESS: std::net::Ipv4Addr = std::net::Ipv4Addr::new(192, 0, 2, 1);
 
 #[cfg(any(windows, test))]

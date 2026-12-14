@@ -2,14 +2,23 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 14
 
+**Windows test target.** Separated Wintun runtime effects from the unit
+test build. Strict local x64 Clippy passed for all targets with all
+features and separately with system-preview. Five focused tests passed
+on native ARM64 and five on emulated x64. Final ARM64 ZIP passed
+preflight, then stalled inside an upstream TLS record at 23,601 of
+471,047 bytes. No install or route changes. Guest cleaned and suspended.
+Logs and unsigned ZIPs in `media018/relay-final/win-scope/`.
+
 **[Discord HTTP/2 on a fixed peer](ROUTING_RESEARCH.md#windows-discord-http2-reuse-2026-12-14).**
 On bridged Windows ARM64 without zapret or Geph, 12 concurrent thumbnail
 requests delivered 12/12 on six connections and 2/12 on one. Sequential
 requests on one connection also stalled after two. The test owns the
 HTTP/2 client. It cannot change how Discord pools encrypted requests.
-No user session in the VM for Edge or the desktop picker. Next, require
-a full local transfer on one connection before testing desktop media,
-calls and streams. Keep the physical PC's external services untouched.
+No user session in the VM for Edge or the desktop picker. Next, isolate
+the upstream stall on a single large transfer using a native Windows
+client. Require a complete sticker before testing desktop media, calls
+and streams. Keep the physical PC's external services untouched.
 
 **[Pending reply fix](ROUTING_RESEARCH.md#windows-pending-reply-on-upload-failure-2026-12-14).**
 On a concurrent upload error, finish the in-flight write once. The

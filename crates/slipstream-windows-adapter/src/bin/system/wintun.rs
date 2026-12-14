@@ -1,27 +1,41 @@
 //! Single-owner foreground Wintun session. Never opens an existing adapter,
 //! removes the shared driver, changes DNS or mutates a physical interface.
+#[cfg(not(test))]
 mod api;
+#[cfg(any(not(test), all(feature = "packet-check", target_arch = "x86_64")))]
+mod directories;
 mod interface;
 
 #[cfg(all(feature = "packet-check", target_arch = "x86_64"))]
-pub(super) use api::pin_directories;
+pub(super) use directories::pin_directories;
 
-use api::{Api, Handle};
-use interface::Interface;
+#[cfg(not(test))]
+use self::{
+    api::{Api, Handle},
+    interface::Interface,
+};
 use std::io;
 use std::net::Ipv4Addr;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
+#[cfg(not(test))]
 use std::path::Path;
 use std::ptr;
-use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NO_MORE_ITEMS};
-use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
+#[cfg(not(test))]
+use windows_sys::Win32::{
+    Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NO_MORE_ITEMS},
+    NetworkManagement::Ndis::NET_LUID_LH,
+};
 
 const ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 const MTU: usize = 1420;
+#[cfg(not(test))]
 const RING_CAPACITY: u32 = 4 * 1024 * 1024;
+#[cfg(not(test))]
 const INSTANCE: &str = r"Global\SlipstreamSystemPreview";
 
+#[cfg(not(test))]
 fn require_elevation() -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Security::{
         GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
     };
@@ -82,6 +96,7 @@ fn acquire(name: &str) -> io::Result<OwnedHandle> {
     Ok(handle)
 }
 
+#[cfg(not(test))]
 pub(super) struct Tun {
     api: Api,
     adapter: Handle,
@@ -91,8 +106,9 @@ pub(super) struct Tun {
     _instance: OwnedHandle,
 }
 
+#[cfg(not(test))]
 impl Tun {
-    #[cfg(all(feature = "packet-check", target_arch = "x86_64", not(test)))]
+    #[cfg(all(feature = "packet-check", target_arch = "x86_64"))]
     pub(super) fn exclusive_check() -> io::Result<OwnedHandle> {
         require_elevation()?;
         acquire(INSTANCE)
@@ -241,6 +257,7 @@ impl Tun {
     }
 }
 
+#[cfg(not(test))]
 impl Drop for Tun {
     fn drop(&mut self) {
         if let Err(e) = self.shutdown() {

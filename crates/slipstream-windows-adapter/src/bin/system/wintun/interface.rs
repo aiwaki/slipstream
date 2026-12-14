@@ -1,25 +1,34 @@
 //! IP Helper mutations are limited to the LUID returned by CreateAdapter.
 //! Keep exact rows only after successful creation, including on partial startup.
-use super::{ADDRESS, MTU};
+use super::ADDRESS;
 use std::io;
 use std::net::Ipv4Addr;
-use std::ptr;
-use std::time::{Duration, Instant};
+#[cfg(not(test))]
+use std::{
+    ptr,
+    time::{Duration, Instant},
+};
+#[cfg(not(test))]
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND};
+use windows_sys::Win32::NetworkManagement::IpHelper::MIB_IPFORWARD_ROW2;
+#[cfg(not(test))]
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     ConvertInterfaceIndexToLuid, ConvertInterfaceLuidToIndex, CreateIpForwardEntry2,
     CreateUnicastIpAddressEntry, DeleteIpForwardEntry2, DeleteUnicastIpAddressEntry, FreeMibTable,
     GetIfTable2, GetIpForwardEntry2, GetIpForwardTable2, GetIpInterfaceEntry,
     GetUnicastIpAddressEntry, GetUnicastIpAddressTable, InitializeIpForwardEntry,
-    InitializeUnicastIpAddressEntry, SetIpInterfaceEntry, MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW,
+    InitializeUnicastIpAddressEntry, SetIpInterfaceEntry, MIB_IPINTERFACE_ROW,
     MIB_UNICASTIPADDRESS_ROW,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
 use windows_sys::Win32::Networking::WinSock::{
-    IpDadStatePreferred, AF_INET, IN_ADDR, IN_ADDR_0, MIB_IPPROTO_NETMGMT, SOCKADDR_IN,
-    SOCKADDR_INET,
+    AF_INET, IN_ADDR, IN_ADDR_0, SOCKADDR_IN, SOCKADDR_INET,
 };
 
+#[cfg(not(test))]
+use windows_sys::Win32::Networking::WinSock::{IpDadStatePreferred, MIB_IPPROTO_NETMGMT};
+
+#[cfg(not(test))]
 fn status(action: &str, code: u32) -> io::Result<()> {
     if code == 0 {
         return Ok(());
@@ -30,6 +39,7 @@ fn status(action: &str, code: u32) -> io::Result<()> {
     )))
 }
 
+#[cfg(not(test))]
 fn absent(code: u32) -> bool {
     matches!(code, ERROR_FILE_NOT_FOUND | ERROR_NOT_FOUND)
 }
@@ -58,6 +68,7 @@ fn matches_ipv4(addr: SOCKADDR_INET, expected: Ipv4Addr) -> bool {
 
 // IP Helper tables are variable-length native allocations with one statically
 // declared element. Derive a raw pointer to the tail, never index that array.
+#[cfg(not(test))]
 macro_rules! table_any {
     ($get:ident ($($arg:expr),*), $predicate:expr) => {{
         let mut table = ptr::null_mut();
@@ -79,6 +90,7 @@ macro_rules! table_any {
     }};
 }
 
+#[cfg(not(test))]
 pub(super) fn check_address() -> io::Result<()> {
     if table_any!(
         GetUnicastIpAddressTable(AF_INET),
@@ -92,6 +104,7 @@ pub(super) fn check_address() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(not(test))]
 pub(super) fn wait_for_removal(luid: NET_LUID_LH) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -122,6 +135,7 @@ pub(super) fn wait_for_removal(luid: NET_LUID_LH) -> io::Result<()> {
     }
 }
 
+#[cfg(not(test))]
 pub(super) struct Interface {
     luid: NET_LUID_LH,
     pub(super) index: u32,
@@ -129,6 +143,7 @@ pub(super) struct Interface {
     routes: Vec<MIB_IPFORWARD_ROW2>,
 }
 
+#[cfg(not(test))]
 impl Interface {
     pub(super) fn new(luid: NET_LUID_LH) -> io::Result<Self> {
         let mut index = 0;
@@ -173,14 +188,14 @@ impl Interface {
         }
         // SetIpInterfaceEntry requires SitePrefixLength=0 for IPv4.
         config.SitePrefixLength = 0;
-        config.NlMtu = MTU as u32;
+        config.NlMtu = super::MTU as u32;
         status("SetIpInterfaceEntry", unsafe {
             SetIpInterfaceEntry(&mut config)
         })?;
         status("Read back Wintun MTU", unsafe {
             GetIpInterfaceEntry(&mut config)
         })?;
-        if config.NlMtu != MTU as u32 {
+        if config.NlMtu != super::MTU as u32 {
             return Err(io::Error::other("Wintun MTU not applied"));
         }
         check_address()?;
@@ -329,6 +344,7 @@ fn match_route(row: MIB_IPFORWARD_ROW2, observed: MIB_IPFORWARD_ROW2) -> io::Res
     Ok(())
 }
 
+#[cfg(not(test))]
 fn remove_route(row: MIB_IPFORWARD_ROW2) -> io::Result<()> {
     let mut observed = row;
     let code = unsafe { GetIpForwardEntry2(&mut observed) };
