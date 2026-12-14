@@ -8,6 +8,7 @@ on:
       - "crates/slipstream-windows-adapter/Cargo.*"
       - "crates/slipstream-windows-adapter/build.rs"
       - "crates/slipstream-windows-adapter/src/bin/system/**"
+      - "crates/slipstream-windows-adapter/src/bin/preview/**"
       - "scripts/windows-preview/build.py"
       - "scripts/windows-preview/build_system.py"
       - "scripts/windows-preview/prepare_media_engine.py"
@@ -33,6 +34,10 @@ jobs:
       - name: Check offline media trial assertions
         shell: powershell
         run: ./scripts/windows-preview/test_adaptive_edge_helpers.ps1
+      - name: Test browser relay handoff and gallery checks
+        shell: pwsh
+        working-directory: crates/slipstream-windows-adapter
+        run: cargo test --release --locked --features browser-preview --bin slipstream-windows-preview
       - name: Verify native x64 driver cleanup after exit and parent termination
         shell: pwsh
         env:

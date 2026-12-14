@@ -130,6 +130,25 @@ DNS checks separate from the per-profile address control. The Windows
 curl check requires two fresh full responses from each host using the
 Wintun local address and matching SHA-256.
 
+<a id="windows-browser-media-handoff"></a>
+### 2026-12-15 — One framing decision for a browser and system relay
+
+For the two exact local Discord media names, check the browser relay's
+already connected HTTPS socket. Preserve the original TLS records on
+the browser leg only if the local address is the preview address, the
+observed public peer has a matching Windows source and non-loopback
+host route, and the interface alias matches the generated adapter format.
+Read the [alias by LUID](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-convertinterfaceluidtoalias).
+The hint grants no authority to open, redirect or change a route. The
+system relay must still verify the exact visible host, peer and policy.
+A missing observation leaves the ordinary browser strategy in place.
+
+Validate the first handshake, keep the same record accounting and
+timeouts, and attribute no system success or failure to a browser split
+mode. Keep the opaque extension and independent browser TLS validation.
+Never infer a hidden name from an address, change DNS or require a
+second application for the native trial.
+
 <a id="windows-adapter-pressure"></a>
 ### 2026-12-15 — Windows Wintun send capacity
 

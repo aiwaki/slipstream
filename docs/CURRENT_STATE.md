@@ -3,31 +3,26 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
-[Selection order](ROUTING_RESEARCH.md#x64-fresh-wins) now accounts for
-two fresh wins even when an older peer was faster. Two regression tests
-reproduced the issue. Both now pass. [d2e20a8bd](https://github.com/aiwaki/slipstream/actions/runs/49396778272)
-passed the PowerShell checks, 135 native tests and both cleanup checks.
+[02:31–02:45, Windows x64](ROUTING_RESEARCH.md#x64-preview-handoff).
+[9510a66ad](https://github.com/aiwaki/slipstream/actions/runs/49397824354)
+passed 137 native tests and both driver cleanup checks. The PC verified
+58/58 under the preferred-address control after the in-app readiness
+delay, then 4/4 full stickers and 17/17 parallel assets with ordinary
+Windows DNS. No zapret or Geph. Scratch 34 removed after SSH recovered.
 
-[02:16–02:21, physical PC](ROUTING_RESEARCH.md#x64-edge-readiness).
-[33681d345](https://github.com/aiwaki/slipstream/actions/runs/49394144555)
-passed 133 native tests and both driver cleanup checks. Windows curl
-with ordinary resolution verified all four full stickers. Two cold
-profiles with preferred addresses failed on immediate start, then
-passed 58/58 when launched 3.2 s after adapter setup. Verify the in-app
-ready marker with the same control and no script delay. Default DNS in
-Edge still failed CDN 0/32, mirror 26/26. Adapter removal and route
-restoration reported before SSH reset. Recheck scratch 34 before PC work.
+The old Browser Preview layered over this build decoded 2/12 thumbnails.
+Keeping browser framing intact on a matching system route restored 12/12
+and all three avatars. The joint browser gallery verified 29/29 including
+both animations with ordinary resolution, 14 local connections. Test
+the rebuilt pair together after CI. Profiles and test directories removed.
+[Ranking changes](ROUTING_RESEARCH.md#x64-fresh-wins) were exercised
+synthetically. All ten physical peers selected Flight on this connection.
 
-[02:08–02:09, preferred addresses](ROUTING_RESEARCH.md#x64-edge-preferred).
-[6f3cf08dd](https://github.com/aiwaki/slipstream/actions/runs/49392671460)
-passed 130 native Windows tests and both driver cleanup checks. The PC
-loaded 29/29 in one clean Edge profile. This is a diagnostic control.
-
-Earlier [joint default DNS](ROUTING_RESEARCH.md#x64-edge-pair),
-[stack fix](ROUTING_RESEARCH.md#x64-edge-stack),
-[one answer](ROUTING_RESEARCH.md#x64-edge-hosts) and
-[five addresses](ROUTING_RESEARCH.md#x64-edge-set).
-Desktop, shared-address live isolation, calls and streams remain open.
+[Stock Edge](ROUTING_RESEARCH.md#x64-edge-readiness) without the preview
+or preferred-address control still has a separate unresolved case.
+The last run returned 0/32 CDN and 26/26 mirror. Never infer an encrypted
+host from an IP. The selector remains an internal trial. Normal system
+start, shared-address live isolation, Desktop, calls and streams remain open.
 
 [01:17–01:23](ROUTING_RESEARCH.md#x64-edge-frames).
 [3d4c89fa8](https://github.com/aiwaki/slipstream/actions/runs/49382360870)

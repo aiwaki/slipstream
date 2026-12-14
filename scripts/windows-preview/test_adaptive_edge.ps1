@@ -1,12 +1,15 @@
 #Requires -Version 5.1
 # Run once from the internal x64 bundle directory. The trial owns its cleanup.
-param([switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles, [switch]$WindowsCurl)
+param([switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles, [switch]$WindowsCurl, [switch]$WindowsGallery)
 $ErrorActionPreference = 'Stop'
 
 function Get-AdaptiveProfileCount {
-    param([switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles, [switch]$WindowsCurl)
+    param([switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles, [switch]$WindowsCurl, [switch]$WindowsGallery)
     if ($BothSites -and $MediaMirror) { throw 'Choose either -BothSites or -MediaMirror.' }
     if ($TwoProfiles -and !$BothSites) { throw '-TwoProfiles requires -BothSites.' }
+    if ($WindowsGallery -and (!$BothSites -or $PinCurrentAnswer -or $TwoProfiles -or $WindowsCurl)) {
+        throw 'Use -WindowsGallery only with -BothSites and ordinary Windows DNS.'
+    }
     if ($WindowsCurl -and (!$BothSites -or $PinCurrentAnswer -or $TwoProfiles -or $MediaMirror)) {
         throw 'Use -WindowsCurl only with -BothSites and ordinary Windows DNS.'
     }
@@ -17,7 +20,7 @@ function Get-AdaptiveProfileCount {
 }
 $profileCount = Get-AdaptiveProfileCount @PSBoundParameters
 $exe = Get-Item -LiteralPath '.\slipstream-windows-system.exe'
-if ($WindowsCurl) {
+if ($WindowsCurl -or $WindowsGallery) {
     $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
     if (!(Test-Path -LiteralPath $curl -PathType Leaf)) { throw 'Windows curl is missing.' }
 } else {
@@ -67,6 +70,112 @@ function Assert-PreferredDelivery {
         if ($rows.Count -ne 1 -or $rows[0] -cnotmatch $pattern -or [uint64]$Matches[1] -lt $Minimum) {
             throw "Missing or insufficient delivery on the preferred $site IPv4."
         }
+    }
+}
+
+# Standalone package fixtures. The offline helper checks every pin against
+# media_check.rs and media_check/gallery.rs in the Windows CI checkout.
+function Get-WindowsGallery {
+    $rows = @'
+embed/avatars/0.png 1268 2b4a9c8f3fc1e08227a34e42518a289c6b1229bec46b32bd44e32a1038447d3b
+embed/avatars/1.png 1324 ca0dad323eee0d24eb0d75846e3d57fbf76750d8d0f4485a9f68e0fc4498e7d6
+embed/avatars/2.png 1325 9a013cd568e05ca7eabd6169ca0fbbfaec75ce60e434a9e0e6e5060e54061ec1
+stickers/781291131828699156.webp?size=160 6114 6fbd12b31be4e4493abc3461c8c0ffc3b673f8b3a9453ac1dbb1c85a36565a99
+stickers/781291442961383434.webp?size=160 4730 b6ba14fab37c9b0b299fb9848ceab47c320fd646c13c0d8dcec84feefe98f877
+stickers/781291606493495306.webp?size=160 4864 42a869dfcd74230e9c39a5133f57bacce498289e83e39bbcb5a27f482e134ceb
+stickers/781321379546398740.webp?size=160 7146 2df9a86784826e48d46dd46a19c73fa7901944e249c2d74591b932203886f61e
+stickers/781321702805340200.webp?size=160 4480 afd65e0656e624f2ed93e4357e9f72a37a3fa0dd9a01a9764b22041f66e1e46c
+stickers/781321874650562560.webp?size=160 3256 8bd2c3bd419d5f106a8cc90cfdd95032bc2605ef1a6a014faa54742f1c76574a
+stickers/781321970301796372.webp?size=160 6922 6d1efdb20870f0700b797c9c15f2d0f3ffd336255c207e15b96b20cb0d11d0c8
+stickers/781322427820277791.webp?size=160 8040 5d94a4db2cb1cb30e2c8581f1644dc5f4ad615e0141b4d0a962ddb8210460584
+stickers/781322566060343296.webp?size=160 4498 8491a38ec6329959d2a41df7cf9080408adefff6a292d4c7db5b7b426a9ae2b7
+stickers/781322673527193620.webp?size=160 8488 fa7cb1dfcc093fe984b69dadea08959b05afecb7786e494c7b61d88601dfcb11
+stickers/781322765641973770.webp?size=160 7336 7a5167b2f0f8c1c7197063ac9845f52a5a03c0cc1e73a4d4aca21667b878f07b
+stickers/781322967127818240.webp?size=160 7116 14000d4491c9e865aa7105dfc4e5769484fa7f9af8993e2246fb6dfd0f84c552
+'@
+    foreach ($row in $rows -split '\r?\n') {
+        $path, $size, $sha = $row.Split(' ')
+        [pscustomobject]@{ Url = "https://$cdn/$path"; Size = [int]$size; Sha = $sha }
+    }
+    foreach ($site in $cdn,$mirror) {
+        [pscustomobject]@{
+            Url = "https://$site/stickers/781291131828699156.png"
+            Size = 471047
+            Sha = '3e8aec79eb0b30189b134dda40c227b64eb18cc0663e70dd9057c11885eebf4c'
+        }
+    }
+}
+
+function Test-GalleryAsset {
+    param($Asset, [string[]]$Rows, [long]$Length, [string]$Sha)
+    # Parallel completions are unordered. Match the exact URL including the
+    # query string and require a successful curl transfer for this file.
+    $prefix = $Asset.Url + ' '
+    $meta = @($Rows | Where-Object { $_.StartsWith($prefix, [StringComparison]::Ordinal) })
+    $mime = if ($Asset.Url.EndsWith('.png')) { 'image/png' } else { 'image/webp' }
+    return ($meta.Count -eq 1 -and ($meta[0] -split ';', 2)[0] -ceq "$($Asset.Url) 0 200 192.0.2.1 $mime" -and
+        $Length -eq $Asset.Size -and $Sha -eq $Asset.Sha)
+}
+
+function Invoke-WindowsGallery([Diagnostics.Process]$Owner) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $gallery = @(Get-WindowsGallery)
+    if ($gallery.Count -ne 17) { throw 'Expected seventeen public gallery assets.' }
+    $options = @('-q', '-4', '-sS', '--parallel', '--parallel-max', '17', '--noproxy', '*',
+        '-H', '"Accept-Encoding: identity"', '--max-time', '15', '--max-filesize', '1048576',
+        '--write-out', '"%{url_effective} %{exitcode} %{http_code} %{local_ip} %{content_type}\n"')
+    for ($i = 0; $i -lt $gallery.Count; $i++) {
+        $options += '-o', "$i.body", $gallery[$i].Url
+    }
+    $root = Join-Path ([IO.Path]::GetTempPath()) ('Slipstream-Gallery-' + [guid]::NewGuid().ToString('N'))
+    $null = New-Item -ItemType Directory -Path $root
+    try {
+        $start = [Diagnostics.ProcessStartInfo]::new($curl, ($options -join ' '))
+        $start.WorkingDirectory = $root
+        $start.UseShellExecute = $false
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        if ($Owner.HasExited) { throw 'Native window expired before gallery startup.' }
+        $transfer = [Diagnostics.Process]::Start($start)
+        try {
+            $output = $transfer.StandardOutput.ReadToEndAsync()
+            $diagnostics = $transfer.StandardError.ReadToEndAsync()
+            if (!$transfer.WaitForExit(20000)) { throw 'Windows curl gallery timed out.' }
+            if ($Owner.HasExited -or !$output.Wait(1000) -or !$diagnostics.Wait(1000)) {
+                throw 'Windows curl gallery did not finish in the trial window.'
+            }
+            $rows = $output.Result.TrimEnd() -split '\r?\n'
+            $code = $transfer.ExitCode
+        } finally {
+            if (!$transfer.HasExited) {
+                $transfer.Kill()
+                [void]$transfer.WaitForExit(2000)
+            }
+            $transfer.Dispose()
+        }
+        $verified = 0
+        for ($i = 0; $i -lt $gallery.Count; $i++) {
+            $item = $gallery[$i]
+            $file = Join-Path $root "$i.body"
+            if (!(Test-Path -LiteralPath $file -PathType Leaf)) {
+                Write-Host "Desktop native gallery missing $($item.Url)"
+                continue
+            }
+            $bytes = (Get-Item -LiteralPath $file).Length
+            $sha = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+            if (Test-GalleryAsset $item $rows $bytes $sha) {
+                $verified++
+            } else {
+                Write-Host "Desktop native gallery failed $($item.Url) $bytes bytes"
+            }
+        }
+        Write-Host "Desktop native gallery $verified/17 HTTP 200 on 192.0.2.1, MIME, size and SHA-256 verified, curl=$code"
+        if ($verified -ne 17 -or $rows.Count -ne 17 -or $code -ne 0 -or
+            $Owner.HasExited -or $clock.ElapsedMilliseconds -ge 25000) {
+            throw 'Windows curl did not verify the full gallery in the trial window.'
+        }
+    } finally {
+        Remove-Item -LiteralPath $root -Recurse -Force
     }
 }
 
@@ -384,7 +493,9 @@ try {
         } until ($line -cmatch '^Adaptive desktop ready ([0-9]{1,3}(?:\.[0-9]{1,3}){3})$')
         $peer = $Matches[1]
         $tail = $client.StandardOutput.ReadToEndAsync()
-        if ($WindowsCurl) {
+        if ($WindowsGallery) {
+            Invoke-WindowsGallery $client
+        } elseif ($WindowsCurl) {
             Invoke-OrdinaryWindows $client
         } else {
             Invoke-AdaptiveEdge $peer $client $preferred $winners

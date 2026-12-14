@@ -45,7 +45,12 @@ pub(crate) enum DiscordPage {
     Updater,
     Avatars,
     Stickers,
+    Gallery,
 }
+
+#[cfg(test)]
+#[path = "browser/gallery.rs"]
+pub(crate) mod gallery;
 
 // Same twelve public thumbnails as Test-SlipstreamDiscordThumbnails.
 // One page lets the browser choose connection reuse as it normally would.
@@ -303,12 +308,21 @@ mod native {
         let mut command = std::process::Command::new(&exe);
         command
             .args(normal.get_args().take_while(|v| *v != "--new-window"))
-            .args([
-                "--headless=new",
-                "--dump-dom",
-                "--virtual-time-budget=12000",
-                "--timeout=24000",
+            .args(["--headless=new", "--dump-dom"]);
+        let profile = Profile::create(path)?;
+        if page == super::DiscordPage::Gallery {
+            // A local file gives WebCrypto and ImageDecoder a secure context.
+            // Use wall time while both independent HTTPS requests are active.
+            let file = profile.path.join("discord-gallery.html");
+            if let Err(error) = fs::write(&file, super::gallery::page()) {
+                profile.remove()?;
+                return Err(error);
+            }
+            command.arg("--timeout=13000").arg(file);
+        } else {
+            command.args(["--virtual-time-budget=12000", "--timeout=24000"]).arg(
                 match page {
+                    super::DiscordPage::Gallery => unreachable!(),
                     super::DiscordPage::Updater => "https://updates.discord.com/",
                     super::DiscordPage::Login => "https://discord.com/login",
                     super::DiscordPage::App => "https://discord.com/app",
@@ -322,11 +336,12 @@ mod native {
                         "<img src='https://cdn.discordapp.com/embed/avatars/2.png' onload='this.alt=this.naturalWidth' >"
                     ),
                 },
-            ])
+            );
+        }
+        command
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
-        let profile = Profile::create(path)?;
         match command.spawn() {
             Ok(child) => Ok(Browser { child, profile }),
             Err(error) => {

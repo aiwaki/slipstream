@@ -24,13 +24,22 @@ pub(super) async fn first_record(
     host: &str,
     cap: usize,
 ) -> io::Result<Option<Vec<u8>>> {
+    browser_record(reader, Some((host, cap))).await
+}
+
+/// A system-owned route has one downstream strategy selector. Validate
+/// the same handshake header but keep every record intact on that hop.
+pub(super) async fn browser_record(
+    reader: &mut (impl AsyncRead + Unpin),
+    framing: Option<(&str, usize)>,
+) -> io::Result<Option<Vec<u8>>> {
     let mut head = [0; HEADER];
     if reader.read(&mut head[..1]).await? == 0 {
         return Ok(None);
     }
     reader.read_exact(&mut head[1..]).await?;
     let len = handshake_len(&head)?;
-    if cap == 0 {
+    if let Some((_, 0)) = framing {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut body = vec![0; len];
@@ -55,6 +64,11 @@ pub(super) async fn first_record(
         }
         return Ok(Some(wire));
     }
+    let Some((host, cap)) = framing else {
+        let mut wire = head.to_vec();
+        wire.extend_from_slice(&body);
+        return Ok(Some(wire));
+    };
     // The host can be absent, for example with encrypted ClientHello.
     let middle = body
         .windows(host.len().max(1))

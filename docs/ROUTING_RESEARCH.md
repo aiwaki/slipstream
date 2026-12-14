@@ -1,5 +1,46 @@
 # Routing Research Notes
 
+<a id="x64-preview-handoff"></a>
+## Windows x64 · One decision per connection, December 15
+
+[9510a66ad](https://github.com/aiwaki/slipstream/actions/runs/49397824354)
+passed 137 native tests and both driver cleanup checks. System x64 SHA-256
+`3c879499829ebeb7f05ecc70fca14bc3695d401d6465ea65007e14e2d1118450`.
+Five fresh DNS addresses per name, all ten independently selected Flight.
+The preferred addresses varied. Each run below had a separate adapter
+window and the same original settings digest after cleanup.
+
+| Run | Physical PC, no winws or Geph | Result |
+|---|---|---|
+| 37 | Two Edge profiles using the preferred addresses, no delay in script | 58/58. Four hashes and four complete 25-frame proofs. 58 exact connections |
+| 38 | Windows curl, two rounds on both sites, no address overrides | 4/4 full 471,047-byte HTTP 200 responses with matching SHA-256 |
+| 39 | Windows curl parallel, ordinary Windows DNS | 17/17 from the Wintun source, correct status, type, length and SHA-256 on three avatars, twelve thumbnails and the full animation from both hosts |
+| 40 | Same native gallery followed by unmodified Browser Preview | Native 17/17. Browser 2/12 thumbnails. Six additional connections with unrecognized hellos |
+| 41 | Same system binary, only the browser relay changed | Native 17/17, Browser Preview 12/12 thumbnails and 3/3 avatars, six and three handoffs. All 25 connections exact, no relay errors |
+
+Run 42 at 02:44 used a single fresh Browser Preview profile without
+address overrides or a separate native download. The installed browser
+loaded 29/29 over 14 local connections. It verified both full animation
+hashes, all 25 frame alpha planes per animation and the image dimensions.
+The browser test took 1.67 s after readiness. Independent preliminary
+selection took 6.044 s. The system trial had zero relay errors. Some
+browser sockets closed after the page finished. Keep the two counters
+separate. See `compare-edge42.log` and `cleanup-edge42.log`.
+
+The old browser relay split an already managed connection into several
+TLS records. The scoped system trial only admits a single intact hello.
+The [handoff](DECISIONS.md#windows-browser-media-handoff) leaves the
+browser's original framing intact when the connected socket uses the
+exact system route. Cover both the untouched client FIN and an invalid
+header. A client format error cannot demote an upstream route.
+The standalone browser and unmodified stock Edge are separate scenarios.
+A verified fixture in a temporary profile cannot attest to the signed-in
+Discord client, calls, streams or the normal system start command.
+
+Local records under the existing continuity directory include
+`compare-edge37.log` through `compare-edge41.log`, matching cleanup logs
+and `cleanup-edge34-post.log`. Test files and profiles removed.
+
 <a id="x64-fresh-wins"></a>
 ## Windows x64 · Changing winners during selection, December 15
 
@@ -48,7 +89,8 @@ check current routes and cancellation before reporting readiness.
 No retries, driver changes or account access. See `compare-edge30.log`
 through `compare-edge34.log` in the local continuity directory. Runs 30–33
 passed the post-checks. Run 34 reported adapter removal and original routes,
-then SSH reset before the independent settings and scratch check.
+then SSH reset. At 02:31 SSH recovered. The independent settings digest
+matched, no staged driver remained and the verified scratch folder was removed.
 
 <a id="x64-edge-preferred"></a>
 ## Windows x64 · Independent verified addresses in Edge, December 15

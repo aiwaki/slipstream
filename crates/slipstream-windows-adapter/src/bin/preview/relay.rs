@@ -15,6 +15,8 @@ mod cold;
 #[cfg(all(windows, feature = "system-preview"))]
 #[path = "relay/socket_observer.rs"]
 pub(crate) mod socket_observer;
+#[path = "relay/system_media.rs"]
+mod system_media;
 use std::{io, net::SocketAddr, sync::Mutex, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -37,6 +39,8 @@ struct Stats {
     failed: u64,
     unsupported: u64,
     local: u64,
+    #[serde(skip)]
+    system_media: u64,
     switches: u64,
     #[serde(skip)]
     media_open_revocations: u64,
@@ -439,16 +443,34 @@ impl Session {
     pub(crate) async fn relay_tls<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
         client: S,
+        remote: TcpStream,
+        policy: &RoutePolicyResult,
+    ) {
+        let system = system_media::handles(&remote, policy);
+        self.transfer(client, remote, policy, system).await
+    }
+
+    async fn transfer<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        client: S,
         mut remote: TcpStream,
         policy: &RoutePolicyResult,
+        system: bool,
     ) {
         if let Some(reason) = self.rejection(policy) {
             self.error(reason);
             return;
         }
-        let attempt = self.learning.lock().unwrap().begin(policy, Instant::now());
+        // Never credit the browser's split modes for a transfer made
+        // by the system adapter, or train them on that adapter's errors.
+        let system = system && discord_asset(policy);
+        let attempt = if system {
+            None
+        } else {
+            self.learning.lock().unwrap().begin(policy, Instant::now())
+        };
         let cap = attempt.and_then(|a| a.mode.cap());
-        if policy.route_class == RouteClass::LocalBypass && cap.is_none() {
+        if policy.route_class == RouteClass::LocalBypass && cap.is_none() && !system {
             self.error("policy");
             return;
         }
@@ -458,8 +480,9 @@ impl Session {
             stats.active += 1;
             if policy.route_class == RouteClass::GeoExit {
                 stats.geph += 1;
-            } else if cap.is_some() {
+            } else if cap.is_some() || system {
                 stats.local += 1;
+                stats.system_media += u64::from(system);
             }
         }
         let active = ActiveRelay {
@@ -495,11 +518,11 @@ impl Session {
         let started = Instant::now();
         let progress = &active.progress;
         let upload = async {
-            if let Some(cap) = cap {
+            if cap.is_some() || system {
                 // Browsers can drop an unused preconnection without sending TLS.
                 let Some(flight) = timeout(
                     IO_TIMEOUT,
-                    records::first_record(&mut cr, &policy.host, cap),
+                    records::browser_record(&mut cr, cap.map(|n| (policy.host.as_str(), n))),
                 )
                 .await??
                 else {
@@ -507,10 +530,14 @@ impl Session {
                     return sw.shutdown().await;
                 };
                 progress.lock().unwrap().record(false);
-                let result = timeout(
-                    IO_TIMEOUT,
-                    records::write_flight(&mut sw, &flight, cap, pace_header(policy, cap)),
-                )
+                let result = timeout(IO_TIMEOUT, async {
+                    match cap {
+                        Some(n) => {
+                            records::write_flight(&mut sw, &flight, n, pace_header(policy, n)).await
+                        }
+                        None => sw.write_all(&flight).await,
+                    }
+                })
                 .await
                 .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
                 if result.is_err() {
@@ -605,7 +632,9 @@ impl Session {
             |bytes| {
                 let mut p = progress.lock().unwrap();
                 p.record(true);
-                if let Some(attempt) = attempt {
+                if system {
+                    p.downstream.record(bytes);
+                } else if let Some(attempt) = attempt {
                     let before = p.downstream.progress_bytes();
                     p.downstream.record(bytes);
                     let after = p.downstream.progress_bytes();

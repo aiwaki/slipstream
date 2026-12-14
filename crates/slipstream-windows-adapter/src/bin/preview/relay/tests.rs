@@ -441,6 +441,13 @@ async fn public_discord_stickers() {
 
 #[cfg(windows)]
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "requires an active paired system media trial and two public animation proofs"]
+async fn public_discord_system_gallery() {
+    assert!(check_discord(1, DiscordPage::Gallery).await);
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "current_thread")]
 #[ignore = "renders public images after forcing both local fallback modes"]
 async fn public_discord_avatars_after_failure() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -543,6 +550,7 @@ async fn render_discord(
             html.matches("alt=\"160x160\"").count(),
             html.matches("alt=\"failed\"").count(),
             html.matches("alt=\"pending\"").count(),
+            crate::browser::gallery::verified(&html),
         )
     });
     let mut tick = tokio::time::interval(Duration::from_millis(100));
@@ -572,8 +580,22 @@ async fn render_discord(
     };
     tasks.shutdown().await;
     browser.cleanup().unwrap();
-    let (size, form, origin, images, stickers, failed, pending) = read.await.unwrap();
+    let (size, form, origin, images, stickers, failed, pending, gallery) = read.await.unwrap();
     let s = session.stats.lock().unwrap();
+    if page == DiscordPage::Gallery {
+        println!(
+            "paired_gallery={gallery} system_media={} local={} geph={} exit_ok={status}",
+            s.system_media, s.local, s.geph
+        );
+        return status
+            && gallery
+            && s.system_media >= 2
+            && s.system_media == s.local
+            && s.geph == 0;
+    }
+    if matches!(page, DiscordPage::Stickers | DiscordPage::Avatars) {
+        println!("system_media={}", s.system_media);
+    }
     if page == DiscordPage::Stickers {
         println!(
             "stickers={stickers}/12 failed={failed} pending={pending} exit_ok={status} local={} geph={} error={:?}",
@@ -1453,6 +1475,71 @@ fn malformed_reply_never_counts_as_download_progress() {
     p.downstream.record(&[0xa7; 32768]);
     p.server_eof = true;
     assert_eq!(p.outcome(false), Outcome::Ignore);
+}
+
+#[tokio::test]
+async fn adapter_handoff_keeps_the_hello_intact_and_does_not_teach_browser_framing() {
+    for name in ["cdn.discordapp.com", "media.discordapp.net"] {
+        let s = session();
+        let policy = s.classify(name).unwrap();
+        let (mut client, inbound) = tokio::io::duplex(8192);
+        let (outbound, mut server) = pair().await;
+        let mut hello = [0; 105];
+        hello[..9].copy_from_slice(&[22, 3, 1, 0, 100, 1, 0, 0, 96]);
+        let mut record = vec![0; 16389];
+        record[..5].copy_from_slice(&[23, 3, 3, 64, 0]);
+        let reply = record.repeat(16);
+        let mut received = vec![0; reply.len()];
+        timeout(Duration::from_secs(5), async {
+            tokio::join!(s.transfer(inbound, outbound, &policy, true), async {
+                client.write_all(&hello).await.unwrap();
+                client.shutdown().await.unwrap();
+                let mut wire = Vec::new();
+                server.read_to_end(&mut wire).await.unwrap();
+                assert_eq!(wire, hello);
+                tokio::try_join!(server.write_all(&reply), client.read_exact(&mut received))
+                    .unwrap();
+                assert_eq!(received, reply);
+                server.shutdown().await.unwrap();
+            });
+        })
+        .await
+        .unwrap();
+        let stats = s.stats.lock().unwrap();
+        assert_eq!(
+            (stats.system_media, stats.local, stats.geph, stats.switches),
+            (1, 1, 0, 0)
+        );
+        drop(stats);
+        assert!(s
+            .learning
+            .lock()
+            .unwrap()
+            .cold_attempt(&policy, Instant::now())
+            .is_some());
+    }
+}
+
+#[tokio::test]
+async fn adapter_handoff_still_rejects_non_tls_bytes() {
+    let s = session();
+    let policy = s.classify("cdn.discordapp.com").unwrap();
+    let (mut client, inbound) = tokio::io::duplex(8192);
+    let (outbound, mut server) = pair().await;
+    client.write_all(b"GET / HTTP/1.1").await.unwrap();
+    client.shutdown().await.unwrap();
+    timeout(
+        Duration::from_secs(2),
+        s.transfer(inbound, outbound, &policy, true),
+    )
+    .await
+    .unwrap();
+    let mut wire = Vec::new();
+    server.read_to_end(&mut wire).await.unwrap();
+    assert!(wire.is_empty());
+    // Invalid client input never counts against the upstream route.
+    assert_eq!(s.relay_ends().upload_error, 1);
+    assert_eq!(s.stats.lock().unwrap().failed, 0);
 }
 
 #[tokio::test]
