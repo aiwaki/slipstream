@@ -41,12 +41,33 @@ impl Ticket {
             .ok_or_else(|| io::Error::other("Future Discord media proof"))
     }
 
+    fn session_age(&self, endpoint: Endpoint, index: u32, now: Instant) -> io::Result<Duration> {
+        if self.endpoint != endpoint || self.index != index {
+            return Err(io::Error::other("Mismatched media result"));
+        }
+        self.age(now)
+    }
+
     pub(crate) fn check(&self, endpoint: Endpoint, index: u32, now: Instant) -> io::Result<()> {
-        if self.endpoint != endpoint || self.index != index || self.age(now)? >= SELECTION_LIFETIME
-        {
-            return Err(io::Error::other("Expired or mismatched media result"));
+        if self.session_age(endpoint, index, now)? >= SELECTION_LIFETIME {
+            return Err(io::Error::other("Expired media result"));
         }
         Ok(())
+    }
+
+    // Only after the worker returns a successful socket. Engine has already
+    // validated and sent the hello. Cleanup can outlive that admission proof.
+    // Relay still owes the first write. Both paths keep the session deadline.
+    pub(crate) fn check_handoff(
+        &self,
+        endpoint: Endpoint,
+        index: u32,
+        now: Instant,
+    ) -> io::Result<()> {
+        match self.decision {
+            Decision::Relay => self.check(endpoint, index, now),
+            Decision::Engine(_) => self.session_age(endpoint, index, now).map(|_| ()),
+        }
     }
 }
 
@@ -196,6 +217,45 @@ mod tests {
         assert!(finish_request(Err(io::Error::new(interrupted, "owner cleanup")), true).is_err());
         assert!(finish_request(Err(io::ErrorKind::TimedOut.into()), true).is_err());
         assert!(finish_request(Err(io::Error::from_raw_os_error(4)), true).is_err());
+    }
+
+    #[test]
+    fn cleanup_may_cross_proof_expiry_only_after_engine_delivery() {
+        let start = Instant::now();
+        let book = book(start);
+        let selected = start + REFRESH_AFTER - TICK;
+        let engine = book.current(MIRROR, selected).unwrap().unwrap();
+        let relay = book.current(CDN, selected).unwrap().unwrap();
+        let expiry = start + SELECTION_LIFETIME;
+        for ticket in [engine, relay] {
+            book.validate(ticket, expiry - TICK).unwrap();
+            ticket
+                .check_handoff(ticket.endpoint, INDEX, expiry - TICK)
+                .unwrap();
+            assert!(book.validate(ticket, expiry).is_err());
+            assert!(ticket.check(ticket.endpoint, INDEX, expiry).is_err());
+        }
+        assert!(relay.check_handoff(CDN, INDEX, expiry).is_err());
+        engine.check_handoff(MIRROR, INDEX, expiry).unwrap();
+        engine.check_handoff(MIRROR, INDEX, expiry + TICK).unwrap();
+    }
+
+    #[test]
+    fn engine_handoff_keeps_session_identity_and_deadline() {
+        let start = Instant::now();
+        let ticket = book(start).current(MIRROR, start).unwrap().unwrap();
+        let now = start + SELECTION_LIFETIME;
+        assert!(ticket.check_handoff(CDN, INDEX, now).is_err());
+        let other = (Site::Mirror, SocketAddrV4::new(*PEER.ip(), 8443));
+        assert!(ticket.check_handoff(other, INDEX, now).is_err());
+        assert!(ticket.check_handoff(MIRROR, INDEX + 1, now).is_err());
+        assert!(Ticket { index: 0, ..ticket }
+            .check_handoff(MIRROR, 0, now)
+            .is_err());
+        assert!(ticket.check_handoff(MIRROR, INDEX, start - TICK).is_err());
+        assert!(ticket
+            .check_handoff(MIRROR, INDEX, ticket.deadline)
+            .is_err());
     }
 
     #[test]

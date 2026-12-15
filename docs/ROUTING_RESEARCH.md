@@ -1,5 +1,105 @@
 # Routing Research Notes
 
+<a id="x64-gateway-controls"></a>
+## Windows · Separating gateway progress from shared-address resets
+
+[Windows CI 633b06227](https://github.com/aiwaki/slipstream/actions/runs/49650855242)
+passed 114 browser, ten session and 172 system tests and both driver
+cleanup cases. These comparisons used separate builds of that source
+on the physical x64 PC on December 16. No zapret or Geph routing.
+The installed application and user profiles were unchanged.
+
+**88, first burst.** SHA-256
+`0ba096b57aa1e66dc7bc50e474673fa01f15d24b65d065314022032cdd737f8b`.
+Applied the existing six-millisecond first-burst collection only on
+the fixed gateway in a private build. No additional write arrived
+during collection. The client logged CONNECTED at 02:25:08 and
+CLOSED at 02:25:37 without READY. One read reset after 30,348 ms
+and 21,690 bytes of complete records. No reason to change the default.
+
+**89, passive counters.** SHA-256
+`42c4c94431c72f33cb1aec8d4f56994bf86cfe87f43c89b145f3d49ffadf2db9`.
+The original framing with socket counters reached READY and
+READY_SUPPLEMENTAL at 02:28:10, then CLOSED at adapter teardown at
+02:29:27. The fixed gateway read all 34,254 bytes reported by Windows.
+Last data at +59,713 ms. At +78,766 ms, zero queued bytes, unacknowledged
+bytes, retransmitted bytes and TCP timeouts. This is a healthy control.
+It cannot establish what Windows received at a stall.
+
+Of 37 connections, 34 were local. The counters showed no upstream read
+errors on login, gateway or media. Three connections on shared
+addresses reset before delivering any reply.
+Two had a different outer name and ECH, one a different name without
+ECH. The pattern also occurred in [85](#x64-desktop-ready85). Keep all
+three errors in the verdict. These observations cannot identify a
+hidden name, application or request. At exit 31 TCP rows in TIME_WAIT
+coexisted with verified adapter and route removal. Their presence alone
+does not explain the [cleanup timeouts](#x64-desktop-matrix).
+
+Both comparisons completed 27 public media transfers and four public
+origin checks each. Both failed overall. Settings digests matched.
+Wintun removal and post-exit checks passed. Test folders removed.
+The temporary comparisons remain outside the source and installed build.
+Local receipts in `continuity/` include `cold{88,89}.diff`, `compare-origins{88,89}.log`,
+`gateway{88,89}.log`, `teardown{88,89}.log`, `socket89.log` and `matrix87-89.json`.
+
+**90, private comparison with the existing 16-byte framing option.**
+SHA-256 `9ee0b610ce84a3dd5ddcf90231dbc8443aa3660638acb9bb7f6d2018e945570f`.
+CONNECTED 02:31:44, CLOSED 02:32:26 without READY. The fixed gateway
+stopped between complete records at 15,789 bytes. At +1,310 ms Windows
+reported 16,213 inbound bytes, 4,133 reordered bytes and no unacknowledged
+write. At +42,746 ms the last sample still showed 16,213 inbound bytes,
+zero queued, 139 outstanding, 834 retransmitted and one TCP timeout.
+Winsock ended the read with reset 10054. This rules out a relay waiting
+to drain a nonempty socket at that sample. It does not locate the loss
+or show whether the 424-byte difference could have been read in order.
+
+All 27 public files and four origin checks completed. 36 TCP connections,
+32 local, one gateway error and two resets on passthrough connections
+with a different outer name and ECH. Two more passthrough connections
+were unfinished. The adapter row persisted at the five-second deadline,
+with routes and address gone. Post-check clear and settings unchanged.
+Keep the failure. Receipts include `cold90.diff`, `compare-origins90.log`,
+`socket90.log` and `matrix87-90.json`.
+
+**91, same comparison with the socket retransmission setting.**
+SHA-256 `b50b5ab7f56e3dc063691efd16f7c84a5b80b9ff4e39df437446d66f24df5aca`.
+The isolated comparison retained 90's framing and used the existing
+four-second Windows media TCP_MAXRT value for the fixed gateway only.
+Readback matched. CONNECTED 02:37:29, CLOSED 02:37:56. No READY.
+At +830 ms the gateway had received 21,354 bytes. At +28,048 ms the
+read ended with reset 10054 after exactly that many bytes, all complete.
+Zero queued, none reordered, 139 outstanding, 556 retransmitted, one
+TCP timeout. A later unacknowledged write and an earlier lack of inbound
+progress are different observations. The socket setting did not restore
+progress. Leave the default alone.
+
+All 31 connections were local, no Geph and one gateway error. The
+27 media checks, both catalogs and both discovery checks passed.
+Removal timed out on the interface row alone. Settings matched and
+the subsequent independent check found nothing left. Receipts include
+`cold91.diff`, `compare-origins91.log` and `matrix87-91.json`. Trials
+88–91 used the earlier base, without the separate handoff fix below.
+
+<a id="x64-media-handoff"></a>
+## Windows · Media handoff after the original proof expires
+
+A simulated clock reproduced a separate loss in the private session.
+Select just before 26 seconds. The worker checks the same ticket just
+before 36 seconds, then delivers the initial bytes and finishes cleanup.
+The caller rejected the socket at 36 seconds, after successful delivery.
+[SessionLink](../crates/slipstream-windows-adapter/src/bin/system/media_engine/native/session.rs)
+now checks the same peer, site, uplink and live session at handoff.
+Only the path that already delivered bytes can finish that handoff with
+an older proof. A new delivery or a relay still awaiting its first write
+must pass the original age check. The 90-second deadline remains absolute.
+No ticket is renewed at handoff.
+
+The regression failed before the change. All eight continuity tests
+passed locally and on the physical Windows x64 PC. See `expiry-red.log`,
+`expiry-green.log` and `proofpc91.log` under `continuity/`. This boundary
+test does not attribute the earlier gateway errors to a media flow.
+
 <a id="x64-gateway-concurrent"></a>
 ## Windows · Overlapping gateway replies and reset recovery, December 16
 

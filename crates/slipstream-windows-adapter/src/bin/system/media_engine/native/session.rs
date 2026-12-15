@@ -98,7 +98,7 @@ impl SessionLink {
         if remote.peer_addr()? != SocketAddr::V4(peer) {
             return Err(io::Error::other("Unexpected Discord upstream"));
         }
-        ticket.check(endpoint, uplink.index(), Instant::now())?;
+        ticket.check_handoff(endpoint, uplink.index(), Instant::now())?;
         Ok((remote, ticket.decision))
     }
 }

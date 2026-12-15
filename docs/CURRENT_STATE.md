@@ -2,27 +2,25 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[Physical 87](ROUTING_RESEARCH.md#x64-gateway-concurrent) captured
-two natural Discord attempts through the private Windows adapter without
-zapret. The second used a different mode. Both stalled mid-record after
-CONNECTED. Neither reached READY. All 27 public downloads and four origin
-controls passed. The adapter row outlasted the five-second cleanup window.
-A separate post-check found no remaining resources or settings change.
+[x64, 87–91](ROUTING_RESEARCH.md#x64-gateway-controls) without zapret
+or Geph. All five runs passed 27 public media transfers and four origin
+checks each. Discord reached READY in 89 for 77 seconds, with three
+other errors. No run passed overall. In 90 and 91 a fixed gateway
+stopped between records. Both ended with 139 unacknowledged bytes.
+The comparison socket setting did not fix this. Keep it out of the app.
 
-Two gateway feedback regressions and a dual cleanup error were fixed.
-Three relay and three Wintun fixture tests passed on the physical PC.
-[CI ce23b7067](https://github.com/aiwaki/slipstream/actions/runs/49648369605)
-predates these changes. Verify the new head separately.
+[Windows CI 633b06227](https://github.com/aiwaki/slipstream/actions/runs/49650855242)
+passed 296 tests and both driver cleanup cases. The later
+[media handoff correction](ROUTING_RESEARCH.md#x64-media-handoff)
+passed eight tests locally and on x64. It fixes a reproducible rejection
+after successful delivery at the 36 s boundary. Verify the new head
+separately. The installed preview still lacks this delivery path.
 
-[Trials 77–86b](ROUTING_RESEARCH.md#x64-desktop-matrix) on different
-builds had 270 complete public transfers but only one READY, with
-seven other errors. The installed preview still lacks this delivery path.
-
-Next isolate the first gateway stall. The largest incomplete records in
-80 and 87 both contained 1,424 bytes. Changing the next framing mode
-alone did not restore the session. Keep the 90 s boundary, include all
-errors and preserve the original peer with ECH. No active gateway probes,
-replay or terms acceptance. Desktop rendering, calls and streams remain open.
+Next isolate the first gateway loss on the original socket. No active
+gateway probes, replay, inferred ECH names or terms acceptance.
+The Wintun row outlasted the five-second limit in 87, 90 and 91.
+Post-checks showed no residual resources or settings drift. Preserve
+the timeout verdict. Desktop rendering, calls and streams remain open.
 
 [73–74](ROUTING_RESEARCH.md#x64-discord-catalog) documented READY for
 83 s and two complete Browser Preview catalog responses. The installed UI,
