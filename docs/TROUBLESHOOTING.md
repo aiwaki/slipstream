@@ -217,6 +217,12 @@ lookup failure. Superseded means the decision changed during the lookup.
 The public control counts as an open. These aggregate counts do not
 identify users, requests or individual connections.
 
+In the private 90 s session, `Discord gateway fixed` counts upstream
+resets after data and partial record deadlines on a fixed connection.
+A noninitial write requires an actual new client connection that sent
+its first records in a different mode. It does not imply a complete
+reply. With a long client backoff, the session can end before that open.
+
 If Wintun removal times out, preserve the adapter, route and address
 presence flags. The index lookup is diagnostic. A later empty table
 does not show which record survived the deadline. Never remove other

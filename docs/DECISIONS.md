@@ -65,6 +65,19 @@ A transient TCP refusal can demote a replacement only if the recorded
 attempt and concurrent progress are unchanged. Route or bind failure
 provides no evidence against that peer.
 
+### 2026-12-16 — Fixed gateway connection in the private Windows session
+
+The one additional attempt with unchanged framing assumes the next
+connection can use another peer. When a gateway socket in the 90 s
+trial is fixed, skip that allowance on a partial-record deadline
+or upstream reset after response data. Keep the existing rules for
+concurrent progress and stale reports. Apply the choice only when
+the client opens a new connection. The address stays fixed. No new
+address hint, probe, replay, deadline or persistence. Preserve the
+first failure and count subsequent noninitial writes separately.
+The [recording](ROUTING_RESEARCH.md#x64-gateway-reopen) distinguishes
+the loopback regression from the desktop client result.
+
 <a id="windows-discord-application-trial"></a>
 ### 2026-12-16 — Concurrent Windows Discord discovery, gateway and media check
 

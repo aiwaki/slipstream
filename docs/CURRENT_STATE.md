@@ -2,16 +2,16 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[Windows CI fadb17763](https://github.com/aiwaki/slipstream/actions/runs/49641465073)
-passed. [Physical 77–81](ROUTING_RESEARCH.md#x64-gateway-reopen) each
-delivered 27 media files and all four origin controls without zapret
-or Geph. In 80 both desktop opens ended with a gateway record timeout.
-In 81 one gateway open had outer ECH, another had no current stall.
-One upstream read reset after a reply. Neither trial reached READY.
-Both timed out waiting for Wintun removal. Independent checks after
-exit found no adapter, trial process, IP or routes. The latest code
-fixes the final snapshot timing. Verify cleanup and client readiness
-in 82. Keep failures independent. No installed preview changes.
+[Windows CI ecf8d9e94](https://github.com/aiwaki/slipstream/actions/runs/49643204981)
+passed. [Physical 77–83](ROUTING_RESEARCH.md#x64-gateway-reopen) each
+delivered 27 media responses and all four origin controls without
+zapret or Geph. Cleanup confirmed in 82 and 83. Fixed the unchanged
+gateway retry in the private trial. Windows loopback proved the next
+connection on the same port after both faults. On the PC, 83 recorded
+a fixed gateway reset, then teardown before the next client connection.
+No READY or RESUMED. Do not extend the trial or count this as a pass.
+Next check a fresh client open after a fault within the same session.
+The installed preview has not changed.
 [73–74](ROUTING_RESEARCH.md#x64-discord-catalog) documented READY for
 83 s and two complete Browser Preview catalog responses. The installed UI,
 voice and streams still need verification.

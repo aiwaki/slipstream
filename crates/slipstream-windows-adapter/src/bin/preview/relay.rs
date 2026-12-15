@@ -63,6 +63,9 @@ struct Stats {
     gateway_gaps: (u64, u64, u64),
     #[cfg(feature = "media-engine")]
     #[serde(skip)]
+    fixed_gateway: (u64, u64),
+    #[cfg(feature = "media-engine")]
+    #[serde(skip)]
     discord_read_errors: [(u64, u64, u64); 3],
 }
 
@@ -208,6 +211,14 @@ enum Request {
     NotFound,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+#[allow(dead_code)] // Only the x64 session knows when the origin peer is fixed.
+pub(crate) enum TrialGateway {
+    Ordinary,
+    Fixed,
+    Eligible,
+}
+
 enum Framing {
     Adaptive,
     SystemHandoff,
@@ -221,6 +232,12 @@ impl Session {
     #[allow(dead_code)] // Only read after the internal combined trial.
     pub(crate) fn gateway_gaps(&self) -> (u64, u64, u64) {
         self.stats.lock().unwrap().gateway_gaps
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[allow(dead_code)]
+    pub(crate) fn fixed_gateway(&self) -> (u64, u64) {
+        self.stats.lock().unwrap().fixed_gateway
     }
 
     #[cfg(feature = "media-engine")]
@@ -598,7 +615,7 @@ impl Session {
         remote: TcpStream,
         policy: &RoutePolicyResult,
         failures: &AtomicU64,
-        eligible_gateway: bool,
+        gateway: TrialGateway,
     ) {
         let framing = if policy.route_class == RouteClass::LocalBypass
             && policy.service_group == ServiceGroup::Discord
@@ -609,14 +626,8 @@ impl Session {
             // transfer rejects every other policy outside the two media sites.
             Framing::MeasuredMedia
         };
-        self.transfer(
-            client,
-            remote,
-            policy,
-            framing,
-            Some((failures, eligible_gateway)),
-        )
-        .await
+        self.transfer(client, remote, policy, framing, Some((failures, gateway)))
+            .await
     }
 
     async fn transfer<S: AsyncRead + AsyncWrite + Unpin>(
@@ -625,7 +636,7 @@ impl Session {
         mut remote: TcpStream,
         policy: &RoutePolicyResult,
         framing: Framing,
-        trial: Option<(&AtomicU64, bool)>,
+        trial: Option<(&AtomicU64, TrialGateway)>,
     ) {
         // Publish the same failure to the trial at the point it is known.
         // The adapter can drop this future during a final drain after EOF.
@@ -732,6 +743,12 @@ impl Session {
                     progress.lock().unwrap().upload_failed = true;
                     return result;
                 }
+                #[cfg(feature = "media-engine")]
+                if matches!(trial, Some((_, TrialGateway::Fixed)))
+                    && attempt.map(|a| a.mode) != Learning::initial_mode(policy)
+                {
+                    self.stats.lock().unwrap().fixed_gateway.1 += 1;
+                }
             }
             let result = pump(
                 cr,
@@ -766,10 +783,27 @@ impl Session {
             let previous = stats.gateway_gaps.0;
             stats.observe_end(policy, p, error);
             #[cfg(feature = "media-engine")]
-            let gateway_gap = matches!(trial, Some((_, true))) && stats.gateway_gaps.0 != previous;
+            let gateway_gap = matches!(trial, Some((_, TrialGateway::Eligible)))
+                && stats.gateway_gaps.0 != previous;
             drop(stats);
             let timed_out = error == Some(io::ErrorKind::TimedOut);
             let outcome = p.outcome(timed_out);
+            // An outer name cannot authorize a new address. On a confirmed
+            // record timeout or upstream reset, avoid repeating both the
+            // peer and the mode. Client errors never trigger this exception.
+            let fixed_gateway_failure = matches!(trial, Some((_, TrialGateway::Fixed)))
+                && policy.host == "gateway.discord.gg"
+                && policy.service_group == ServiceGroup::Discord
+                && policy.route_class == RouteClass::LocalBypass
+                && outcome == Outcome::Failure
+                && p.server_failed
+                && p.replied
+                && ((timed_out && p.read_gap_expired && p.downstream.truncated())
+                    || error == Some(io::ErrorKind::ConnectionReset));
+            #[cfg(feature = "media-engine")]
+            if fixed_gateway_failure {
+                self.stats.lock().unwrap().fixed_gateway.0 += 1;
+            }
             #[cfg(test)]
             if let Some(id) = label {
                 eprintln!(
@@ -792,6 +826,7 @@ impl Session {
                         peer,
                         hint_id: p.hint_id,
                     },
+                    fixed_gateway_failure,
                 );
                 #[cfg(feature = "media-engine")]
                 if gateway_gap && matches!(change, Change::Advanced) {

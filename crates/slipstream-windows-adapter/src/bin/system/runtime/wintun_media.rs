@@ -362,6 +362,7 @@ pub(super) async fn desktop(
                 "Discord upstream read {label} no-reply {no_reply} after-reply {replied} reset {resets}"
             );
         }
+        let fixed_counts = gateway.session.fixed_gateway();
         let [login, gateway] = desktop
             .origin_connections
             .each_ref()
@@ -371,6 +372,11 @@ pub(super) async fn desktop(
             "Discord ordinary connections login {login} gateway {gateway}"
         );
         if desktop.link.is_some() {
+            let (failures, alternate) = fixed_counts;
+            let _ = writeln!(
+                io::stderr(),
+                "Discord gateway fixed failures {failures} noninitial writes {alternate}"
+            );
             let kept = &desktop.gateway_kept;
             let _ = writeln!(
                 io::stderr(),

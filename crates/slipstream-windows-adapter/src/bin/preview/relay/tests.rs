@@ -776,7 +776,7 @@ async fn public_discord_catalog_origins() {
         let failures = AtomicU64::default();
         let (result, drained) = observe_transfer(
             proc,
-            s.relay_trial(client, server, &policy, &failures, false),
+            s.relay_trial(client, server, &policy, &failures, TrialGateway::Ordinary),
             Duration::from_secs(11),
         )
         .await;
@@ -1493,7 +1493,13 @@ async fn trial_relay_counts_failed_responses_even_after_large_successful_transfe
         let (outbound, mut server) = pair().await;
         timeout(Duration::from_secs(5), async {
             tokio::join!(
-                s.relay_trial(inbound, outbound, &policy, &failures, false),
+                s.relay_trial(
+                    inbound,
+                    outbound,
+                    &policy,
+                    &failures,
+                    TrialGateway::Ordinary
+                ),
                 async {
                     let mut hello = [0; 105];
                     hello[..9].copy_from_slice(&[22, 3, 1, 0, 100, 1, 0, 0, 96]);
@@ -1524,6 +1530,107 @@ async fn trial_relay_counts_failed_responses_even_after_large_successful_transfe
     assert_eq!((stats.failed, stats.active), (4, 0));
 }
 
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_peer_and_mode() {
+    for reset in [true, false] {
+        let s = session();
+        let policy = s.classify("gateway.discord.gg").unwrap();
+        let failures = AtomicU64::new(0);
+        let (mut client, inbound) = tokio::io::duplex(32768);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let open = || async {
+            let (client, server) = tokio::join!(
+                TcpStream::connect(listener.local_addr().unwrap()),
+                listener.accept()
+            );
+            (client.unwrap(), server.unwrap().0)
+        };
+        let (outbound, mut server) = open().await;
+        let peer = outbound.peer_addr().unwrap();
+        let first = s
+            .learning
+            .lock()
+            .unwrap()
+            .begin(&policy, Instant::now())
+            .unwrap();
+        let mut reply = vec![23, 3, 3, 0x40, 0];
+        reply.resize(16389, 0);
+        reply.extend([23, 3, 3, 0x40, 0]);
+        reply.resize(23651, 0);
+        let relay = s.relay_trial(inbound, outbound, &policy, &failures, TrialGateway::Fixed);
+        timeout(DISCORD_PROGRESS_GAP + Duration::from_secs(3), async {
+            tokio::join!(relay, async {
+                client
+                    .write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0])
+                    .await
+                    .unwrap();
+                server.read_exact(&mut [0; 9]).await.unwrap();
+                server.write_all(&reply).await.unwrap();
+                if reset {
+                    let mut delivered = vec![0; reply.len()];
+                    client.read_exact(&mut delivered).await.unwrap();
+                    assert_eq!(delivered, reply);
+                    socket2::SockRef::from(&server)
+                        .set_linger(Some(Duration::ZERO))
+                        .unwrap();
+                    drop(server);
+                    return;
+                }
+                let mut received = Vec::new();
+                client.read_to_end(&mut received).await.unwrap();
+                assert_eq!(received, reply);
+            });
+        })
+        .await
+        .unwrap();
+        assert_eq!(failures.load(Ordering::Relaxed), 1);
+        assert_eq!(s.relay_ends().record_timeout, u64::from(!reset));
+        assert_eq!(s.relay_ends().upstream_read, u64::from(reset));
+        assert_eq!(s.fixed_gateway(), (1, 0));
+        let candidates = [peer, SocketAddr::from(([127, 0, 0, 2], peer.port()))];
+        assert_eq!(
+            s.gateway_retry(&policy, peer, &candidates),
+            Err(crate::adaptive::GatewaySkip::NoStall)
+        );
+        let later = Instant::now() + Duration::from_secs(60);
+        let second = s.learning.lock().unwrap().begin(&policy, later).unwrap();
+        assert_ne!(first.mode, second.mode);
+        // A new client open goes to the same listening port. Confirm the
+        // new mode on the wire and finish a complete response on it.
+        let (outbound, mut server) = open().await;
+        assert_eq!(outbound.peer_addr().unwrap(), peer);
+        let (mut client, inbound) = tokio::io::duplex(32768);
+        let mut hello = vec![22, 3, 1, 0, 150, 1, 0, 0, 146];
+        hello.resize(155, 0);
+        let response = [23, 3, 3, 0, 1, 7];
+        timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                s.relay_trial(inbound, outbound, &policy, &failures, TrialGateway::Fixed),
+                async {
+                    client.write_all(&hello).await.unwrap();
+                    client.shutdown().await.unwrap();
+                    let mut data = Vec::new();
+                    client.read_to_end(&mut data).await.unwrap();
+                    assert_eq!(data, response);
+                },
+                async {
+                    let mut bytes = Vec::new();
+                    server.read_to_end(&mut bytes).await.unwrap();
+                    assert_eq!(bytes.len(), hello.len() + 10);
+                    assert_eq!(&bytes[..5], &[22, 3, 1, 0, 64]);
+                    server.write_all(&response).await.unwrap();
+                    server.shutdown().await.unwrap();
+                }
+            );
+        })
+        .await
+        .unwrap();
+        assert_eq!(s.fixed_gateway(), (1, 1));
+        assert_eq!(failures.load(Ordering::Relaxed), 1);
+    }
+}
+
 #[tokio::test]
 async fn trial_relay_counts_a_partial_record_timeout_without_waiting_for_eof() {
     let s = session();
@@ -1536,7 +1643,13 @@ async fn trial_relay_counts_a_partial_record_timeout_without_waiting_for_eof() {
         let peer = outbound.peer_addr().unwrap();
         [peer, SocketAddr::from(([127, 0, 0, 2], peer.port()))]
     };
-    let relay = s.relay_trial(inbound, outbound, &policy, &failures, true);
+    let relay = s.relay_trial(
+        inbound,
+        outbound,
+        &policy,
+        &failures,
+        TrialGateway::Eligible,
+    );
     timeout(DISCORD_START_RECORD_GAP + Duration::from_secs(3), async {
         tokio::join!(relay, async {
             client
@@ -1599,7 +1712,13 @@ async fn trial_relay_reports_a_confirmed_eof_before_cancellation_but_ignores_unu
     for used in [false, true] {
         let (mut client, inbound) = tokio::io::duplex(128);
         let (outbound, mut server) = pair().await;
-        let relay = s.relay_trial(inbound, outbound, &policy, &failures, false);
+        let relay = s.relay_trial(
+            inbound,
+            outbound,
+            &policy,
+            &failures,
+            TrialGateway::Ordinary,
+        );
         timeout(Duration::from_secs(3), async {
             if used {
                 tokio::select! {

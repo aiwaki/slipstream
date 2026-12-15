@@ -573,7 +573,7 @@ impl Learning {
         now: Instant,
         transport: Transport,
     ) -> bool {
-        self.record_outcome(policy, attempt, outcome, now, transport) == Change::Advanced
+        self.record_outcome(policy, attempt, outcome, now, transport, false) == Change::Advanced
     }
 
     pub(super) fn record_outcome(
@@ -583,6 +583,7 @@ impl Learning {
         outcome: Outcome,
         now: Instant,
         transport: Transport,
+        fixed_gateway_failure: bool,
     ) -> Change {
         let Some(entry) = self.entries.get_mut(&policy.host) else {
             return Change::None;
@@ -665,7 +666,11 @@ impl Learning {
         }
         let mut peers = std::mem::take(&mut entry.peers);
         let media_asset = discord_asset(policy);
-        let allow_retry = peers.failed.is_empty() && !(media_asset && entry.media.retry_used);
+        // Keeping this mode for one retry assumes a fresh connection
+        // can go to another peer. The fixed gateway path cannot do so.
+        let allow_retry = !fixed_gateway_failure
+            && peers.failed.is_empty()
+            && !(media_asset && entry.media.retry_used);
         if let Some(peer) = transport.peer {
             peers.demote(peer);
         }
@@ -1484,7 +1489,8 @@ mod tests {
                         first,
                         Outcome::Failure,
                         later,
-                        large_transfer(b, owner)
+                        large_transfer(b, owner),
+                        false,
                     ),
                     Change::PreferenceReleased
                 );

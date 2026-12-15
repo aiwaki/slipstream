@@ -65,6 +65,43 @@ a refused alternative and a real loopback record timeout. See
 `continuity/close81.log` and `gateway81.log`. A stale snapshot
 has not been established as the cause of the two cleanup timeouts.
 
+**82.** [Windows CI ecf8d9e94](https://github.com/aiwaki/slipstream/actions/runs/49643204981)
+passed. Physical x64 SHA-256
+`563a20a0bbacbfa2f86cdf9eb93fdfa24e7f23fc40555995f5c55a53a7b478b2`
+confirmed Wintun removal and the original routes. All 27 media
+checks, discovery, gateway root and both catalog requests passed.
+One of 31 local connections failed. The same two keep reasons as
+in 81 accompanied a gateway reset after reply data. CONNECTED at
+01:45:37, CLOSED 1006 at 01:46:05. No READY. Five Windows loopback
+UDP tests passed separately, covering saturation of a shared port,
+queued discovery, a late reply and an oversized datagram. These are
+not live calls. See `continuity/compare-origins82.log`, `udp82.log`
+and `cleanup-origins82.log`.
+
+**83.** The initial response could stop after 23,651 bytes while the
+gateway peer was fixed. The first failure retained the same mode for
+an address change that was unavailable. With a real loopback record
+timeout followed by a simulated 60-second wait, the old selector
+returned the same mode twice (`continuity/red83.log`). The correction
+skips this allowance only on a fixed gateway after a confirmed record
+timeout or a reset after reply bytes. On Windows, two independent TCP
+connections to the same listening port verified the next mode on the
+wire and a complete reply after each fault. No new address preference,
+no retry inside the failing stream. The first failure still counted.
+See `continuity/wirepc83.log`.
+
+Physical x64 SHA-256
+`933f44aa5a89eabe1f4f597217ff4ffefca0292b787a34fcc222636fc97f17e8`
+verified the 27 media responses, discovery, root and both catalogs.
+Login changed the peer on all three opens. The fixed gateway reported
+one failure, a read reset after response data, and zero subsequent
+noninitial writes. The installed client logged CONNECTED at 01:50:07
+and CLOSED 1006 at 01:50:49. Its next connection at 01:51:49 came
+after teardown at 01:51:28. No READY or RESUMED during capture.
+Overall failure. Adapter and routes restored, settings digest
+unchanged and trial files removed. See `continuity/compare-origins83.log`
+and `cleanup-origins83.log`.
+
 <a id="x64-discord-login-choice"></a>
 ## Windows · Discord catalog by address, December 16
 

@@ -333,8 +333,16 @@ impl Gateway {
                 self.count.local.fetch_add(1, Relaxed);
                 self.count.discord.fetch_add(1, Relaxed);
                 desktop.origin_connections[usize::from(gateway)].fetch_add(1, Relaxed);
+                use crate::relay::TrialGateway;
+                let feedback = if !gateway || desktop.link.is_none() {
+                    TrialGateway::Ordinary
+                } else if eligible {
+                    TrialGateway::Eligible
+                } else {
+                    TrialGateway::Fixed
+                };
                 self.session
-                    .relay_trial(client, remote, p, &self.count.failed, eligible && gateway)
+                    .relay_trial(client, remote, p, &self.count.failed, feedback)
                     .await;
                 return Ok(());
             }
@@ -371,7 +379,13 @@ impl Gateway {
                 match decision {
                     crate::media_engine::Decision::Relay => {
                         self.session
-                            .relay_trial(client, remote, p, &self.count.failed, false)
+                            .relay_trial(
+                                client,
+                                remote,
+                                p,
+                                &self.count.failed,
+                                crate::relay::TrialGateway::Ordinary,
+                            )
                             .await
                     }
                     crate::media_engine::Decision::Engine(_) => {
@@ -496,7 +510,13 @@ impl Gateway {
                     return Err(io::Error::other("Expected ordinary media relay"));
                 }
                 self.session
-                    .relay_trial(client, remote, &p, &self.count.failed, false)
+                    .relay_trial(
+                        client,
+                        remote,
+                        &p,
+                        &self.count.failed,
+                        crate::relay::TrialGateway::Ordinary,
+                    )
                     .await;
                 return Ok(());
             }
