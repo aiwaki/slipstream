@@ -14,6 +14,7 @@ foreach ($name in 'Get-AdaptiveProfileCount', 'Get-PairedDnsRules', 'Assert-Pref
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name
     }, $false)
     if (!$definition) { throw "Missing helper $name" }
+    if ($definition.Parameters) { throw "Declare $name parameters inside the extracted body." }
     Set-Item -Path "Function:$name" -Value $definition.Body.GetScriptBlock()
 }
 

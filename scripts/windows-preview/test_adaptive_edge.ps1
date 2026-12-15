@@ -252,7 +252,8 @@ function Invoke-WindowsGallery([Diagnostics.Process]$Owner) {
     }
 }
 
-function Assert-WaveTransfer([string]$Mode, [string]$Meta, [long]$Decoded, [string[]]$Encodings, [string]$Digest) {
+function Assert-WaveTransfer {
+    param([string]$Mode, [string]$Meta, [long]$Decoded, [string[]]$Encodings, [string]$Digest)
     if ($Meta -notmatch '^200 192\.0\.2\.1 application/json(?:;[^\r\n]*)? ([0-9]+)$' -or $Decoded -ne 173015) {
         throw 'Wave source or length mismatch.'
     }
