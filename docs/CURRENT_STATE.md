@@ -2,14 +2,20 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[Windows CI 0002fe28f](https://github.com/aiwaki/slipstream/actions/runs/49634688572)
-passed (165 system, 112 browser, 14 ignored), including the time checks
-that failed on d7c2a72e3. [Physical 71](ROUTING_RESEARCH.md#x64-discord-continuity)
-timed out inside a gateway record. In [72](ROUTING_RESEARCH.md#x64-discord-reconnect)
-the installed client reached READY and all 27 files passed again, but
-one upstream read and two shared-address passthroughs failed. Distinguish
-the read errors by origin. The 90 s trial is internal x64 only. Standard
-activation and the packaged build do not select this path.
+[Physical 73–74](ROUTING_RESEARCH.md#x64-discord-catalog) on x64 without
+zapret or Geph verified all 27 media files and both refreshes. The
+installed client reached READY for 83 s before teardown. Three reads
+on discord.com reset after response data. One upload and two unmatched
+outer ECH copies also failed. Both catalog requests and a public login
+render passed through isolated Browser Preview. Check the same catalog
+on Wintun. [Windows CI 978527017](https://github.com/aiwaki/slipstream/actions/runs/49635947892)
+passed before the extra catalog checks. Only the internal x64 build
+supports the 90 s trial.
+
+[Physical 71](ROUTING_RESEARCH.md#x64-discord-continuity) exposed a
+gateway record timeout. [Windows CI 0002fe28f](https://github.com/aiwaki/slipstream/actions/runs/49634688572)
+passed after the clock and deadline changes. In [72](ROUTING_RESEARCH.md#x64-discord-reconnect)
+the client reached READY. Separate origin counters followed.
 
 [Physical 70](ROUTING_RESEARCH.md#x64-shared-origin) kept both public
 redirects on shared addresses separate from 22 media connections and

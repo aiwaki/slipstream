@@ -658,7 +658,56 @@ async fn check_public(pages: &[(&str, &str)]) {
     check_attempts(pages, 1).await;
 }
 
+const CATALOG: &str = "https://discord.com/api/v10/sticker-packs";
+
+fn catalog_complete(bytes: &[u8]) -> bool {
+    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return false;
+    };
+    doc["sticker_packs"].as_array().is_some_and(|packs| {
+        packs.iter().any(|pack| {
+            pack["stickers"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["id"] == "749054660769218631"))
+        })
+    })
+}
+
+#[test]
+fn catalog_requires_complete_json_and_the_public_wave_entry() {
+    let valid = br#"{"sticker_packs":[{"stickers":[{"id":"749054660769218631"}]}]}"#;
+    assert!(catalog_complete(valid));
+    assert!(!catalog_complete(&valid[..valid.len() - 1]));
+    assert!(!catalog_complete(
+        br#"{"sticker_packs":[{"id":"749054660769218631"}]}"#
+    ));
+    assert!(!catalog_complete(br#"{"sticker_packs":[]}"#));
+}
+
+#[tokio::test]
+#[ignore = "two public sticker catalog transfers through independent local relays"]
+async fn public_discord_sticker_catalog() {
+    // Same host as the UI. Deliberately run both cases even if one fails.
+    let (a, b) = tokio::join!(
+        check_transfers(&[(CATALOG, "sticker_packs")], 1, true),
+        check_transfers(&[(CATALOG, "sticker_packs")], 1, false)
+    );
+    assert!(
+        a.is_empty() && b.is_empty(),
+        "catalog failures compressed={a:?} identity={b:?}"
+    );
+}
+
 async fn check_attempts(pages: &[(&str, &str)], limit: usize) {
+    let failures = check_transfers(pages, limit, false).await;
+    assert!(failures.is_empty(), "Failed public pages: {failures:?}");
+}
+
+async fn check_transfers<'a>(
+    pages: &[(&'a str, &str)],
+    limit: usize,
+    compressed: bool,
+) -> Vec<&'a str> {
     use std::{
         path::PathBuf,
         process::{Command, Stdio},
@@ -674,9 +723,13 @@ async fn check_attempts(pages: &[(&str, &str)], limit: usize) {
         let session = Session::new(local, "unused", None);
         for attempt in 1..=limit {
             *session.stats.lock().unwrap() = Stats::default();
-            let child = Command::new(&curl)
+            let mut cmd = Command::new(&curl);
+            cmd.arg("-q");
+            if compressed {
+                cmd.arg("--compressed");
+            }
+            let child = cmd
                 .args([
-                    "-q",
                     "--silent",
                     "--show-error",
                     "--fail",
@@ -739,7 +792,7 @@ async fn check_attempts(pages: &[(&str, &str)], limit: usize) {
                 continue 'page;
             };
             println!(
-                "{url} attempt={attempt} exit={:?} body={} relay={} opened={} local={} geph={} switches={} drained={drained} error={:?}",
+                "{url} compressed={compressed} attempt={attempt} exit={:?} body={} relay={} opened={} local={} geph={} switches={} drained={drained} error={:?}",
                 output.status.code(),
                 output.stdout.len(),
                 stats.received,
@@ -755,9 +808,11 @@ async fn check_attempts(pages: &[(&str, &str)], limit: usize) {
                 || stats.geph != 0
                 || (matches!(
                     url,
-                    "https://www.youtube.com/" | "https://discord.com/login"
+                    "https://www.youtube.com/" | "https://discord.com/login" | CATALOG
                 ) && stats.local != 1)
-                || stats.received < output.stdout.len() as u64
+                || stats.received == 0
+                || (!compressed && stats.received < output.stdout.len() as u64)
+                || (url == CATALOG && !catalog_complete(&output.stdout))
                 || !String::from_utf8_lossy(&output.stdout).contains(marker)
             {
                 if attempt < limit && stats.switches == 1 && stats.geph == 0 && drained {
@@ -768,7 +823,7 @@ async fn check_attempts(pages: &[(&str, &str)], limit: usize) {
             break;
         }
     }
-    assert!(failures.is_empty(), "Failed public pages: {failures:?}");
+    failures
 }
 
 #[tokio::test]

@@ -26,6 +26,13 @@ the check if the driver remains. The diagnostic requests four additional
 APNGs at least 40 seconds after readiness. Require fresh measurements
 for both names, all hashes and normal cleanup.
 
+After [the origin resets in 73](ROUTING_RESEARCH.md#x64-discord-catalog),
+include the public sticker catalog before and after the wait. Request
+compression first and identity second. Require HTTP 200 on the trial
+adapter and a complete JSON document containing the public Wave sticker.
+Count these two additional origin requests separately from the media
+minimum. Neither this control nor discovery uses account data.
+
 <a id="windows-discord-application-trial"></a>
 ### 2026-12-16 — Concurrent Windows Discord discovery, gateway and media check
 

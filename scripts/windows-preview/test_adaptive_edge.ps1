@@ -362,6 +362,44 @@ function Invoke-DiscordApplicationTest([Diagnostics.Process]$Owner) {
     }
 }
 
+function Assert-DiscordCatalog {
+    param([string]$Meta, [string]$Body)
+    if ($Meta -cne '200 192.0.2.1') { throw 'Unexpected Discord catalog status or source.' }
+    # A top-level array can be unwrapped by ConvertFrom-Json in Windows PowerShell.
+    if ($Body -cnotmatch '\A\s*\{') { throw 'Invalid Discord catalog object.' }
+    try { $catalog = ConvertFrom-Json -InputObject $Body -ErrorAction Stop }
+    catch { throw 'Invalid Discord catalog JSON.' }
+    if (!$catalog.PSObject.Properties['sticker_packs'] -or $catalog.sticker_packs -isnot [array]) {
+        throw 'Invalid Discord catalog packs.'
+    }
+    foreach ($pack in $catalog.sticker_packs) {
+        if ($null -eq $pack -or !$pack.PSObject.Properties['stickers'] -or $pack.stickers -isnot [array]) { continue }
+        foreach ($sticker in $pack.stickers) {
+            if ($null -ne $sticker -and $sticker.PSObject.Properties['id'] -and
+                $sticker.id -is [string] -and $sticker.id -ceq '749054660769218631') { return }
+        }
+    }
+    throw 'Missing public Wave sticker in Discord catalog.'
+}
+
+function Invoke-DiscordCatalog {
+    param([Diagnostics.Process]$Owner, [ValidateSet('compressed','identity')][string]$Mode)
+    if ($Owner.HasExited) { throw 'Adapter stopped before Discord catalog.' }
+    $file = [IO.Path]::GetTempFileName()
+    try {
+        $encoding = @('--compressed')
+        if ($Mode -eq 'identity') { $encoding = @('-H','Accept-Encoding: identity') }
+        $meta = & $curl -q -4 -sS --noproxy '*' --interface '192.0.2.1' @encoding `
+            --max-time 6 --max-filesize 4194304 -o $file --write-out '%{http_code} %{local_ip}' `
+            'https://discord.com/api/v10/sticker-packs'
+        if ($LASTEXITCODE -ne 0 -or $Owner.HasExited) { throw "Discord catalog $Mode transfer failed." }
+        $bytes = (Get-Item -LiteralPath $file).Length
+        if ($bytes -gt 4194304) { throw 'Decoded Discord catalog exceeds 4 MiB.' }
+        Assert-DiscordCatalog $meta ([IO.File]::ReadAllText($file))
+        Write-Host "Desktop native catalog $Mode verified bytes=$bytes"
+    } finally { Remove-Item -LiteralPath $file -Force }
+}
+
 function Invoke-DiscordSessionRepeat {
     param($Owner, $SinceReady)
     while (!$Owner.HasExited) {
@@ -398,6 +436,9 @@ function Assert-WindowsCurlOwner {
     # The parallel gallery needs at least one additional connection per name.
     $ordinary = [uint64]$Matches[1] + [uint64]$Matches[2]
     if ($DiscordSession) {
+        if ([uint64]$Matches[1] -lt 3) {
+            throw 'Expected discovery and two catalog connections on discord.com.'
+        }
         if ($discordTotal -lt (12 + $ordinary)) {
             throw 'Expected at least twelve independent media connections in addition to both origins.'
         }
@@ -725,7 +766,11 @@ try {
             if ($DiscordApplication) {
                 Invoke-DiscordApplicationTest $client
                 Invoke-WindowsGallery $client
-                if ($DiscordSession) { Invoke-DiscordSessionRepeat $client $sinceReady }
+                if ($DiscordSession) {
+                    Invoke-DiscordCatalog $client compressed
+                    Invoke-DiscordSessionRepeat $client $sinceReady
+                    Invoke-DiscordCatalog $client identity
+                }
             }
         } else {
             Invoke-AdaptiveEdge $peer $client $preferred $winners

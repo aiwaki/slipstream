@@ -173,6 +173,16 @@ pairs at least 40 seconds after readiness and positive counts for
 both names on the `Discord session fresh proofs` line. Require the
 original adapter throughout, at least 12 media connections after
 excluding origins, and 2,355,235 encrypted bytes per media site.
+Also require a complete public sticker catalog with a Wave entry from
+`discord.com` before and after the wait. The first request offers
+compression and the second requests identity. Require three ordinary
+login-origin connections including discovery. To isolate the same
+catalog from Wintun on Windows, use the following from the adapter crate.
+
+```powershell
+cargo test --locked --features browser-preview --bin slipstream-windows-preview -- --ignored --exact relay::tests::public_discord_sticker_catalog --nocapture
+```
+
 A successful repeat measures file delivery only. Check the desktop
 client and voice separately.
 

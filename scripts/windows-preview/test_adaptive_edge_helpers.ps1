@@ -9,7 +9,7 @@ if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
 foreach ($name in 'Get-AdaptiveProfileCount', 'Get-PairedDnsRules', 'Assert-PreferredDelivery',
     'Get-WindowsGallery', 'Test-GalleryAsset', 'Assert-PreviewHash', 'Get-PreviewGalleryProof', 'Assert-PreviewOwner',
     'Assert-WaveTransfer', 'Assert-DiscordApplicationTransfer', 'Assert-WindowsCurlOwner', 'Invoke-PreviewGallerySeries',
-    'Invoke-DiscordSessionRepeat') {
+    'Invoke-DiscordSessionRepeat', 'Assert-DiscordCatalog') {
     $definition = $ast.Find({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name
@@ -70,6 +70,19 @@ Assert-Rejected { Assert-DiscordApplicationTransfer login '302 192.0.2.1' $disco
 Assert-Rejected { Assert-DiscordApplicationTransfer gateway '200 192.0.2.1' '' } 'Unexpected Discord application HTTP*'
 Assert-Rejected { Assert-DiscordApplicationTransfer gateway '404 192.0.2.2' '' } 'Unexpected Discord application HTTP*'
 
+$catalog = '{"sticker_packs":[{"stickers":[{"id":"749054660769218631"}]}]}'
+Assert-DiscordCatalog '200 192.0.2.1' $catalog
+Assert-DiscordCatalog '200 192.0.2.1' '{"sticker_packs":[{},{"stickers":[null,{"id":"other"},{"id":"749054660769218631"}]}]}'
+Assert-Rejected { Assert-DiscordCatalog '200 192.0.2.2' $catalog } 'Unexpected Discord catalog status*'
+Assert-Rejected { Assert-DiscordCatalog '206 192.0.2.1' $catalog } 'Unexpected Discord catalog status*'
+foreach ($bad in '{', '{}', "[$catalog]", '{"sticker_packs":{"stickers":[{"id":"749054660769218631"}]}}') {
+    Assert-Rejected { Assert-DiscordCatalog '200 192.0.2.1' $bad } 'Invalid Discord catalog*'
+}
+foreach ($bad in '{"sticker_packs":[]}', '{"sticker_packs":[{"stickers":{"id":"749054660769218631"}}]}',
+    '{"sticker_packs":[{"stickers":[{"id":749054660769218631}]}]}', $catalog.Replace('631','632')) {
+    Assert-Rejected { Assert-DiscordCatalog '200 192.0.2.1' $bad } 'Missing public Wave*'
+}
+
 $six = 'Adaptive desktop TCP 6 local 6 Discord 6 Geph 0 relay errors 0'
 $eight = $six.Replace('6','8')
 $origins = 'Discord ordinary connections login 1 gateway 1'
@@ -92,16 +105,18 @@ foreach ($bad in '', "$origins`n$origins", $origins.Replace('login 1','login 0')
 }
 
 $sessionArgs = @{ DiscordApplication = $true; DiscordSession = $true }
-$fourteen = $eight.Replace('8','14')
+$sixteen = $eight.Replace('8','16')
+$sessionOrigins = 'Discord ordinary connections login 3 gateway 1'
 $fresh = 'Discord session fresh proofs CDN 1 Mirror 2'
-Assert-WindowsCurlOwner $fourteen "$origins`r`n$fresh`r`n" @sessionArgs
+Assert-WindowsCurlOwner $sixteen "$sessionOrigins`r`n$fresh`r`n" @sessionArgs
 Assert-WindowsCurlOwner 'Adaptive desktop TCP 20 local 17 Discord 17 Geph 0 relay errors 0' `
-    "$fresh`nDiscord ordinary connections login 2 gateway 3" @sessionArgs
-Assert-Rejected { Assert-WindowsCurlOwner $fourteen "$fresh`nDiscord ordinary connections login 2 gateway 1" @sessionArgs } 'Expected at least twelve*'
-Assert-Rejected { Assert-WindowsCurlOwner $fourteen $fresh @sessionArgs } 'Expected one Discord origin*'
+    "$fresh`nDiscord ordinary connections login 3 gateway 2" @sessionArgs
+Assert-Rejected { Assert-WindowsCurlOwner $sixteen "$fresh`nDiscord ordinary connections login 2 gateway 2" @sessionArgs } 'Expected discovery and two catalog*'
+Assert-Rejected { Assert-WindowsCurlOwner $sixteen "$fresh`nDiscord ordinary connections login 3 gateway 2" @sessionArgs } 'Expected at least twelve*'
+Assert-Rejected { Assert-WindowsCurlOwner $sixteen $fresh @sessionArgs } 'Expected one Discord origin*'
 foreach ($bad in '', "$fresh`n$fresh", $fresh.Replace('CDN 1','CDN 0'), $fresh.Replace('Mirror 2','Mirror 0'),
     $fresh.Replace('CDN 1','CDN -1'), "$fresh extra") {
-    Assert-Rejected { Assert-WindowsCurlOwner $fourteen "$origins`n$bad" @sessionArgs } 'Expected one Discord session*'
+    Assert-Rejected { Assert-WindowsCurlOwner $sixteen "$sessionOrigins`n$bad" @sessionArgs } 'Expected one Discord session*'
 }
 
 # Both encodings must prove the same full animation on the adapter.

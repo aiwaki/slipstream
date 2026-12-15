@@ -1,5 +1,44 @@
 # Routing Research Notes
 
+<a id="x64-discord-catalog"></a>
+## Windows · Discord catalog and installed client, December 16
+
+[Windows CI 978527017](https://github.com/aiwaki/slipstream/actions/runs/49635947892)
+passed 165 system tests and 112 browser tests (14 ignored) and both
+driver cleanup checks. Two local tests covered the additional read
+counters under the internal feature. The physical x64 binary SHA-256
+was `181d3a810823b9e0ea3b1d52caeb027db44c8385150d561543368c1d058a0120`.
+
+**73.** Initial preflight refused busy destinations without activating
+the adapter. A separate read-only wait observed all four sets idle after
+123 seconds. A new preflight passed. Between 01:10:45 and 01:12:24
+local, all 27 media files and two origin controls passed. Both media
+hosts renewed their proofs and the repeat began at +40,017 ms.
+The installed client reported READY and READY_SUPPLEMENTAL at 01:10:59.
+Samples from 01:11:06 through 01:12:09 found a Discord socket on each
+of the gateway and CDN address sets via the trial adapter. Address
+membership cannot identify a requested file. CLOSED 1006 at 01:12:22
+coincided with teardown.
+
+**Overall failure.** Three `discord.com` reads reset after response
+bytes. The gateway and media counters recorded no read errors. There
+was also one upload error and two unmatched outer ECH resets before a
+reply. No requests or client data were recorded. No attribution of those
+two connections, the upload or any request path to the client. Verified
+restoration and removed the files. See `continuity/compare-origins73.log`,
+`compare-origins73b.log` and `cleanup-origins73.log`.
+
+**74.** To isolate the origin from the image CDN, request the public
+[sticker catalog](https://discord.com/api/v10/sticker-packs). Windows
+curl without the test relay timed out before HTTP in 6 s. With two
+independent loopback relays, the compressed and default requests each
+parsed 136,481 bytes and found the Wave sticker in the returned packs.
+They received 39,902 and 142,772 encrypted bytes, respectively. A fresh
+headless browser profile also rendered the public Discord login form on
+its first attempt (7,559,833 relay bytes). Both checks ran without
+Wintun or Geph. Neither identifies a failing request in the installed
+client. See `continuity/catalog74-pair.log` and `login74-pair.log`.
+
 <a id="x64-discord-reconnect"></a>
 ## Windows · Discord gateway and shared-address errors, December 16
 
