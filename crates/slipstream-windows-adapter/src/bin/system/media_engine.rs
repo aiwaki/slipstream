@@ -3,6 +3,8 @@
 #[cfg(not(test))]
 use crate::driver;
 mod flight;
+mod origins;
+pub(crate) use origins::DiscordOrigins;
 mod schedule;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Trial {

@@ -1,5 +1,31 @@
 # Decisions
 
+<a id="windows-discord-application-trial"></a>
+### 2026-12-16 — Concurrent Windows Discord discovery, gateway and media check
+
+The internal x64 `--trial-adaptive-discord` adds the public IPv4 answers
+of `discord.com` and `gateway.discord.gg` to the [paired 26-second
+trial](#windows-flight-trial). The selector still receives only the two
+original media names and their own routes. The adapter sees the union
+of at most four independent sets of eight addresses. Recheck all four
+sets, the interface, the original routes and the idle destinations before
+routing. Do not extend any deadline or accept an external address.
+
+Require a local Discord policy, a complete visible name and membership
+of the original peer in the corresponding answer. Only the two media
+hosts can use verified media delivery. Use the ordinary local relay for
+login and gateway on their original sockets. Keep unmatched traffic on
+its existing pass-through path. Never count an origin toward a media
+digest or infer a hidden name on a shared address. No Geph, DNS change,
+credentials, client restarts, or interaction with the user account.
+
+Require a connection on each application origin and keep the existing
+per-site delivery and cleanup checks. The Windows client additionally
+checks the public gateway URL, the HTTP response at the gateway root,
+both Wave representations and two complete APNG transfers per site.
+Desktop readiness and visible rendering require separate evidence.
+The new switch is absent from the regular binaries and `--start`.
+
 <a id="windows-media-selection"></a>
 ### 2026-12-16 — Small Windows Discord login handshakes
 

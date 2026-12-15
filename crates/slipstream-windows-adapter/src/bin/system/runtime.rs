@@ -61,6 +61,9 @@ struct Count {
 #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
 struct Desktop {
     ready_ip: Ipv4Addr,
+    routes: Vec<SocketAddrV4>,
+    origins: crate::media_engine::DiscordOrigins,
+    origin_connections: [AtomicU64; 2],
     peers: Vec<(crate::media_engine::Endpoint, Arc<AtomicU64>)>,
     hellos: [AtomicU64; 4],
     forwarded: [tls::Forwarded; 4],
@@ -90,10 +93,7 @@ impl Gateway {
         if let Some(desktop) = &self.desktop {
             if self.geph
                 || self.media_scope.is_some()
-                || !desktop
-                    .peers
-                    .iter()
-                    .any(|((_, p), _)| p.ip() == original.ip())
+                || !desktop.routes.iter().any(|p| p.ip() == original.ip())
             {
                 return Err(io::Error::other("Unexpected desktop trial scope"));
             }
@@ -116,6 +116,29 @@ impl Gateway {
         let policy = name.as_deref().and_then(|host| self.session.classify(host));
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
         let site = if let Some(desktop) = &self.desktop {
+            // In the combined trial only the two fixed application
+            // origins may use ordinary local delivery on these addresses.
+            // They never enter media selection or change its evidence.
+            if let Some(p) = policy.as_ref().filter(|p| {
+                p.route_class == RouteClass::LocalBypass
+                    && p.service_group == ServiceGroup::Discord
+                    && client.discord_origin(&desktop.origins, original, &p.host)
+            }) {
+                let remote = match preconnected {
+                    Some(socket) => socket,
+                    None => timeout(Duration::from_secs(8), self.uplink.tcp(original)).await??,
+                };
+                if remote.peer_addr()? != SocketAddr::V4(original) {
+                    return Err(io::Error::other("Discord application peer changed"));
+                }
+                self.count.connected.fetch_add(1, Relaxed);
+                self.count.local.fetch_add(1, Relaxed);
+                self.count.discord.fetch_add(1, Relaxed);
+                desktop.origin_connections[usize::from(p.host == "gateway.discord.gg")]
+                    .fetch_add(1, Relaxed);
+                self.session.relay_tls(client, remote, p).await;
+                return Ok(());
+            }
             let approved_host = policy
                 .as_ref()
                 .filter(|p| crate::adaptive::discord_asset(p))
@@ -391,9 +414,9 @@ async fn pump_packets(
             #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
             if gateway.desktop.as_ref().is_some_and(|desktop| {
                 !desktop
-                    .peers
+                    .routes
                     .iter()
-                    .any(|((_, peer), _)| data.get(16..20) == Some(peer.ip().octets().as_slice()))
+                    .any(|peer| data.get(16..20) == Some(peer.ip().octets().as_slice()))
             }) {
                 continue;
             }
@@ -872,16 +895,25 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
     let (parallel, gallery) = (false, false);
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    let adaptive = matches!(
-        opts.mode,
-        Mode::TrialAdaptiveMedia { .. } | Mode::TrialAdaptiveDesktop(_)
-    );
+    let desktop_sites = opts.mode.desktop_sites();
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let adaptive = matches!(opts.mode, Mode::TrialAdaptiveMedia { .. }) || desktop_sites.is_some();
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let sticker_trial = sticker_trial || adaptive;
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    let desktop_endpoints = match opts.mode {
-        Mode::TrialAdaptiveDesktop(sites) => runtime.block_on(wintun_media::endpoints(sites))?,
-        _ => Vec::new(),
+    let desktop_endpoints = match desktop_sites {
+        Some(sites) => runtime.block_on(wintun_media::endpoints(sites))?,
+        None => Vec::new(),
+    };
+    // Keep the selection baseline strictly media-only. The optional
+    // combined baseline is independently validated before any route.
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let (origins, combined) = if opts.mode == Mode::TrialAdaptiveDiscord {
+        let origins = runtime.block_on(wintun_media::origins())?;
+        let combined = base.for_discord(&desktop_endpoints, &origins)?;
+        (origins, Some(combined))
+    } else {
+        (Default::default(), None)
     };
     let (base, trial_peer) = if sticker_trial {
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
@@ -910,6 +942,10 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     } else {
         (base, None)
     };
+    // A diagnostic must never fall through into normal system routing.
+    if trial_peer.is_none() && !matches!(opts.mode, Mode::Start | Mode::Trial) {
+        return Err(io::Error::other("Unscoped system diagnostic"));
+    }
     // SAFETY: static handler, installed once for this foreground process.
     if unsafe { SetConsoleCtrlHandler(Some(cancel), 1) } == 0 {
         return Err(io::Error::last_os_error());
@@ -953,6 +989,8 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     } else {
         (gateway, None, None)
     };
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let base = combined.unwrap_or(base);
     let open = if CANCEL.load(Relaxed) {
         Err(io::ErrorKind::Interrupted.into())
     } else {
@@ -979,7 +1017,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
                 base.before_routes(tun.index())?;
                 if let Some(peer) = trial_peer {
                     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-                    if let Mode::TrialAdaptiveDesktop(sites) = opts.mode {
+                    if let Some(sites) = desktop_sites {
                         desktop_report = Some(
                             wintun_media::desktop(
                                 &mut tun,
@@ -987,6 +1025,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
                                 gateway,
                                 desktop_endpoints,
                                 sites,
+                                origins,
                             )
                             .await?,
                         );

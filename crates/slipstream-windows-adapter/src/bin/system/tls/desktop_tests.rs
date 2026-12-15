@@ -1,6 +1,40 @@
 use crate::media_check::Site;
 use std::net::SocketAddrV4;
 
+#[tokio::test]
+async fn discord_origins_cannot_borrow_media_delivery_or_another_names_dns() {
+    let login = SocketAddrV4::new([1, 1, 1, 1].into(), 443);
+    let gateway = SocketAddrV4::new([8, 8, 8, 8].into(), 443);
+    let origins = crate::media_engine::DiscordOrigins::new(vec![login], vec![gateway]).unwrap();
+    let bytes = Arc::new(AtomicU64::default());
+    let media = [((Site::Cdn, login), bytes.clone())];
+    for (host, peer, valid) in [
+        ("discord.com", login, true),
+        ("gateway.discord.gg", gateway, true),
+        ("gateway.discord.gg", login, false),
+        ("discord.com", gateway, false),
+        ("discord.com.invalid", login, false),
+        (Site::Cdn.host(), login, false),
+    ] {
+        let wire = record(&sni(host.as_bytes()));
+        let (mut client, stream) = duplex(512);
+        client.write_all(&wire).await.unwrap();
+        client.shutdown().await.unwrap();
+        let (_, mut replay) = inspect_now(stream).await.unwrap();
+        assert_eq!(replay.discord_origin(&origins, peer, host), valid);
+        assert!(!replay.discord_origin(&origins, peer, "updates.discord.com"));
+        assert!(!replay.discord_origin(&origins, peer, if host == "discord.com" { "gateway.discord.gg" } else { "discord.com" }));
+        assert!(!replay.discord_origin(&Default::default(), peer, host));
+        assert_eq!(replay.desktop_admit(peer, &media, Some(host)).1,
+            (host == Site::Cdn.host()).then_some(Site::Cdn));
+        let mut actual = Vec::new();
+        replay.read_to_end(&mut actual).await.unwrap();
+        assert_eq!(actual, wire);
+        replay.write_all(b"reply").await.unwrap();
+        assert_eq!(bytes.load(Ordering::Relaxed), if host == Site::Cdn.host() {5} else {0});
+    }
+}
+
 fn cdn_only(replay: &mut Replay) -> DesktopHello {
     let peer = SocketAddrV4::new([127, 0, 0, 1].into(), 443);
     replay

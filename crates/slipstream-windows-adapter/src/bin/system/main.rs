@@ -133,9 +133,29 @@ enum Mode {
         any(test, all(windows, target_arch = "x86_64"))
     ))]
     TrialAdaptiveDesktop(&'static [media_check::Site]),
+    #[cfg(all(
+        feature = "media-engine",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    TrialAdaptiveDiscord,
     TrialDiscordMedia,
     Trial,
     Start,
+}
+
+#[cfg(all(
+    feature = "media-engine",
+    any(test, all(windows, target_arch = "x86_64"))
+))]
+impl Mode {
+    fn desktop_sites(&self) -> Option<&'static [media_check::Site]> {
+        use media_check::Site;
+        match self {
+            Self::TrialAdaptiveDesktop(sites) => Some(sites),
+            Self::TrialAdaptiveDiscord => Some(&[Site::Cdn, Site::Mirror]),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -207,6 +227,11 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
         Some(Some("--trial-adaptive-pair")) => {
             Mode::TrialAdaptiveDesktop(&[media_check::Site::Cdn, media_check::Site::Mirror])
         }
+        #[cfg(all(
+            feature = "media-engine",
+            any(test, all(windows, target_arch = "x86_64"))
+        ))]
+        Some(Some("--trial-adaptive-discord")) => Mode::TrialAdaptiveDiscord,
         Some(Some("--trial-discord-media")) => Mode::TrialDiscordMedia,
         Some(Some("--compare-discord-media")) => {
             match args.next().as_deref().map(std::ffi::OsStr::to_str) {
@@ -363,6 +388,7 @@ fn no_implicit_activation_or_unbounded_trial() {
         "--trial-adaptive-desktop",
         "--trial-adaptive-mirror",
         "--trial-adaptive-pair",
+        "--trial-adaptive-discord",
         "--media-engine-owner",
         "--media-engine-lifecycle",
     ] {
@@ -374,6 +400,26 @@ fn no_implicit_activation_or_unbounded_trial() {
             "--check",
         ] {
             assert!(parse(&format!("{flag} {extra}")).is_err());
+        }
+    }
+    #[cfg(feature = "media-engine")]
+    {
+        let mode = parse("--trial-adaptive-discord").unwrap().mode;
+        assert_eq!(mode, Mode::TrialAdaptiveDiscord);
+        let pair = parse("--trial-adaptive-pair").unwrap().mode;
+        assert_ne!(mode, pair);
+        assert_eq!(mode.desktop_sites(), pair.desktop_sites());
+        assert_eq!(
+            mode.desktop_sites().unwrap(),
+            &[media_check::Site::Cdn, media_check::Site::Mirror]
+        );
+        for regular in [
+            Mode::Trial,
+            Mode::Start,
+            Mode::TrialDiscordMedia,
+            Mode::Check,
+        ] {
+            assert!(regular.desktop_sites().is_none());
         }
     }
     let media = parse("--trial-discord-media").unwrap();

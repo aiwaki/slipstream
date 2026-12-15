@@ -8,7 +8,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$to
 if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
 foreach ($name in 'Get-AdaptiveProfileCount', 'Get-PairedDnsRules', 'Assert-PreferredDelivery',
     'Get-WindowsGallery', 'Test-GalleryAsset', 'Assert-PreviewHash', 'Get-PreviewGalleryProof', 'Assert-PreviewOwner',
-    'Assert-WaveTransfer', 'Invoke-PreviewGallerySeries') {
+    'Assert-WaveTransfer', 'Assert-DiscordApplicationTransfer', 'Assert-WindowsCurlOwner', 'Invoke-PreviewGallerySeries') {
     $definition = $ast.Find({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name
@@ -33,7 +33,8 @@ if ((Get-AdaptiveProfileCount) -ne 1 -or
     (Get-AdaptiveProfileCount -BothSites -TwoProfiles) -ne 2 -or
     (Get-AdaptiveProfileCount -BothSites -TwoProfiles -PinCurrentAnswer) -ne 2 -or
     (Get-AdaptiveProfileCount -BothSites -WindowsGallery) -ne 1 -or
-    (Get-AdaptiveProfileCount -BothSites -WindowsCurl) -ne 2) {
+    (Get-AdaptiveProfileCount -BothSites -WindowsCurl) -ne 2 -or
+    (Get-AdaptiveProfileCount -BothSites -WindowsCurl -DiscordApplication) -ne 2) {
     throw 'Wrong delivery threshold multiplier.'
 }
 Assert-Rejected { Get-AdaptiveProfileCount -TwoProfiles } '-TwoProfiles requires*'
@@ -46,6 +47,38 @@ Assert-Rejected { Get-AdaptiveProfileCount -BothSites -WindowsGallery -WindowsCu
 Assert-Rejected { Get-AdaptiveProfileCount -BothSites -WindowsGallery -TwoProfiles } 'Use -WindowsGallery*'
 Assert-Rejected { Get-AdaptiveProfileCount -BothSites -WindowsGallery -PinCurrentAnswer } 'Use -WindowsGallery*'
 Assert-Rejected { Get-AdaptiveProfileCount -BothSites -WindowsGallery -MediaMirror } 'Choose either*'
+Assert-Rejected { Get-AdaptiveProfileCount -BothSites -DiscordApplication } 'Use -DiscordApplication*'
+Assert-Rejected { Get-AdaptiveProfileCount -WindowsCurl -DiscordApplication } 'Use -DiscordApplication*'
+Assert-Rejected { Get-AdaptiveProfileCount -BothSites -WindowsCurl -DiscordApplication -PinCurrentAnswer } 'Use -WindowsCurl*'
+
+$discovery = '{"url":"wss://gateway.discord.gg"}'
+Assert-DiscordApplicationTransfer login '200 192.0.2.1' $discovery
+Assert-DiscordApplicationTransfer login '200 192.0.2.1' '{"url":"wss://gateway.discord.gg/"}'
+Assert-DiscordApplicationTransfer gateway '404 192.0.2.1' ''
+foreach ($bad in '{}','{','[{"url":"wss://gateway.discord.gg"}]','{"url":["wss://gateway.discord.gg"]}',
+    '{"url":"wss://gateway.discord.gg.invalid"}','{"url":"https://gateway.discord.gg"}') {
+    Assert-Rejected { Assert-DiscordApplicationTransfer login '200 192.0.2.1' $bad } 'Invalid Discord gateway*'
+}
+Assert-Rejected { Assert-DiscordApplicationTransfer login '200 192.0.2.2' $discovery } 'Unexpected Discord application HTTP*'
+Assert-Rejected { Assert-DiscordApplicationTransfer login '302 192.0.2.1' $discovery } 'Unexpected Discord application HTTP*'
+Assert-Rejected { Assert-DiscordApplicationTransfer gateway '200 192.0.2.1' '' } 'Unexpected Discord application HTTP*'
+Assert-Rejected { Assert-DiscordApplicationTransfer gateway '404 192.0.2.2' '' } 'Unexpected Discord application HTTP*'
+
+$six = 'Adaptive desktop TCP 6 local 6 Discord 6 Geph 0 relay errors 0'
+$eight = $six.Replace('6','8')
+$origins = 'Discord ordinary connections login 1 gateway 1'
+Assert-WindowsCurlOwner $six ''
+Assert-Rejected { Assert-WindowsCurlOwner $eight $origins } 'Expected six*'
+Assert-WindowsCurlOwner $eight $origins -DiscordApplication
+Assert-WindowsCurlOwner 'Adaptive desktop TCP 14 local 11 Discord 11 Geph 0 relay errors 0' `
+    "other`r`nDiscord ordinary connections login 3 gateway 2`r`n" -DiscordApplication
+foreach ($bad in $six, $eight.Replace('TCP 8','TCP 7'), $eight.Replace('Discord 8','Discord 7'),
+    $eight.Replace('Geph 0','Geph 1'), $eight.Replace('errors 0','errors 1')) {
+    Assert-Rejected { Assert-WindowsCurlOwner $bad $origins -DiscordApplication } 'Unexpected Discord application connection*'
+}
+foreach ($bad in '', "$origins`n$origins", $origins.Replace('login 1','login 0'), $origins.Replace('gateway 1','gateway 0')) {
+    Assert-Rejected { Assert-WindowsCurlOwner $eight $bad -DiscordApplication } 'Expected one Discord origin*'
+}
 
 # Both encodings must prove the same full animation on the adapter.
 $wave = 'de893a35a69a958d7b16e0fcd253001bcfab8f9e81bcf8559181b63be1a909d8'

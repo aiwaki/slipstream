@@ -1,0 +1,144 @@
+//! DNS scope for the two application origins in the combined desktop trial.
+//! Only the route table may merge addresses shared by different names.
+use super::{Endpoint, Site};
+use std::{io, net::SocketAddrV4};
+
+#[derive(Default, Debug, Eq, PartialEq)]
+pub(crate) struct DiscordOrigins {
+    login: Vec<SocketAddrV4>,
+    gateway: Vec<SocketAddrV4>,
+}
+
+impl DiscordOrigins {
+    pub(crate) fn new(login: Vec<SocketAddrV4>, gateway: Vec<SocketAddrV4>) -> io::Result<Self> {
+        Ok(Self {
+            login: super::peers(login)?,
+            gateway: super::peers(gateway)?,
+        })
+    }
+
+    pub(crate) fn enabled(&self) -> bool {
+        // Only the default instance has empty answers. Construction requires both.
+        !self.login.is_empty()
+    }
+
+    pub(crate) fn contains(&self, host: &str, peer: SocketAddrV4) -> bool {
+        let answer = match host {
+            "discord.com" => &self.login,
+            "gateway.discord.gg" => &self.gateway,
+            _ => return false,
+        };
+        answer.binary_search(&peer).is_ok()
+    }
+
+    pub(crate) fn routes(&self, media: &[Endpoint]) -> io::Result<Vec<SocketAddrV4>> {
+        let mut routes = super::routes_for(media)?;
+        if self.enabled() {
+            for site in [Site::Cdn, Site::Mirror] {
+                if !media.iter().any(|&(name, _)| name == site) {
+                    return Err(io::Error::other(
+                        "Discord application trial requires both media sites",
+                    ));
+                }
+            }
+            routes.extend_from_slice(&self.login);
+            routes.extend_from_slice(&self.gateway);
+            routes.sort_unstable();
+            routes.dedup();
+        }
+        Ok(routes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    fn peer(n: u8) -> SocketAddrV4 {
+        SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, n), 443)
+    }
+
+    #[test]
+    fn default_keeps_media_only_scope() {
+        let origins = DiscordOrigins::default();
+        assert!(!origins.enabled());
+        assert!(!origins.contains("discord.com", peer(1)));
+        assert!(!origins.contains("gateway.discord.gg", peer(1)));
+        for site in [Site::Cdn, Site::Mirror] {
+            assert_eq!(origins.routes(&[(site, peer(1))]).unwrap(), vec![peer(1)]);
+        }
+        assert!(origins.routes(&[]).is_err());
+    }
+
+    #[test]
+    fn each_origin_requires_its_own_valid_answer() {
+        for invalid in [
+            vec![],
+            vec![peer(1), SocketAddrV4::new(Ipv4Addr::LOCALHOST, 443)],
+            vec![peer(1), SocketAddrV4::new(*peer(2).ip(), 80)],
+            (1..=9).map(peer).collect(),
+        ] {
+            assert!(DiscordOrigins::new(invalid.clone(), vec![peer(1)]).is_err());
+            assert!(DiscordOrigins::new(vec![peer(1)], invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn shared_routes_preserve_exact_name_and_peer_membership() {
+        let [a, b, c, d] = [1, 2, 3, 4].map(peer);
+        let origins = DiscordOrigins::new(vec![b, a, b], vec![c, b]).unwrap();
+        assert!(origins.enabled());
+        assert_eq!(
+            origins,
+            DiscordOrigins::new(vec![a, b], vec![b, c]).unwrap()
+        );
+        let swapped = DiscordOrigins::new(vec![b, c], vec![a, b]).unwrap();
+        let media = [(Site::Cdn, d), (Site::Mirror, b)];
+        assert_eq!(origins.routes(&media).unwrap(), vec![a, b, c, d]);
+        assert_eq!(
+            origins.routes(&media).unwrap(),
+            swapped.routes(&media).unwrap()
+        );
+        assert_ne!(origins, swapped);
+        for (host, own, other) in [("discord.com", a, c), ("gateway.discord.gg", c, a)] {
+            assert!(origins.contains(host, own));
+            assert!(origins.contains(host, b));
+            assert!(!origins.contains(host, other));
+            assert!(!origins.contains(host, d));
+            assert!(!origins.contains(host, SocketAddrV4::new(*b.ip(), 8443)));
+        }
+        for host in [
+            "",
+            "Discord.com",
+            "discord.com.",
+            "updates.discord.com",
+            "gateway.discord.gg.example",
+            "media.discordapp.net",
+        ] {
+            assert!(!origins.contains(host, b));
+        }
+    }
+
+    #[test]
+    fn enabled_requires_both_complete_media_answers_before_union() {
+        let origins =
+            DiscordOrigins::new((1..=8).map(peer).collect(), (9..=16).map(peer).collect()).unwrap();
+        let media = (17..=24)
+            .map(|n| (Site::Cdn, peer(n)))
+            .chain((25..=32).map(|n| (Site::Mirror, peer(n))))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            origins.routes(&media).unwrap(),
+            (1..=32).map(peer).collect::<Vec<_>>()
+        );
+        assert!(origins.routes(&media[..8]).is_err());
+        assert!(origins.routes(&media[8..]).is_err());
+        assert!(origins.routes(&[media[8], media[0]]).is_err());
+        assert!(origins.routes(&[media[0], media[0], media[8]]).is_err());
+        let private = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 443);
+        assert!(origins
+            .routes(&[media[0], (Site::Mirror, private)])
+            .is_err());
+    }
+}

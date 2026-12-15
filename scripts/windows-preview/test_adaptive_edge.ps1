@@ -3,7 +3,7 @@
 param(
     [switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles,
     [switch]$WindowsCurl, [switch]$WindowsGallery, [switch]$PreviewGallery, [string]$ExpectedPreviewSha256,
-    [switch]$RepeatPreview
+    [switch]$RepeatPreview, [switch]$DiscordApplication
 )
 $ErrorActionPreference = 'Stop'
 
@@ -11,8 +11,11 @@ function Get-AdaptiveProfileCount {
     param(
         [switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles,
         [switch]$WindowsCurl, [switch]$WindowsGallery, [switch]$PreviewGallery, [string]$ExpectedPreviewSha256,
-        [switch]$RepeatPreview
+        [switch]$RepeatPreview, [switch]$DiscordApplication
     )
+    if ($DiscordApplication -and (!$BothSites -or !$WindowsCurl)) {
+        throw 'Use -DiscordApplication only with -BothSites -WindowsCurl.'
+    }
     if ($RepeatPreview -and !$PreviewGallery) { throw '-RepeatPreview requires -PreviewGallery.' }
     if ($PreviewGallery) {
         if (!$BothSites -or $PinCurrentAnswer -or $MediaMirror -or $TwoProfiles -or $WindowsCurl -or $WindowsGallery) {
@@ -323,7 +326,58 @@ function Invoke-OrdinaryWindows([Diagnostics.Process]$Owner) {
     }
 }
 
-if ($BothSites) {
+function Assert-DiscordApplicationTransfer {
+    param([string]$Site, [string]$Meta, [string]$Body)
+    if ($Site -ceq 'gateway' -and $Meta -ceq '404 192.0.2.1') { return }
+    if ($Site -cne 'login' -or $Meta -cne '200 192.0.2.1') {
+        throw 'Unexpected Discord application HTTP status or source.'
+    }
+    # Validate the public discovery document only. Never dial its reply or open a session.
+    try {
+        if ($Body -cnotmatch '\A\s*\{') { throw 'Expected a JSON object.' }
+        $doc = ConvertFrom-Json -InputObject $Body -ErrorAction Stop
+        if ($doc.url -isnot [string] -or $doc.url -cnotmatch '\Awss://gateway\.discord\.gg/?\z') {
+            throw 'Unexpected gateway URL.'
+        }
+    } catch { throw 'Invalid Discord gateway discovery response.' }
+}
+
+function Invoke-DiscordApplicationTest([Diagnostics.Process]$Owner) {
+    foreach ($site in 'login','gateway') {
+        $url = if ($site -ceq 'login') { 'https://discord.com/api/v10/gateway' } else { 'https://gateway.discord.gg/' }
+        $file = [IO.Path]::GetTempFileName()
+        try {
+            if ($Owner.HasExited) { throw 'Adapter stopped before Discord application check.' }
+            $meta = & $curl -q -4 -sS --noproxy '*' --interface '192.0.2.1' -H 'Accept-Encoding: identity' `
+                --max-time 5 --max-filesize 65536 -o $file --write-out '%{http_code} %{local_ip}' $url
+            if ($LASTEXITCODE -ne 0 -or $Owner.HasExited) { throw "Discord application check failed for $site." }
+            Assert-DiscordApplicationTransfer $site $meta ([IO.File]::ReadAllText($file))
+            Write-Host "Desktop native Discord $site $meta verified"
+        } finally { Remove-Item -LiteralPath $file -Force }
+    }
+}
+
+function Assert-WindowsCurlOwner {
+    param([string]$Report, [string]$Diagnostics, [switch]$DiscordApplication)
+    if (!$DiscordApplication) {
+        if ($Report -cne 'Adaptive desktop TCP 6 local 6 Discord 6 Geph 0 relay errors 0') {
+            throw 'Expected six independent local Windows curl connections.'
+        }
+        return
+    }
+    if ($Report -cnotmatch '\AAdaptive desktop TCP ([1-9][0-9]*) local ([1-9][0-9]*) Discord \2 Geph 0 relay errors 0\z' -or
+        [uint64]$Matches[2] -lt 8 -or [uint64]$Matches[1] -lt [uint64]$Matches[2]) {
+        throw 'Unexpected Discord application connection totals.'
+    }
+    $origins = @($Diagnostics -split '\r?\n' | Where-Object { $_ -clike 'Discord ordinary connections*' })
+    if ($origins.Count -ne 1 -or $origins[0] -cnotmatch '\ADiscord ordinary connections login [1-9][0-9]* gateway [1-9][0-9]*\z') {
+        throw 'Expected one Discord origin report with both connections.'
+    }
+}
+
+if ($DiscordApplication) {
+    $trial = '--trial-adaptive-discord'
+} elseif ($BothSites) {
     $trial = '--trial-adaptive-pair'
 } elseif ($MediaMirror) {
     $assetHost = $mirror
@@ -630,6 +684,7 @@ try {
         } elseif ($WindowsCurl) {
             Invoke-WaveTest $client
             Invoke-OrdinaryWindows $client
+            if ($DiscordApplication) { Invoke-DiscordApplicationTest $client }
         } else {
             Invoke-AdaptiveEdge $peer $client $preferred $winners
         }
@@ -661,8 +716,8 @@ try {
         if ($discord -lt 1 -or [uint64]$Matches[1] -lt $discord -or [uint64]$Matches[2] -lt $discord) {
             throw 'Unexpected adaptive desktop connection counts.'
         }
-        if ($WindowsCurl -and $reports[0] -cne 'Adaptive desktop TCP 6 local 6 Discord 6 Geph 0 relay errors 0') {
-            throw 'Expected six independent local Windows curl connections.'
+        if ($WindowsCurl) {
+            Assert-WindowsCurlOwner $reports[0] $errors.Result -DiscordApplication:$DiscordApplication
         }
         if ($PreviewGallery -and $null -ne $previewConnections) {
             Assert-PreviewOwner $previewConnections $reports[0]

@@ -174,19 +174,30 @@ async fn gallery_wave(sockets: Vec<Reserved>, peer: SocketAddrV4) -> Vec<(Fixtur
 pub(super) async fn endpoints(sites: &[Site]) -> io::Result<Vec<crate::media_engine::Endpoint>> {
     let mut result = Vec::new();
     for &site in sites {
-        result.extend(addresses(site).await?.into_iter().map(|peer| (site, peer)));
+        result.extend(
+            addresses(site.host())
+                .await?
+                .into_iter()
+                .map(|peer| (site, peer)),
+        );
     }
     Ok(result)
 }
 
 #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-async fn addresses(site: Site) -> io::Result<Vec<SocketAddrV4>> {
-    let all = timeout(
-        MEDIA_CONNECT,
-        connect::resolve(format!("{}.", site.host()), true),
-    )
-    .await?
-    .map_err(io::Error::other)?;
+pub(super) async fn origins() -> io::Result<crate::media_engine::DiscordOrigins> {
+    let (login, gateway) = tokio::try_join!(
+        addresses(crate::adaptive::DISCORD_ORIGIN),
+        addresses("gateway.discord.gg")
+    )?;
+    crate::media_engine::DiscordOrigins::new(login, gateway)
+}
+
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+async fn addresses(host: &'static str) -> io::Result<Vec<SocketAddrV4>> {
+    let all = timeout(MEDIA_CONNECT, connect::resolve(format!("{host}."), true))
+        .await?
+        .map_err(io::Error::other)?;
     // The common connector caps mixed IPv4/IPv6 lists. Never treat a
     // possibly truncated result as a complete desktop routing scope.
     if all.len() >= connect::MAX_ENDPOINTS {
@@ -211,8 +222,9 @@ pub(super) async fn desktop(
     mut gateway: Gateway,
     scoped: Vec<crate::media_engine::Endpoint>,
     sites: &[Site],
+    application: crate::media_engine::DiscordOrigins,
 ) -> io::Result<String> {
-    let peers = crate::media_engine::routes_for(&scoped)?;
+    let peers = application.routes(&scoped)?;
     if gateway.geph
         || gateway.media_scope.is_some()
         || !base
@@ -221,6 +233,7 @@ pub(super) async fn desktop(
             .copied()
             .eq(peers.iter().map(|p| crate::routes::Net(*p.ip(), 32)))
         || endpoints(sites).await? != scoped
+        || (application.enabled() && origins().await? != application)
     {
         return Err(io::Error::other(
             "Desktop media endpoints changed or expired",
@@ -229,6 +242,9 @@ pub(super) async fn desktop(
     let peer = *peers.first().ok_or(io::ErrorKind::InvalidInput)?;
     gateway.desktop = Some(Desktop {
         ready_ip: *peer.ip(),
+        routes: peers,
+        origins: application,
+        origin_connections: Default::default(),
         peers: scoped.into_iter().map(|p| (p, Arc::default())).collect(),
         hellos: Default::default(),
         forwarded: Default::default(),
@@ -263,6 +279,19 @@ pub(super) async fn desktop(
     }
     let (tcp, local, discord, geo) = counts(&gateway);
     let desktop = gateway.desktop.as_ref().ok_or(io::ErrorKind::InvalidData)?;
+    let origins_ok = if desktop.origins.enabled() {
+        let [login, gateway] = desktop
+            .origin_connections
+            .each_ref()
+            .map(|n| n.load(Relaxed));
+        let _ = writeln!(
+            io::stderr(),
+            "Discord ordinary connections login {login} gateway {gateway}"
+        );
+        login > 0 && gateway > 0
+    } else {
+        true
+    };
     let [exact, other_ech, other_name, unknown] =
         desktop.hellos.each_ref().map(|n| n.load(Relaxed));
     let _ = writeln!(
@@ -290,7 +319,14 @@ pub(super) async fn desktop(
     )?;
     let errors = gateway.count.failed.load(Relaxed);
     let report = format!("{delivery}Adaptive desktop TCP {tcp} local {local} Discord {discord} Geph {geo} relay errors {errors}");
-    if discord == 0 || local < discord || tcp < local || geo != 0 || !enough || errors != 0 {
+    if !origins_ok
+        || discord == 0
+        || local < discord
+        || tcp < local
+        || geo != 0
+        || !enough
+        || errors != 0
+    {
         return Err(io::Error::other(report));
     }
     Ok(report)

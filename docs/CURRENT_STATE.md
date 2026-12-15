@@ -2,13 +2,19 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[Combined check](DECISIONS.md#windows-discord-application-trial) prepared
+for the same x64 PC. Local system tests 151/151. Keep selection scoped
+to media, confirm discovery and gateway separately and verify six media
+transfers during the same adapter lifetime. No change to regular activation.
+[Windows CI f030db77c](https://github.com/aiwaki/slipstream/actions/runs/49628088707)
+passed for the preceding login correction.
+
 [Physical 63–66](ROUTING_RESEARCH.md#x64-login-open) fixed stale login
 address preferences and paced short origin handshakes. Local tests passed
 (101 browser, 93 system). On regular x64, login and discovery passed
 twice each. Discord reached READY before teardown. A terms update was
 visible afterwards. The public sticker still stopped at 24,447 / 23,608
-of 471,047 bytes. Next, bridge the gap between the isolated media trial
-and normal desktop delivery while preserving exact host ownership.
+of 471,047 bytes. The earlier paired test covered only media.
 
 [Physical 59–62](ROUTING_RESEARCH.md#x64-physical-reboot) without zapret
 verified six files and Browser Preview 58/58. Ordinary Edge 14/58, 14

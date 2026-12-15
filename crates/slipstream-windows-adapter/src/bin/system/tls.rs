@@ -214,6 +214,21 @@ impl Replay {
         None
     }
 
+    // A visible login or gateway name allows only normal local handling
+    // on its original peer. Never attach a media counter to that stream.
+    #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+    pub(super) fn discord_origin(
+        &self,
+        origins: &crate::media_engine::DiscordOrigins,
+        original: std::net::SocketAddrV4,
+        approved_host: &str,
+    ) -> bool {
+        origins.contains(approved_host, original)
+            && self
+                .desktop_identity()
+                .is_some_and(|(name, _)| name == approved_host)
+    }
+
     // One /32 may serve both trial sites and other applications. An
     // approved name alone cannot borrow a different site's DNS result.
     #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
