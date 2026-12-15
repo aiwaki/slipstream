@@ -91,7 +91,7 @@ where
     let hint = session.peer_order(policy, endpoints, &dial).await;
     race(endpoints, CONNECT_DEADLINE_MS, dial, |peer| {
         if let Some(id) = hint.filter(|_| Some(&peer) == endpoints.first()) {
-            session.media_open_failed(policy, peer, id);
+            session.preferred_open_failed(policy, peer, id);
         }
     })
     .await

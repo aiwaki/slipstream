@@ -254,6 +254,39 @@ async fn late_client_write_does_not_discard_the_final_buffered_reply() {
 }
 
 #[tokio::test]
+async fn live_flow_still_transfers_both_ways_after_34_idle_seconds() {
+    let (mut client, mut server, handle, mut relay) = handshake_relay();
+    for (idle_ms, byte) in [(0, 1), (34_000, 2)] {
+        // Tick before sending anything so fresh activity cannot mask an idle expiry.
+        client.time += idle_ms;
+        client.step(&mut server);
+        assert_eq!(server.tcp.len(), 1);
+        let socket = client.sockets.get_mut::<tcp::Socket>(handle);
+        assert_eq!(socket.send_slice(&[byte]).unwrap(), 1);
+        relay.stream.write_u8(byte + 10).await.unwrap();
+        for _ in 0..8 {
+            client.step(&mut server);
+        }
+        let received = tokio::time::timeout(Duration::from_secs(1), relay.stream.read_u8())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(received, byte);
+        let socket = client.sockets.get_mut::<tcp::Socket>(handle);
+        let mut reply = [0];
+        assert_eq!(socket.recv_slice(&mut reply).unwrap(), 1);
+        assert_eq!(reply, [byte + 10]);
+        assert_eq!(socket.send_queue(), 0);
+        let flow = server.tcp.values().next().unwrap();
+        assert_eq!(
+            server.sockets.get::<tcp::Socket>(flow.handle).send_queue(),
+            0
+        );
+        assert!(server.take_open().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn client_holding_its_writer_open_only_keeps_a_live_relay() {
     for live in [false, true] {
         let (mut client, mut server, handle, mut relay) = handshake_relay();

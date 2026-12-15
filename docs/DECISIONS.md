@@ -1,6 +1,16 @@
 # Decisions
 
 <a id="windows-media-selection"></a>
+### 2026-12-16 — Small Windows Discord login handshakes
+
+On local `discord.com` only, use the existing paced header in the
+initial mode for a framed first flight of at most 512 bytes. The
+[paired check](ROUTING_RESEARCH.md#x64-login-open) measured 468 bytes.
+The cutoff limits the change to short writes. It is not a client
+identifier. Leave larger flights and the other modes unchanged.
+This narrows the December 13 exclusion for the web login origin.
+No additional connection, packet driver, retry or handshake content.
+
 ### 2026-12-15 — Windows media strategy feedback
 
 For the two exact local Discord asset hosts, keep a separate history of
@@ -488,6 +498,12 @@ requests share that budget. Stop on the first HTTP 200 HTML response with
 32 KiB of data after the headers. This only influences address ordering.
 On timeout, error or cancellation keep the usual learning rules. Never
 terminate the application's TLS or retry its request.
+
+For the exact login origin, a [failed socket open](ROUTING_RESEARCH.md#x64-login-open)
+can release only the address preference selected at the start of that
+open. Count a completed refusal, reset or OS timeout. Ignore socket setup,
+cancellation and the shared deadline. Keep the current TLS attempt and
+retry budget, the one login sample per session and separate asset counters.
 
 Discard a hint on newer evidence, expiry or removal from DNS. If a
 Discord failure only changed the address ordering, one large transfer

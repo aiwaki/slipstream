@@ -1,5 +1,67 @@
 # Routing Research Notes
 
+<a id="x64-login-open"></a>
+## Windows · A failed open retained the login address, December 16
+
+In a loopback test a refused connection left the previously sampled
+`discord.com` address first on the next request, even after another
+address connected. The sample lacked an ID, only asset hosts exposed a
+revocable preference and System Preview skipped the failure callback if
+the chosen origin differed from the original destination. Both new tests
+failed before the change. They pass with the same preference sequence for
+the initial sample and subsequent progress, and a prepared socket on both
+system paths. A stale refusal on the same address leaves later progress
+intact. The tests cover address order before TLS. They cannot establish why
+the desktop client stalled in trial 62.
+
+Trial 63 used the regular x64 build after the preference fix. At 00:15
+the installed Discord client was still loading. Its gateway reported
+CONNECTED at 00:15:34, then CLOSED 1006 at 00:16:07 without an intervening
+READY. The adapter was removed at 00:16:21. There was a READY at 00:05:53
+during trial 62, followed by CLOSED 1006 at 00:06:04. Neither the code
+nor the timing alone identifies which side closed the socket. A local
+stack test kept both directions working after 34 simulated seconds.
+The relay between complete records has a 300-second idle budget.
+
+In parallel, two public Windows curl requests each to `discord.com/login`
+and `discord.com/api/v10/gateway` failed before HTTP. The repeat took
+5.10–5.12 seconds. The gateway root returned HTTP 404 and an avatar
+returned HTTP 200. Original routes and settings were verified. Trial 64
+passed four native regressions. A fresh Browser Preview received over
+6 MB in total but the login form assertion failed.
+
+Trial 65 compared header schedules through a loopback relay with
+Windows curl, two current public IPv4 answers and independent TLS
+connections. Requests used only the public gateway discovery document.
+The first flight was 468 bytes after framing on every request.
+
+| Address | First request | Second request |
+|---|---|---|
+| A | Default, curl 35 after 5,097 ms | Paced, correct gateway URL in 448 ms |
+| B | Paced, correct gateway URL in 295 ms | Default, curl 35 after 5,081 ms |
+
+Trial 66 ran the normal x64 System Preview for 90 seconds without
+zapret, Geph traffic or the experimental media engine. The binary SHA-256
+was `68dd1e2a9ab116b62035a3666a6f7ce8b698d878243269e9d5067ea7bc26852e`.
+Both requests to each origin path now returned HTTP 200. Discovery
+returned 35 bytes and login returned 66,632. Repeats took 346 and
+370 ms respectively. The avatar delivered all 1,268 bytes. The APNG
+still failed on both hosts despite HTTP 200. Windows curl exited 56 at
+24,447 bytes on CDN and 23,608 on the mirror, both short of 471,047.
+Neither digest matched. The ordinary relay counted two record timeouts.
+
+The installed client reported CONNECTED at 00:27:40, READY and
+READY_SUPPLEMENTAL at 00:27:41, then CLOSED 1006 at 00:28:27 when the
+trial ended. READY also occurred in trial 62. It cannot be attributed
+solely to the new timing. At 00:29, after teardown, the remote desktop
+showed the Discord terms update with a loading indicator over Friends.
+No interaction with this dialog or chats. No in-trial rendering claim.
+Routes and settings were verified and the test folder removed.
+
+Local evidence in `continuity` includes `compare-system63.log`,
+`recheck-system63.log`, `login64-render.log`, `login65-pair.log` and
+`{public,recheck,asset,compare,cleanup}-system66.log`.
+
 <a id="x64-physical-reboot"></a>
 ## Windows · After reboot, physical x64 and a hosted control, December 16
 

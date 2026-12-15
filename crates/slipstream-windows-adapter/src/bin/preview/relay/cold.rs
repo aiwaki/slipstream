@@ -1,7 +1,8 @@
 //! One cold-start hint for the public Discord origin. A TCP open and
 //! HTTP headers both succeeded on paths that stalled before 22 KiB.
 //! Independent HTTPS client, no connection or data from the application.
-use super::{RouteClass, RoutePolicyResult, ServiceGroup, StrategySet};
+use super::RoutePolicyResult;
+use crate::adaptive::{discord_origin, DISCORD_ORIGIN as HOST};
 use crate::records;
 use slipstream_windows_adapter::packet_egress::is_safe_public_destination;
 use std::{future::Future, io, net::SocketAddr, sync::Arc, time::Duration};
@@ -16,7 +17,6 @@ use tokio_rustls::{
     TlsConnector,
 };
 
-const HOST: &str = "discord.com";
 const MAX_CHECKS: usize = 5;
 const DEADLINE: Duration = Duration::from_millis(1600);
 const SAMPLE: usize = 32 * 1024;
@@ -24,10 +24,7 @@ const HEADER_LIMIT: usize = 8192;
 const REQUEST: &[u8] = b"GET /login HTTP/1.1\r\nHost: discord.com\r\nConnection: close\r\n\r\n";
 
 pub(super) fn eligible(policy: &RoutePolicyResult, peers: &[SocketAddr]) -> bool {
-    policy.host == HOST
-        && policy.service_group == ServiceGroup::Discord
-        && policy.route_class == RouteClass::LocalBypass
-        && policy.strategy_set == StrategySet::FakeOnly
+    discord_origin(policy)
         && peers.len() > 1
         && peers
             .iter()

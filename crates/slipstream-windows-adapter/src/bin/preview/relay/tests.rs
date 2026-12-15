@@ -113,6 +113,28 @@ async fn media_observer_final_peek_preserves_pending_data_and_distinguishes_fin(
 }
 
 #[test]
+fn short_login_first_flight_keeps_longer_clients_and_other_strategies_unchanged() {
+    let s = session();
+    let mut login = s.classify("discord.com").unwrap();
+    for (bytes, paced) in [(468, true), (512, true), (513, false), (1600, false)] {
+        assert_eq!(pace_header(&login, 5, bytes), paced);
+    }
+    for cap in [16, 64] {
+        assert!(!pace_header(&login, cap, 468));
+    }
+    for host in [
+        "discord.com.example.org",
+        "www.discord.com",
+        "voice.discord.media",
+        "youtube.com",
+    ] {
+        assert!(!pace_header(&s.classify(host).unwrap(), 5, 468));
+    }
+    login.route_class = RouteClass::DirectFirst;
+    assert!(!pace_header(&login, 5, 468));
+}
+
+#[test]
 fn pace_only_the_verified_local_discord_origins() {
     let s = session();
     for host in [
@@ -122,10 +144,10 @@ fn pace_only_the_verified_local_discord_origins() {
         "MEDIA.DISCORDAPP.NET",
     ] {
         let mut policy = s.classify(host).unwrap();
-        assert!(pace_header(&policy, 5), "{host}");
+        assert!(pace_header(&policy, 5, 1600), "{host}");
         for cap in [16, 64] {
             assert_eq!(
-                pace_header(&policy, cap),
+                pace_header(&policy, cap, 1600),
                 !matches!(host, "updates.discord.com" | "gateway.discord.gg"),
                 "{host}"
             );
@@ -136,7 +158,7 @@ fn pace_only_the_verified_local_discord_origins() {
         ];
         assert!(!cold::eligible(&policy, &peers), "{host}");
         policy.route_class = RouteClass::DirectFirst;
-        assert!(!pace_header(&policy, 5));
+        assert!(!pace_header(&policy, 5, 1600));
     }
     for host in [
         "discord.com",
@@ -147,7 +169,7 @@ fn pace_only_the_verified_local_discord_origins() {
         "media.discordapp.net.example.org",
         "www.youtube.com",
     ] {
-        assert!(!pace_header(&s.classify(host).unwrap(), 5), "{host}");
+        assert!(!pace_header(&s.classify(host).unwrap(), 5, 1600), "{host}");
     }
 }
 
@@ -914,6 +936,21 @@ fn short_record_gap_only_during_early_discord_download() {
     assert_eq!(record_gap(&discord, &data), None);
 }
 
+#[test]
+fn gateway_between_complete_records_survives_the_33_second_gap() {
+    let policy = session().classify("gateway.discord.gg").unwrap();
+    let mut progress = Progress::default();
+    progress.record(false);
+    progress.downstream.record(&[23, 3, 3, 0, 1, 0]);
+    progress.record(true);
+    progress.record(false);
+    assert_eq!(record_gap(&policy, &progress.downstream), None);
+    assert_eq!(
+        progress.deadline(),
+        progress.last + Duration::from_secs(300)
+    );
+}
+
 #[tokio::test]
 async fn discord_stalled_record_expires_but_idle_websocket_survives() {
     check_record_stall("discord.com", DISCORD_START_RECORD_GAP, &[]).await;
@@ -1132,6 +1169,15 @@ async fn media_first_read_stops_the_hello_clock_before_delivery() {
 
 #[tokio::test]
 async fn media_browser_failed_open_releases_only_the_selected_preference() {
+    check_browser_open("cdn.discordapp.com").await;
+}
+
+#[tokio::test]
+async fn login_preference_released_only_for_completed_tcp_errors() {
+    check_browser_open("discord.com").await;
+}
+
+async fn check_browser_open(host: &str) {
     use io::ErrorKind::{ConnectionRefused, ConnectionReset, PermissionDenied, TimedOut};
     for (error, withdraw) in [
         (ConnectionRefused, true),
@@ -1140,7 +1186,7 @@ async fn media_browser_failed_open_releases_only_the_selected_preference() {
         (PermissionDenied, false),
     ] {
         let s = session();
-        let policy = s.classify("cdn.discordapp.com").unwrap();
+        let policy = s.classify(host).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let other = listener.local_addr().unwrap();
         let preferred = SocketAddr::from(([127, 0, 0, 2], other.port()));
@@ -1148,7 +1194,11 @@ async fn media_browser_failed_open_releases_only_the_selected_preference() {
         {
             let mut book = s.learning.lock().unwrap();
             let ticket = book.begin(&policy, now).unwrap();
-            assert!(book.progressing(&policy, ticket, now, preferred).is_some());
+            if host == "discord.com" {
+                book.seed(&policy, ticket, now, preferred);
+            } else {
+                assert!(book.progressing(&policy, ticket, now, preferred).is_some());
+            }
         }
         let mut endpoints = [other, preferred];
         let stream =
@@ -1169,7 +1219,11 @@ async fn media_browser_failed_open_releases_only_the_selected_preference() {
         assert_eq!(
             endpoints[0],
             if withdraw { other } else { preferred },
-            "{error:?}"
+            "{host} {error:?}"
+        );
+        assert_eq!(
+            s.stats.lock().unwrap().media_revocations,
+            u64::from(withdraw && host == "cdn.discordapp.com")
         );
     }
 }
@@ -1986,7 +2040,7 @@ async fn check_parallel_media_recovery(withdrawal: Withdrawal) {
                     // A third connection tried to use B's preference. B's
                     // existing stream can still deliver data but cannot
                     // immediately undo the failed open to that same peer.
-                    s.media_open_failed(&policy, b, hint.unwrap());
+                    s.preferred_open_failed(&policy, b, hint.unwrap());
                     server_b.write_all(&record).await.unwrap();
                     second.read_exact(&mut [0; 6]).await.unwrap();
                     assert_eq!(s.stats.lock().unwrap().switches, 0);
@@ -2005,7 +2059,7 @@ async fn check_parallel_media_recovery(withdrawal: Withdrawal) {
                 assert!(restored.is_some());
                 assert_ne!(restored, original);
                 if open_failed {
-                    s.media_open_failed(&policy, b, hint.unwrap());
+                    s.preferred_open_failed(&policy, b, hint.unwrap());
                     assert_eq!(rank(), (a, restored));
                     second.shutdown().await.unwrap();
                     server_b.shutdown().await.unwrap();

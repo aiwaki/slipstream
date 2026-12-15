@@ -56,6 +56,22 @@ pub(super) async fn ranked_media<T, F: Future<Output = io::Result<T>>>(
     }
 }
 
+// Preserve the origin's existing fallback on *any* first-open error.
+// Only prepare's socket future can report a failed preference. Setup and
+// the overall deadline carry no information about the peer.
+pub(super) async fn ranked_origin<T, F: Future<Output = io::Result<T>>>(
+    dest: SocketAddrV4,
+    original: SocketAddrV4,
+    mut prepare: impl FnMut(SocketAddrV4) -> io::Result<F>,
+) -> io::Result<T> {
+    match tokio::time::timeout(Duration::from_secs(2), async { prepare(dest)?.await }).await {
+        Ok(Ok(stream)) => Ok(stream),
+        _ => {
+            tokio::time::timeout(Duration::from_secs(6), async { prepare(original)?.await }).await?
+        }
+    }
+}
+
 pub(super) async fn original<T, F: Future<Output = io::Result<T>>>(
     dest: SocketAddrV4,
     backup: Option<SocketAddrV4>,
@@ -95,6 +111,39 @@ mod tests {
             vec![A.into(), SocketAddr::from((*B.ip(), 80))],
         ] {
             assert_eq!(media_backup(A, &peers), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn ranked_origin_keeps_the_original_fallback_and_never_replays_a_success() {
+        use io::ErrorKind::{ConnectionRefused, PermissionDenied};
+        for (setup, outcome) in [
+            (false, Ok(A)),
+            (true, Err(ConnectionRefused)),
+            (true, Err(PermissionDenied)),
+            (true, Ok(A)),
+        ] {
+            let mut attempts = Vec::new();
+            let opened = ranked_origin(A, B, |addr| {
+                attempts.push(addr);
+                if addr == A && !setup {
+                    return Err(PermissionDenied.into());
+                }
+                Ok(async move {
+                    if addr == B {
+                        Ok(B)
+                    } else {
+                        outcome.map_err(io::Error::from)
+                    }
+                })
+            })
+            .await
+            .unwrap();
+            if setup && outcome.is_ok() {
+                assert_eq!((opened, attempts), (A, vec![A]));
+            } else {
+                assert_eq!((opened, attempts), (B, vec![A, B]));
+            }
         }
     }
 

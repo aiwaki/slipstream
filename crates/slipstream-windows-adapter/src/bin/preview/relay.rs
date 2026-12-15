@@ -341,7 +341,7 @@ impl Session {
             .rank(policy, Instant::now(), peers)
     }
 
-    pub(crate) fn media_open_failed(
+    pub(crate) fn preferred_open_failed(
         &self,
         policy: &RoutePolicyResult,
         peer: SocketAddr,
@@ -351,8 +351,8 @@ impl Session {
             self.learning
                 .lock()
                 .unwrap()
-                .media_open_failed(policy, Instant::now(), peer, hint);
-        if revoked {
+                .preferred_open_failed(policy, Instant::now(), peer, hint);
+        if revoked && discord_asset(policy) {
             self.stats.lock().unwrap().media_revocations += 1;
         }
     }
@@ -565,7 +565,13 @@ impl Session {
                 let result = timeout(IO_TIMEOUT, async {
                     match cap {
                         Some(n) => {
-                            records::write_flight(&mut sw, &flight, n, pace_header(policy, n)).await
+                            records::write_flight(
+                                &mut sw,
+                                &flight,
+                                n,
+                                pace_header(policy, n, flight.len()),
+                            )
+                            .await
                         }
                         None => sw.write_all(&flight).await,
                     }
@@ -905,10 +911,12 @@ pub(crate) fn configure_media_retransmission(socket: &TcpStream, policy: &RouteP
     }
 }
 
-// These origins timed out before the server hello when all initial
-// records were written together. Leave login and voice hosts alone.
-fn pace_header(policy: &RoutePolicyResult, cap: usize) -> bool {
+// The public discovery request timed out with a 468-byte framed first
+// flight. Bound the change to small flights in the initial origin mode.
+// Size selects timing only. It never identifies a client or a destination.
+fn pace_header(policy: &RoutePolicyResult, cap: usize, framed_len: usize) -> bool {
     discord_asset(policy)
+        || (cap == 5 && framed_len <= 512 && crate::adaptive::discord_origin(policy))
         || (cap == 5
             && policy.route_class == RouteClass::LocalBypass
             && policy.service_group == ServiceGroup::Discord

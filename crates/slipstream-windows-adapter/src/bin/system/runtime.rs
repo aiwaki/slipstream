@@ -238,7 +238,8 @@ impl Gateway {
                 socket.connect(addr.into()).await.inspect_err(|error| {
                     if addr == dest && crate::tcp_open::transient(error) {
                         if let Some((policy, hint)) = preferred {
-                            self.session.media_open_failed(policy, addr.into(), hint);
+                            self.session
+                                .preferred_open_failed(policy, addr.into(), hint);
                         }
                     }
                 })
@@ -249,10 +250,7 @@ impl Gateway {
         } else if dest != original && policy.as_ref().is_some_and(crate::adaptive::discord_asset) {
             crate::tcp_open::ranked_media(dest, original, prepare).await?
         } else if dest != original {
-            match timeout(Duration::from_secs(2), self.uplink.tcp(dest)).await {
-                Ok(Ok(stream)) => stream,
-                _ => timeout(Duration::from_secs(6), self.uplink.tcp(original)).await??,
-            }
+            crate::tcp_open::ranked_origin(dest, original, prepare).await?
         } else {
             crate::tcp_open::original(original, backup, prepare).await?
         };

@@ -15,6 +15,15 @@ const MEMORY: Duration = Duration::from_secs(300);
 const DIRECT_RECHECK: Duration = Duration::from_secs(60);
 const MAX_PEERS: usize = 16;
 
+pub(super) const DISCORD_ORIGIN: &str = "discord.com";
+
+pub(super) fn discord_origin(policy: &RoutePolicyResult) -> bool {
+    policy.host == DISCORD_ORIGIN
+        && policy.service_group == ServiceGroup::Discord
+        && policy.route_class == RouteClass::LocalBypass
+        && policy.strategy_set == StrategySet::FakeOnly
+}
+
 pub(super) fn discord_asset(policy: &RoutePolicyResult) -> bool {
     policy.route_class == RouteClass::LocalBypass
         && policy.service_group == ServiceGroup::Discord
@@ -147,6 +156,16 @@ struct Peers {
 }
 
 impl Peers {
+    // Use one sequence for a cold sample and later progress, even on the
+    // same peer. An outgoing open may still report the earlier sample.
+    fn prefer(&mut self, peer: SocketAddr, counter: Option<&mut u64>) {
+        self.good = Some(peer);
+        self.hint_id = counter.map(|id| {
+            *id = id.wrapping_add(1);
+            *id
+        });
+    }
+
     fn owns_progress(&self, transfer: &Transport) -> bool {
         transfer.hint_id.is_some() && self.hint_id == transfer.hint_id && self.good == transfer.peer
     }
@@ -312,8 +331,7 @@ impl Learning {
         if let Some(entry) = self.entries.get_mut(&policy.host) {
             if entry.attempt == ticket && now < entry.expires && entry.peers.good.is_none() {
                 entry.parallel_progress = None;
-                entry.peers.good = Some(peer);
-                entry.peers.hint_id = None;
+                entry.peers.prefer(peer, Some(&mut self.next_hint));
             }
         }
     }
@@ -349,15 +367,15 @@ impl Learning {
         {
             Peers::remember(&mut entry.peers.recent, endpoints[0]);
         }
-        entry
-            .peers
-            .hint_id
-            .filter(|_| discord_asset(policy) && entry.peers.good == Some(endpoints[0]))
+        entry.peers.hint_id.filter(|_| {
+            (discord_asset(policy) || discord_origin(policy))
+                && entry.peers.good == Some(endpoints[0])
+        })
     }
 
     // The TCP open may fail before relay_tls sees the socket. Revoke only
     // the exact preference selected for that open, never a later download.
-    pub(super) fn media_open_failed(
+    pub(super) fn preferred_open_failed(
         &mut self,
         policy: &RoutePolicyResult,
         now: Instant,
@@ -367,11 +385,20 @@ impl Learning {
         let Some(entry) = self.entries.get_mut(&policy.host) else {
             return false;
         };
-        if discord_asset(policy)
-            && now < entry.expires
-            && entry.peers.good == Some(peer)
-            && entry.peers.hint_id == Some(hint)
+        if now >= entry.expires
+            || entry.peers.good != Some(peer)
+            || entry.peers.hint_id != Some(hint)
         {
+            return false;
+        }
+        if discord_origin(policy) {
+            // rank already moved this peer to the back of recent. Don't
+            // spend a TLS retry on a connection that never reached TLS.
+            entry.peers.good = None;
+            entry.peers.hint_id = None;
+            return true;
+        }
+        if discord_asset(policy) {
             entry.peers.demote(peer);
             // A connect failure does not advance the strategy ticket. Let
             // another active transfer on this ticket fill the vacancy.
@@ -399,14 +426,11 @@ impl Learning {
             entry.parallel_progress = None;
         }
         entry.peers.last_retry = None;
-        entry.peers.good = Some(peer);
         entry.peers.failed.retain(|p| *p != peer);
-        // Progress can precede or follow a simultaneous failure. Identify
-        // its owner separately from the ticket used to authorize it.
-        entry.peers.hint_id = (policy.service_group == ServiceGroup::Discord).then(|| {
-            self.next_hint = self.next_hint.wrapping_add(1);
-            self.next_hint
-        });
+        entry.peers.prefer(
+            peer,
+            (policy.service_group == ServiceGroup::Discord).then_some(&mut self.next_hint),
+        );
         // Only the current ticket may teach framing. A late parallel
         // transfer can still recover its address preference above.
         if entry.attempt == attempt && discord_asset(policy) {
@@ -1042,13 +1066,13 @@ mod tests {
             let old = book.progressing(&policy, attempt, now, a).unwrap();
             assert_eq!(rank(&mut book), (a, Some(old)));
             let new = book.progressing(&policy, attempt, now, a).unwrap();
-            assert!(!book.media_open_failed(&policy, now, a, old));
-            assert!(!book.media_open_failed(&policy, now, b, new));
-            assert!(!book.media_open_failed(&policy, now + MEMORY, a, new));
+            assert!(!book.preferred_open_failed(&policy, now, a, old));
+            assert!(!book.preferred_open_failed(&policy, now, b, new));
+            assert!(!book.preferred_open_failed(&policy, now + MEMORY, a, new));
             assert_eq!(rank(&mut book), (a, Some(new)));
             let expiry = book.entries[host].expires;
-            assert!(book.media_open_failed(&policy, now, a, new));
-            assert!(!book.media_open_failed(&policy, now, a, new));
+            assert!(book.preferred_open_failed(&policy, now, a, new));
+            assert!(!book.preferred_open_failed(&policy, now, a, new));
             assert_eq!(rank(&mut book), (c, None));
             assert_eq!(book.begin(&policy, now), Some(attempt));
             assert_eq!(book.resume_progress(&policy, attempt, now, a), None);
@@ -1060,6 +1084,45 @@ mod tests {
             assert_eq!(book.entries[host].expires, expiry);
             assert_eq!(book.resume_progress(&policy, attempt, now, c), None);
         }
+    }
+
+    #[test]
+    fn login_preference_expires_without_spending_a_tls_retry() {
+        let now = Instant::now();
+        let policy = route("discord.com");
+        let [a, b] = [1, 2].map(|n| SocketAddr::from(([1, 1, 1, n], 443)));
+        let mut book = Learning::default();
+        let ticket = book.cold_attempt(&policy, now).unwrap();
+        book.seed(&policy, ticket, now, a);
+        let mut peers = [b, a];
+        let seed = book
+            .rank(&policy, now, &mut peers)
+            .expect("cold preference");
+        assert_eq!(peers[0], a);
+        let latest = book.progressing(&policy, ticket, now, a).unwrap();
+        assert_ne!(latest, seed);
+        assert!(!book.preferred_open_failed(&policy, now, a, seed));
+        assert!(!book.preferred_open_failed(&policy, now, b, latest));
+        assert!(!book.preferred_open_failed(&policy, now + MEMORY, a, latest));
+        assert_eq!(book.rank(&policy, now, &mut peers), Some(latest));
+        assert!(book.preferred_open_failed(&policy, now, a, latest));
+        assert!(!book.preferred_open_failed(&policy, now, a, latest));
+        assert_eq!(book.rank(&policy, now, &mut peers), None);
+        assert_eq!(peers[0], b);
+        assert_eq!(book.begin(&policy, now), Some(ticket));
+        assert_eq!(book.entries[&policy.host].expires, now + MEMORY);
+        assert!(book.finish(
+            &policy,
+            ticket,
+            Outcome::Failure,
+            now,
+            Transport {
+                peer: Some(b),
+                received: 4096,
+                ..Transport::default()
+            }
+        ));
+        assert_eq!(book.begin(&policy, now).unwrap().mode, ticket.mode);
     }
 
     #[test]
@@ -1076,11 +1139,12 @@ mod tests {
         assert_eq!(book.cold_attempt(&policy, now), None);
         book.progressing(&policy, first, now, b);
         book.seed(&policy, first, now, c);
-        book.rank(&policy, now, &mut peers);
+        let selected = book.rank(&policy, now, &mut peers).unwrap();
         assert_eq!(peers[0], b);
         let mut changed = [a, c];
         book.rank(&policy, now, &mut changed);
         assert_eq!(book.entries[&policy.host].peers.good, None);
+        assert!(!book.preferred_open_failed(&policy, now, b, selected));
         assert!(book.finish(
             &policy,
             first,
