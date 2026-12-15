@@ -1993,6 +1993,7 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
             .begin(&policy, later)
             .unwrap();
         if path == OuterGateway {
+            assert_eq!(outer.mode.cap(), Some(16));
             assert_eq!(
                 first.mode, visible.mode,
                 "outer reset changed the visible gateway"
@@ -2000,7 +2001,7 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
             assert_ne!(first.mode, outer.mode);
         } else {
             assert_ne!(first.mode, visible.mode);
-            assert_eq!(first.mode, outer.mode);
+            assert_eq!(outer.mode.cap(), Some(64));
         }
         // A new client open goes to the same listening port. Confirm the
         // new mode on the wire and finish a complete response on it.
@@ -2023,8 +2024,9 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
                 async {
                     let mut bytes = Vec::new();
                     server.read_to_end(&mut bytes).await.unwrap();
+                    let cap = if path == OuterGateway { 16 } else { 64 };
                     assert_eq!(bytes.len(), hello.len() + 10);
-                    assert_eq!(&bytes[..5], &[22, 3, 1, 0, 64]);
+                    assert_eq!(&bytes[..5], &[22, 3, 1, 0, cap]);
                     server.write_all(&response).await.unwrap();
                     server.shutdown().await.unwrap();
                 }
@@ -2612,6 +2614,43 @@ async fn adapter_handoff_keeps_the_hello_intact_and_does_not_teach_browser_frami
             .cold_attempt(&policy, Instant::now())
             .is_some());
     }
+}
+
+#[tokio::test]
+async fn adapter_handoff_allows_queued_proof_renewal_before_the_first_reply() {
+    let s = session();
+    let policy = s.classify("cdn.discordapp.com").unwrap();
+    let (mut client, inbound) = tokio::io::duplex(8192);
+    let (outbound, mut server) = pair().await;
+    let hello = [22, 3, 1, 0, 4, 1, 0, 0, 0];
+    let reply = [23, 3, 3, 0, 2, 1, 2];
+    timeout(Duration::from_secs(10), async {
+        let relay = s.transfer(inbound, outbound, &policy, Framing::SystemHandoff, None);
+        tokio::join!(relay, async {
+            client.write_all(&hello).await.unwrap();
+            let mut wire = [0; 9];
+            server.read_exact(&mut wire).await.unwrap();
+            assert_eq!(wire, hello);
+            // A burst of expired selections for both origins can hold
+            // this socket past the ordinary five-second first-byte limit.
+            let mut received = [0; 7];
+            tokio::select! {
+                _ = tokio::time::sleep(LOCAL_HELLO_TIMEOUT + Duration::from_secs(1)) => {}
+                result = client.read(&mut received) => panic!("handoff closed while queued: {result:?}"),
+            }
+            server.write_all(&reply).await.unwrap();
+            client.read_exact(&mut received).await.unwrap();
+            assert_eq!(received, reply);
+            client.shutdown().await.unwrap();
+            server.shutdown().await.unwrap();
+        });
+    }).await.unwrap();
+    let stats = s.stats.lock().unwrap();
+    assert_eq!(
+        (stats.system_media, stats.failed, stats.switches),
+        (1, 0, 0)
+    );
+    assert_eq!(stats.ends.other_timeout, 0);
 }
 
 #[tokio::test]

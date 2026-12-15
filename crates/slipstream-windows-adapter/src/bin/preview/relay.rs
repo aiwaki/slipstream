@@ -421,7 +421,7 @@ impl Session {
             }),
             learning: Mutex::default(),
             #[cfg(feature = "media-engine")]
-            outer_origins: Mutex::default(),
+            outer_origins: Mutex::new(Learning::for_outer_origins()),
             #[cfg(all(windows, feature = "system-preview"))]
             media_trace: None,
             discord_checked: tokio::sync::Mutex::new(false),
@@ -834,7 +834,10 @@ impl Session {
             session_gateway: gateway,
             stats: &self.stats,
             progress: Mutex::new(Progress {
-                first_byte: if policy.route_class == RouteClass::LocalBypass {
+                // The system adapter must sometimes refresh the exact
+                // media peer before it can forward this ClientHello. Use
+                // the normal 12 s window for this verified handoff only.
+                first_byte: if policy.route_class == RouteClass::LocalBypass && !system {
                     LOCAL_HELLO_TIMEOUT
                 } else {
                     RECORD_GAP
@@ -900,7 +903,7 @@ impl Session {
                 if matches!(
                     trial,
                     Some((_, TrialPath::FixedGateway | TrialPath::OuterGateway))
-                ) && attempt.map(|a| a.mode) != Learning::initial_mode(policy)
+                ) && attempt.map(|a| a.mode) != learning.lock().unwrap().starting_mode(policy)
                 {
                     self.stats.lock().unwrap().fixed_gateway.1 += 1;
                 }

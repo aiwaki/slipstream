@@ -133,6 +133,13 @@ gateway cannot affect the outer gateway and vice versa. The separate
 in-memory table is keyed by host. No additional open or request.
 See the [reset regression](ROUTING_RESEARCH.md#x64-client-session).
 
+In the private session only, start the local outer gateway history
+with the next candidate in the existing cycle. A changed mode preceded
+READY in 117. Test this as a hypothesis. Keep the normal initial mode
+for visible gateway, login and both media names. Count noninitial
+writes relative to the start of each history. Never interpret an outer
+name as proof of an inner name or substitute another address.
+
 ### 2026-12-16 — Gateway reconnect after a partial record
 
 Only in the private 90 s session, a confirmed partial-record deadline
@@ -414,11 +421,17 @@ The hint grants no authority to open, redirect or change a route. The
 system relay must still verify the exact visible host, peer and policy.
 A missing observation leaves the ordinary browser strategy in place.
 
-Validate the first handshake, keep the same record accounting and
-timeouts, and attribute no system success or failure to a browser split
-mode. Keep the opaque extension and independent browser TLS validation.
+Validate the first handshake and keep the same record accounting.
+Never attribute system success or failure to a browser split mode.
+Keep the opaque extension and independent browser TLS validation.
 Never infer a hidden name from an address, change DNS or require a
 second application for the native trial.
+
+Only when the exact Discord asset connection passes the system handoff
+checks, allow the browser relay the standard 12 seconds for the first
+response. This includes time spent in the [renewal queue](ROUTING_RESEARCH.md#x64-client-session).
+Keep the ordinary local first-byte limit at five seconds. Never extend
+a partial-record deadline, a proof or the adapter window.
 
 <a id="windows-adapter-pressure"></a>
 ### 2026-12-15 — Windows Wintun send capacity

@@ -253,6 +253,8 @@ pub(super) struct Transport {
 
 #[derive(Default)]
 pub(super) struct Learning {
+    #[cfg(feature = "media-engine")]
+    outer_origins: bool,
     entries: HashMap<String, Entry>,
     next_hint: u64,
     generation: u64,
@@ -284,6 +286,26 @@ impl Learning {
         }
     }
 
+    #[cfg(feature = "media-engine")]
+    pub(super) fn for_outer_origins() -> Self {
+        Self {
+            outer_origins: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn starting_mode(&self, policy: &RoutePolicyResult) -> Option<Mode> {
+        let mode = Self::initial_mode(policy)?;
+        // On the independent outer gateway the first useful response in
+        // the paired desktop run came after advancing beyond the first
+        // mode. Keep all other cold starts and the adaptive cycle intact.
+        #[cfg(feature = "media-engine")]
+        if self.outer_origins && policy.host == "gateway.discord.gg" && mode == Mode::Split5 {
+            return Some(mode.next(true));
+        }
+        Some(mode)
+    }
+
     pub(super) fn initial_mode(policy: &RoutePolicyResult) -> Option<Mode> {
         match (policy.route_class, policy.strategy_set) {
             (RouteClass::LocalBypass, StrategySet::FakeOnly)
@@ -299,7 +321,7 @@ impl Learning {
     }
 
     pub(super) fn begin(&mut self, policy: &RoutePolicyResult, now: Instant) -> Option<Attempt> {
-        let first = Self::initial_mode(policy)?;
+        let first = self.starting_mode(policy)?;
         if let Some(entry) = self.entries.get(&policy.host) {
             if now < entry.expires && entry.direct_retry.is_none_or(|t| now < t) {
                 return Some(entry.attempt);
@@ -729,6 +751,34 @@ mod tests {
 
     fn route(host: &str) -> RoutePolicyResult {
         classify_route_policy(host, &bundled_policy_v1())
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[test]
+    fn gateway_diagnostics_only_outer_gateway_uses_the_alternate_cold_start() {
+        let mut outer = Learning::for_outer_origins();
+        let mut visible = Learning::default();
+        let now = Instant::now();
+        for host in [
+            "discord.com",
+            "cdn.discordapp.com",
+            "media.discordapp.net",
+            "gateway.discord.gg",
+        ] {
+            let p = route(host);
+            let normal = visible.begin(&p, now).unwrap();
+            let initial = outer.begin(&p, now).unwrap();
+            assert_eq!(normal.mode, Mode::Split5);
+            let expected = if host == "gateway.discord.gg" {
+                Mode::Split64
+            } else {
+                normal.mode
+            };
+            assert_eq!(initial.mode, expected);
+            let fresh = outer.begin(&p, now + MEMORY).unwrap();
+            assert_ne!(initial, fresh);
+            assert_eq!(fresh.mode, expected);
+        }
     }
 
     #[test]

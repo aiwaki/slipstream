@@ -2,13 +2,22 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[CI 1993989d8](https://github.com/aiwaki/slipstream/actions/runs/49673962766)
-passed 117 browser, 13 session and 188 system tests plus both driver
-cleanup paths. [115](ROUTING_RESEARCH.md#x64-client-session) passed both
-galleries and 27 native checks but failed on a gateway record timeout
-at 22,761 bytes. The transfer error also hid a clean worker shutdown.
-Verify the separate transfer and removal verdicts on x64 in 116.
-The earlier SSH interruption in 112 was resolved and cleanup verified.
+[CI 80316850e](https://github.com/aiwaki/slipstream/actions/runs/49674811579)
+passed 117 browser, 14 session and 189 system tests plus ordinary and
+forced driver cleanup. [116 and 117](ROUTING_RESEARCH.md#x64-client-session)
+used the same private x64 owner. Reproduced a five-second first-byte
+timeout during system handoff. With the browser fix, the late gallery
+improved from 22/29 to 29/29. Both galleries, 27 native checks and both
+catalogs passed. No zapret, Geph or pins. The installed Discord client
+reached READY for 14 s after reconnect. Two relay errors and a down link
+past 15 s still failed 117. Independent post-check clean.
+
+118 starts the separate outer gateway history with the next candidate.
+Loopback passed. For the physical check, leave current connections
+intact. `continuity/prefix118.log` saw 2–5 busy sockets in 73 samples.
+No active check during this observation. Keep the private owner out
+of public builds. The earlier SSH interruption in 112 was resolved
+and cleanup verified.
 
 [Physical 113](ROUTING_RESEARCH.md#x64-client-session) passed 58/58,
 four APNGs, 27 native checks and both catalogs. All 60 connections

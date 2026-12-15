@@ -106,6 +106,53 @@ No new timeouts or feedback for a silent stream between complete records.
 See `compare-origins11{4,5}.log`, `prefix115.log`, `presence115.log`,
 `gateway115.log`, `post11{4,5}.log` and `gw116.log`.
 
+**116, two Gateway attempts and late gallery failure.** System SHA-256
+`1c6883f79273d812c11be18703e268548c3222cfd986461b327839255bff86b7`,
+same Browser Preview as 113. The first gallery passed. The second
+decoded all 13 mirror files and only 9 of 16 CDN images. The CDN pack
+returned `error`. The client counted 27 media connections in the late
+profile vs 14 in the first. Five mirror renewals took 4,668 ms, then
+five CDN renewals took 4,873 ms. No upstream media read error recorded.
+The gallery failure stopped the second native check. Keep this run failed.
+
+The first gateway timed out after 24,187 bytes, 18,491 complete. The
+second used a different mode on the original peer. At teardown it
+had reached 23,686 bytes, 19,414 complete. The client reported CONNECTED
+at 04:32:32 and 04:33:38, CLOSED at 04:32:37 and 04:33:40, no READY.
+Both application events and gateway totals are aggregate observations.
+The new removal check ran for all 151 samples with only the down
+link present. A later independent check found no residue.
+
+**Reproduction.** When Browser Preview handed a verified media socket
+to System Preview, its five-second first-byte limit already ran while
+the owner was checking the original peer. With an unchanged synthetic
+ClientHello and a six-second server delay, the browser relay closed the
+socket at 5,003 ms. Using the standard 12 s reply window for this handoff
+passed the same test. No change to ordinary local requests or partial
+record deadlines. The timings do not identify the wait of every request
+in 116. See `late117-red.log`, `browser117.log`, `compare-origins116.log`,
+`presence116.log`, `gateway116.log` and `post116.log` in `continuity/`.
+
+**117, unchanged system executable.** Browser Preview SHA-256
+`54763760acaa93e0baa9a3defabf673ce8782c9190389667835772f9a8ef647f`.
+Both galleries passed with 14 local media connections each. All 27
+native checks and both catalogs passed. Eleven renewals took 12,291 ms
+in total. They did not all block the same connection. The order also
+differed from 116. This is a positive result, not an isolated measure
+of the timer's effect.
+
+The installed client logged CONNECTED at 04:36:12 and CLOSED at
+04:36:18. After a fresh connection at 04:37:23 it logged READY at
+04:37:24, then CLOSED at teardown at 04:37:38. Five samples in this
+second interval had a Discord connection on the adapter. The first
+gateway record timeout left 23,124 bytes, 18,852 complete. The owner
+counted two subsequent noninitial writes and one cancelled gateway with
+31,830 complete bytes. One other timeout also counted as a relay error.
+The link was present after 15 seconds. Independent post-check clean.
+Keep 117 failed. This does not establish what the client displayed.
+See `compare-origins117.log`, `presence117.log`, `gateway117.log`
+and `post117.log`.
+
 **Mixed transport control.** A simulated client ran UDP discovery and
 3,000 round trips at 20 ms intervals through the same stack as a
 471,047-byte TCP response. During the first 30 s the client did not
