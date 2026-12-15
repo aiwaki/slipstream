@@ -6,10 +6,12 @@
 verified six files and Browser Preview 58/58. Ordinary Edge 14/58, 14
 unmatched outer ECH connections unfinished. [Hosted Edge](https://github.com/aiwaki/slipstream/actions/runs/49621447365)
 rendered 58/58 but failed the owner check with zero attributed CDN bytes.
-The direct Edge fixture lost its PowerShell parameters. Recheck it and
-the isolated pinned control separately from stock Edge. Discord Desktop
-reached updated terms during the normal 90-second trial. No acceptance,
-channel, voice or video checks. Routes and test settings restored.
+[Hosted control 1aa901482](https://github.com/aiwaki/slipstream/actions/runs/49623218995)
+passed the direct fixture and two isolated profiles with pinned answers
+(58/58, 26 exact connections). Physical Discord Desktop was on the loading
+screen after the normal 90-second trial. No confirmed home screen, channel,
+voice or video. Routes and test settings restored. Check startup separately
+from media delivery while the adapter is active.
 
 [Windows x64, c4a03b38b](https://github.com/aiwaki/slipstream/actions/runs/49617649823)
 passed 104 browser and 150 system tests (14 ignored) and both driver cleanup

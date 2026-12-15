@@ -27,10 +27,19 @@ The separate direct fixture failed before opening Edge because PowerShell
 extracted a function body without its parameter list. Offline mock results
 did not cover this binding. Both machines restored the original routes.
 
+[Hosted 1aa901482](https://github.com/aiwaki/slipstream/actions/runs/49623218995)
+preserved the PowerShell parameters. Direct Edge decoded three avatars and
+verified the APNG and Wave digests. With one current address pinned for
+each site in two disposable profiles, Edge decoded 58/58 images, including
+four complete 25-frame animations with matching hashes. All ten addresses
+selected Relay. The adapter reported 26 exact connections, no unmatched
+outer ECH and verified route cleanup. This control uses different browser
+settings and a different uplink from trial 60.
+
 In the regular 90-second system trial (62, 00:04–00:06), the installed
-Discord client advanced from its update check to the home screen and an
-updated terms prompt. No acceptance or channel interaction. A GPU driver
-timeout was reported during startup. The public gateway discovery URL on
+Discord client advanced from its update check to the loading screen.
+The previous report of a home screen and terms prompt was unverified
+and is withdrawn. No channel interaction. The public gateway discovery URL on
 discord.com failed TLS after 5.1 s in Windows curl through the adapter.
 The CDN avatar returned 200 and 1,268 bytes. The owner counted 18 local
 Discord connections including controls and zero Geph. It reported one
@@ -38,6 +47,14 @@ partial-record timeout and three other timeouts across all traffic. These
 are aggregate counters. No attribution to a specific request or process.
 All four physical trials verified original routes and the same settings
 digest for the SSH test user and removed the temporary bundles.
+
+At 00:09 Windows App showed the Discord loading screen with a tip about
+image descriptions. At 00:10 no Slipstream trial adapter was active.
+Windows curl connected over TCP in 62–85 ms to the public gateway
+discovery URL, login page, gateway root and CDN avatar. Each hit the
+six-second connection deadline with no completed TLS handshake or HTTP
+response. These independent requests cannot identify the app's stalled
+connection.
 
 <a id="x64-hosted-pair"></a>
 ## Windows · Public Discord controls on a second uplink, December 15
