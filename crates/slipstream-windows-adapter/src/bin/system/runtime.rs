@@ -1,6 +1,6 @@
 //! Single owner runs the packet loop. Tasks own only the in-memory TCP half
 //! and explicitly bound upstream socket. No adapter handle escapes the loop.
-mod wintun_media;
+pub(super) mod wintun_media;
 use crate::{
     connect,
     datagrams::Datagrams,
@@ -60,6 +60,7 @@ struct Count {
 
 #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
 struct Desktop {
+    link: Option<crate::media_engine::SessionLink>,
     ready_ip: Ipv4Addr,
     routes: Vec<SocketAddrV4>,
     origins: crate::media_engine::DiscordOrigins,
@@ -160,6 +161,29 @@ impl Gateway {
                     )
                     .await;
             };
+            if let Some(link) = &desktop.link {
+                // Session owners never inherit a socket opened speculatively.
+                // Only the two exact, already admitted media names get here.
+                drop(preconnected);
+                let p = policy.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
+                let (mut remote, decision) = link
+                    .open(&self.uplink, (site, original), &mut client)
+                    .await?;
+                self.count.connected.fetch_add(1, Relaxed);
+                self.count.local.fetch_add(1, Relaxed);
+                self.count.discord.fetch_add(1, Relaxed);
+                match decision {
+                    crate::media_engine::Decision::Relay => {
+                        self.session
+                            .relay_trial(client, remote, p, &self.count.failed)
+                            .await
+                    }
+                    crate::media_engine::Decision::Engine(_) => {
+                        copy_bidirectional(&mut client, &mut remote).await?;
+                    }
+                }
+                return Ok(());
+            }
             site
         } else {
             Site::Cdn
@@ -393,6 +417,10 @@ async fn pump_packets(
         let now = Instant::now();
         if now >= check {
             base.unchanged(Some(tun.index()))?;
+            #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+            if let Some(link) = gateway.desktop.as_ref().and_then(|d| d.link.as_ref()) {
+                link.check()?;
+            }
             check = now + Duration::from_secs(1);
         }
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
@@ -914,7 +942,10 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     // Keep the selection baseline strictly media-only. The optional
     // combined baseline is independently validated before any route.
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    let (origins, combined) = if opts.mode == Mode::TrialAdaptiveDiscord {
+    let (origins, combined) = if matches!(
+        opts.mode,
+        Mode::TrialAdaptiveDiscord | Mode::TrialDiscordSession
+    ) {
         // No owner, route or custom console handler yet. Cancelling
         // during preflight leaves all existing application sockets alone.
         let sites = desktop_sites.ok_or(io::ErrorKind::InvalidInput)?;
@@ -994,7 +1025,11 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
             value
         }
         let (verified, lease) = runtime.block_on(checked_selector(crate::media_engine::select(
-            dir, &base, endpoints, &CANCEL,
+            dir,
+            &base,
+            endpoints,
+            &CANCEL,
+            opts.mode == Mode::TrialDiscordSession,
         )))?;
         // An ordinary-only win needs no driver, but still has a deadline.
         gateway.verified = Some(verified);
@@ -1095,7 +1130,11 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
 }
 
 // Retain the original cause and report every failed cleanup step.
-fn with_cleanup(result: io::Result<()>, cleanup: io::Result<()>, step: &str) -> io::Result<()> {
+pub(super) fn with_cleanup(
+    result: io::Result<()>,
+    cleanup: io::Result<()>,
+    step: &str,
+) -> io::Result<()> {
     match (result, cleanup) {
         (result, Ok(())) => result,
         (Ok(()), Err(error)) => Err(io::Error::new(error.kind(), format!("{step}: {error}"))),

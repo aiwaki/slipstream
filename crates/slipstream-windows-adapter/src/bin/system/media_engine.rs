@@ -2,6 +2,7 @@
 //! to the public Discord fixture is eligible. No generic filter or URL input.
 #[cfg(not(test))]
 use crate::driver;
+mod continuity;
 mod flight;
 mod origins;
 pub(crate) use origins::DiscordOrigins;
@@ -20,7 +21,7 @@ mod owner;
 #[cfg(not(test))]
 mod stage;
 #[cfg(not(test))]
-pub(super) use native::{compare, lifecycle, select, Verified};
+pub(super) use native::{compare, lifecycle, select, SessionLink, Verified};
 #[cfg(not(test))]
 pub(super) fn guard(dir: &std::path::Path) -> std::io::Result<()> {
     owner::guard(dir)

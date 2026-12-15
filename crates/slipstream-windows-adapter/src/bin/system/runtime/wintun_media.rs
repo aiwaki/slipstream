@@ -171,7 +171,7 @@ async fn gallery_wave(sockets: Vec<Reserved>, peer: SocketAddrV4) -> Vec<(Fixtur
 }
 
 #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-pub(super) async fn endpoints(sites: &[Site]) -> io::Result<Vec<crate::media_engine::Endpoint>> {
+pub(crate) async fn endpoints(sites: &[Site]) -> io::Result<Vec<crate::media_engine::Endpoint>> {
     let mut result = Vec::new();
     for &site in sites {
         result.extend(
@@ -230,7 +230,7 @@ pub(super) async fn preflight(
 }
 
 #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-async fn origins() -> io::Result<crate::media_engine::DiscordOrigins> {
+pub(crate) async fn origins() -> io::Result<crate::media_engine::DiscordOrigins> {
     let (login, gateway) = tokio::try_join!(
         addresses(crate::adaptive::DISCORD_ORIGIN),
         addresses("gateway.discord.gg")
@@ -286,6 +286,7 @@ pub(super) async fn desktop(
     }
     let peer = *peers.first().ok_or(io::ErrorKind::InvalidInput)?;
     gateway.desktop = Some(Desktop {
+        link: None,
         ready_ip: *peer.ip(),
         routes: peers,
         origins: application,
@@ -294,7 +295,6 @@ pub(super) async fn desktop(
         hellos: Default::default(),
         forwarded: Default::default(),
     });
-    let gateway = Arc::new(gateway);
     let stop = Some(
         gateway
             .verified
@@ -318,7 +318,23 @@ pub(super) async fn desktop(
         "Adaptive desktop addresses {}",
         base.prefixes.len()
     )?;
-    pump(tun, base, gateway.clone(), stop).await?;
+    let mut session = None;
+    let mut stop = stop;
+    if gateway.verified.as_ref().is_some_and(|v| v.is_session()) {
+        let verified = gateway.verified.take().ok_or(io::ErrorKind::InvalidData)?;
+        let desktop = gateway.desktop.as_mut().ok_or(io::ErrorKind::InvalidData)?;
+        let worker = verified.begin(base, tun.index(), &desktop.origins)?;
+        stop = Some(worker.deadline());
+        desktop.link = Some(worker.link());
+        session = Some(worker);
+    }
+    let gateway = Arc::new(gateway);
+    let pumped = pump(tun, base, gateway.clone(), stop).await;
+    if let Some(worker) = session {
+        with_cleanup(pumped, worker.finish(), "Discord session worker")?;
+    } else {
+        pumped?;
+    }
     if CANCEL.load(Relaxed) {
         return Err(io::ErrorKind::Interrupted.into());
     }

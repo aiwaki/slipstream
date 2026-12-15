@@ -1,0 +1,254 @@
+//! The session owner may refresh one verified endpoint at a time. A new
+//! connection needs a fresh proof, while an admitted handshake has a short
+//! margin for its TCP open and owner startup.
+use super::{Decision, Endpoint, Selection, Strategies, SELECTION_LIFETIME};
+use std::io;
+use std::time::{Duration, Instant};
+
+const REFRESH_AFTER: Duration = Duration::from_secs(26);
+
+// Only the bare interruption from our own stop flag is expected. An OS
+// error or a wrapped error can include a failed observer/owner cleanup.
+pub(super) fn finish_request(result: io::Result<()>, stopping: bool) -> io::Result<()> {
+    match result {
+        Err(e)
+            if stopping
+                && e.kind() == io::ErrorKind::Interrupted
+                && e.get_ref().is_none()
+                && e.raw_os_error().is_none() =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Ticket {
+    pub(crate) endpoint: Endpoint,
+    pub(crate) decision: Decision,
+    index: u32,
+    completed_at: Instant,
+    deadline: Instant,
+}
+
+impl Ticket {
+    fn age(&self, now: Instant) -> io::Result<Duration> {
+        if self.index == 0 || now >= self.deadline {
+            return Err(io::Error::other("Inactive Discord media session"));
+        }
+        now.checked_duration_since(self.completed_at)
+            .ok_or_else(|| io::Error::other("Future Discord media proof"))
+    }
+
+    pub(crate) fn check(&self, endpoint: Endpoint, index: u32, now: Instant) -> io::Result<()> {
+        if self.endpoint != endpoint || self.index != index || self.age(now)? >= SELECTION_LIFETIME
+        {
+            return Err(io::Error::other("Expired or mismatched media result"));
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Book {
+    // At most sixteen entries. Refreshing can only replace an existing slot.
+    tickets: Vec<Ticket>,
+}
+
+impl Book {
+    pub(super) fn new(strategies: Strategies, index: u32, deadline: Instant) -> Self {
+        Self {
+            tickets: strategies
+                .verified
+                .into_iter()
+                .map(|proof| Ticket {
+                    endpoint: proof.endpoint,
+                    decision: proof.decision,
+                    index,
+                    completed_at: proof.completed_at,
+                    deadline,
+                })
+                .collect(),
+        }
+    }
+
+    fn slot(&self, endpoint: Endpoint) -> io::Result<usize> {
+        self.tickets
+            .iter()
+            .position(|ticket| ticket.endpoint == endpoint)
+            .ok_or_else(|| io::Error::other("Unverified Discord peer"))
+    }
+
+    pub(super) fn current(&self, endpoint: Endpoint, now: Instant) -> io::Result<Option<Ticket>> {
+        let ticket = self.tickets[self.slot(endpoint)?];
+        Ok((ticket.age(now)? < REFRESH_AFTER).then_some(ticket))
+    }
+
+    pub(super) fn record(
+        &mut self,
+        endpoint: Endpoint,
+        sample: Selection,
+        now: Instant,
+    ) -> io::Result<Ticket> {
+        let slot = self.slot(endpoint)?;
+        let previous = self.tickets[slot];
+        let (selected, _, completed_at) = sample;
+        let ticket = Ticket {
+            decision: selected.map_or(Decision::Relay, Decision::Engine),
+            completed_at,
+            ..previous
+        };
+        // Neither waiting in the queue nor finishing cleanup renews a proof.
+        if completed_at <= previous.completed_at || ticket.age(now)? >= REFRESH_AFTER {
+            return Err(io::Error::other("Stale Discord media refresh"));
+        }
+        self.tickets[slot] = ticket;
+        Ok(ticket)
+    }
+
+    // Recheck ownership after waiting, even if the newer proof chose the
+    // same strategy and the earlier ticket has time left.
+    pub(super) fn validate(&self, ticket: Ticket, now: Instant) -> io::Result<()> {
+        let current = self.tickets[self.slot(ticket.endpoint)?];
+        if current != ticket {
+            return Err(io::Error::other("Superseded Discord media proof"));
+        }
+        ticket.check(current.endpoint, current.index, now)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Site, Trial};
+    use super::*;
+    use std::net::{Ipv4Addr, SocketAddrV4};
+
+    const INDEX: u32 = 7;
+    const PEER: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), 443);
+    const CDN: Endpoint = (Site::Cdn, PEER);
+    const MIRROR: Endpoint = (Site::Mirror, PEER);
+    const TICK: Duration = Duration::from_nanos(1);
+
+    fn book(start: Instant) -> Book {
+        let mut choices = Strategies::default();
+        choices.record_at(CDN, None, Duration::ZERO, start);
+        choices.record_at(MIRROR, Some(Trial::Flight), Duration::ZERO, start);
+        Book::new(choices, INDEX, start + Duration::from_secs(90))
+    }
+
+    #[test]
+    fn only_known_pairs_on_the_selected_uplink_are_admitted() {
+        let now = Instant::now();
+        let mut book = book(now);
+        let ticket = book.current(CDN, now).unwrap().unwrap();
+        assert_eq!(ticket.decision, Decision::Relay);
+        assert!(ticket.check(MIRROR, INDEX, now).is_err());
+        assert!(ticket.check(CDN, INDEX + 1, now).is_err());
+        assert!(ticket.check(CDN, INDEX, now - TICK).is_err());
+        assert!(book.current(CDN, now - TICK).is_err());
+        for peer in [
+            SocketAddrV4::new(*PEER.ip(), 8443),
+            SocketAddrV4::new(Ipv4Addr::new(8, 8, 8, 8), 443),
+        ] {
+            let other = (Site::Cdn, peer);
+            assert!(ticket.check(other, INDEX, now).is_err());
+            assert!(book.current(other, now).is_err());
+            assert!(book
+                .record(other, (None, Duration::ZERO, now + TICK), now + TICK)
+                .is_err());
+        }
+        book.validate(ticket, now).unwrap();
+    }
+
+    #[test]
+    fn pending_owner_has_only_the_original_proof_and_session_lifetime() {
+        let start = Instant::now();
+        let mut book = book(start);
+        for endpoint in [CDN, MIRROR] {
+            let refresh = start + Duration::from_secs(26);
+            let expires = start + Duration::from_secs(36);
+            let pending = book.current(endpoint, refresh - TICK).unwrap().unwrap();
+            assert!(book.current(endpoint, refresh).unwrap().is_none());
+            book.validate(pending, expires - TICK).unwrap();
+            assert!(book.validate(pending, expires).is_err());
+            assert!(pending.check(endpoint, INDEX, expires).is_err());
+            assert!(book.current(endpoint, expires).unwrap().is_none());
+        }
+        let deadline = start + Duration::from_secs(90);
+        let at = deadline - Duration::from_secs(1);
+        let fresh = book
+            .record(CDN, (Some(Trial::Original), Duration::ZERO, at), at)
+            .unwrap();
+        book.validate(fresh, deadline - TICK).unwrap();
+        assert!(fresh.check(CDN, INDEX, deadline).is_err());
+        assert!(book.validate(fresh, deadline).is_err());
+        assert!(book.current(CDN, deadline).is_err());
+        assert!(book
+            .record(CDN, (None, Duration::ZERO, deadline), deadline)
+            .is_err());
+    }
+
+    #[test]
+    fn stop_during_refresh_does_not_swallow_cleanup_or_io_errors() {
+        let interrupted = io::ErrorKind::Interrupted;
+        finish_request(Err(interrupted.into()), true).unwrap();
+        assert!(finish_request(Err(interrupted.into()), false).is_err());
+        assert!(finish_request(Err(io::Error::new(interrupted, "owner cleanup")), true).is_err());
+        assert!(finish_request(Err(io::ErrorKind::TimedOut.into()), true).is_err());
+        assert!(finish_request(Err(io::Error::from_raw_os_error(4)), true).is_err());
+    }
+
+    #[test]
+    fn queued_delivery_can_lose_admission_without_invalidating_the_session() {
+        let start = Instant::now();
+        let mut book = book(start);
+        let at = start + REFRESH_AFTER;
+        let pending = book.current(MIRROR, at - TICK).unwrap().unwrap();
+        assert!(matches!(pending.decision, Decision::Engine(_)));
+        let current = book.record(MIRROR, (None, Duration::ZERO, at), at).unwrap();
+        assert!(book.validate(pending, at + TICK).is_err());
+        assert_eq!(book.current(MIRROR, at + TICK).unwrap(), Some(current));
+        book.validate(current, at + TICK).unwrap();
+    }
+
+    #[test]
+    fn refreshing_one_site_never_renews_or_supersedes_its_sibling() {
+        let start = Instant::now();
+        let mut book = book(start);
+        let old = book.current(CDN, start).unwrap().unwrap();
+        let sibling = book.current(MIRROR, start).unwrap().unwrap();
+        let at = start + Duration::from_secs(27);
+        let new = book
+            .record(CDN, (None, Duration::ZERO, at), at + TICK)
+            .unwrap();
+        assert_eq!(new.decision, old.decision);
+        assert!(book.validate(old, at + TICK).is_err());
+        book.validate(sibling, at + TICK).unwrap();
+        let later = start + Duration::from_secs(36);
+        assert!(book.validate(sibling, later).is_err());
+        assert!(book.current(MIRROR, later).unwrap().is_none());
+        assert_eq!(book.current(CDN, later).unwrap(), Some(new));
+        assert!(book.current(CDN, at + REFRESH_AFTER).unwrap().is_none());
+    }
+
+    #[test]
+    fn late_cleanup_cannot_publish_a_stale_equal_or_future_sample() {
+        let start = Instant::now();
+        let mut book = book(start);
+        let at = start + Duration::from_secs(1);
+        let now = at + Duration::from_secs(26);
+        let ticket = book.current(MIRROR, start).unwrap().unwrap();
+        for completed_at in [start - TICK, start, at, now + TICK] {
+            assert!(book
+                .record(MIRROR, (None, Duration::ZERO, completed_at), now)
+                .is_err());
+            book.validate(ticket, now).unwrap();
+        }
+        let refreshed = book
+            .record(MIRROR, (None, Duration::ZERO, at + TICK), now)
+            .unwrap();
+        assert_eq!(refreshed.decision, Decision::Relay);
+        assert!(book.validate(ticket, now).is_err());
+        assert!(book.current(MIRROR, now + TICK).unwrap().is_none());
+    }
+}

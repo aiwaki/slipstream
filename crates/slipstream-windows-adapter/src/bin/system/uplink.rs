@@ -83,6 +83,7 @@ fn rows() -> io::Result<Vec<Row>> {
     Ok(out)
 }
 
+#[derive(Clone)]
 pub(super) struct Baseline {
     originals: Vec<Row>,
     pub prefixes: Vec<Net>,

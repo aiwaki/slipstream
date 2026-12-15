@@ -167,6 +167,15 @@ does not qualify a live gateway. Compare the client's READY or RESUMED
 time and any close with the adapter lifetime. A zero gateway deadline
 count rules out only that particular relay timeout in that run.
 
+For the separate 90-second [continuity check](DECISIONS.md#windows-discord-session)
+add `-DiscordSession` to the combined command. Expect two more
+pairs at least 40 seconds after readiness and positive counts for
+both names on the `Discord session fresh proofs` line. Require the
+original adapter throughout, at least 12 media connections after
+excluding origins, and 2,355,235 encrypted bytes per media site.
+A successful repeat measures file delivery only. Check the desktop
+client and voice separately.
+
 If the images pass but the connection totals disagree, keep the run
 unqualified. Read `Desktop TLS` alongside `Desktop passthrough` for the
 same run. The latter reports only aggregate copy outcomes.

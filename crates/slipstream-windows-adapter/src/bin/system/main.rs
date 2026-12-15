@@ -138,6 +138,11 @@ enum Mode {
         any(test, all(windows, target_arch = "x86_64"))
     ))]
     TrialAdaptiveDiscord,
+    #[cfg(all(
+        feature = "media-engine",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    TrialDiscordSession,
     TrialDiscordMedia,
     Trial,
     Start,
@@ -152,7 +157,9 @@ impl Mode {
         use media_check::Site;
         match self {
             Self::TrialAdaptiveDesktop(sites) => Some(sites),
-            Self::TrialAdaptiveDiscord => Some(&[Site::Cdn, Site::Mirror]),
+            Self::TrialAdaptiveDiscord | Self::TrialDiscordSession => {
+                Some(&[Site::Cdn, Site::Mirror])
+            }
             _ => None,
         }
     }
@@ -232,6 +239,11 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
             any(test, all(windows, target_arch = "x86_64"))
         ))]
         Some(Some("--trial-adaptive-discord")) => Mode::TrialAdaptiveDiscord,
+        #[cfg(all(
+            feature = "media-engine",
+            any(test, all(windows, target_arch = "x86_64"))
+        ))]
+        Some(Some("--trial-discord-session")) => Mode::TrialDiscordSession,
         Some(Some("--trial-discord-media")) => Mode::TrialDiscordMedia,
         Some(Some("--compare-discord-media")) => {
             match args.next().as_deref().map(std::ffi::OsStr::to_str) {
@@ -389,6 +401,7 @@ fn no_implicit_activation_or_unbounded_trial() {
         "--trial-adaptive-mirror",
         "--trial-adaptive-pair",
         "--trial-adaptive-discord",
+        "--trial-discord-session",
         "--media-engine-owner",
         "--media-engine-lifecycle",
     ] {
@@ -406,6 +419,10 @@ fn no_implicit_activation_or_unbounded_trial() {
     {
         let mode = parse("--trial-adaptive-discord").unwrap().mode;
         assert_eq!(mode, Mode::TrialAdaptiveDiscord);
+        let session = parse("--trial-discord-session").unwrap();
+        assert_eq!(session.mode, Mode::TrialDiscordSession);
+        assert!(session.geph.is_none());
+        assert_eq!(session.mode.desktop_sites(), mode.desktop_sites());
         let pair = parse("--trial-adaptive-pair").unwrap().mode;
         assert_ne!(mode, pair);
         assert_eq!(mode.desktop_sites(), pair.desktop_sites());
@@ -431,6 +448,10 @@ fn no_implicit_activation_or_unbounded_trial() {
         "--trial 0",
         "--trial 900",
         "--trial 90 --start",
+        "--trial-discord-session 90",
+        "--trial-discord-session --trial-adaptive-discord",
+        "--trial-adaptive-discord --trial-discord-session",
+        "--start --trial-discord-session",
         "--trial-discord-media --start",
         "--trial-discord-media 90",
         "--trial-discord-media https://example.com/",

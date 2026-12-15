@@ -3,7 +3,7 @@
 param(
     [switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles,
     [switch]$WindowsCurl, [switch]$WindowsGallery, [switch]$PreviewGallery, [string]$ExpectedPreviewSha256,
-    [switch]$RepeatPreview, [switch]$DiscordApplication
+    [switch]$RepeatPreview, [switch]$DiscordApplication, [switch]$DiscordSession
 )
 $ErrorActionPreference = 'Stop'
 
@@ -11,8 +11,11 @@ function Get-AdaptiveProfileCount {
     param(
         [switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles,
         [switch]$WindowsCurl, [switch]$WindowsGallery, [switch]$PreviewGallery, [string]$ExpectedPreviewSha256,
-        [switch]$RepeatPreview, [switch]$DiscordApplication
+        [switch]$RepeatPreview, [switch]$DiscordApplication, [switch]$DiscordSession
     )
+    if ($DiscordSession -and (!$BothSites -or !$WindowsCurl -or !$DiscordApplication)) {
+        throw 'Use -DiscordSession only with -BothSites -WindowsCurl -DiscordApplication.'
+    }
     if ($DiscordApplication -and (!$BothSites -or !$WindowsCurl)) {
         throw 'Use -DiscordApplication only with -BothSites -WindowsCurl.'
     }
@@ -36,6 +39,7 @@ function Get-AdaptiveProfileCount {
         throw 'Use -WindowsCurl only with -BothSites and ordinary Windows DNS.'
     }
     # Every round or cold profile requires one full animation per site.
+    if ($DiscordSession) { return 5 } # Two more pairs after the first proofs expire.
     if ($DiscordApplication) { return 3 } # One parallel gallery and two sequential pairs.
     if ($TwoProfiles -or $WindowsCurl -or $RepeatPreview) { return 2 }
     return 1
@@ -358,8 +362,23 @@ function Invoke-DiscordApplicationTest([Diagnostics.Process]$Owner) {
     }
 }
 
+function Invoke-DiscordSessionRepeat {
+    param($Owner, $SinceReady)
+    while (!$Owner.HasExited) {
+        $delay = 40000 - [int]$SinceReady.ElapsedMilliseconds
+        if ($delay -le 0) {
+            Write-Host "Discord session repeat at $($SinceReady.ElapsedMilliseconds) ms after readiness"
+            Invoke-OrdinaryWindows $Owner
+            return
+        }
+        if ($Owner.WaitForExit($delay)) { break }
+    }
+    throw 'Discord session exited before the repeat.'
+}
+
 function Assert-WindowsCurlOwner {
-    param([string]$Report, [string]$Diagnostics, [switch]$DiscordApplication)
+    param([string]$Report, [string]$Diagnostics, [switch]$DiscordApplication, [switch]$DiscordSession)
+    if ($DiscordSession -and !$DiscordApplication) { throw 'Discord session requires both application origins.' }
     if (!$DiscordApplication) {
         if ($Report -cne 'Adaptive desktop TCP 6 local 6 Discord 6 Geph 0 relay errors 0') {
             throw 'Expected six independent local Windows curl connections.'
@@ -377,12 +396,23 @@ function Assert-WindowsCurlOwner {
     }
     # Login and gateway connections are already included in the Discord total.
     # The parallel gallery needs at least one additional connection per name.
-    if ($discordTotal -lt (8 + [uint64]$Matches[1] + [uint64]$Matches[2])) {
+    $ordinary = [uint64]$Matches[1] + [uint64]$Matches[2]
+    if ($DiscordSession) {
+        if ($discordTotal -lt (12 + $ordinary)) {
+            throw 'Expected at least twelve independent media connections in addition to both origins.'
+        }
+        $fresh = @($Diagnostics -split '\r?\n' | Where-Object { $_ -clike 'Discord session fresh proofs*' })
+        if ($fresh.Count -ne 1 -or $fresh[0] -cnotmatch '\ADiscord session fresh proofs CDN [1-9][0-9]* Mirror [1-9][0-9]*\z') {
+            throw 'Expected one Discord session report with fresh proofs for both sites.'
+        }
+    } elseif ($discordTotal -lt (8 + $ordinary)) {
         throw 'Expected at least eight independent media connections in addition to both origins.'
     }
 }
 
-if ($DiscordApplication) {
+if ($DiscordSession) {
+    $trial = '--trial-discord-session'
+} elseif ($DiscordApplication) {
     $trial = '--trial-adaptive-discord'
 } elseif ($BothSites) {
     $trial = '--trial-adaptive-pair'
@@ -682,6 +712,7 @@ try {
             }
             Write-Host $line
         } until ($line -cmatch '^Adaptive desktop ready ([0-9]{1,3}(?:\.[0-9]{1,3}){3})$')
+        if ($DiscordSession) { $sinceReady = [Diagnostics.Stopwatch]::StartNew() }
         $peer = $Matches[1]
         $tail = $client.StandardOutput.ReadToEndAsync()
         if ($PreviewGallery) {
@@ -694,6 +725,7 @@ try {
             if ($DiscordApplication) {
                 Invoke-DiscordApplicationTest $client
                 Invoke-WindowsGallery $client
+                if ($DiscordSession) { Invoke-DiscordSessionRepeat $client $sinceReady }
             }
         } else {
             Invoke-AdaptiveEdge $peer $client $preferred $winners
@@ -709,7 +741,8 @@ try {
             if ($pending.Result) { Write-Host $pending.Result }
         }
         if ($null -eq $tail) { $tail = $client.StandardOutput.ReadToEndAsync() }
-        if (!$client.WaitForExit(60000)) { throw 'Adaptive desktop did not exit. Check adapter cleanup.' }
+        $exitTimeout = if ($DiscordSession) { 115000 } else { 60000 }
+        if (!$client.WaitForExit($exitTimeout)) { throw 'Adaptive desktop did not exit. Check adapter cleanup.' }
         if (!$tail.Wait(5000) -or !$errors.Wait(5000)) { throw 'Adaptive desktop output did not close.' }
         if ($tail.Result) { Write-Host $tail.Result.TrimEnd() }
         if ($errors.Result) { Write-Host $errors.Result.TrimEnd() }
@@ -727,7 +760,7 @@ try {
             throw 'Unexpected adaptive desktop connection counts.'
         }
         if ($WindowsCurl) {
-            Assert-WindowsCurlOwner $reports[0] $errors.Result -DiscordApplication:$DiscordApplication
+            Assert-WindowsCurlOwner $reports[0] $errors.Result -DiscordApplication:$DiscordApplication -DiscordSession:$DiscordSession
         }
         if ($PreviewGallery -and $null -ne $previewConnections) {
             Assert-PreviewOwner $previewConnections $reports[0]

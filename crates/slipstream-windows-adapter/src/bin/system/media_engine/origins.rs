@@ -3,7 +3,7 @@
 use super::{Endpoint, Site};
 use std::{io, net::SocketAddrV4};
 
-#[derive(Default, Debug, Eq, PartialEq)]
+#[derive(Clone, Default, Debug, Eq, PartialEq)]
 pub(crate) struct DiscordOrigins {
     login: Vec<SocketAddrV4>,
     gateway: Vec<SocketAddrV4>,

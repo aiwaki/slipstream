@@ -2,6 +2,13 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[Windows CI f499c8b27](https://github.com/aiwaki/slipstream/actions/runs/49632178311)
+passed including oversized UDP, partial relay failure and driver cleanup.
+The separate [90-second trial](DECISIONS.md#windows-discord-session)
+adds independent proof lifetimes and worker cleanup. Local system tests
+159/159. Check both hosts after expiry on the same adapter. Only the
+internal x64 build has this flag.
+
 [Physical 70](ROUTING_RESEARCH.md#x64-shared-origin) kept both public
 redirects on shared addresses separate from 22 media connections and
 two origins. All 23 files passed. No active adapter left on the PC.

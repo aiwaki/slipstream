@@ -8,7 +8,8 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$to
 if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
 foreach ($name in 'Get-AdaptiveProfileCount', 'Get-PairedDnsRules', 'Assert-PreferredDelivery',
     'Get-WindowsGallery', 'Test-GalleryAsset', 'Assert-PreviewHash', 'Get-PreviewGalleryProof', 'Assert-PreviewOwner',
-    'Assert-WaveTransfer', 'Assert-DiscordApplicationTransfer', 'Assert-WindowsCurlOwner', 'Invoke-PreviewGallerySeries') {
+    'Assert-WaveTransfer', 'Assert-DiscordApplicationTransfer', 'Assert-WindowsCurlOwner', 'Invoke-PreviewGallerySeries',
+    'Invoke-DiscordSessionRepeat') {
     $definition = $ast.Find({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name
@@ -34,7 +35,8 @@ if ((Get-AdaptiveProfileCount) -ne 1 -or
     (Get-AdaptiveProfileCount -BothSites -TwoProfiles -PinCurrentAnswer) -ne 2 -or
     (Get-AdaptiveProfileCount -BothSites -WindowsGallery) -ne 1 -or
     (Get-AdaptiveProfileCount -BothSites -WindowsCurl) -ne 2 -or
-    (Get-AdaptiveProfileCount -BothSites -WindowsCurl -DiscordApplication) -ne 3) {
+    (Get-AdaptiveProfileCount -BothSites -WindowsCurl -DiscordApplication) -ne 3 -or
+    (Get-AdaptiveProfileCount -BothSites -WindowsCurl -DiscordApplication -DiscordSession) -ne 5) {
     throw 'Wrong delivery threshold multiplier.'
 }
 Assert-Rejected { Get-AdaptiveProfileCount -TwoProfiles } '-TwoProfiles requires*'
@@ -50,6 +52,10 @@ Assert-Rejected { Get-AdaptiveProfileCount -BothSites -WindowsGallery -MediaMirr
 Assert-Rejected { Get-AdaptiveProfileCount -BothSites -DiscordApplication } 'Use -DiscordApplication*'
 Assert-Rejected { Get-AdaptiveProfileCount -WindowsCurl -DiscordApplication } 'Use -DiscordApplication*'
 Assert-Rejected { Get-AdaptiveProfileCount -BothSites -WindowsCurl -DiscordApplication -PinCurrentAnswer } 'Use -WindowsCurl*'
+Assert-Rejected { Get-AdaptiveProfileCount -BothSites -WindowsCurl -DiscordSession } 'Use -DiscordSession*'
+Assert-Rejected { Get-AdaptiveProfileCount -BothSites -DiscordApplication -DiscordSession } 'Use -DiscordSession*'
+Assert-Rejected { Get-AdaptiveProfileCount -WindowsCurl -DiscordApplication -DiscordSession } 'Use -DiscordSession*'
+Assert-Rejected { Get-AdaptiveProfileCount -BothSites -WindowsCurl -DiscordApplication -DiscordSession -TwoProfiles } 'Use -WindowsCurl*'
 
 $discovery = '{"url":"wss://gateway.discord.gg"}'
 Assert-DiscordApplicationTransfer login '200 192.0.2.1' $discovery
@@ -83,6 +89,19 @@ foreach ($bad in $six, $eight.Replace('TCP 8','TCP 7'), $eight.Replace('Discord 
 }
 foreach ($bad in '', "$origins`n$origins", $origins.Replace('login 1','login 0'), $origins.Replace('gateway 1','gateway 0')) {
     Assert-Rejected { Assert-WindowsCurlOwner $eight $bad -DiscordApplication } 'Expected one Discord origin*'
+}
+
+$sessionArgs = @{ DiscordApplication = $true; DiscordSession = $true }
+$fourteen = $eight.Replace('8','14')
+$fresh = 'Discord session fresh proofs CDN 1 Mirror 2'
+Assert-WindowsCurlOwner $fourteen "$origins`r`n$fresh`r`n" @sessionArgs
+Assert-WindowsCurlOwner 'Adaptive desktop TCP 20 local 17 Discord 17 Geph 0 relay errors 0' `
+    "$fresh`nDiscord ordinary connections login 2 gateway 3" @sessionArgs
+Assert-Rejected { Assert-WindowsCurlOwner $fourteen "$fresh`nDiscord ordinary connections login 2 gateway 1" @sessionArgs } 'Expected at least twelve*'
+Assert-Rejected { Assert-WindowsCurlOwner $fourteen $fresh @sessionArgs } 'Expected one Discord origin*'
+foreach ($bad in '', "$fresh`n$fresh", $fresh.Replace('CDN 1','CDN 0'), $fresh.Replace('Mirror 2','Mirror 0'),
+    $fresh.Replace('CDN 1','CDN -1'), "$fresh extra") {
+    Assert-Rejected { Assert-WindowsCurlOwner $fourteen "$origins`n$bad" @sessionArgs } 'Expected one Discord session*'
 }
 
 # Both encodings must prove the same full animation on the adapter.
@@ -162,12 +181,14 @@ function New-TestOwner([string]$Failure = '') {
     $fake = [pscustomobject]@{
         HasExited = ($Failure -eq 'before')
         Failure = $Failure
+        ElapsedMilliseconds = 0
         Starts = 0
         Steps = @()
     }
     $fake | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value {
         param([int]$Delay)
         $this.Steps += "wait $Delay"
+        $this.ElapsedMilliseconds += $Delay
         $this.HasExited = $this.Failure -eq 'pause'
         return $this.HasExited
     }
@@ -199,6 +220,23 @@ foreach ($failure in 'before','bad1','close1','pause','bad2','close2') {
     if ($model.Starts -ne $starts) { throw "Unexpected preview launch count on $failure." }
 }
 'Offline repeat preview checks passed.'
+
+# Model the monotonic clock and owner together. The first gallery consumes
+# part of the 40 seconds. An owner exit must prevent all repeat requests.
+function Invoke-OrdinaryWindows($Owner) { $Owner.Steps += 'repeat' }
+foreach ($elapsed in 13000,40000,43000) {
+    $model = New-TestOwner
+    $model.ElapsedMilliseconds = $elapsed
+    Invoke-DiscordSessionRepeat $model $model 6>$null
+    $expected = if ($elapsed -lt 40000) { 'wait 27000,repeat' } else { 'repeat' }
+    if (($model.Steps -join ',') -cne $expected) { throw "Unexpected session repeat at $elapsed ms." }
+}
+foreach ($failure in 'before','pause') {
+    $model = New-TestOwner $failure
+    Assert-Rejected { Invoke-DiscordSessionRepeat $model $model 6>$null } 'Discord session exited*'
+    if ($model.Steps -contains 'repeat') { throw 'Session repeated after owner exit.' }
+}
+'Offline Discord session checks passed.'
 
 $cdn = 'cdn.discordapp.com'
 $mirror = 'media.discordapp.net'

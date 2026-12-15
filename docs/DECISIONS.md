@@ -1,5 +1,31 @@
 # Decisions
 
+<a id="windows-discord-session"></a>
+### 2026-12-16 — Separate Windows Discord continuity check
+
+The private x64 feature adds `--trial-discord-session` for 90 seconds
+on exactly the same four address sets as the [combined check](#windows-discord-application-trial).
+Require the same fresh complete selection before routing. Never extend
+the existing 26-second trial, a 36-second proof or a driver lease.
+Keep ordinary `--start` and the packaged previews unchanged.
+
+For a new transfer after 26 seconds from the matching response, qualify
+that exact name and peer again on demand. Check all four DNS sets and
+the active routes before and after measurement. Replace only that
+peer's proof and use the time the public file finished. Other requests
+for the same peer can use the new result. Confirm the ticket again
+after TCP open, including the adapter deadline and original uplink.
+An admitted connection continues copying data while proofs age.
+Do not replay requests or refresh idle peers in the background.
+
+A separate worker serializes measurements and initial deliveries. Open
+a short-lived owner only when the selected method needs one. A reset
+can cancel a client waiting for the worker. It cannot take away ownership
+of cleanup. Stop and join the worker before adapter teardown and fail
+the check if the driver remains. The diagnostic requests four additional
+APNGs at least 40 seconds after readiness. Require fresh measurements
+for both names, all hashes and normal cleanup.
+
 <a id="windows-discord-application-trial"></a>
 ### 2026-12-16 — Concurrent Windows Discord discovery, gateway and media check
 

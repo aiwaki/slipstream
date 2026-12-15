@@ -1,3 +1,6 @@
+mod session;
+pub(crate) use session::SessionLink;
+
 use super::{driver, observe::Observer, owner::Owner, Decision, Flow, ProbePurpose};
 use crate::{
     media_check::{self, CheckProgress, Site},
@@ -91,15 +94,29 @@ pub(crate) async fn compare(
     .await
 }
 
+// The initial selection sees the original routes. Session probes must
+// verify the complete installed set as well as the physical uplink.
+#[derive(Clone, Copy)]
+struct ProbeRoutes<'a> {
+    base: &'a Baseline,
+    active: Option<u32>,
+}
+impl ProbeRoutes<'_> {
+    fn check(self) -> io::Result<()> {
+        self.base.unchanged(self.active)
+    }
+}
+
 async fn measure(
     dir: &Path,
-    base: &Baseline,
+    routes: ProbeRoutes<'_>,
     peer: SocketAddrV4,
     cancel: &AtomicBool,
     trial: super::Trial,
     purpose: ProbePurpose,
     site: Site,
 ) -> io::Result<Sample> {
+    let base = routes.base;
     let (reservation, source) = base.uplink.reserve_check(peer)?;
     let local = reservation
         .local_addr()?
@@ -164,7 +181,7 @@ async fn measure(
         Ok(sample)
     };
     let transfer = async {
-        base.unchanged(None)?;
+        routes.check()?;
         owner.running()?;
         let open = interruptible(cancel, socket.connect(peer.into()));
         let result = purpose.sample(open, MEDIA_CONNECT, connected).await;
@@ -202,7 +219,7 @@ async fn probe_once(
         Probe::Engine => {
             measure(
                 dir,
-                base,
+                ProbeRoutes { base, active: None },
                 peer,
                 cancel,
                 trial,
@@ -266,6 +283,7 @@ pub(crate) struct Verified {
     // WinDivert's pinned DLL must be unloaded before the next open.
     // Only the initial writes need the lock, not the responses.
     handshake: tokio::sync::Mutex<()>,
+    session: bool,
 }
 pub(crate) struct Lease(Owner);
 
@@ -279,7 +297,7 @@ impl Lease {
 
 async fn select_one(
     dir: &Path,
-    base: &Baseline,
+    routes: ProbeRoutes<'_>,
     peer: SocketAddrV4,
     cancel: &AtomicBool,
     site: Site,
@@ -287,17 +305,17 @@ async fn select_one(
     plan: super::ProbePlan,
 ) -> io::Result<super::Selection> {
     let check = || {
-        let routes = base.unchanged(None);
+        let routes = routes.check();
         let stopped = driver::absent();
         routes?;
         stopped?;
         cancelled(cancel)
     };
     cancelled(cancel)?;
-    base.unchanged(None)?;
+    routes.check()?;
     let started = Instant::now();
     let result = super::choose_with_gate(
-        Box::pin(ordinary(base, peer, cancel, site)),
+        Box::pin(ordinary(routes.base, peer, cancel, site)),
         async |trial| {
             check()?;
             if trial == super::Trial::Flight {
@@ -309,7 +327,7 @@ async fn select_one(
             }
             let result = Box::pin(measure(
                 dir,
-                base,
+                routes,
                 peer,
                 cancel,
                 trial,
@@ -348,6 +366,7 @@ pub(crate) async fn select(
     base: &Baseline,
     endpoints: &[super::Endpoint],
     cancel: &AtomicBool,
+    session: bool,
 ) -> io::Result<(Verified, Option<Lease>)> {
     let peers = super::routes_for(endpoints)?;
     if !base
@@ -369,7 +388,15 @@ pub(crate) async fn select(
         endpoints,
         |(site, peer), plan| {
             // Keep the TLS state off the native x64 entry stack.
-            Box::pin(select_one(dir, base, peer, cancel, site, &active, plan))
+            Box::pin(select_one(
+                dir,
+                ProbeRoutes { base, active: None },
+                peer,
+                cancel,
+                site,
+                &active,
+                plan,
+            ))
         },
         check,
         Instant::now,
@@ -419,7 +446,8 @@ pub(crate) async fn select(
         }
     }
     super::window_deadline(start, Instant::now())?;
-    let lease = if ordinary_only {
+    // Session handshakes use short-lived owners on a separate worker.
+    let lease = if ordinary_only || session {
         None
     } else {
         let mut owner = Owner::start(dir)?;
@@ -433,6 +461,7 @@ pub(crate) async fn select(
             index: base.uplink.index(),
             start,
             handshake: tokio::sync::Mutex::new(()),
+            session,
         },
         lease,
     ))
@@ -444,6 +473,9 @@ impl Verified {
         peer: super::Endpoint,
         uplink: &crate::uplink::Uplink,
     ) -> io::Result<Decision> {
+        if self.session {
+            return Err(io::Error::other("Missing live session admission"));
+        }
         self.strategies
             .admit(peer, self.index, uplink.index(), self.start, Instant::now())
     }
