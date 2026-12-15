@@ -240,6 +240,21 @@ foreach ($transferEvent in 'timeout','error','abort','load','unexpected') {
         throw 'Wrong Edge transfer event or leaked another site or image data.'
     }
 }
+# On timeout the final status and responseText may both be empty.
+# Keep a prior observation, but never treat it as verified delivery.
+foreach ($entry in @(
+    @('body-200-23601','body-200-23601'),
+    @('headers-200-0','headers-200-0'),
+    @('waiting-0-0','waiting-0-0'),
+    @('body-200-0-private','unknown')
+)) {
+    $dom = $good.Replace('data-transfer="load"', ('data-transfer="timeout" data-peak="' + $entry[0] + '"'))
+    $messages = @(Test-SiteDom $dom 0 Mirror 6>&1)
+    if ($messages[-1] -ne $false -or ($messages -join ' ') -cmatch 'private' -or
+        ($messages -join ' ') -cnotmatch ('xhr=timeout peak=' + $entry[1] + ' ')) {
+        throw 'Incorrect XHR progress or successful verdict on a timeout.'
+    }
+}
 'Offline Edge gallery diagnostics and proof checks passed.'
 
 # The executable launcher is deliberately not loaded from the trial.

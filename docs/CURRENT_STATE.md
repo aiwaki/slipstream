@@ -2,6 +2,13 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[Paired x64 trial 107](ROUTING_RESEARCH.md#x64-media-same-window) with
+system code `71ab45948` failed overall. In one window ordinary Edge
+decoded 13/29. Only the disposable profile given freshly verified
+answers decoded 29/29. The first CDN request timed out without visible
+headers. Seven unmatched outer ECH connections reset before a reply.
+No zapret. Verified route, adapter, test files and settings cleanup.
+
 [Physical Windows x64, 103–105](ROUTING_RESEARCH.md#x64-media-visible-names).
 Same system binary, no zapret, Geph routing or address pins. Browser
 Preview twice rendered 58/58 images with four verified animations per
@@ -14,12 +21,10 @@ files were removed and the independent post-check was clean.
 passed 114 browser, 13 session and 183 system tests, both driver
 cleanup paths and offline gallery checks. [Disposable measurements](ROUTING_RESEARCH.md#x64-disposable-probe)
 now release incomplete transfers consistently. Physical x64 passed
-18 loopback tests including UDP and cancellation. No live route trial
-with this later binary yet. The ordinary installer is unchanged.
+18 loopback tests including UDP and cancellation. The installer is unchanged.
 
-Next, distinguish browser-visible names from client traffic without
-inferring a hidden destination from an IP. Compare only verified
-per-origin delivery. Do not repeat 105 on unchanged settings.
+Next, use the verified per-name path for clients that expose their
+destination to Slipstream. Never infer a hidden name from a shared IP.
 Keep the installed Discord UI check separate from public galleries.
 Leave any account prompts to the user.
 

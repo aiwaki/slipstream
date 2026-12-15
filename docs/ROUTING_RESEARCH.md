@@ -1,5 +1,38 @@
 # Routing Research Notes
 
+<a id="x64-media-same-window"></a>
+## Windows · Two Edge profiles during the same media trial
+
+On December 16, trial 107 started two disposable x64 Edge profiles together.
+The first used normal resolution. Only the second used one currently verified
+address per name in its own process. Both used the same two public galleries,
+26 s Wintun window and system binary from `71ab45948`
+(SHA-256 `74ba1ce445a4372f0629d379822c91e5c44387a4203a6efbbf22e8d79d43efc5`).
+No zapret, separate proxy or Geph route. This mixed control is a failed
+trial, not a qualification of either two-profile mode.
+
+| Resolution | CDN | Mirror | Animation progress at the CDN |
+|---|---|---|---|
+| Ordinary | 0/16 | 13/13 | timeout, no headers or bytes observed by XHR |
+| Verified per name | 16/16 | 13/13 | HTTP 200 and all 471,047 bytes |
+
+All three successful animations matched SHA-256 and 25 frame checks.
+The two mirror transfers finished on different peers. Across both profiles
+the relay counted 21 exact TLS names and seven unmatched outer names with
+ECH. All seven reset before a reply. These aggregate counters cannot
+identify the encrypted destination or assign an individual socket to a
+profile. Address selection and the browser's TLS behaviour can both vary
+when overriding resolution. Preserve the original peer for unknown names.
+
+Do not equate a zero XHR status at timeout with the earlier 24 KB stall.
+The page now records the highest observed progress before terminal events.
+The offline check kept `body-200-23601` after a timeout. No partial proof
+replaces the size, digest or decoding checks. The adapter was removed,
+original routes verified, settings digest unchanged, all test files removed
+and the independent post-check clean. See local `continuity/compare-origins107.log`,
+`cleanup-origins107.log`, `post107.log`, `off107{red,green}.log` and `peak107.cjs`.
+The installed Discord app and ordinary system activation remain separate.
+
 <a id="x64-disposable-probe"></a>
 ## Windows · Closing a cancelled or incomplete public measurement
 

@@ -198,6 +198,12 @@ can pass while the same system binary fails in ordinary Edge.
 | `no-source` on the animation | The page had not assigned the local blob. Check the request outcome and length first. |
 | `xhr=timeout` | The animation request exceeded 12 seconds. A zero status alone is ambiguous. |
 
+On an animation failure, `peak=body-200-23601` means XHR observed HTTP
+200 and at least 23,601 bytes before the request ended. A timeout can
+clear the final status and body. `waiting-0-0` means no headers or bytes
+were visible to XHR. `unknown` means no usable event was recorded. These
+are browser observations only. Compare [the two origins separately](ROUTING_RESEARCH.md#x64-media-same-window).
+
 Require the file digest and all 25 frames even on `xhr=load`. A first
 gallery failure stops the second profile and the late downloads. Keep
 those results untested. See [the x64 example](ROUTING_RESEARCH.md#x64-edge-image-state).

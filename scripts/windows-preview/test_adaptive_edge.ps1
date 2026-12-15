@@ -579,6 +579,23 @@ function untilDecoded(task, paired = false) {
     task.finally(() => { pending = false; });
 }
 
+// XHR can clear status and responseText on error. Preserve only the
+// furthest stage, observed status and largest download progress event.
+// These are browser observations, never inputs to the image proof.
+function observePack(png, pack) {
+    let phase = "waiting", status = 0, loaded = 0;
+    function sample(event) {
+        if (png.readyState >= 2 && png.status) status = png.status;
+        if (Number.isSafeInteger(event.loaded)) loaded = Math.max(loaded, event.loaded);
+        if (png.readyState === 3 || loaded > 0) phase = "body";
+        else if (status && phase === "waiting") phase = "headers";
+        pack.dataset.peak = phase + "-" + status + "-" + loaded;
+    }
+    for (const name of ["loadstart", "readystatechange", "progress", "loadend"]) {
+        png.addEventListener(name, sample);
+    }
+}
+
 // A partial APNG may fire onload. Both proofs must use the rendered bytes.
 async function verifyPack(png, pack, proof) {
     proof.proof = "http-" + png.status + "-bytes-" + png.responseText.length;
@@ -606,6 +623,7 @@ if (sites.length) {
         png.open("GET", pack.dataset.src, true);
         png.overrideMimeType("text/plain; charset=x-user-defined");
         png.timeout = 12000;
+        observePack(png, pack);
         // A status of zero alone cannot distinguish a timeout from an error.
         for (const event of ["load", "error", "timeout", "abort"]) {
             png.addEventListener(event, () => { pack.dataset.transfer = event; });
@@ -619,6 +637,7 @@ if (sites.length) {
     const png = new XMLHttpRequest();
     png.open("GET", pack.dataset.src, false);
     png.overrideMimeType("text/plain; charset=x-user-defined");
+    observePack(png, pack);
     try { png.send(); pack.dataset.transfer = "load"; }
     catch (error) { pack.dataset.transfer = "error"; throw error; }
     untilDecoded(verifyPack(png, pack, document.body.dataset));
@@ -673,7 +692,9 @@ function Test-SiteDom {
     if (!$passed) {
         if ($AvatarCount -or !$avatars.Complete) { Write-Host "$prefix $($avatars.Report)" }
         Write-Host "$prefix $($thumbs.Report)"
-        Write-Host "$prefix $($pack.Report) xhr=$transfer"
+        $peak = [regex]::Match($Dom, '<img data-kind="pack"[^>]* data-peak="((?:waiting|headers|body)-[0-9]{1,3}-[0-9]{1,16})"').Groups[1].Value
+        if (!$peak) { $peak = 'unknown' }
+        Write-Host "$prefix $($pack.Report) xhr=$transfer peak=$peak"
     }
     return $passed
 }
