@@ -37,7 +37,7 @@ impl Ticket {
         if self.index == 0 || now >= self.deadline {
             return Err(io::Error::other("Inactive Discord media session"));
         }
-        now.checked_duration_since(self.completed_at)
+        super::elapsed_since(self.completed_at, now)
             .ok_or_else(|| io::Error::other("Future Discord media proof"))
     }
 

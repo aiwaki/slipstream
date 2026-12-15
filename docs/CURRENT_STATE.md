@@ -2,6 +2,13 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[Physical 71](ROUTING_RESEARCH.md#x64-discord-continuity) passed all 27
+public media downloads including both refreshes after 40 s. One gateway
+partial record timed out at 20,183 bytes. The client closed with 1006.
+[Windows CI d7c2a72e3](https://github.com/aiwaki/slipstream/actions/runs/49633638730)
+failed on sub-tick future timestamps. Recheck strict timestamp ordering,
+driver cleanup and the gateway progress window on x64.
+
 [Windows CI f499c8b27](https://github.com/aiwaki/slipstream/actions/runs/49632178311)
 passed including oversized UDP, partial relay failure and driver cleanup.
 The separate [90-second trial](DECISIONS.md#windows-discord-session)

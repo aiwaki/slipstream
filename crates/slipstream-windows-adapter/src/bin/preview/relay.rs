@@ -36,7 +36,7 @@ const MAX_HEADER: usize = 16 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 const RECORD_GAP: Duration = Duration::from_secs(12);
 const DISCORD_START_RECORD_GAP: Duration = Duration::from_secs(3);
-const MEDIA_PROGRESS_GAP: Duration = Duration::from_secs(5);
+const DISCORD_PROGRESS_GAP: Duration = Duration::from_secs(5);
 const LOCAL_HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Default, serde::Serialize)]
@@ -1004,7 +1004,7 @@ fn pace_header(policy: &RoutePolicyResult, cap: usize, framed_len: usize) -> boo
 }
 
 // Cold Discord connections should fail fast. After a full record's worth
-// of delivered data, allow a little more time for a media read to resume.
+// of delivered data, give media and compressed gateway replies extra time.
 // A partial record alone never earns this allowance. There is no gap
 // timer between records, including on an idle WebSocket.
 fn record_gap(policy: &RoutePolicyResult, data: &records::Downstream) -> Option<Duration> {
@@ -1015,8 +1015,10 @@ fn record_gap(policy: &RoutePolicyResult, data: &records::Downstream) -> Option<
         && policy.service_group == ServiceGroup::Discord
         && data.bytes <= 32 * 1024
     {
-        if discord_asset(policy) && data.progress_bytes() >= 16 * 1024 {
-            return Some(MEDIA_PROGRESS_GAP);
+        if (discord_asset(policy) || policy.host == "gateway.discord.gg")
+            && data.progress_bytes() >= 16 * 1024
+        {
+            return Some(DISCORD_PROGRESS_GAP);
         }
         return Some(DISCORD_START_RECORD_GAP);
     }

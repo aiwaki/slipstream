@@ -1,5 +1,35 @@
 # Routing Research Notes
 
+<a id="x64-discord-continuity"></a>
+## Windows · Discord session across a proof refresh, December 16
+
+Physical x64 run 71, 00:58:26–01:00:06 Asia/Yekaterinburg. The internal
+binary SHA-256 was `4b0b8f113027a8f7719d9ac13b568e912c28e8dbe5aeb669f8aa97788adfa4ba`.
+Selection took 5,952 ms. Both public origin controls and all 27 media
+downloads passed, including 17 simultaneous files and four more APNGs
+at +40,008 ms. Both media hosts needed and obtained a new proof. No
+zapret or Geph. All 20 routes were restored and the scratch folder
+removed. See `compare-origins71.log` and `cleanup-origins71.log` in the
+adapter's `target/dist/system-preview/media018/engine-native/continuity`.
+
+**Overall failure.** The installed client connected at 00:59:20 and
+closed with code 1006 at 00:59:24, well before teardown. The only relay
+failure was a gateway timer inside a TLS record. Of 20,183 bytes delivered,
+18,759 ended at a record boundary. The relay waited three seconds on the
+next read. This identifies where the relay gave up. It does not identify
+the source or duration of the interruption. No client payload was collected.
+
+A synthetic test with those byte counts and a 3.5 s pause reproduced the
+failure in 3.01 s. The change gives this exact gateway the existing
+five-second progress window. Test permanent silence and a complete idle
+record alongside the delayed tail. A later successful client connection
+alone cannot prove that the original stall would have ended within 5 s.
+
+[Windows CI for d7c2a72e3](https://github.com/aiwaki/slipstream/actions/runs/49633638730)
+failed two clock assertions before lifecycle checks. On Windows the
+duration calculation accepted a timestamp 1 ns ahead. Check ordering
+directly for both startup and refresh. Keep the 1 ns test cases.
+
 <a id="x64-shared-origin"></a>
 ## Windows · Different names sharing active addresses, December 16
 

@@ -365,6 +365,14 @@ choose different addresses. Use fresh TCP and TLS sessions for each request
 and check routes before and after each. A pass requires four complete
 HTTP 200 responses of 471,047 bytes with the expected SHA-256.
 
+### 2026-12-16 — Windows Discord gateway progress
+
+After [run 71](ROUTING_RESEARCH.md#x64-discord-continuity), apply the
+same five-second read window below to the exact local Discord host
+`gateway.discord.gg` after 16 KiB of complete records. Do not classify
+this origin as media or change its routes. Cold starts, login, updates
+and silence between complete records retain their existing limits.
+
 ### 2026-12-14 — Windows Discord media read timeout
 
 Both Windows previews use the [tested read timeout](ROUTING_RESEARCH.md#media-record-resume)

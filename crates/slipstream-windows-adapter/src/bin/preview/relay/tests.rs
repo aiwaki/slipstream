@@ -980,7 +980,7 @@ async fn discord_stalled_record_expires_but_idle_websocket_survives() {
 async fn media_read_still_expires_inside_a_record_after_progress() {
     let mut record = vec![23, 3, 3, 0x3f, 0xfb];
     record.resize(16 * 1024, 0);
-    check_record_stall("media.discordapp.net", MEDIA_PROGRESS_GAP, &record).await;
+    check_record_stall("media.discordapp.net", DISCORD_PROGRESS_GAP, &record).await;
 }
 
 #[tokio::test]
@@ -1570,7 +1570,7 @@ async fn media_retry_on_close_observes_a_mid_record_timeout() {
         peers: &mut peers,
     });
     let client = tokio::io::join(reader, &mut received);
-    timeout(MEDIA_PROGRESS_GAP + Duration::from_secs(3), async {
+    timeout(DISCORD_PROGRESS_GAP + Duration::from_secs(3), async {
         tokio::join!(s.relay_tls(client, outbound, &policy), async {
             let mut request = Vec::new();
             server.read_to_end(&mut request).await.unwrap();
@@ -2488,13 +2488,17 @@ async fn media_batch_delivers_buffered_data_before_a_read_error() {
 }
 
 #[test]
-fn media_grace_requires_completed_records_and_the_local_asset_policy() {
+fn reply_grace_requires_completed_records_and_an_exact_local_host() {
     let s = session();
     let mut data = records::Downstream::default();
     let mut record = vec![23, 3, 3, 0x40, 0];
     record.resize(16 * 1024, 0);
     data.record(&record); // still missing the final five bytes of this record
-    for host in ["cdn.discordapp.com", "media.discordapp.net"] {
+    for host in [
+        "cdn.discordapp.com",
+        "media.discordapp.net",
+        "gateway.discord.gg",
+    ] {
         assert_eq!(
             record_gap(&s.classify(host).unwrap(), &data),
             Some(DISCORD_START_RECORD_GAP)
@@ -2506,13 +2510,17 @@ fn media_grace_requires_completed_records_and_the_local_asset_policy() {
         None
     );
     data.record(&[23]);
-    for host in ["cdn.discordapp.com", "media.discordapp.net"] {
+    for host in [
+        "cdn.discordapp.com",
+        "media.discordapp.net",
+        "gateway.discord.gg",
+    ] {
         let mut policy = s.classify(host).unwrap();
-        assert_eq!(record_gap(&policy, &data), Some(MEDIA_PROGRESS_GAP));
+        assert_eq!(record_gap(&policy, &data), Some(DISCORD_PROGRESS_GAP));
         policy.route_class = RouteClass::DirectFirst;
         assert_eq!(record_gap(&policy, &data), Some(RECORD_GAP));
     }
-    for host in ["discord.com", "gateway.discord.gg", "updates.discord.com"] {
+    for host in ["discord.com", "discord.gg", "updates.discord.com"] {
         assert_eq!(
             record_gap(&s.classify(host).unwrap(), &data),
             Some(DISCORD_START_RECORD_GAP)
@@ -2557,4 +2565,46 @@ async fn discord_media_resumes_after_a_brief_gap_in_a_large_reply() {
     assert_eq!(boundary, (16389 * 29, true));
     assert_eq!(header, boundary);
     assert_eq!(body, boundary);
+}
+
+// Reproduce the exact progress counters of the first 90 s x64 check.
+// Only the lengths matter. Use synthetic bytes, never a captured payload.
+#[tokio::test]
+async fn gateway_partial_record_can_resume_at_20183_but_a_permanent_stall_expires() {
+    let policy = session().classify("gateway.discord.gg").unwrap();
+    let frame = |size: usize| {
+        let [hi, lo] = u16::try_from(size - 5).unwrap().to_be_bytes();
+        let mut data = vec![23, 3, 3, hi, lo];
+        data.resize(size, 0x61);
+        data
+    };
+    let complete = [frame(16389), frame(2370)].concat();
+    let wire = [complete.clone(), frame(4096)].concat();
+    let (mut upstream, reader) = tokio::io::duplex(32768);
+    let mut output = Vec::new();
+    let mut data = records::Downstream::default();
+    let relay = pump(
+        reader,
+        &mut output,
+        PumpStart::Immediate,
+        |chunk| {
+            data.record(chunk);
+            record_gap(&policy, &data)
+        },
+        |failed| assert!(!failed),
+    );
+    let server = async {
+        upstream.write_all(&wire[..20183]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(3500)).await;
+        upstream.write_all(&wire[20183..]).await.unwrap();
+        upstream.shutdown().await.unwrap();
+    };
+    let (result, _, _) = tokio::join!(
+        relay,
+        server,
+        check_record_stall("gateway.discord.gg", DISCORD_PROGRESS_GAP, &complete)
+    );
+    result.unwrap();
+    assert_eq!(output, wire);
+    assert_eq!(record_gap(&policy, &data), None);
 }

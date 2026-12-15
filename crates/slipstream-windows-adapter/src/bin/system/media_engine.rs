@@ -350,9 +350,7 @@ impl Strategies {
         now: Instant,
     ) -> io::Result<Decision> {
         if current_index != selected_index
-            || now
-                .checked_duration_since(oldest)
-                .is_none_or(|age| age >= SELECTION_LIFETIME)
+            || elapsed_since(oldest, now).is_none_or(|age| age >= SELECTION_LIFETIME)
         {
             return Err(io::Error::other("Expired or mismatched media result"));
         }
@@ -604,10 +602,16 @@ const SELECTION_LIFETIME: Duration = Duration::from_secs(36);
 
 const TRIAL_WINDOW: Duration = Duration::from_secs(26);
 
+// Windows can round a sub-tick clock reversal to zero elapsed time.
+// Check ordering before using a duration to admit a new transfer.
+fn elapsed_since(start: Instant, now: Instant) -> Option<Duration> {
+    (now >= start).then(|| now.duration_since(start))
+}
+
 // A verified ordinary transfer and one using an alternative have the
 // same validity. Allow the full window only while every proof covers it.
 fn remaining_setup(first: Instant, now: Instant) -> io::Result<Duration> {
-    now.checked_duration_since(first)
+    elapsed_since(first, now)
         .and_then(|age| (SELECTION_LIFETIME - TRIAL_WINDOW).checked_sub(age))
         .filter(|remaining| !remaining.is_zero())
         .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Expired public media selection"))
@@ -716,8 +720,7 @@ pub(super) async fn application_idle<T>(
     poll_idle(
         check,
         || {
-            now()
-                .checked_duration_since(start)
+            elapsed_since(start, now())
                 .and_then(|elapsed| APPLICATION_PREFLIGHT.checked_sub(elapsed))
                 .filter(|remaining| !remaining.is_zero())
                 .ok_or_else(|| {
@@ -915,6 +918,9 @@ mod tests {
             assert!(choices.admit(peer, 3, 4, start, start).is_err());
             assert!(choices.admit(peer, 3, 3, last, start).is_err());
             assert!(choices
+                .admit(peer, 3, 3, start + Duration::from_nanos(1), start)
+                .is_err());
+            assert!(choices
                 .admit(peer, 3, 3, start, start + SELECTION_LIFETIME)
                 .is_err());
         }
@@ -1040,6 +1046,7 @@ mod tests {
         );
         assert!(remaining_setup(first, limit).is_err());
         assert!(remaining_setup(limit, first).is_err());
+        assert!(remaining_setup(first + Duration::from_nanos(1), first).is_err());
         let tick = std::cell::Cell::new(0);
         let mut calls = 0;
         let error = wait_idle(
