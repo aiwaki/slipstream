@@ -187,6 +187,14 @@ verified APNG pairs, exactly six local Discord connections, zero Geph
 connections or relay errors, and verified route cleanup. The step must
 finish successfully. A hash printed before cleanup is insufficient.
 
+For Edge, select `pair_client=edge` with the same switch. On the same
+runner, first check three avatars, Wave and a full animated sticker in a
+temporary Edge profile before starting the adapter. Then require both
+galleries in each of two new profiles through the trial, with ordinary
+DNS. Both steps must pass. Check the per-site counters and route cleanup
+even if the direct fixture fails. These checks do not exercise installed
+Discord or a user's own connection.
+
 ### DNS, partial pages and HTTP403 are different failure stages
 
 | Observed symptom | Decisive evidence | Limit of the conclusion |

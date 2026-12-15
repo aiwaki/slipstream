@@ -1,5 +1,21 @@
 # Routing Research Notes
 
+<a id="x64-hosted-pair"></a>
+## Windows · Public Discord controls on a second uplink, December 15
+
+[Windows x64, 1cba84380](https://github.com/aiwaki/slipstream/actions/runs/49619629121)
+chose Relay on all ten addresses in 1,097 ms. Windows curl verified both
+Wave encodings (173,015 bytes after decoding) and two 471,047-byte
+responses per site. Six connections used Wintun, all classified as local
+Discord. Zero Geph connections or relay errors. The owner exited and
+verified restoration of the original routes. This only covers that uplink.
+
+A one-bit change at offset 235,523 of the APNG kept the size, dimensions
+and SHA-256 of all 25 decoded alpha planes in a local Chrome test. The
+file hash changed. The ordinary Edge smoke check now requires both
+hashes on the same response, plus a separate Wave digest. Its offline
+cases include a poster-only result and the changed file digest.
+
 <a id="x64-media-late-owner"></a>
 ## Windows · Concurrent downloads and client resets, December 15
 

@@ -103,8 +103,9 @@ Both sticker transfers must finish and decode to identical bytes. The
 check fails if a download stops after a 200 response or takes a different
 route. Add `-DiscordEdge` to the trial to load three public avatars and
 the same animation together in a fresh headless Edge profile. Edge must
-also receive the full 471,047-byte pack sticker through its final PNG
-chunk and decode it. Use both switches to include curl's source check.
+also render the 471,047-byte pack sticker. The test checks SHA-256 for
+both sticker files and the decoded alpha planes of all 25 APNG frames.
+Use both switches to include curl's source check.
 
 Run `-Trial -DiscordThumbnails` separately to compare twelve concurrent
 public sticker previews in two temporary Edge profiles. One uses normal

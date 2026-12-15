@@ -7,8 +7,9 @@ passed 104 browser and 150 system tests (14 ignored) and both driver cleanup
 checks. [Parallel downloads and resets](ROUTING_RESEARCH.md#x64-media-late-owner)
 passed both arrival orders and 12 local stress rounds. Physical checks 59–61
 are staged locally only. No desktop or stock Edge acceptance yet.
-A separate opt-in [two-site Windows control](TROUBLESHOOTING.md#windows-paired-gallery)
-uses the same six public downloads on a disposable runner. Result pending.
+[Hosted Windows curl](https://github.com/aiwaki/slipstream/actions/runs/49619629121)
+verified [all six downloads](ROUTING_RESEARCH.md#x64-hosted-pair) with Relay.
+Next compare two ordinary Edge profiles on hosted Windows.
 
 [Windows x64, d77a29f1c](https://github.com/aiwaki/slipstream/actions/runs/49614142133)
 passed 150 system and 99 browser tests (14 ignored), Wave assertions

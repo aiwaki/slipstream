@@ -1,11 +1,26 @@
-# Offline PowerShell checks. Load individual functions only. No browser,
-# adapter, elevation, filesystem mutation or network access is required.
+# Offline by default. -PublicEdge runs just the browser fixture directly,
+# before any adapter trial, using a disposable profile and public assets.
+param([switch]$PublicEdge)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $file = Join-Path $PSScriptRoot 'system-smoke.ps1'
 $tokens = $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
+$packSticker = 'stickers/781291131828699156.png'
+if ($PublicEdge) {
+    foreach ($name in 'Invoke-SlipstreamEdgeFixture','Test-SlipstreamDiscordEdge') {
+        $definition = $ast.Find({
+            param($node)
+            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+                $node.Name -eq $name
+        }, $false)
+        Set-Item -Path "Function:$name" -Value $definition.Body.GetScriptBlock()
+    }
+    Test-SlipstreamDiscordEdge
+    return
+}
+
 $function = $ast.Find({
     param($node)
     $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
@@ -42,6 +57,38 @@ foreach ($case in 'complete','partial','comparison','timeout') {
     }
 }
 'Offline Edge thumbnail comparisons passed.'
+
+$edgeCheck = $ast.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -eq 'Test-SlipstreamDiscordEdge'
+}, $false).Body.GetScriptBlock()
+function Invoke-SlipstreamEdgeFixture([string]$Html, [switch]$DisableHttp2) {
+    if ($DisableHttp2 -or !$Html.Contains($packSticker)) { throw 'Unexpected Edge fixture.' }
+    return $edgeDom
+}
+$waveHash = 'de893a35a69a958d7b16e0fcd253001bcfab8f9e81bcf8559181b63be1a909d8'
+$fileHash = '3e8aec79eb0b30189b134dda40c227b64eb18cc0663e70dd9057c11885eebf4c'
+$frameHash = '0248073b647fc6c9e44fb7aba5d7832e228118e553a9e11a434fe8a57ab90811'
+$images = '<img alt="256x256">' * 3 + '<img id="pack" src="blob:test" alt="320x320">'
+$complete = '<body data-wave="{0}" data-apng="{1}" data-frames="{2}">' -f $waveHash,$fileHash,$frameHash
+foreach ($case in 'complete','poster','corrupt','frames','pending','wave','dimensions','avatar') {
+    $edgeDom = $complete + $images
+    switch ($case) {
+        'poster' { $edgeDom = '<body id="wave-173015">' + $images }
+        # Flipping one bit halfway through the APNG can leave all 25 alpha planes intact.
+        'corrupt' { $edgeDom = $edgeDom.Replace($fileHash, '7cb2b89fab2a72bb46f3b5f3b979caf7dc825e0494b364c716c1020b16bd41f7') }
+        'frames' { $edgeDom = $edgeDom.Replace($frameHash, $fileHash) }
+        'pending' { $edgeDom = $edgeDom.Replace($frameHash, 'pending') }
+        'wave' { $edgeDom = $edgeDom.Replace($waveHash, $fileHash) }
+        'dimensions' { $edgeDom = $edgeDom.Replace('320x320', '320x319') }
+        'avatar' { $edgeDom = $edgeDom.Replace('256x256', 'pending') }
+    }
+    $failed = $false
+    try { $null = & $edgeCheck } catch { $failed = $true }
+    if ($failed -ne ($case -ne 'complete')) { throw "Incorrect Discord Edge verdict for $case." }
+}
+'Offline Edge file and frame checks passed.'
 
 $reference = $ast.Find({
     param($node)

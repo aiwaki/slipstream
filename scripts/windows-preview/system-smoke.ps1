@@ -202,82 +202,124 @@ function Invoke-SlipstreamEdgeFixture([string]$Html, [switch]$DisableHttp2) {
     $null = New-Item -ItemType Directory -Path $root
     try {
         $page = Join-Path $root 'media.html'
-        $output = Join-Path $root 'dom.txt'
         [IO.File]::WriteAllText($page, $Html)
         $options = @("--user-data-dir=""$root\profile""", '--no-first-run', '--no-default-browser-check',
             '--disable-background-mode', '--disable-background-networking', '--disable-sync',
             '--headless=new', '--dump-dom', '--timeout=13000')
         if ($DisableHttp2) { $options += '--disable-http2' }
         $options += ([Uri]::new($page)).AbsoluteUri
-        $browser = Start-Process -FilePath $edge -ArgumentList $options -PassThru `
-            -RedirectStandardOutput $output -RedirectStandardError (Join-Path $root 'stderr.txt')
-        if (!$browser.WaitForExit(22000)) {
-            $browser.Kill()
-            throw 'Edge media check timed out.'
-        }
-        $browser.WaitForExit()
-        # Windows PowerShell may still own the redirected file after Edge exits.
-        for ($read = 0; ; $read++) {
-            try { $dom = [IO.File]::ReadAllText($output); break }
-            catch [IO.IOException] {
-                if ($read -ge 20) { throw }
-                Start-Sleep -Milliseconds 100
+        $start = [Diagnostics.ProcessStartInfo]::new($edge, ($options -join ' '))
+        $start.UseShellExecute = $false
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $browser = [Diagnostics.Process]::Start($start)
+        try {
+            $output = $browser.StandardOutput.ReadToEndAsync()
+            $diagnostics = $browser.StandardError.ReadToEndAsync()
+            if (!$browser.WaitForExit(22000)) { throw 'Edge media check timed out.' }
+            $streams = [Threading.Tasks.Task[]]@($output, $diagnostics)
+            if ($browser.ExitCode -ne 0 -or ![Threading.Tasks.Task]::WaitAll($streams, 2000)) {
+                throw "Edge did not finish its DOM dump (exit $($browser.ExitCode))."
             }
+            return $output.Result
+        } finally {
+            try {
+                if (!$browser.HasExited) {
+                    $browser.Kill()
+                    if (!$browser.WaitForExit(2000)) { throw 'Temporary Edge process did not exit.' }
+                }
+            } finally { $browser.Dispose() }
         }
-        return $dom
     } finally {
         # Edge can hold the fresh profile open briefly while its helpers exit.
         for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath $root); $i++) {
             Remove-Item -LiteralPath $root -Force -Recurse -ErrorAction SilentlyContinue
             if (Test-Path -LiteralPath $root) { Start-Sleep -Milliseconds 150 }
         }
-        if (Test-Path -LiteralPath $root) { Write-Warning "Temporary Edge profile remains in $root" }
+        if (Test-Path -LiteralPath $root) { throw 'Temporary Edge profile cleanup failed.' }
     }
 }
 
 function Test-SlipstreamDiscordEdge {
-    $html = '<body id="waiting">'
+    $html = '<body data-wave="pending" data-apng="pending" data-frames="pending">'
     foreach ($n in 0,1,2) {
         $html += "<img src='https://cdn.discordapp.com/embed/avatars/$n.png' onload='this.alt=this.naturalWidth+&quot;x&quot;+this.naturalHeight'>"
     }
     $html += "<img id='pack' data-src='https://cdn.discordapp.com/$packSticker' onload='this.alt=this.naturalWidth+&quot;x&quot;+this.naturalHeight'>"
-    # A synchronous public request keeps dump-dom from completing before
-    # the animation has been parsed. The outer process deadline still applies.
     $html += @'
 <script>
-const wave = new XMLHttpRequest();
-wave.open("GET", "https://cdn.discordapp.com/stickers/749054660769218631.json", false);
-wave.send();
-const animation = JSON.parse(wave.responseText);
-if (wave.status === 200 && animation.layers.length && animation.op > animation.ip) {
-    document.body.id = "wave-" + new TextEncoder().encode(wave.responseText).length;
+const proof = document.body.dataset;
+async function digest(data) {
+    const hash = await crypto.subtle.digest("SHA-256", data);
+    return Array.from(new Uint8Array(hash), x => x.toString(16).padStart(2, "0")).join("");
 }
-</script>
-<script>
-// Edge fires load for a truncated first frame. Check the same bytes we
-// render. Synchronous window XHR needs a one-byte charset for binary data.
-const pack = document.getElementById("pack");
-const png = new XMLHttpRequest();
-png.open("GET", pack.dataset.src, false);
-png.overrideMimeType("text/plain; charset=x-user-defined");
-png.send();
-if (png.status === 200 && png.responseText.length === 471047) {
-    const bytes = Uint8Array.from(png.responseText, c => c.charCodeAt(0));
-    const end = [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130];
-    if (end.every((byte, i) => byte === bytes[bytes.length - end.length + i])) {
-        pack.src = URL.createObjectURL(new Blob([bytes], {type: "image/png"}));
+async function asset(url, size) {
+    const reply = await fetch(url, {credentials:"omit", redirect:"error"});
+    if (reply.status !== 200) throw Error("HTTP status");
+    const bytes = new Uint8Array(await reply.arrayBuffer());
+    if (bytes.length !== size) throw Error("length");
+    return bytes;
+}
+async function wave() {
+    const bytes = await asset("https://cdn.discordapp.com/stickers/749054660769218631.json", 173015);
+    const animation = JSON.parse(new TextDecoder().decode(bytes));
+    if (animation.layers.length && animation.op > animation.ip) proof.wave = await digest(bytes);
+}
+async function sticker() {
+    const pack = document.getElementById("pack");
+    const bytes = await asset(pack.dataset.src, 471047);
+    // The displayed image, file hash and decoded frames share one response.
+    pack.src = URL.createObjectURL(new Blob([bytes], {type:"image/png"}));
+    proof.apng = await digest(bytes);
+    const decoder = new ImageDecoder({type:"image/png", data:bytes, preferAnimation:true});
+    try {
+        await decoder.tracks.ready;
+        await decoder.completed;
+        const track = decoder.tracks.selectedTrack;
+        if (!track.animated || track.frameCount !== 25) return;
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = 320;
+        const ctx = canvas.getContext("2d", {willReadFrequently:true});
+        ctx.globalCompositeOperation = "copy";
+        const alpha = new Uint8Array(25 * 320 * 320);
+        let cursor = 0;
+        for (let frameIndex = 0; frameIndex < 25; ++frameIndex) {
+            const {image, complete} = await decoder.decode({frameIndex, completeFramesOnly:true});
+            try {
+                if (!complete || image.displayWidth !== 320 || image.displayHeight !== 320) return;
+                ctx.drawImage(image, 0, 0);
+            } finally { image.close(); }
+            const rgba = ctx.getImageData(0, 0, 320, 320).data;
+            for (let i = 3; i < rgba.length; i += 4) alpha[cursor++] = rgba[i];
+        }
+        proof.frames = await digest(alpha);
+    } finally { decoder.close(); }
+}
+// Keep --dump-dom waiting for asynchronous decodes without another HTTP request.
+const barrier = new Image();
+const deadline = performance.now() + 12500;
+let pending = true, step = 0;
+function tick() {
+    if (pending && performance.now() < deadline) {
+        barrier.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==#" + (++step);
     }
 }
+barrier.onload = tick;
+tick();
+Promise.allSettled([wave(), sticker()]).then(() => { pending = false; });
 </script>
 '@
     $dom = Invoke-SlipstreamEdgeFixture -Html $html
     $images = [regex]::Matches($dom, 'alt="256x256"').Count
-    $apng = $dom.Contains('alt="320x320"')
-    $wave = [regex]::Match($dom, '<body id="wave-([1-9][0-9]*)"')
-    if ($images -ne 3 -or !$apng -or !$wave.Success) {
-        throw "Edge decoded $images/3 avatars, APNG=$apng, parsed Wave=$($wave.Success)."
+    $proof = [regex]::Match($dom, '<body data-wave="([^"]*)" data-apng="([^"]*)" data-frames="([^"]*)"')
+    $wave = $proof.Groups[1].Value -ceq 'de893a35a69a958d7b16e0fcd253001bcfab8f9e81bcf8559181b63be1a909d8'
+    $apng = $proof.Groups[2].Value -ceq '3e8aec79eb0b30189b134dda40c227b64eb18cc0663e70dd9057c11885eebf4c'
+    $frames = $proof.Groups[3].Value -ceq '0248073b647fc6c9e44fb7aba5d7832e228118e553a9e11a434fe8a57ab90811'
+    $rendered = $dom -cmatch '<img id="pack"[^>]* alt="320x320"'
+    if ($images -ne 3 -or !$rendered -or !$apng -or !$frames -or !$wave) {
+        throw "Edge decoded $images/3 avatars, rendered=$rendered, APNG=$apng, frames=$frames, Wave=$wave."
     }
-    "Edge decoded 3/3 avatars and the 320x320 APNG, and parsed Wave ($($wave.Groups[1].Value) decoded bytes)."
+    'Edge decoded 3/3 avatars. Verified APNG (320x320, 25 frames) and Wave (173015 bytes) by SHA-256.'
 }
 
 function Test-SlipstreamDiscordThumbnails {
