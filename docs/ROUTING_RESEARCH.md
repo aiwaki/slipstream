@@ -30,8 +30,21 @@ expiry. A confirmed upstream failure still takes precedence. Browser Preview
 passed 96 tests locally (4 ignored), the system suite passed 144, and both
 x64 system feature sets passed Clippy. See `three-way-browser.log` and
 `build56.log` in the same directory as the [Wave tests](#x64-wave-relay).
+[Windows x64 at c4a03b38b](https://github.com/aiwaki/slipstream/actions/runs/49617649823)
+passed 104 browser and 150 system tests (14 ignored). The log confirms the
+late threshold test and cleanup on both exit and termination. Five concurrent
+local regression tests ran 12 times with all 60 passing. The log names are
+`ci-49617649823.log` and `handoff-stress-1.log` through `handoff-stress-12.log`.
 These tests exercise local learning. They do not establish the cause of the
 earlier physical truncations or the stock Edge result.
+
+Local x64 builds for the next physical checks in `continuity/app59`
+use system SHA-256
+`d5f063b1e301334e17fd128f6c867b8cf6f62511c68b88b7eb6937f53a295280`
+and Browser Preview test SHA-256
+`e3c6fb8d0d8d2bb3085c32df1cf4451c6d61a2d009fbf6641776051e2630b879`.
+Staged checks 59, 60 and 61 cover native curl, ordinary Edge and two
+clean Browser Preview profiles. None ran on the PC after its reboot.
 
 <a id="x64-wave-relay"></a>
 ## Windows x64 · Native Wave animation and explicit Relay selection, December 15
