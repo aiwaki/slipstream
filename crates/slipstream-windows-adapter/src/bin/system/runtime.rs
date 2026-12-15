@@ -290,8 +290,8 @@ impl Gateway {
                     && client.discord_origin(&desktop.origins, original, &p.host)
             }) {
                 let already_open = preconnected.is_some();
-                let eligible =
-                    desktop.link.is_some() && !already_open && client.visible_origin(&p.host);
+                let visible = client.visible_origin(&p.host);
+                let eligible = desktop.link.is_some() && !already_open && visible;
                 let gateway = p.host == "gateway.discord.gg";
                 let movable_gateway =
                     gateway && eligible && desktop.origins.gateway_has_alternative(original);
@@ -341,10 +341,12 @@ impl Gateway {
                 let feedback = if desktop.link.is_none() {
                     TrialPath::Ordinary
                 } else if !gateway {
-                    TrialPath::Login(if already_open {
-                        LoginPath::Preconnected
-                    } else if !eligible {
+                    // A preconnected socket can also carry an outer name.
+                    // Classify that before choosing which history to update.
+                    TrialPath::Login(if !visible {
                         LoginPath::OuterEch
+                    } else if already_open {
+                        LoginPath::Preconnected
                     } else if hint.is_none() {
                         LoginPath::Unranked
                     } else if dest == original {

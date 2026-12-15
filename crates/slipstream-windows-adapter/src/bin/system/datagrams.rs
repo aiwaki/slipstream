@@ -177,6 +177,12 @@ impl Datagrams {
                     })
                 }
             };
+            // A valid retry is byte-identical to the initial request. A
+            // different packet behind it rules out a silent mapping, even
+            // if this packet won't fit. Check before sending the first one.
+            if flow.may_rebind && flow.pending.front().is_some_and(|first| first != &data) {
+                flow.may_rebind = false;
+            }
             if flow.pending.len() >= PENDING {
                 self.dropped = self.dropped.saturating_add(1);
             } else {

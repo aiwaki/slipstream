@@ -1094,47 +1094,129 @@ fn short_record_gap_only_during_early_discord_download() {
 }
 
 #[cfg(feature = "media-engine")]
+async fn login_reply_then_reset(
+    s: &Session,
+    sockets: (TcpStream, TcpStream),
+    failures: &AtomicU64,
+    path: LoginPath,
+    len: usize,
+) {
+    let policy = s.classify("discord.com").unwrap();
+    let (mut client, inbound) = tokio::io::duplex(256);
+    let (outbound, mut server) = sockets;
+    let reply = &[23, 3, 3, 0, 1, 1, 23, 3, 3, 0, 2, 1][..len];
+    timeout(Duration::from_secs(4), async {
+        tokio::join!(
+            s.relay_trial(inbound, outbound, &policy, failures, TrialPath::Login(path)),
+            async {
+                client
+                    .write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0])
+                    .await
+                    .unwrap();
+                server.read_exact(&mut [0; 9]).await.unwrap();
+                server.write_all(reply).await.unwrap();
+                let mut delivered = vec![0; len];
+                client.read_exact(&mut delivered).await.unwrap();
+                assert_eq!(delivered, reply);
+                socket2::SockRef::from(&server)
+                    .set_linger(Some(Duration::ZERO))
+                    .unwrap();
+                drop(server);
+            }
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn original_login_reset_cannot_revoke_a_verified_peer_on_the_same_socket_address() {
+    for (path, preserve) in [(LoginPath::OuterEch, true), (LoginPath::Preferred, false)] {
+        let s = session();
+        let policy = s.classify("discord.com").unwrap();
+        let failures = AtomicU64::new(0);
+        let sockets = pair().await;
+        let peer = sockets.0.peer_addr().unwrap();
+        let preference = || {
+            s.learning
+                .lock()
+                .unwrap()
+                .rank(&policy, Instant::now(), &mut [peer])
+        };
+        let ticket = s
+            .learning
+            .lock()
+            .unwrap()
+            .begin(&policy, Instant::now())
+            .unwrap();
+        s.learning
+            .lock()
+            .unwrap()
+            .seed(&policy, ticket, Instant::now(), peer);
+        let original = preference().unwrap();
+        login_reply_then_reset(&s, sockets, &failures, path, 6).await;
+        assert_eq!(failures.load(Ordering::Relaxed), 1);
+        assert_eq!(s.login_paths()[&path].resets, 1);
+        assert_eq!(preference(), preserve.then_some(original), "{path:?}");
+    }
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn original_login_progress_cannot_seed_a_peer_for_other_logins() {
+    let s = session();
+    let policy = s.classify("discord.com").unwrap();
+    let failures = AtomicU64::new(0);
+    let (mut client, inbound) = tokio::io::duplex(4096);
+    let (outbound, mut server) = pair().await;
+    let peer = outbound.peer_addr().unwrap();
+    let path = TrialPath::Login(LoginPath::OuterEch);
+    timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            s.relay_trial(inbound, outbound, &policy, &failures, path),
+            async {
+                client
+                    .write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0])
+                    .await
+                    .unwrap();
+                server.read_exact(&mut [0; 9]).await.unwrap();
+                let mut record = vec![23, 3, 3, 64, 0];
+                record.resize(16384 + 5, 1);
+                let mut bytes = vec![0; record.len()];
+                for _ in 0..17 {
+                    server.write_all(&record).await.unwrap();
+                    client.read_exact(&mut bytes).await.unwrap();
+                    assert_eq!(bytes, record);
+                }
+                server.shutdown().await.unwrap();
+                client.shutdown().await.unwrap();
+            }
+        );
+    })
+    .await
+    .unwrap();
+    assert_eq!(failures.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        s.learning
+            .lock()
+            .unwrap()
+            .rank(&policy, Instant::now(), &mut [peer]),
+        None
+    );
+}
+
+#[cfg(feature = "media-engine")]
 #[tokio::test]
 async fn discord_read_errors_track_login_resets_by_open_path_without_overwriting_other_paths() {
     let s = session();
-    let policy = s.classify("discord.com").unwrap();
     let failures = AtomicU64::new(0);
     for (path, len) in [
         (LoginPath::OuterEch, 12),
         (LoginPath::Preferred, 6),
         (LoginPath::OuterEch, 6),
     ] {
-        let (mut client, inbound) = tokio::io::duplex(256);
-        let (outbound, mut server) = pair().await;
-        let reply = &[23, 3, 3, 0, 1, 1, 23, 3, 3, 0, 2, 1][..len];
-        timeout(Duration::from_secs(4), async {
-            tokio::join!(
-                s.relay_trial(
-                    inbound,
-                    outbound,
-                    &policy,
-                    &failures,
-                    TrialPath::Login(path)
-                ),
-                async {
-                    client
-                        .write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0])
-                        .await
-                        .unwrap();
-                    server.read_exact(&mut [0; 9]).await.unwrap();
-                    server.write_all(reply).await.unwrap();
-                    let mut delivered = vec![0; len];
-                    client.read_exact(&mut delivered).await.unwrap();
-                    assert_eq!(delivered, reply);
-                    socket2::SockRef::from(&server)
-                        .set_linger(Some(Duration::ZERO))
-                        .unwrap();
-                    drop(server);
-                }
-            );
-        })
-        .await
-        .unwrap();
+        login_reply_then_reset(&s, pair().await, &failures, path, len).await;
     }
     assert_eq!(failures.load(Ordering::Relaxed), 3);
     assert_eq!(s.discord_read_errors()[0], (0, 3, 3));

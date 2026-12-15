@@ -1489,6 +1489,85 @@ fn oversized_udp_reply_keeps_the_discovery_port_without_forwarding_a_prefix() ->
     Ok(())
 }
 
+fn discovery_batch(retries: usize, tail: &[u8], delay_ms: u64, rebind: bool) -> io::Result<()> {
+    use super::super::datagrams::Datagrams;
+    use std::net::UdpSocket;
+    let mut stack = Stack::new(SOURCE);
+    let mut relay = Datagrams::default();
+    let src = SocketAddrV4::new(SOURCE, 33008);
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let (request, _) = discovery_packets();
+    let sink = UdpSocket::bind("127.0.0.1:0")?;
+    sink.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let open = |destination| {
+        assert_eq!(destination, peer);
+        let socket = UdpSocket::bind("127.0.0.1:0")?;
+        socket.connect(sink.local_addr()?)?;
+        socket.set_nonblocking(true)?;
+        Ok(socket)
+    };
+    let receive = |expected: &[u8]| -> io::Result<_> {
+        let mut buf = [0; 80];
+        let (n, addr) = sink.recv_from(&mut buf)?;
+        assert_eq!(&buf[..n], expected);
+        Ok(addr)
+    };
+    let start = Instant::now();
+    stack.datagrams.push((src, peer, request.to_vec()));
+    relay.pump(&mut stack, start, open)?;
+    let original = receive(&request)?;
+
+    let retry = start + Duration::from_millis(delay_ms);
+    for _ in 0..retries {
+        stack.datagrams.push((src, peer, request.to_vec()));
+    }
+    stack.datagrams.push((src, peer, tail.to_vec()));
+    relay.pump(&mut stack, retry, open)?;
+    assert_eq!(relay.sent, 1 + (retries + 1).min(8) as u64);
+    relay.pump(&mut stack, retry, open)?;
+    assert_eq!(relay.dropped, u64::from(retries == 16));
+    assert_eq!(relay.sent, 1 + (retries + 1).min(16) as u64);
+    let current = receive(&request)?;
+    assert_eq!(current != original, rebind && delay_ms >= 750);
+    for _ in 1..retries {
+        assert_eq!(receive(&request)?, current);
+    }
+    if retries < 16 {
+        assert_eq!(receive(tail)?, current);
+    }
+    // A pure early batch may rebind on the next retry. A discarded,
+    // different tail permanently ends eligibility.
+    stack.datagrams.push((src, peer, request.to_vec()));
+    relay.pump(&mut stack, retry + Duration::from_millis(750), open)?;
+    let last = receive(&request)?;
+    assert_eq!(last != original, rebind);
+    if current != original {
+        assert_eq!(last, current);
+    }
+    assert_eq!(relay.discovery.rebound, u64::from(rebind));
+    Ok(())
+}
+
+#[test]
+fn discord_discovery_mixed_batch_preserves_port() -> io::Result<()> {
+    let (mut different, _) = discovery_packets();
+    different[7] ^= 1;
+    discovery_batch(1, b"client data", 750, false)?;
+    discovery_batch(1, &different, 750, false)?;
+    different[7] ^= 1;
+    different[8] = 1;
+    discovery_batch(1, &different, 750, false)
+}
+
+#[test]
+fn discord_discovery_overflow_preserves_port_for_mixed_traffic_only() -> io::Result<()> {
+    let (request, _) = discovery_packets();
+    discovery_batch(16, &request, 750, true)?;
+    discovery_batch(16, &request, 749, true)?;
+    discovery_batch(16, b"client data", 750, false)?;
+    discovery_batch(16, b"client data", 749, false)
+}
+
 #[test]
 fn only_client_retransmission_of_unanswered_discovery_gets_one_new_mapping() {
     use super::super::datagrams::Datagrams;

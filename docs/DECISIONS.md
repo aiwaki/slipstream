@@ -62,6 +62,16 @@ a particular download to Edge. Keep the separate two-profile test for
 isolated browser measurements. A browser result does not certify
 Discord's own UI, a call or video. See [physical evidence](ROUTING_RESEARCH.md#x64-cold-session-edge).
 
+### 2026-12-16 — Keep fixed login feedback separate
+
+Only in the 90-second session, classify an outer `discord.com` with an
+ECH extension before checking for a preconnected socket. Keep the
+original peer and use separate, session-local history for these
+transfers. They can never seed, demote or revoke an address preference
+for a visible login. Include both paths in error totals. There is no
+assumption about an inner name. No new address selection or extra
+connection. See [loopback controls](ROUTING_RESEARCH.md#x64-login-isolation).
+
 ### 2026-12-16 — Login preference in the 90-second trial
 
 [The catalog checks](ROUTING_RESEARCH.md#x64-discord-login-choice)
@@ -650,7 +660,10 @@ a process or confirm audio delivery.
 Only a repeated, zero-padded discovery request with the same nonzero
 SSRC on a previously silent mapping can trigger one fresh local port.
 Require at least 750 ms since the last send and no other traffic or
-pending reply. Use the same uplink, address and port at the server.
+pending reply. Check for other traffic across the entire pending
+batch, including a different packet discarded due to queue capacity.
+Preserve the existing mapping for mixed traffic. Use the same uplink,
+address and port at the server.
 Keep the original socket if allocation fails. Do not generate any
 datagrams or resend application data. A received packet ends eligibility.
 

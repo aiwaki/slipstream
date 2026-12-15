@@ -2,22 +2,23 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[94, physical x64](ROUTING_RESEARCH.md#x64-session-reset). No zapret
-or Geph. Two cold Edge profiles using the current per-name answers
-passed 58/58 images and four 25-frame checks. All 27 native media and
-four origin checks passed. Installed Discord logged READY for 86 s up to
-teardown. **Failed overall** with four login resets, two other outer
-ECH resets and a late adapter row. Post-check clean. Ordinary Edge
-[93](ROUTING_RESEARCH.md#x64-cold-session-edge) passed only 13/29.
+[96, physical x64](ROUTING_RESEARCH.md#x64-login-isolation). No zapret,
+Geph or forced addresses. 27/27 native media, four controls, no reported
+login or gateway read errors. CONNECTED without READY. Removal failed
+the five-second deadline again. Post-check clean. 95 never opened the
+adapter. Login feedback and UDP discovery regressions reproduced and
+fixed. Eight login and 28 focused system tests passed on the PC.
+[CI f77717bf6](https://github.com/aiwaki/slipstream/actions/runs/49657217057)
+passed 304 tests and both driver cleanup checks before these changes.
 
-A write reset now fails its own flow and the final result without
-stopping siblings. Follow-up x64 checks passed 13/13 including an
-unread reply and a late task panic. Check Windows CI for this head.
-Next isolate whether connections pinned to the original login peer can
-affect selection on the verified login path. Preserve original peers
-for ECH, 90 s lifetime and strict cleanup checks. No gateway probes,
-replay or terms acceptance. The installed preview lacks this path.
-Desktop rendering, voice and streams remain unverified.
+[94](ROUTING_RESEARCH.md#x64-session-reset) logged READY for 86 s and
+58/58 images in two cold Edge profiles using the current per-name
+answers. Six other resets. [Ordinary Edge](ROUTING_RESEARCH.md#x64-cold-session-edge)
+passed only 13/29. Next verify late adapter removal without accepting
+a stale row. Preserve original peers for ECH, the active 90 s limit
+and all cleanup checks. No gateway probes, replay or terms acceptance.
+The installed preview lacks this path. Desktop rendering, voice and
+streams remain unverified.
 
 [87–91](ROUTING_RESEARCH.md#x64-gateway-controls) all passed 27 native
 media checks and four origin controls each. READY in 89 lasted 77 s,

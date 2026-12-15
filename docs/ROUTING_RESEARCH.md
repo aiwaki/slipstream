@@ -1,5 +1,55 @@
 # Routing Research Notes
 
+<a id="x64-login-isolation"></a>
+## Windows · Login selection and queued voice discovery
+
+[Windows CI f77717bf6](https://github.com/aiwaki/slipstream/actions/runs/49657217057)
+passed 114 browser, ten session and 180 system tests and both driver
+cleanup paths before the changes below.
+
+[Trial 94](#x64-session-reset) reported four resets on the login
+path with an ECH extension. In loopback, a reset on the same peer
+revoked a visible login preference. In the other direction, a 278,613
+byte response created a preference without any visible login progress.
+Both assertions failed before isolating this session history. A real
+reset on the preferred path still revokes it. Eight login tests passed
+locally and on physical Windows x64. These cases establish a bug in
+shared feedback. The transport resets themselves remain unexplained.
+
+Separately, a discovery retry followed by different client traffic in
+one pump tick could change the local UDP port before inspecting the
+tail. Reproduced with a loopback receiver even when the last packet
+was discarded at capacity. The queue now checks for mixed data before
+applying the limit. Tests compare source ports, datagram contents and
+order, including different SSRCs and samples at 749 and 750 ms. No
+increase in queue size or number of sends. Only matching, unanswered
+discovery remains eligible. This does not establish call continuity.
+
+**95, physical x64.** A busy destination prevented preflight for 32 s.
+No adapter opened. Passive checks showed already established Discord
+connections. No socket was closed to make the test run. After the
+destinations became idle, the next build included both fixes. 28
+focused native tests passed. Local receipts in `continuity/` include
+`learn95-red.log`, `loginpc95.log`, `sessionpc96.log` and
+`compare-origins95.log`.
+
+**96, 03:00–03:02 local.** No zapret, Geph, address override or Edge.
+Executable `7ba887fe3494927a2e2cac8097fb0d50811e56e48907e3ccdf6f70c4b141edec`.
+On the first idle check, preflight took 30 ms. 27 native media files,
+four origin controls, two fresh proofs and 26 exact media connections.
+All login and gateway read error counters were zero. Three changed
+login addresses and one outer ECH login. Two tasks were cancelled at
+shutdown. The installed client logged CONNECTED at 03:01:26 and CLOSED
+at 03:02:23 without READY. No conclusion about desktop rendering.
+
+The only reported trial error was the same delayed adapter row as
+in 94. The .NET network interface view showed no adapter at 03:02:23.304.
+IP Helper still saw its LUID for 51 reads with no address, route,
+counter change or index change. Neither a disconnected state nor a
+different API's absence proves deletion. Independent post-check found
+nothing left. Settings digests matched. See `continuity/teardown96.log`,
+`compare-origins96.log`, `gateway96.log` and `post96.log`.
+
 <a id="x64-session-reset"></a>
 ## Windows · Session write errors and trial 94
 

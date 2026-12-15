@@ -227,6 +227,10 @@ pub(super) struct Session {
     #[cfg(all(windows, feature = "system-preview"))]
     pub(crate) media_trace: Option<std::sync::OnceLock<socket_observer::Report>>,
     learning: Mutex<Learning>,
+    // An ECH extension may be GREASE or hide another origin. Its
+    // transfers can never validate or revoke a ranked login address.
+    #[cfg(feature = "media-engine")]
+    outer_login: Mutex<Learning>,
     discord_checked: tokio::sync::Mutex<bool>,
     geph: Option<Geph>,
     // Test output can correlate separate cold attempts without printing
@@ -372,6 +376,8 @@ impl Session {
                 ..Stats::default()
             }),
             learning: Mutex::default(),
+            #[cfg(feature = "media-engine")]
+            outer_login: Mutex::default(),
             #[cfg(all(windows, feature = "system-preview"))]
             media_trace: None,
             discord_checked: tokio::sync::Mutex::new(false),
@@ -725,9 +731,18 @@ impl Session {
         // Only a learned choice can earn or revoke a hint. Both isolated
         // paths still validate TLS records and report transfer outcomes.
         let system = matches!(framing, Framing::SystemHandoff);
+        let learning = match trial {
+            #[cfg(feature = "media-engine")]
+            Some((_, TrialPath::Login(LoginPath::OuterEch)))
+                if crate::adaptive::discord_origin(policy) =>
+            {
+                &self.outer_login
+            }
+            _ => &self.learning,
+        };
         let (attempt, cap) = match framing {
             Framing::Adaptive => {
-                let ticket = self.learning.lock().unwrap().begin(policy, Instant::now());
+                let ticket = learning.lock().unwrap().begin(policy, Instant::now());
                 (ticket, ticket.and_then(|a| a.mode.cap()))
             }
             Framing::SystemHandoff if discord_asset(policy) => (None, None),
@@ -904,7 +919,7 @@ impl Session {
                 );
             }
             if let Some(attempt) = attempt {
-                let mut book = self.learning.lock().unwrap();
+                let mut book = learning.lock().unwrap();
                 let change = book.record_outcome(
                     policy,
                     attempt,
@@ -980,7 +995,7 @@ impl Session {
                             eprintln!("discord peer={id} received >=256 KiB");
                         }
                         if let Some(peer) = peer {
-                            p.hint_id = self.learning.lock().unwrap().progressing(
+                            p.hint_id = learning.lock().unwrap().progressing(
                                 policy,
                                 attempt,
                                 Instant::now(),
@@ -998,7 +1013,7 @@ impl Session {
                         let changes = current_changes();
                         if let Some(peer) = peer.filter(|_| changes != seen_changes) {
                             seen_changes = changes;
-                            let restored = self.learning.lock().unwrap().resume_progress(
+                            let restored = learning.lock().unwrap().resume_progress(
                                 policy,
                                 attempt,
                                 Instant::now(),
