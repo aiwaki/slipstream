@@ -2,18 +2,17 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[CI 4074e7cad](https://github.com/aiwaki/slipstream/actions/runs/49671369165)
-passed 117 browser, 13 session and 186 system tests on Windows,
-the offline gallery and bundle checks, and both driver cleanup cases.
-A separate local [duplex test](ROUTING_RESEARCH.md#x64-client-session)
-covers a 30 s TCP read pause during 60 s of simulated UDP traffic.
+[CI f7d798e13](https://github.com/aiwaki/slipstream/actions/runs/49672179382)
+passed 117 browser, 13 session and 187 system tests, including the
+[duplex control](ROUTING_RESEARCH.md#x64-client-session), and both
+driver cleanup cases. Verified cleanup of 112 after SSH recovered.
 
-[112](ROUTING_RESEARCH.md#x64-client-session) passed both galleries
-(58/58), 27 native media checks and both catalog checks. Ten renewals
-took 7.50 s vs 11.67 s in 111. Overall failure on a separate gateway
-reset and unconfirmed adapter removal. Verify cleanup after SSH recovers.
-Loopback reproduced and fixed shared outer gateway history. Next,
-verify the rebuilt private pair and desktop readiness on the same PC.
+[Physical 113](ROUTING_RESEARCH.md#x64-client-session) passed 58/58,
+four APNGs, 27 native checks and both catalogs. All 60 connections
+local, no recorded relay errors. CONNECTED without READY. Overall
+failure on the pending down link after five seconds. Post-check clean.
+114 refused busy peers before routing. Verify the bounded passive
+removal check in 115. Require complete link, address and route removal.
 
 [Physical x64 trials 108 and 109](ROUTING_RESEARCH.md#x64-client-gallery) passed
 with Browser Preview itself instead of the Rust test executable. Two

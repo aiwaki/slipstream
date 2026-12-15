@@ -9,6 +9,16 @@ Require the same fresh complete selection before routing. Never extend
 the existing 26-second trial, a 36-second proof or a driver lease.
 Keep ordinary `--start` and the packaged previews unchanged.
 
+After a successful session, worker shutdown and driver cleanup, allow
+up to 15 seconds total to **observe** Wintun removal. The ordinary
+five-second limit still applies unless every sample shows only the
+original down link, with a known matching index, unknown media state,
+unchanged byte counters, no IPv4 address and no routes. Stop waiting
+on cancellation, a read failure or a change during the extra interval.
+Only a final snapshot with all three rows absent proves removal.
+No extra packet processing, deletion request or driver time.
+See the [independent IP Helper measurement](ROUTING_RESEARCH.md#x64-removal-observation).
+
 For a new transfer after 26 seconds from the matching response, qualify
 that exact name and peer again on demand. Check all four DNS sets and
 the active routes before and after measurement. Replace only that

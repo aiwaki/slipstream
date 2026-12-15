@@ -44,7 +44,10 @@ encodings completed. No address pins. The system counted 66 local
 connections, zero Geph and one gateway reset at 22,706 complete bytes.
 Neither gallery certifies the installed Discord UI. Keep 112 failed.
 The adapter remained down past the removal check again. A separate
-watcher saw the test IP disappear. The SSH post-check was interrupted.
+watcher saw the test IP disappear. SSH dropped before cleanup could be
+verified. On reconnection all eight hashes and the original settings
+matched. The temporary folder was removed and the independent adapter,
+route, process and staging checks were clean. See `post112.log`.
 
 The release client now emits only two counts and two transfer outcomes
 for a failed DOM check. The harness accepts only the exact shapes of
@@ -65,6 +68,23 @@ separate history only a subsequent connection in the same group sees
 the change. The visible and fixed controls still pass. No evidence
 that sharing history caused the first reset. See `outer113-red.log` and
 `outer113-green.log`.
+
+**113, rebuilt pair.** System SHA-256
+`4f465a1e4eef9a719204906d47ea0cf3068d730a36cc60aff03413131c5d3fd0`,
+client `a6ec13ffd9ea7d6f4c884746244c353d29916383a96e9a77df5971315514ad78`.
+Idle preflight took 25.88 s. Both galleries passed (14 and 15 local
+connections), including a second start at 40,008 ms. All 27 native
+checks and both catalogs passed. Ten renewals took 5,603 ms in total.
+60 connections, all local. No recorded relay errors. One task cancelled
+on shutdown. Discord logged CONNECTED at 04:20:41 and CLOSED at
+04:21:23 without READY or RESUMED. Only count the public gallery here.
+
+The owner failed solely on Wintun cleanup. All 51 samples still
+showed the same down link without routes, address or counter changes.
+The independent IPv4 observer saw no address by 04:21:24. That does
+not prove link removal. The later post-check found no residue and
+settings matched. See `compare-origins113.log`, `presence113.log`,
+`gateway113.log`, `cleanup-origins113.log` and `post113.log`.
 
 **Mixed transport control.** A simulated client ran UDP discovery and
 3,000 round trips at 20 ms intervals through the same stack as a

@@ -18,7 +18,9 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
     MIB_UNICASTIPADDRESS_ROW,
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{MIB_IF_ROW2, MIB_IPFORWARD_ROW2};
-use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
+use windows_sys::Win32::NetworkManagement::Ndis::{
+    IfOperStatusDown, MediaConnectStateUnknown, NET_LUID_LH,
+};
 use windows_sys::Win32::Networking::WinSock::{
     AF_INET, IN_ADDR, IN_ADDR_0, SOCKADDR_IN, SOCKADDR_INET,
 };
@@ -128,6 +130,9 @@ fn removal_complete(
 }
 
 const REMOVAL_TIMEOUT: Duration = Duration::from_secs(5);
+// Includes the first five seconds. The same disabled link has taken
+// up to 11.4 s to disappear after its IPv4 state was already gone.
+const DOWN_LINK_LIMIT: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 struct AdapterSamples {
@@ -137,6 +142,7 @@ struct AdapterSamples {
     last: (i32, i32),
     first_bytes: (u64, u64),
     bytes_changed: bool,
+    unexpected_state: bool,
 }
 
 impl AdapterSamples {
@@ -146,6 +152,7 @@ impl AdapterSamples {
             return false;
         }
         self.last = (row.OperStatus, row.MediaConnectState);
+        self.unexpected_state |= self.last != (IfOperStatusDown, MediaConnectStateUnknown);
         let bytes = (row.InOctets, row.OutOctets);
         if self.count == 0 {
             self.first = self.last;
@@ -184,23 +191,38 @@ impl AdapterSamples {
 }
 
 fn poll_removal(
-    remaining: impl Fn() -> Duration,
+    remaining: impl Fn(Duration) -> Duration,
+    may_wait: impl Fn() -> bool,
     mut snapshot: impl FnMut(&mut AdapterSamples) -> io::Result<[bool; 3]>,
     lookup_status: impl Fn() -> u32,
     mut sleep: impl FnMut(Duration),
 ) -> io::Result<()> {
     let mut samples = AdapterSamples::default();
+    let mut stable = true;
+    let mut limit = REMOVAL_TIMEOUT;
     loop {
         // A table read can straddle the deadline. A pending row in a
         // pre-deadline snapshot must not become the final observation.
-        let final_read = remaining().is_zero();
+        let mut expired = remaining(limit).is_zero();
         let present = snapshot(&mut samples)?;
-        if removal_complete(present, final_read, &lookup_status)
+        // No grace for a changed index, activity, an ambiguous state or
+        // any IPv4 rows. Never accept a link still present as removed.
+        stable &= present == [true, false, false]
+            && samples.index_match == Some(true)
+            && !samples.unexpected_state
+            && !samples.bytes_changed;
+        if limit == DOWN_LINK_LIMIT {
+            expired |= !stable || !may_wait();
+        } else if expired && stable && may_wait() {
+            limit = DOWN_LINK_LIMIT;
+            expired = false;
+        }
+        if removal_complete(present, expired, &lookup_status)
             .map_err(|error| samples.annotate_timeout(error))?
         {
             return Ok(());
         }
-        let pause = remaining().min(Duration::from_millis(100));
+        let pause = remaining(limit).min(Duration::from_millis(100));
         if !pause.is_zero() {
             sleep(pause);
         }
@@ -208,10 +230,15 @@ fn poll_removal(
 }
 
 #[cfg(not(test))]
-pub(super) fn wait_for_removal(luid: NET_LUID_LH, index: Option<u32>) -> io::Result<()> {
-    let deadline = Instant::now() + REMOVAL_TIMEOUT;
-    poll_removal(
-        || deadline.saturating_duration_since(Instant::now()),
+pub(super) fn wait_for_removal(
+    luid: NET_LUID_LH,
+    index: Option<u32>,
+    may_wait: impl Fn() -> bool,
+) -> io::Result<()> {
+    let started = Instant::now();
+    let result = poll_removal(
+        |limit| limit.saturating_sub(started.elapsed()),
+        &may_wait,
         |samples| {
             // Check the final state independently. A successful delete request is
             // not proof that pending interface and route changes have settled.
@@ -233,7 +260,16 @@ pub(super) fn wait_for_removal(luid: NET_LUID_LH, index: Option<u32>) -> io::Res
             unsafe { ConvertInterfaceLuidToIndex(&luid, &mut index) }
         },
         std::thread::sleep,
-    )
+    );
+    if result.is_ok() && started.elapsed() > REMOVAL_TIMEOUT && may_wait() {
+        use std::io::Write;
+        let _ = writeln!(
+            io::stderr(),
+            "Wintun removal confirmed after {} ms",
+            started.elapsed().as_millis()
+        );
+    }
+    result
 }
 
 fn finish_row_removal(
@@ -565,7 +601,8 @@ mod tests {
             let luid = NET_LUID_LH { Value: 987654 };
             let left = Cell::new(Duration::from_millis(200));
             let error = poll_removal(
-                || left.get(),
+                |_| left.get(),
+                || false,
                 |samples| {
                     let first = left.get().as_millis() == 200;
                     // A transient index mismatch or change in bytes must survive the last read.
@@ -606,7 +643,8 @@ mod tests {
             let lookups = Cell::new(0);
             let mut reads = 0;
             let result = poll_removal(
-                || REMOVAL_TIMEOUT.saturating_sub(elapsed.get()),
+                |limit| limit.saturating_sub(elapsed.get()),
+                || false,
                 |_| {
                     reads += 1;
                     assert!(reads <= 51);
@@ -641,6 +679,78 @@ mod tests {
     }
 
     #[test]
+    fn removal_observes_only_a_stable_down_link_after_session_shutdown() {
+        use std::cell::Cell;
+
+        // (exception, sample time, link disappears at, last read, success)
+        for (change, at, clears, last, ok) in [
+            ("stable", 0, 11_400, 11_400, true),
+            ("stable", 0, 15_000, 15_000, true),
+            ("stable", 0, 15_001, 15_000, false),
+            ("ordinary", 0, 5100, 5000, false),
+            ("unknown index", 0, 5100, 5000, false),
+            ("index", 2200, 5100, 5000, false),
+            ("traffic", 2300, 5100, 5000, false),
+            ("up", 2400, 5100, 5000, false),
+            ("media", 2500, 5100, 5000, false),
+            ("route", 2600, 5100, 5000, false),
+            ("address", 5000, 5100, 5000, false),
+            ("cancel", 5200, 5300, 5200, false),
+            ("traffic", 5300, 5400, 5300, false),
+            ("index", 5400, 5500, 5400, false),
+            ("address", 5500, 5600, 5500, false),
+            ("route", 5600, 5700, 5600, false),
+            ("read error", 5700, 5800, 5700, false),
+        ] {
+            let now = Cell::new(0u64);
+            let luid = NET_LUID_LH { Value: 987654 };
+            let index = (change != "unknown index").then_some(4321);
+            let result = poll_removal(
+                |limit| limit.saturating_sub(Duration::from_millis(now.get())),
+                || change != "ordinary" && (change != "cancel" || now.get() < at),
+                |samples| {
+                    if now.get() >= clears {
+                        return Ok([false; 3]);
+                    }
+                    let event = if now.get() == at { change } else { "" };
+                    if event == "read error" {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    let row = MIB_IF_ROW2 {
+                        InterfaceLuid: luid,
+                        InterfaceIndex: if event == "index" { 7654 } else { 4321 },
+                        OperStatus: if event == "up" { 1 } else { IfOperStatusDown },
+                        MediaConnectState: if event == "media" {
+                            1
+                        } else {
+                            MediaConnectStateUnknown
+                        },
+                        InOctets: u64::from(event == "traffic"),
+                        ..Default::default()
+                    };
+                    Ok([
+                        samples.observe(&row, luid, index),
+                        event == "route",
+                        event == "address",
+                    ])
+                },
+                || 0,
+                |pause| now.set(now.get() + pause.as_millis() as u64),
+            );
+            assert_eq!(now.get(), last, "{change} at {at}");
+            assert_eq!(result.is_ok(), ok, "{change} at {at}");
+            if let Err(err) = result {
+                let expected = if change == "read error" {
+                    io::ErrorKind::InvalidData
+                } else {
+                    io::ErrorKind::TimedOut
+                };
+                assert_eq!(err.kind(), expected, "{change}");
+            }
+        }
+    }
+
+    #[test]
     fn removal_rechecks_a_snapshot_that_crosses_the_deadline() {
         use std::cell::Cell;
 
@@ -648,7 +758,8 @@ mod tests {
             let left = Cell::new(Duration::from_millis(1));
             let mut reads = 0;
             let result = poll_removal(
-                || left.get(),
+                |_| left.get(),
+                || false,
                 |_| {
                     reads += 1;
                     left.set(Duration::ZERO);

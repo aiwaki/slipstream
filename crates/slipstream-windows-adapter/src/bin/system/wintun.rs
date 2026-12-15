@@ -295,11 +295,15 @@ impl Tun {
         Ok(())
     }
 
-    pub(super) fn close(mut self) -> io::Result<()> {
-        self.shutdown()
+    fn close(self) -> io::Result<()> {
+        self.close_with_observation(|| false)
     }
 
-    fn shutdown(&mut self) -> io::Result<()> {
+    pub(super) fn close_with_observation(mut self, may_wait: impl Fn() -> bool) -> io::Result<()> {
+        self.shutdown(may_wait)
+    }
+
+    fn shutdown(&mut self, may_wait: impl Fn() -> bool) -> io::Result<()> {
         if self.adapter.is_null() {
             return Ok(());
         }
@@ -317,7 +321,9 @@ impl Tun {
         unsafe { (self.api.close)(self.adapter) };
         self.adapter = ptr::null_mut();
         if unsafe { self.luid.Value } != 0 {
-            if let Err(removal) = interface::wait_for_removal(self.luid, index) {
+            if let Err(removal) =
+                interface::wait_for_removal(self.luid, index, || rows.is_ok() && may_wait())
+            {
                 return Err(match rows {
                     Ok(()) => removal,
                     Err(routes) => {
@@ -333,7 +339,7 @@ impl Tun {
 #[cfg(not(test))]
 impl Drop for Tun {
     fn drop(&mut self) {
-        if let Err(e) = self.shutdown() {
+        if let Err(e) = self.shutdown(|| false) {
             eprintln!("Wintun cleanup: {e}");
         }
     }

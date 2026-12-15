@@ -1314,7 +1314,17 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
             let result = runtime.block_on(tokio::task::LocalSet::new().run_until(run));
             #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
             let result = runtime.block_on(run);
-            (result, Some(tun.close()))
+            // A completed session joined the renewal worker and verified
+            // driver absence. Only its passive link-table check may wait.
+            #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+            let observe_down = opts.mode == Mode::TrialDiscordSession
+                && result.is_ok()
+                && desktop_report.is_some()
+                && lease.is_none();
+            #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
+            let observe_down = false;
+            let cleanup = tun.close_with_observation(|| observe_down && !CANCEL.load(Relaxed));
+            (result, Some(cleanup))
         }
         // Tun::open closes a partially configured adapter itself.
         Err(error) => (Err(error), None),
