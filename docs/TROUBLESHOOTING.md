@@ -176,6 +176,14 @@ excluding origins, and 2,355,235 encrypted bytes per media site.
 A successful repeat measures file delivery only. Check the desktop
 client and voice separately.
 
+When a combined trial reports a server read error, compare the
+`Discord upstream read` lines for login, gateway and media. Each row
+counts failures before and after the first response byte on the ordinary
+TLS relay. Resets are a subset of those failures. Timeouts, failures
+writing to the client, unclassified traffic and direct copies after
+a measured handshake are separate. Zero counts alone cannot verify
+a successful gateway handshake or a complete media response.
+
 If the images pass but the connection totals disagree, keep the run
 unqualified. Read `Desktop TLS` alongside `Desktop passthrough` for the
 same run. The latter reports only aggregate copy outcomes.

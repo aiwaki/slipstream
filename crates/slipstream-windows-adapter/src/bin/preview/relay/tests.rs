@@ -938,6 +938,73 @@ fn short_record_gap_only_during_early_discord_download() {
 
 #[cfg(feature = "media-engine")]
 #[test]
+fn discord_read_errors_split_first_byte_and_count_resets_in_each_scope() {
+    use io::ErrorKind::{ConnectionAborted, ConnectionReset};
+    let s = session();
+    let mut stats = s.stats.lock().unwrap();
+    for (host, replied, kind) in [
+        ("discord.com", false, ConnectionReset),
+        ("gateway.discord.gg", true, ConnectionReset),
+        ("gateway.discord.gg", true, ConnectionAborted),
+        ("cdn.discordapp.com", false, ConnectionAborted),
+        ("media.discordapp.net", true, ConnectionReset),
+    ] {
+        let mut p = Progress {
+            server_failed: true,
+            ..Default::default()
+        };
+        p.record(false);
+        if replied {
+            p.record(true);
+            // Even the first byte of a record is a reply.
+            p.downstream.record(&[23]);
+        }
+        stats.observe_end(&s.classify(host).unwrap(), &p, Some(kind));
+    }
+    assert_eq!(stats.ends.upstream_read, 5);
+    drop(stats);
+    assert_eq!(s.discord_read_errors(), [(1, 0, 1), (0, 2, 1), (1, 1, 1)]);
+}
+
+#[cfg(feature = "media-engine")]
+#[test]
+fn discord_read_errors_exclude_other_policies_timeouts_and_client_errors() {
+    let s = session();
+    let reset = Some(io::ErrorKind::ConnectionReset);
+    let mut p = Progress {
+        server_failed: true,
+        ..Default::default()
+    };
+    let mut stats = s.stats.lock().unwrap();
+    for host in [
+        "example.org",
+        "updates.discord.com",
+        "gateway.discord.gg.example.org",
+    ] {
+        stats.observe_end(&s.classify(host).unwrap(), &p, reset);
+    }
+    let mut direct = s.classify("discord.com").unwrap();
+    direct.route_class = RouteClass::DirectFirst;
+    stats.observe_end(&direct, &p, reset);
+    let gateway = s.classify("gateway.discord.gg").unwrap();
+    stats.observe_end(&gateway, &p, Some(io::ErrorKind::TimedOut));
+    p.record(true);
+    p.downstream.record(&[23]);
+    p.read_gap_expired = true;
+    stats.observe_end(&gateway, &p, Some(io::ErrorKind::TimedOut));
+    p.server_failed = false;
+    p.download_failed = true;
+    stats.observe_end(&gateway, &p, reset);
+    assert_eq!(stats.ends.upstream_read, 4);
+    assert_eq!(stats.ends.other_timeout, 1);
+    assert_eq!(stats.ends.record_timeout, 1);
+    assert_eq!(stats.ends.delivery_error, 1);
+    drop(stats);
+    assert_eq!(s.discord_read_errors(), [(0, 0, 0); 3]);
+}
+
+#[cfg(feature = "media-engine")]
+#[test]
 fn gateway_diagnostics_only_count_local_partial_record_expiry() {
     let s = session();
     let gateway = s.classify("gateway.discord.gg").unwrap();

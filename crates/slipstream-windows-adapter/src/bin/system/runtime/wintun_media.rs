@@ -346,6 +346,15 @@ pub(super) async fn desktop(
             io::stderr(),
             "Discord gateway partial record deadlines {gaps} largest {largest} complete {complete}"
         );
+        for (label, (no_reply, replied, resets)) in ["login", "gateway", "media"]
+            .into_iter()
+            .zip(gateway.session.discord_read_errors())
+        {
+            let _ = writeln!(
+                io::stderr(),
+                "Discord upstream read {label} no-reply {no_reply} after-reply {replied} reset {resets}"
+            );
+        }
         let [login, gateway] = desktop
             .origin_connections
             .each_ref()

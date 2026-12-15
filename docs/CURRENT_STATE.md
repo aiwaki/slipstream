@@ -2,19 +2,14 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[Physical 71](ROUTING_RESEARCH.md#x64-discord-continuity) passed all 27
-public media downloads including both refreshes after 40 s. One gateway
-partial record timed out at 20,183 bytes. The client closed with 1006.
-[Windows CI d7c2a72e3](https://github.com/aiwaki/slipstream/actions/runs/49633638730)
-failed on sub-tick future timestamps. Recheck strict timestamp ordering,
-driver cleanup and the gateway progress window on x64.
-
-[Windows CI f499c8b27](https://github.com/aiwaki/slipstream/actions/runs/49632178311)
-passed including oversized UDP, partial relay failure and driver cleanup.
-The separate [90-second trial](DECISIONS.md#windows-discord-session)
-adds independent proof lifetimes and worker cleanup. Local system tests
-159/159. Check both hosts after expiry on the same adapter. Only the
-internal x64 build has this flag.
+[Windows CI 0002fe28f](https://github.com/aiwaki/slipstream/actions/runs/49634688572)
+passed (165 system, 112 browser, 14 ignored), including the time checks
+that failed on d7c2a72e3. [Physical 71](ROUTING_RESEARCH.md#x64-discord-continuity)
+timed out inside a gateway record. In [72](ROUTING_RESEARCH.md#x64-discord-reconnect)
+the installed client reached READY and all 27 files passed again, but
+one upstream read and two shared-address passthroughs failed. Distinguish
+the read errors by origin. The 90 s trial is internal x64 only. Standard
+activation and the packaged build do not select this path.
 
 [Physical 70](ROUTING_RESEARCH.md#x64-shared-origin) kept both public
 redirects on shared addresses separate from 22 media connections and

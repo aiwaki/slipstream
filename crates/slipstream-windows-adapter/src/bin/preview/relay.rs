@@ -61,6 +61,9 @@ struct Stats {
     #[cfg(feature = "media-engine")]
     #[serde(skip)]
     gateway_gaps: (u64, u64, u64),
+    #[cfg(feature = "media-engine")]
+    #[serde(skip)]
+    discord_read_errors: [(u64, u64, u64); 3],
 }
 
 impl Stats {
@@ -71,10 +74,10 @@ impl Stats {
         error: Option<io::ErrorKind>,
     ) {
         #[cfg(feature = "media-engine")]
-        let previous = self.ends.record_timeout;
+        let (previous_timeout, previous_read) = (self.ends.record_timeout, self.ends.upstream_read);
         self.ends.observe(p, error);
         #[cfg(feature = "media-engine")]
-        if self.ends.record_timeout != previous
+        if self.ends.record_timeout != previous_timeout
             && policy.route_class == RouteClass::LocalBypass
             && policy.service_group == ServiceGroup::Discord
             && policy.host == "gateway.discord.gg"
@@ -85,6 +88,25 @@ impl Stats {
                 *largest = p.downstream.bytes;
                 *complete = p.downstream.progress_bytes();
             }
+        }
+        #[cfg(feature = "media-engine")]
+        if self.ends.upstream_read != previous_read
+            && policy.route_class == RouteClass::LocalBypass
+            && policy.service_group == ServiceGroup::Discord
+        {
+            let index = match policy.host.as_str() {
+                crate::adaptive::DISCORD_ORIGIN => 0,
+                "gateway.discord.gg" => 1,
+                _ if discord_asset(policy) => 2,
+                _ => return,
+            };
+            let (no_reply, after_reply, resets) = &mut self.discord_read_errors[index];
+            if p.replied {
+                *after_reply += 1;
+            } else {
+                *no_reply += 1;
+            }
+            *resets += u64::from(error == Some(io::ErrorKind::ConnectionReset));
         }
         #[cfg(not(feature = "media-engine"))]
         let _ = policy;
@@ -199,6 +221,14 @@ impl Session {
     #[allow(dead_code)] // Only read after the internal combined trial.
     pub(crate) fn gateway_gaps(&self) -> (u64, u64, u64) {
         self.stats.lock().unwrap().gateway_gaps
+    }
+
+    /// Login, gateway and media. Resets are a subset of the first two
+    /// counters (before and after the first upstream byte) in each row.
+    #[cfg(feature = "media-engine")]
+    #[allow(dead_code)] // Only read after the internal combined trial.
+    pub(crate) fn discord_read_errors(&self) -> [(u64, u64, u64); 3] {
+        self.stats.lock().unwrap().discord_read_errors
     }
 
     #[allow(dead_code)] // Only the system preview reports this snapshot.

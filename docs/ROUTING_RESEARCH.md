@@ -1,5 +1,38 @@
 # Routing Research Notes
 
+<a id="x64-discord-reconnect"></a>
+## Windows · Discord gateway and shared-address errors, December 16
+
+[Windows CI for 0002fe28f](https://github.com/aiwaki/slipstream/actions/runs/49634688572)
+passed 165 system and 112 browser tests (14 ignored), including both
+timestamp cases, the delayed gateway response and driver cleanup. On
+the physical PC, 19 focused tests passed including both time checks
+and UDP discovery, receive-only, oversized reply and queue pressure
+tests. These use local sockets. They do not establish voice or video.
+Receipt in `continuity/stack72.log`.
+
+Run 72, 01:04:03–01:05:42 local. The binary SHA-256 was
+`51a2a1965a4292709ce7e43ae8cd52fb6e2ef5ae64abec3f464d4e3c471887f0`.
+All 27 files and two public controls passed, with four APNGs at
++40,013 ms. The session refreshed two CDN and one mirror proofs.
+The installed client reported CONNECTED, READY and READY_SUPPLEMENTAL
+at 01:04:56. Five Discord TLS connections used the trial interface
+at 01:05:02, :09 and :16. The client closed with 1006 at 01:05:41
+during teardown. No gateway record timeout. Those events do not
+prove which files were rendered.
+
+**Overall failure.** Of 35 connections, 32 were classified as Discord.
+One of the ordinary TLS relays failed during a server read. The existing
+counters cannot identify that origin. Two more connections with other
+names (one with outer ECH) reset before a reply, and one outer ECH
+copy was still in progress at teardown. A shared IP does not identify
+their destinations. Preserve failure accounting and report upstream
+read counts separately for login, gateway and media. Never classify
+a passthrough reset as a confirmed Discord asset failure. The original
+routes and settings were checked and the scratch directory removed.
+Receipts in `continuity/compare-origins72.log` and
+`continuity/cleanup-origins72.log`.
+
 <a id="x64-discord-continuity"></a>
 ## Windows · Discord session across a proof refresh, December 16
 
