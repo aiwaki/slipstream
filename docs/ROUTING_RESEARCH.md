@@ -1,5 +1,29 @@
 # Routing Research Notes
 
+<a id="x64-media-late-owner"></a>
+## Windows · Concurrent downloads and client resets, December 15
+
+Three loopback connections reproduced a missed notification in the ordinary
+relay. A and B delivered over 256 KiB apiece. B held the address preference.
+C ended inside a record and advanced the host ticket. A delivered another
+record while B was still preferred. B then ended inside a record too. A
+kept delivering data, but its next complete record failed to restore the
+preference (see `three-way-red.log`).
+
+A release by the previous ticket's owner now wakes other live downloads
+independently of a strategy switch. A partial record cannot restore a hint.
+Tests on both media names cover ownership before and after the first failure,
+the one-ticket limit, expiry and failed peers. No second request is issued.
+
+A separate test reproduced an extra retry when a client reset after 16 full
+16 KiB records. A reset without upstream EOF no longer renews the retry or
+expiry. A confirmed upstream failure still takes precedence. Browser Preview
+passed 96 tests locally (4 ignored), the system suite passed 144, and both
+x64 system feature sets passed Clippy. See `three-way-browser.log` and
+`build56.log` in the same directory as the [Wave tests](#x64-wave-relay).
+These tests exercise local learning. They do not establish the cause of the
+earlier physical truncations or the stock Edge result.
+
 <a id="x64-wave-relay"></a>
 ## Windows x64 · Native Wave animation and explicit Relay selection, December 15
 

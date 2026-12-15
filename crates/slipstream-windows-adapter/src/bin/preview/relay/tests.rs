@@ -1701,18 +1701,23 @@ async fn live_discord_hint_requires_complete_records_across_the_threshold() {
     .unwrap();
 }
 
-#[test]
-fn upstream_reset_at_record_boundary_after_client_fin_is_a_failure() {
-    let mut p = Progress::default();
-    p.record(false);
-    p.client_done = true;
+fn deliver_large_media_reply(p: &mut Progress) {
     p.record(true);
     // Cross the live address preference threshold on complete TLS records.
     for _ in 0..16 {
         p.downstream.record(&[23, 3, 3, 64, 0]);
         p.downstream.record(&[1; 16_384]);
     }
+    assert!(p.downstream.progress_bytes() >= 256 * 1024);
     assert!(!p.downstream.truncated());
+}
+
+#[test]
+fn upstream_reset_at_record_boundary_after_client_fin_is_a_failure() {
+    let mut p = Progress::default();
+    p.record(false);
+    p.client_done = true;
+    deliver_large_media_reply(&mut p);
     p.server_eof = true;
     assert_eq!(p.outcome(false), Outcome::Progress);
     p.server_eof = false;
@@ -1720,6 +1725,67 @@ fn upstream_reset_at_record_boundary_after_client_fin_is_a_failure() {
     assert_eq!(p.outcome(false), Outcome::Ignore);
     p.server_failed = true; // upstream read failed instead
     assert_eq!(p.outcome(false), Outcome::Failure);
+}
+
+#[test]
+fn media_client_reset_preserves_confirmed_server_outcome() {
+    let mut p = Progress::default();
+    p.record(false);
+    deliver_large_media_reply(&mut p);
+    p.client_done = true;
+    p.client_read_failed = true;
+    assert_eq!(p.outcome(false), Outcome::Ignore);
+    p.server_first = true;
+    p.server_eof = true;
+    assert_eq!(p.outcome(false), Outcome::Progress);
+    p.server_eof = false;
+    p.server_failed = true;
+    assert_eq!(p.outcome(false), Outcome::Failure);
+}
+
+#[test]
+fn media_client_abort_after_large_reply_cannot_renew_a_spent_retry() {
+    let policy = session().classify("cdn.discordapp.com").unwrap();
+    let peer = "127.0.0.1:443".parse().unwrap();
+    let now = Instant::now();
+    let later = now + Duration::from_secs(10);
+    for (aborted, timed_out) in [(false, false), (true, false), (true, true)] {
+        let mut book = Learning::default();
+        let first = book.begin(&policy, now).unwrap();
+        let failure = || Transport {
+            peer: Some(peer),
+            received: 23_601,
+            ..Transport::default()
+        };
+        assert!(book.finish(&policy, first, Outcome::Failure, now, failure()));
+        let retry = book.begin(&policy, now).unwrap();
+        assert_eq!(retry.mode, first.mode);
+
+        let mut p = Progress::default();
+        p.record(false);
+        deliver_large_media_reply(&mut p);
+        let hint = book.progressing(&policy, retry, later, peer).unwrap();
+        p.client_done = true;
+        p.client_read_failed = aborted;
+        p.server_eof = !aborted;
+        assert!(!book.finish(
+            &policy,
+            retry,
+            p.outcome(timed_out),
+            later,
+            Transport {
+                peer: Some(peer),
+                received: p.downstream.bytes,
+                hint_id: Some(hint),
+                ..Transport::default()
+            },
+        ));
+        // The delivered bytes still count. Only a clean end earns another retry.
+        assert_eq!(book.rank(&policy, later, &mut [peer]), Some(hint));
+        assert!(book.finish(&policy, retry, Outcome::Failure, later, failure()));
+        let next = book.begin(&policy, later).unwrap();
+        assert_eq!(next.mode == retry.mode, !aborted, "aborted={aborted}");
+    }
 }
 
 #[test]
@@ -1806,15 +1872,29 @@ async fn media_cancel_during_final_delivery_keeps_upstream_failure() {
 
 #[tokio::test]
 async fn media_live_download_reclaims_a_vacant_hint_only_after_another_record() {
-    check_parallel_media_recovery(false).await;
+    check_parallel_media_recovery(Withdrawal::Truncated).await;
 }
 
 #[tokio::test]
 async fn media_live_download_reclaims_a_hint_after_another_tcp_open_fails() {
-    check_parallel_media_recovery(true).await;
+    check_parallel_media_recovery(Withdrawal::OpenFailed).await;
 }
 
-async fn check_parallel_media_recovery(open_failed: bool) {
+#[tokio::test]
+async fn media_surviving_download_reclaims_a_hint_after_two_truncations() {
+    check_parallel_media_recovery(Withdrawal::LateTruncation).await;
+}
+
+#[derive(PartialEq)]
+enum Withdrawal {
+    Truncated,
+    OpenFailed,
+    LateTruncation,
+}
+
+async fn check_parallel_media_recovery(withdrawal: Withdrawal) {
+    let open_failed = withdrawal == Withdrawal::OpenFailed;
+    let late = withdrawal == Withdrawal::LateTruncation;
     let s = session();
     let policy = s.classify("cdn.discordapp.com").unwrap();
     let (mut client, inbound) = tokio::io::duplex(8192);
@@ -1862,6 +1942,25 @@ async fn check_parallel_media_recovery(open_failed: bool) {
                 server.write_all(&record).await.unwrap();
                 client.read_exact(&mut [0; 6]).await.unwrap();
                 assert_eq!(rank(), (b, hint));
+                if late {
+                    // A different socket fails while B still owns the hint.
+                    // This advances the ticket without changing the mode.
+                    let (mut third, inbound_c) = tokio::io::duplex(128);
+                    let (outbound_c, mut server_c) = pair().await;
+                    tokio::join!(s.relay_tls(inbound_c, outbound_c, &policy), async {
+                        third.write_all(&hello).await.unwrap();
+                        server_c.read_exact(&mut [0; 115]).await.unwrap();
+                        server_c.write_all(&record[..5]).await.unwrap();
+                        server_c.shutdown().await.unwrap();
+                        third.read_to_end(&mut Vec::new()).await.unwrap();
+                    });
+                    assert_eq!(s.stats.lock().unwrap().switches, 1);
+                    // A sees this change before B fails. A must be notified
+                    // again when the old owner actually vacates the slot.
+                    server.write_all(&record).await.unwrap();
+                    client.read_exact(&mut [0; 6]).await.unwrap();
+                    assert_eq!(rank(), (b, hint));
+                }
                 if open_failed {
                     // A third connection tried to use B's preference. B's
                     // existing stream can still deliver data but cannot
@@ -1901,7 +2000,16 @@ async fn check_parallel_media_recovery(open_failed: bool) {
     .await
     .unwrap();
     let stats = s.stats.lock().unwrap();
-    assert_eq!(stats.ends.partial_eof, if open_failed { 1 } else { 2 });
+    assert_eq!(
+        stats.ends.partial_eof,
+        if open_failed {
+            1
+        } else if late {
+            3
+        } else {
+            2
+        }
+    );
     assert_eq!(stats.switches, 1);
 }
 

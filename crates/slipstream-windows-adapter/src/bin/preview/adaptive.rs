@@ -225,6 +225,13 @@ pub(super) enum Outcome {
     Failure,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Change {
+    None,
+    Advanced,
+    PreferenceReleased,
+}
+
 impl Learning {
     // All operations are synchronous. A stale tunnel cannot demote a newer
     // strategy or recreate an entry after eviction.
@@ -385,7 +392,12 @@ impl Learning {
         if now >= entry.expires || (entry.attempt != attempt && !entry.can_resume(attempt, peer)) {
             return None;
         }
-        entry.parallel_progress = None;
+        // A new current-ticket hint supersedes the older window. If a
+        // previous-ticket transfer owns the hint, keep its one-ticket
+        // window dormant until that specific owner fails.
+        if entry.attempt == attempt || !discord_asset(policy) {
+            entry.parallel_progress = None;
+        }
         entry.peers.last_retry = None;
         entry.peers.good = Some(peer);
         entry.peers.failed.retain(|p| *p != peer);
@@ -422,6 +434,9 @@ impl Learning {
         self.progressing(policy, attempt, now, peer)
     }
 
+    // Existing sweep tests check ticket advancement independently of
+    // notifications that only release a peer preference.
+    #[cfg(test)]
     pub(super) fn finish(
         &mut self,
         policy: &RoutePolicyResult,
@@ -430,11 +445,22 @@ impl Learning {
         now: Instant,
         transport: Transport,
     ) -> bool {
+        self.record_outcome(policy, attempt, outcome, now, transport) == Change::Advanced
+    }
+
+    pub(super) fn record_outcome(
+        &mut self,
+        policy: &RoutePolicyResult,
+        attempt: Attempt,
+        outcome: Outcome,
+        now: Instant,
+        transport: Transport,
+    ) -> Change {
         let Some(entry) = self.entries.get_mut(&policy.host) else {
-            return false;
+            return Change::None;
         };
         if now >= entry.expires {
-            return false;
+            return Change::None;
         }
         // A transfer can fail after crossing 256 KiB. Even a late failure
         // may withdraw its own observation, never a newer one.
@@ -449,8 +475,14 @@ impl Learning {
             if outcome == Outcome::Failure && entry.peers.owns_progress(&transport) {
                 entry.peers.good = None;
                 entry.peers.hint_id = None;
+                if discord_asset(policy) && entry.parallel_progress == Some(attempt) {
+                    return Change::PreferenceReleased;
+                }
+                // A still older owner cannot release a window for an
+                // unrelated ticket on a later update from another host.
+                entry.parallel_progress = None;
             }
-            return false;
+            return Change::None;
         }
         // Parallel downloads may share both the strategy ticket and the
         // address. A newer Discord hint on that address supersedes ours.
@@ -461,10 +493,10 @@ impl Learning {
             && entry.peers.hint_id.is_some()
             && transport.hint_id != entry.peers.hint_id
         {
-            return false;
+            return Change::None;
         }
         match outcome {
-            Outcome::Ignore => return false,
+            Outcome::Ignore => return Change::None,
             Outcome::Progress => {
                 entry.short_close = false;
                 // Progress can mean just 32 KiB. Only the current large
@@ -473,14 +505,14 @@ impl Learning {
                     entry.expires = now + MEMORY;
                     entry.media.retry_used = false;
                 }
-                return false;
+                return Change::None;
             }
             // A whole avatar can be smaller than one TLS record. A clean
             // EOF at a record boundary proves neither success nor failure.
-            Outcome::ShortClose if discord_asset(policy) => return false,
+            Outcome::ShortClose if discord_asset(policy) => return Change::None,
             Outcome::ShortClose if !entry.short_close => {
                 entry.short_close = true;
-                return false;
+                return Change::None;
             }
             Outcome::Failure | Outcome::ShortClose => {}
         }
@@ -500,7 +532,7 @@ impl Learning {
             if !actions.iter().any(|action| {
                 action.kind == RecoveryActionKind::ResweepExactHost && action.target == policy.host
             }) {
-                return false;
+                return Change::None;
             }
         }
         let mut peers = std::mem::take(&mut entry.peers);
@@ -537,7 +569,7 @@ impl Learning {
         };
         let parallel_progress = (policy.service_group == ServiceGroup::Discord
             && next == attempt.mode
-            && peers.good.is_none())
+            && (peers.good.is_none() || (media_asset && peers.hint_id.is_some())))
         .then_some(attempt);
         let media = std::mem::take(&mut entry.media);
         let attempt = self.ticket(next);
@@ -553,7 +585,7 @@ impl Learning {
                 media,
             },
         );
-        true
+        Change::Advanced
     }
 }
 
@@ -1179,6 +1211,61 @@ mod tests {
     }
 
     #[test]
+    fn late_owner_release_is_scoped_to_the_previous_media_ticket() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(2);
+        let [a, b, c] = [1, 2, 3].map(|n| SocketAddr::from(([1, 1, 1, n], 443)));
+        for host in ["cdn.discordapp.com", "media.discordapp.net"] {
+            for early in [true, false] {
+                let policy = route(host);
+                let mut book = Learning::default();
+                let first = book.begin(&policy, now).unwrap();
+                book.progressing(&policy, first, now, a).unwrap();
+                let owner = if early {
+                    let owner = book.progressing(&policy, first, now, b).unwrap();
+                    fail_peer(&mut book, &policy, now, c);
+                    owner
+                } else {
+                    let hint = book.progressing(&policy, first, now, c).unwrap();
+                    assert!(book.finish(
+                        &policy,
+                        first,
+                        Outcome::Failure,
+                        now,
+                        large_transfer(c, hint)
+                    ));
+                    book.progressing(&policy, first, now, b).unwrap()
+                };
+                let (failed, healthy) = (c, a);
+                let second = book.begin(&policy, now).unwrap();
+                let expires = book.entries[host].expires;
+                assert_eq!(book.resume_progress(&policy, first, later, healthy), None);
+                assert_eq!(
+                    book.record_outcome(
+                        &policy,
+                        first,
+                        Outcome::Failure,
+                        later,
+                        large_transfer(b, owner)
+                    ),
+                    Change::PreferenceReleased
+                );
+                assert_eq!(book.resume_progress(&policy, first, later, failed), None);
+                assert_eq!(book.resume_progress(&policy, first, expires, healthy), None);
+                let restored = book
+                    .resume_progress(&policy, first, later, healthy)
+                    .unwrap();
+                assert_ne!(restored, owner);
+                let entry = &book.entries[host];
+                assert_eq!(entry.attempt, second);
+                assert_eq!(entry.expires, expires);
+                assert_eq!(entry.peers.failed, [failed]);
+                assert!(entry.media.recent.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn only_a_failed_download_can_withdraw_its_own_stale_discord_hint() {
         let policy = route("cdn.discordapp.com");
         let now = Instant::now();
@@ -1231,6 +1318,7 @@ mod tests {
                 assert!(!fail(&mut book, first, b, owner));
                 let entry = &book.entries[&policy.host];
                 assert_eq!(entry.peers.good, confirmed.then_some(b));
+                assert!(entry.parallel_progress.is_none());
                 assert_eq!(entry.peers.failed, [a, c]);
                 assert_eq!(entry.attempt, current);
             }

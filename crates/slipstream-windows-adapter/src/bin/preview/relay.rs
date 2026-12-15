@@ -1,7 +1,7 @@
 //! HTTP/1.1 control plane on a browser-owned socket. CONNECT transfers opaque
 //! bytes. There is no certificate store, interception or replay after a 200.
 use super::{
-    adaptive::{discord_asset, Learning, Outcome, Transport},
+    adaptive::{discord_asset, Change, Learning, Outcome, Transport},
     geph::Geph,
     records,
 };
@@ -43,7 +43,7 @@ struct Stats {
     system_media: u64,
     switches: u64,
     #[serde(skip)]
-    media_open_revocations: u64,
+    media_revocations: u64,
     geph: u64,
     geph_enabled: bool,
     last_error: Option<&'static str>,
@@ -353,7 +353,7 @@ impl Session {
                 .unwrap()
                 .media_open_failed(policy, Instant::now(), peer, hint);
         if revoked {
-            self.stats.lock().unwrap().media_open_revocations += 1;
+            self.stats.lock().unwrap().media_revocations += 1;
         }
     }
 
@@ -618,7 +618,7 @@ impl Session {
                 );
             }
             if let Some(attempt) = attempt {
-                if self.learning.lock().unwrap().finish(
+                let change = self.learning.lock().unwrap().record_outcome(
                     policy,
                     attempt,
                     outcome,
@@ -629,8 +629,11 @@ impl Session {
                         peer,
                         hint_id: p.hint_id,
                     },
-                ) {
-                    self.stats.lock().unwrap().switches += 1;
+                );
+                match change {
+                    Change::Advanced => self.stats.lock().unwrap().switches += 1,
+                    Change::PreferenceReleased => self.stats.lock().unwrap().media_revocations += 1,
+                    Change::None => {}
                 }
             }
             // Keep a client cancellation separate from an upstream failure. In
@@ -650,12 +653,12 @@ impl Session {
                 );
             }
         };
-        // A failed TCP open can also free a preference without a strategy
-        // switch. Avoid locking the host table on every record.
+        // A failed open or a late owner failure can release a preference
+        // without advancing the ticket. Avoid a host lookup on every record.
         let mut seen_changes = (0, 0);
         let current_changes = || {
             let stats = self.stats.lock().unwrap();
-            (stats.switches, stats.media_open_revocations)
+            (stats.switches, stats.media_revocations)
         };
         let download = pump(
             sr,
@@ -827,7 +830,10 @@ impl Progress {
         {
             return Outcome::Failure;
         }
-        if self.downstream.truncated() {
+        // A client reset can land exactly between complete records. Keep
+        // the live hint, but don't renew it on cancellation alone. A clean
+        // upstream EOF observed before the reset still counts as progress.
+        if self.downstream.truncated() || (self.client_read_failed && !self.server_eof) {
             return Outcome::Ignore;
         }
         if self.downstream.bytes >= 32768 {
