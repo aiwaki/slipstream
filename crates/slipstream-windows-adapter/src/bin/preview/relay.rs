@@ -293,6 +293,26 @@ enum Framing {
 }
 
 impl Session {
+    pub(super) fn report_gallery(
+        &self,
+        decoded: bool,
+        exited: bool,
+        mut output: impl std::io::Write,
+    ) -> std::io::Result<()> {
+        let stats = self
+            .stats
+            .lock()
+            .map_err(|_| std::io::Error::other("No gallery counters"))?;
+        let (system, local, geph) = (stats.system_media, stats.local, stats.geph);
+        drop(stats);
+        writeln!(output, "paired_gallery={decoded} system_media={system} local={local} geph={geph} exit_ok={exited}")?;
+        if decoded && exited && system >= 2 && system == local && geph == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::other("Incomplete system media gallery"))
+        }
+    }
+
     #[cfg(feature = "media-engine")]
     #[allow(dead_code)] // Only read after the internal combined trial.
     pub(crate) fn gateway_gaps(&self) -> (u64, u64, u64) {

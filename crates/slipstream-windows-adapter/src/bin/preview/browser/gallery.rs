@@ -1,12 +1,19 @@
-//! Public, account-free gallery for the optional Windows preview test.
+//! Public, account-free gallery for the Windows Browser Preview.
 //! Both the direct Edge check and this one use the same animation proof.
 use std::fmt::Write;
+use std::io::{self, Read};
+
+// A truncated DOM must never pass, even with a valid-looking prefix.
+const MAX_DOM: u64 = 1024 * 1024;
+
+pub(crate) fn read_proof(input: impl Read) -> io::Result<bool> {
+    let mut html = String::new();
+    input.take(MAX_DOM + 1).read_to_string(&mut html)?;
+    Ok(html.len() as u64 <= MAX_DOM && verified(&html))
+}
 
 pub(super) fn page() -> String {
-    const TRIAL: &str =
-        include_str!("../../../../../../scripts/windows-preview/test_adaptive_edge.ps1");
-    let (_, js) = TRIAL.split_once("<script>").expect("missing Edge proof");
-    let (js, _) = js.split_once("</script>").expect("unfinished Edge proof");
+    const JS: &str = include_str!(concat!(env!("OUT_DIR"), "/discord-gallery.js"));
     let thumbnails = super::sticker_page();
     let thumbnails = thumbnails.strip_prefix("data:text/html,<body>").unwrap();
     let mut html = "<!doctype html><body>".to_owned();
@@ -21,7 +28,7 @@ pub(super) fn page() -> String {
         html.push_str(&thumbnails.replace("cdn.discordapp.com", host));
         write!(html, "<img data-src='https://{host}/stickers/781291131828699156.png' onload='this.alt=this.naturalWidth+&quot;x&quot;+this.naturalHeight'></section>").unwrap();
     }
-    write!(html, "<script>{js}</script></body>").unwrap();
+    write!(html, "<script>{JS}</script></body>").unwrap();
     html
 }
 
@@ -30,9 +37,15 @@ pub(crate) fn verified(html: &str) -> bool {
     let Some((_, body)) = html.split_once("<body>") else {
         return false;
     };
-    let Some((sections, _)) = body.split_once("<script>") else {
+    let Some((sections, script)) = body.split_once("<script>") else {
         return false;
     };
+    if !script
+        .split_once("</script>")
+        .is_some_and(|(_, tail)| tail.contains("</body>"))
+    {
+        return false;
+    }
     if count(sections, "<section ") != 2 || count(sections, "<img ") != 29 {
         return false;
     }
@@ -102,7 +115,14 @@ fn paired_gallery_needs_two_complete_independent_proofs() {
         dom.push_str(r#"<img data-transfer="load" src="blob:pack" alt="320x320"></section>"#);
     }
     dom.push_str("<script></script></body>");
-    assert!(verified(&dom));
+    assert!(read_proof(dom.as_bytes()).unwrap());
+    for end in ["</script>", "</body>"] {
+        assert!(!read_proof(dom.split_once(end).unwrap().0.as_bytes()).unwrap());
+    }
+    let mut oversized = dom.as_bytes().to_vec();
+    oversized.resize(MAX_DOM as usize + 1, b' ');
+    assert!(!read_proof(&oversized[..]).unwrap());
+    assert!(read_proof(&[0xff][..]).is_err());
     // The totals are correct even though one thumbnail and the APNG
     // have traded dimensions. Each must match its own fixture.
     let swapped = dom

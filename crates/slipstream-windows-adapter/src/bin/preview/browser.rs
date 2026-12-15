@@ -45,16 +45,13 @@ pub(crate) enum DiscordPage {
     Updater,
     Avatars,
     Stickers,
-    Gallery,
 }
 
-#[cfg(test)]
 #[path = "browser/gallery.rs"]
 pub(crate) mod gallery;
 
 // Same twelve public thumbnails as Test-SlipstreamDiscordThumbnails.
 // One page lets the browser choose connection reuse as it normally would.
-#[cfg(test)]
 fn sticker_page() -> String {
     let mut html = String::from("data:text/html,<body>");
     for id in [
@@ -278,6 +275,16 @@ mod native {
         let exe = installed_browser()?;
         let path = known_folder(&FOLDERID_LocalAppData)?
             .join(format!("Slipstream-Preview-{}", super::super::random_id()?));
+        if pages == crate::Pages::Gallery {
+            return render(&exe, path, port, |command, root| {
+                // WebCrypto and ImageDecoder need a secure context. Use wall
+                // time while both independent HTTPS transfers are active.
+                let file = root.join("discord-gallery.html");
+                fs::write(&file, super::gallery::page())?;
+                command.arg("--timeout=13000").arg(file);
+                Ok(())
+            });
+        }
         let mut command = browser_command(&exe, &path, port, token)?;
         if pages == crate::Pages::Examples {
             command.args([
@@ -303,26 +310,10 @@ mod native {
         let exe = installed_browser()?;
         let path = known_folder(&FOLDERID_LocalAppData)?
             .join(format!("Slipstream-Preview-{}", crate::random_id()?));
-        let normal = browser_command(&exe, &path, port, "unused")?;
-        let stickers = super::sticker_page();
-        let mut command = std::process::Command::new(&exe);
-        command
-            .args(normal.get_args().take_while(|v| *v != "--new-window"))
-            .args(["--headless=new", "--dump-dom"]);
-        let profile = Profile::create(path)?;
-        if page == super::DiscordPage::Gallery {
-            // A local file gives WebCrypto and ImageDecoder a secure context.
-            // Use wall time while both independent HTTPS requests are active.
-            let file = profile.path.join("discord-gallery.html");
-            if let Err(error) = fs::write(&file, super::gallery::page()) {
-                profile.remove()?;
-                return Err(error);
-            }
-            command.arg("--timeout=13000").arg(file);
-        } else {
+        render(&exe, path, port, |command, _| {
+            let stickers = super::sticker_page();
             command.args(["--virtual-time-budget=12000", "--timeout=24000"]).arg(
                 match page {
-                    super::DiscordPage::Gallery => unreachable!(),
                     super::DiscordPage::Updater => "https://updates.discord.com/",
                     super::DiscordPage::Login => "https://discord.com/login",
                     super::DiscordPage::App => "https://discord.com/app",
@@ -337,6 +328,25 @@ mod native {
                     ),
                 },
             );
+            Ok(())
+        })
+    }
+
+    fn render(
+        exe: &Path,
+        path: PathBuf,
+        port: u16,
+        configure: impl FnOnce(&mut std::process::Command, &Path) -> io::Result<()>,
+    ) -> io::Result<Browser> {
+        let normal = browser_command(exe, &path, port, "unused")?;
+        let mut command = std::process::Command::new(exe);
+        command
+            .args(normal.get_args().take_while(|v| *v != "--new-window"))
+            .args(["--headless=new", "--dump-dom"]);
+        let profile = Profile::create(path)?;
+        if let Err(error) = configure(&mut command, &profile.path) {
+            profile.remove()?;
+            return Err(error);
         }
         command
             .stdin(std::process::Stdio::null())

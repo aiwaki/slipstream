@@ -32,7 +32,7 @@ fn local_file(path: &Path) -> bool {
         && path.is_file()
 }
 
-fn job() -> io::Result<OwnedHandle> {
+pub(super) fn job() -> io::Result<OwnedHandle> {
     // A non-inheritable handle gives the child the lifetime of the preview,
     // including termination of the preview without running Rust destructors.
     let raw = unsafe { CreateJobObjectW(null(), null()) };
@@ -56,6 +56,13 @@ fn job() -> io::Result<OwnedHandle> {
     Ok(handle)
 }
 
+pub(super) fn attach(handle: &OwnedHandle, child: &Child) -> io::Result<()> {
+    if unsafe { AssignProcessToJobObject(handle.as_raw_handle(), child.as_raw_handle()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 pub(super) fn start(exe: &Path, config: &Path, port: u16) -> io::Result<(Geph, Managed)> {
     if !Geph::valid_target(port, exe) || !local_file(exe) || !local_file(config) {
         return Err(io::Error::other(
@@ -77,8 +84,7 @@ pub(super) fn start(exe: &Path, config: &Path, port: u16) -> io::Result<(Geph, M
         .env("RUST_LOG", "off")
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()?;
-    if unsafe { AssignProcessToJobObject(handle.as_raw_handle(), child.as_raw_handle()) } == 0 {
-        let error = io::Error::last_os_error();
+    if let Err(error) = attach(&handle, &child) {
         let _ = child.kill();
         let _ = child.wait();
         return Err(error);

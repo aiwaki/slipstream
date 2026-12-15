@@ -341,6 +341,18 @@ ordinary framing. Keep unmatched TLS on the original pass-through path.
 For the paired curl control, also require the Wave JSON digest under both
 compressed and identity delivery and six independent local connections.
 
+### 2026-12-16 — Verify the Browser Preview executable itself
+
+Use the [actual client](ROUTING_RESEARCH.md#x64-client-gallery) with the
+exclusive `--check-discord-gallery` command. It opens a disposable
+headless browser with the same process ownership checks and local
+listener as the interactive preview. Never start Geph or change routing
+from this command. Require the complete paired gallery and matching
+system media counts before returning success. The caller must separately
+check the system owner, routes, errors and cleanup. Embed only the
+fixed JS proof, never the PowerShell runner. No test executable in
+the bundle. Keep the internal system owner separate from public packages.
+
 <a id="windows-browser-media-handoff"></a>
 ### 2026-12-15 — One framing decision for a browser and system relay
 

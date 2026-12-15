@@ -64,34 +64,57 @@ $mirror = 'media.discordapp.net'
 function Assert-PreviewHash {
     param([string]$Expected, [string]$Actual)
     if ($Expected -cnotmatch '\A[0-9a-fA-F]{64}\z' -or $Actual -ine $Expected) {
-        throw 'Unexpected slipstream-preview-check.exe SHA-256.'
+        throw 'Unexpected slipstream-windows-preview.exe SHA-256.'
     }
 }
 
 function Get-PreviewGalleryProof {
-    param([int]$ExitCode, [string[]]$Lines)
+    param([int]$ExitCode, [string]$Output)
     if ($ExitCode -ne 0) { throw "Preview gallery exited with code $ExitCode." }
-    $result = @($Lines -like '*test result:*')
-    if ($result.Count -ne 1 -or $result[0] -cnotmatch '\Atest result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in [0-9]+(?:\.[0-9]+)?s\z') {
-        throw 'Expected exactly one successful preview gallery test.'
-    }
-    $summary = @($Lines -like '*paired_gallery=*')
-    if ($summary.Count -ne 1 -or $summary[0] -cnotmatch '\Apaired_gallery=true system_media=([1-9][0-9]*) local=\1 geph=0 exit_ok=true\z') {
+    [uint64]$connections = 0
+    if ($Output -cnotmatch '\Apaired_gallery=true system_media=([1-9][0-9]{0,19}) local=\1 geph=0 exit_ok=true(?:\r?\n)?\z' -or
+        ![uint64]::TryParse($Matches[1], [ref]$connections) -or $connections -lt 2) {
         throw 'Missing or invalid preview gallery summary.'
     }
-    return [pscustomobject]@{ Connections = [uint64]$Matches[1]; Summary = $summary[0]; Result = $result[0] }
+    return [pscustomobject]@{ Connections = $connections; Summary = $Output.TrimEnd() }
+}
+
+function New-PreviewGalleryStart {
+    param([string]$Bundle)
+    $path = Join-Path $Bundle 'slipstream-windows-preview.exe'
+    $start = [Diagnostics.ProcessStartInfo]::new($path, '--check-discord-gallery')
+    $start.WorkingDirectory = $Bundle
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    return $start
 }
 
 function Invoke-PreviewGalleryTest {
-    # Each invocation runs one exact test in a new process. The test owns
-    # the fresh browser profile and finishes its cleanup before returning.
-    $previewArgs = @('--ignored', '--exact', 'relay::tests::public_discord_system_gallery', '--nocapture', '--test-threads=1')
-    $output = @(& $preview.FullName @previewArgs)
-    return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Lines = $output }
+    param([Diagnostics.ProcessStartInfo]$Start)
+    # Explicit pipes and process lifetime also work for a GUI-subsystem binary.
+    $child = [Diagnostics.Process]::Start($Start)
+    try {
+        $output = $child.StandardOutput.ReadToEndAsync()
+        $diagnostics = $child.StandardError.ReadToEndAsync()
+        if (!$child.WaitForExit(30000)) { throw 'Preview gallery timed out.' }
+        if (!$output.Wait(1000) -or !$diagnostics.Wait(1000)) { throw 'Preview gallery output did not close.' }
+        return [pscustomobject]@{ ExitCode = $child.ExitCode; Output = $output.Result }
+    } finally {
+        try {
+            if (!$child.HasExited) {
+                $child.Kill()
+                if (!$child.WaitForExit(2000)) { throw 'Preview gallery did not exit after timeout.' }
+            }
+        } finally {
+            $child.Dispose()
+        }
+    }
 }
 
 function Invoke-PreviewGallerySeries {
-    param($Owner, [int]$Count)
+    param($Owner, [int]$Count, [Diagnostics.ProcessStartInfo]$Start)
     [uint64]$total = 0
     for ($round = 1; $round -le $Count; $round++) {
         if ($round -gt 1) {
@@ -99,19 +122,19 @@ function Invoke-PreviewGallerySeries {
             Write-Host 'Desktop browser gallery idle 6000 ms'
         }
         if ($Owner.HasExited) { throw 'Adaptive desktop exited before preview gallery startup.' }
-        $run = Invoke-PreviewGalleryTest
+        $run = Invoke-PreviewGalleryTest $Start
         if ($Owner.HasExited) { throw 'Adaptive desktop exited before the preview gallery finished.' }
-        $proof = Get-PreviewGalleryProof $run.ExitCode $run.Lines
+        $proof = Get-PreviewGalleryProof $run.ExitCode $run.Output
         $total += $proof.Connections
         $label = if ($Count -gt 1) { " $round/$Count" } else { '' }
-        Write-Host "Desktop browser gallery$label rc=$($run.ExitCode) $($proof.Summary) $($proof.Result)"
+        Write-Host "Desktop browser gallery$label rc=$($run.ExitCode) $($proof.Summary)"
     }
     return $total
 }
 
 function Assert-PreviewOwner {
     param([uint64]$Connections, [string]$Report)
-    if (!$Connections -or $Report -cne "Adaptive desktop TCP $Connections local $Connections Discord $Connections Geph 0 relay errors 0") {
+    if ($Connections -lt 2 -or $Report -cne "Adaptive desktop TCP $Connections local $Connections Discord $Connections Geph 0 relay errors 0") {
         throw 'Preview gallery and system TCP counts do not match or a relay failed.'
     }
 }
@@ -813,11 +836,12 @@ $winners = @{}
 $client = $previewFile = $previewConnections = $null
 try {
     if ($PreviewGallery) {
-        # The check binary is fixed beside the owner. Hold the same file
+        # The release binary is fixed beside the owner. Hold the same file
         # open read-only from verification until the trial has finished.
-        $preview = Get-Item -LiteralPath (Join-Path $exe.DirectoryName 'slipstream-preview-check.exe')
+        $previewStart = New-PreviewGalleryStart $exe.DirectoryName
+        $preview = Get-Item -LiteralPath $previewStart.FileName
         if ($preview.PSIsContainer -or ($preview.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            throw 'Expected a regular slipstream-preview-check.exe in the bundle.'
+            throw 'Expected a regular slipstream-windows-preview.exe in the bundle.'
         }
         $previewFile = [IO.File]::OpenRead($preview.FullName)
         Assert-PreviewHash $ExpectedPreviewSha256 (Get-FileHash -InputStream $previewFile -Algorithm SHA256).Hash
@@ -844,7 +868,7 @@ try {
         $peer = $Matches[1]
         $tail = $client.StandardOutput.ReadToEndAsync()
         if ($PreviewGallery) {
-            $previewConnections = Invoke-PreviewGallerySeries $client $profileCount
+            $previewConnections = Invoke-PreviewGallerySeries $client $profileCount $previewStart
         } elseif ($WindowsGallery) {
             Invoke-WindowsGallery $client
         } elseif ($WindowsCurl) {

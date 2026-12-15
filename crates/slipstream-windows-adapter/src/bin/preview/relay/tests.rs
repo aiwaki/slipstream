@@ -1,6 +1,36 @@
 use super::*;
 use tokio::net::TcpListener;
 
+#[test]
+fn gallery_requires_complete_render_and_system_handoff() {
+    let session = session();
+    for (decoded, exited, system, local, geph, valid) in [
+        (true, true, 14, 14, 0, true),
+        (true, true, 2, 2, 0, true),
+        (false, true, 14, 14, 0, false),
+        (true, false, 14, 14, 0, false),
+        (true, true, 1, 1, 0, false),
+        (true, true, 0, 14, 0, false),
+        (true, true, 13, 14, 0, false),
+        (true, true, 14, 14, 1, false),
+    ] {
+        *session.stats.lock().unwrap() = Stats {
+            system_media: system,
+            local,
+            geph,
+            ..Stats::default()
+        };
+        let mut output = Vec::new();
+        assert_eq!(
+            session.report_gallery(decoded, exited, &mut output).is_ok(),
+            valid
+        );
+        assert_eq!(String::from_utf8(output).unwrap(), format!(
+            "paired_gallery={decoded} system_media={system} local={local} geph={geph} exit_ok={exited}\n"
+        ));
+    }
+}
+
 fn session() -> Session {
     Session::new("127.0.0.1:41411".parse().unwrap(), "test", None)
 }
@@ -465,7 +495,9 @@ async fn public_discord_stickers() {
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires an active paired system media trial and two public animation proofs"]
 async fn public_discord_system_gallery() {
-    assert!(check_discord(1, DiscordPage::Gallery).await);
+    crate::run(crate::options(["--check-discord-gallery".into()].into_iter()).unwrap())
+        .await
+        .unwrap();
 }
 
 #[cfg(windows)]
@@ -572,7 +604,6 @@ async fn render_discord(
             html.matches("alt=\"160x160\"").count(),
             html.matches("alt=\"failed\"").count(),
             html.matches("alt=\"pending\"").count(),
-            crate::browser::gallery::verified(&html),
         )
     });
     let mut tick = tokio::time::interval(Duration::from_millis(100));
@@ -602,19 +633,8 @@ async fn render_discord(
     };
     tasks.shutdown().await;
     browser.cleanup().unwrap();
-    let (size, form, origin, images, stickers, failed, pending, gallery) = read.await.unwrap();
+    let (size, form, origin, images, stickers, failed, pending) = read.await.unwrap();
     let s = session.stats.lock().unwrap();
-    if page == DiscordPage::Gallery {
-        println!(
-            "paired_gallery={gallery} system_media={} local={} geph={} exit_ok={status}",
-            s.system_media, s.local, s.geph
-        );
-        return status
-            && gallery
-            && s.system_media >= 2
-            && s.system_media == s.local
-            && s.geph == 0;
-    }
     if matches!(page, DiscordPage::Stickers | DiscordPage::Avatars) {
         println!("system_media={}", s.system_media);
     }

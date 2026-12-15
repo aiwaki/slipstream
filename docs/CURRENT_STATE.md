@@ -2,6 +2,16 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[Physical x64 trials 108 and 109](ROUTING_RESEARCH.md#x64-client-gallery) passed
+with Browser Preview itself instead of the Rust test executable. Two
+profiles per trial rendered 58/58 images, four verified animations and 28
+local system connections. All cleanup checks passed. No zapret,
+address pins or Geph. This still required the internal system owner.
+
+[CI f58816c7c](https://github.com/aiwaki/slipstream/actions/runs/49667455737)
+passed 114 browser, 13 session and 183 system tests plus driver cleanup
+before integrating the client gallery.
+
 [Paired x64 trial 107](ROUTING_RESEARCH.md#x64-media-same-window) with
 system code `71ab45948` failed overall. In one window ordinary Edge
 decoded 13/29. Only the disposable profile given freshly verified
@@ -9,22 +19,9 @@ answers decoded 29/29. The first CDN request timed out without visible
 headers. Seven unmatched outer ECH connections reset before a reply.
 No zapret. Verified route, adapter, test files and settings cleanup.
 
-[Physical Windows x64, 103–105](ROUTING_RESEARCH.md#x64-media-visible-names).
-Same system binary, no zapret, Geph routing or address pins. Browser
-Preview twice rendered 58/58 images with four verified animations per
-trial. Ordinary Edge repeated 102, 26/58, mirror only. 14 unmatched
-outer ECH connections reset without delivering a reply. 105 restored
-routes. After SSH recovered the settings digest matched, verified
-files were removed and the independent post-check was clean.
-
-[CI 71ab45948](https://github.com/aiwaki/slipstream/actions/runs/49665138558)
-passed 114 browser, 13 session and 183 system tests, both driver
-cleanup paths and offline gallery checks. [Disposable measurements](ROUTING_RESEARCH.md#x64-disposable-probe)
-now release incomplete transfers consistently. Physical x64 passed
-18 loopback tests including UDP and cancellation. The installer is unchanged.
-
-Next, use the verified per-name path for clients that expose their
-destination to Slipstream. Never infer a hidden name from a shared IP.
+The installed preview lacks this path. [103–105](ROUTING_RESEARCH.md#x64-media-visible-names)
+used the older test binary. Never infer a hidden name from a shared IP.
+Next, check the same client before and after session proof expiry.
 Keep the installed Discord UI check separate from public galleries.
 Leave any account prompts to the user.
 

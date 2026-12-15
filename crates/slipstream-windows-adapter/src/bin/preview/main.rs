@@ -27,6 +27,7 @@ enum Pages {
     Dashboard,
     Examples,
     Media,
+    Gallery,
 }
 
 #[cfg(any(windows, test))]
@@ -44,10 +45,24 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
     let mut config = None;
     let usage = || {
         std::io::Error::other(
-            "Expected [--sites | --media] [--geph-exe ABSOLUTE_PATH --geph-socks-port PORT [--geph-config ABSOLUTE_PATH]]",
+            "Expected --check-discord-gallery or [--sites | --media] [--geph-exe ABSOLUTE_PATH --geph-socks-port PORT [--geph-config ABSOLUTE_PATH]]",
         )
     };
     while let Some(key) = args.next() {
+        if key == "--check-discord-gallery" {
+            if pages != Pages::Dashboard
+                || port.is_some()
+                || path.is_some()
+                || config.is_some()
+                || args.next().is_some()
+            {
+                return Err(usage());
+            }
+            return Ok(Options {
+                pages: Pages::Gallery,
+                geph: None,
+            });
+        }
         match key.to_str() {
             Some("--sites") if pages == Pages::Dashboard => pages = Pages::Examples,
             Some("--media") if pages == Pages::Dashboard => pages = Pages::Media,
@@ -97,6 +112,22 @@ fn opt_in_requires_both_geph_options() {
     }
 }
 
+#[test]
+fn gallery_check_is_exclusive() {
+    let parse = |s: &str| options(s.split_whitespace().map(Into::into));
+    assert!(parse("--check-discord-gallery").unwrap().geph.is_none());
+    for extra in [
+        "--sites",
+        "--media",
+        "--check-discord-gallery",
+        "example.com",
+        "--geph-exe a.exe --geph-socks-port 9909",
+    ] {
+        assert!(parse(&format!("--check-discord-gallery {extra}")).is_err());
+        assert!(parse(&format!("{extra} --check-discord-gallery")).is_err());
+    }
+}
+
 #[cfg(not(windows))]
 fn main() {
     eprintln!("Slipstream Browser Preview requires Windows.");
@@ -110,15 +141,31 @@ fn random_id() -> std::io::Result<String> {
     Ok(format!("{:032x}", u128::from_le_bytes(bytes)))
 }
 
+// The headless child can exit between timeout and termination. Never
+// wait indefinitely or remove a profile while its owner is still alive.
 #[cfg(windows)]
-async fn run() -> std::io::Result<()> {
+async fn stop_gallery(child: &mut std::process::Child) -> std::io::Result<()> {
+    use tokio::time::{sleep, Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let error = child.kill().err();
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            return Err(error.unwrap_or_else(|| std::io::ErrorKind::TimedOut.into()));
+        }
+        sleep(Duration::from_millis(25)).await;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+async fn run(options: Options) -> std::io::Result<()> {
     use std::{io, net::Ipv4Addr, sync::Arc, time::Duration};
     use tokio::{
         net::TcpListener,
         task::JoinSet,
         time::{interval, timeout},
     };
-    let Options { pages, geph } = options(std::env::args_os().skip(1))?;
+    let Options { pages, geph } = options;
     let (geph, _managed) = match geph {
         Some((port, exe, Some(cfg))) => {
             let (client, child) = managed::start(&exe, &cfg, port)?;
@@ -131,19 +178,53 @@ async fn run() -> std::io::Result<()> {
     let local = listener.local_addr()?;
     let token = random_id()?;
     let session = Arc::new(relay::Session::new(local, &token, geph));
+    let mut gallery_job = (pages == Pages::Gallery).then(managed::job).transpose()?;
     let mut browser = browser::launch(local.port(), &token, pages)?;
     let pid = browser.child.id();
+    // Drain the pipe while the owned browser runs. No DOM or child logs
+    // leave this process. A normal interactive window has no deadline.
+    let mut gallery = None;
+    let mut deadline = None;
+    if let Some(job) = &gallery_job {
+        if let Err(error) = managed::attach(job, &browser.child) {
+            stop_gallery(&mut browser.child).await?;
+            browser.cleanup()?;
+            return Err(error);
+        }
+        let stdout = browser
+            .child
+            .stdout
+            .take()
+            .expect("gallery stdout is piped");
+        gallery = Some(tokio::task::spawn_blocking(move || {
+            browser::gallery::read_proof(stdout)
+        }));
+        deadline = Some(tokio::time::Instant::now() + Duration::from_secs(17));
+    }
     let mut tasks = JoinSet::new();
     let mut check = interval(Duration::from_millis(250));
     loop {
         tokio::select! {
             _ = check.tick() => {
-                if let Some(exit) = browser.child.try_wait()? {
-                    drop(listener);
-                    tasks.shutdown().await;
-                    browser.cleanup()?;
-                    return if exit.success() {Ok(())} else {Err(io::Error::other("The preview browser exited unexpectedly."))};
+                let status = match browser.child.try_wait()? {
+                    Some(exit) => exit.success(),
+                    None if deadline.is_some_and(|t| tokio::time::Instant::now() >= t) => {
+                        // Only this fresh, non-interactive gallery process is ours.
+                        drop(gallery_job.take());
+                        stop_gallery(&mut browser.child).await?;
+                        false
+                    }
+                    None => continue,
+                };
+                drop(listener);
+                tasks.shutdown().await;
+                drop(gallery_job.take());
+                browser.cleanup()?;
+                if let Some(read) = gallery {
+                    let verified = matches!(timeout(Duration::from_secs(1), read).await, Ok(Ok(Ok(true))));
+                    return session.report_gallery(verified, status, io::stdout().lock());
                 }
+                return if status {Ok(())} else {Err(io::Error::other("The preview browser exited unexpectedly."))};
             }
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
             incoming = listener.accept() => {
@@ -179,16 +260,24 @@ fn main() {
     use std::{ptr::null_mut, time::Duration};
     use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
 
+    let check = std::env::args_os()
+        .skip(1)
+        .any(|a| a == "--check-discord-gallery");
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .max_blocking_threads(connect::BLOCKING_WORKERS)
         .build()
         .and_then(|runtime| {
-            let result = runtime.block_on(run());
+            let result =
+                options(std::env::args_os().skip(1)).and_then(|opts| runtime.block_on(run(opts)));
             runtime.shutdown_timeout(Duration::from_secs(2));
             result
         });
     if let Err(error) = result {
+        if check {
+            // A machine-readable check must never wait for a modal dialog.
+            std::process::exit(1);
+        }
         let title: Vec<_> = "Slipstream Browser Preview\0".encode_utf16().collect();
         let message: Vec<_> = format!("{error}\0").encode_utf16().collect();
         // Both UTF-16 buffers live through this synchronous dialog.

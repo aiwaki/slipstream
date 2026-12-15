@@ -7,7 +7,7 @@ $tokens = $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
 foreach ($name in 'Get-AdaptiveProfileCount', 'Get-PairedDnsRules', 'Assert-PreferredDelivery',
-    'Get-WindowsGallery', 'Test-GalleryAsset', 'Assert-PreviewHash', 'Get-PreviewGalleryProof', 'Assert-PreviewOwner',
+    'Get-WindowsGallery', 'Test-GalleryAsset', 'Assert-PreviewHash', 'New-PreviewGalleryStart', 'Get-PreviewGalleryProof', 'Assert-PreviewOwner',
     'Assert-WaveTransfer', 'Assert-DiscordApplicationTransfer', 'Assert-WindowsCurlOwner', 'Invoke-PreviewGallerySeries',
     'Invoke-DiscordSessionRepeat', 'Assert-DiscordCatalog', 'New-SiteImages', 'Get-EdgeImageSummary', 'Test-SiteDom') {
     $definition = $ast.Find({
@@ -143,7 +143,7 @@ Assert-Rejected { Assert-WaveTransfer compressed $compressed 173015 ($gzip + $gz
 Assert-Rejected { Assert-WaveTransfer compressed $identity 173015 $gzip $wave } 'Wave not compressed.'
 Assert-Rejected { Assert-WaveTransfer compressed $compressed 173015 $gzip ('a' * 64) } 'Wave digest*'
 
-# Only the fixed, hash-checked test binary may drive the preview gallery.
+# Only the fixed, hash-checked release binary may drive the preview gallery.
 $digest = 'ab' * 32
 $previewArgs = @{ BothSites = $true; PreviewGallery = $true; ExpectedPreviewSha256 = $digest }
 if ((Get-AdaptiveProfileCount @previewArgs) -ne 1) { throw 'Wrong preview gallery delivery threshold.' }
@@ -167,29 +167,32 @@ Assert-PreviewHash $digest $digest.ToUpperInvariant()
 Assert-Rejected { Assert-PreviewHash $digest ('ac' * 32) } 'Unexpected * SHA-256.'
 Assert-Rejected { Assert-PreviewHash '' '' } 'Unexpected * SHA-256.'
 
+$previewStart = New-PreviewGalleryStart $PSScriptRoot
+if ($previewStart.FileName -cne (Join-Path $PSScriptRoot 'slipstream-windows-preview.exe') -or
+    $previewStart.Arguments -cne '--check-discord-gallery' -or $previewStart.WorkingDirectory -cne $PSScriptRoot -or
+    $previewStart.UseShellExecute -or !$previewStart.CreateNoWindow -or
+    !$previewStart.RedirectStandardOutput -or !$previewStart.RedirectStandardError) {
+    throw 'Expected the isolated release gallery check with both pipes redirected.'
+}
 $summary = 'paired_gallery=true system_media=14 local=14 geph=0 exit_ok=true'
-$result = 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 110 filtered out; finished in 1.56s'
-$output = @('running 1 test', $summary, 'ok', '', $result)
-$proof = Get-PreviewGalleryProof 0 $output
-if ($proof.Connections -ne 14 -or $proof.Summary -cne $summary -or $proof.Result -cne $result) {
-    throw 'Wrong preview gallery proof.'
+foreach ($ending in '', "`n", "`r`n") {
+    $proof = Get-PreviewGalleryProof 0 ($summary + $ending)
+    if ($proof.Connections -ne 14 -or $proof.Summary -cne $summary) { throw 'Wrong preview gallery proof.' }
 }
-Assert-Rejected { Get-PreviewGalleryProof 1 $output } 'Preview gallery exited*'
-Assert-Rejected { Get-PreviewGalleryProof 0 ($output + $result) } 'Expected exactly one*'
-Assert-Rejected { Get-PreviewGalleryProof 0 ($output + $summary) } 'Missing or invalid*'
-Assert-Rejected { Get-PreviewGalleryProof 0 @($result) } 'Missing or invalid*'
-Assert-Rejected { Get-PreviewGalleryProof 0 @($summary) } 'Expected exactly one*'
-foreach ($bad in $result.Replace('1 passed','0 passed'), $result.Replace('1 passed','2 passed'),
-    $result.Replace('0 failed','1 failed'), $result.Replace('0 ignored','1 ignored')) {
-    Assert-Rejected { Get-PreviewGalleryProof 0 @($summary, $bad) } 'Expected exactly one*'
+if ((Get-PreviewGalleryProof 0 $summary.Replace('14','2')).Connections -ne 2) {
+    throw 'Rejected the minimum number of connections.'
 }
-foreach ($bad in $summary.Replace('14','0'), $summary.Replace('local=14','local=13'),
+Assert-Rejected { Get-PreviewGalleryProof 1 $summary } 'Preview gallery exited*'
+foreach ($bad in '', "$summary`n$summary", "$summary`n`n", "prefix`n$summary", "$summary`ntest result: ok.",
+    "$summary ", $summary.Replace('14','0'), $summary.Replace('14','1'), $summary.Replace('14','02'),
+    $summary.Replace('14','18446744073709551616'), $summary.Replace('local=14','local=13'),
     $summary.Replace('geph=0','geph=1'), $summary.Replace('exit_ok=true','exit_ok=false'),
-    $summary.Replace('paired_gallery=true','paired_gallery=false')) {
-    Assert-Rejected { Get-PreviewGalleryProof 0 @($bad, $result) } 'Missing or invalid*'
+    $summary.Replace('paired_gallery=true','paired_gallery=false'), $summary.Replace('true','True')) {
+    Assert-Rejected { Get-PreviewGalleryProof 0 $bad } 'Missing or invalid*'
 }
 $owner = 'Adaptive desktop TCP 14 local 14 Discord 14 Geph 0 relay errors 0'
 Assert-PreviewOwner $proof.Connections $owner
+Assert-Rejected { Assert-PreviewOwner 1 $owner.Replace('14','1') } 'Preview gallery and system TCP*'
 foreach ($bad in $owner.Replace('TCP 14','TCP 15'), $owner.Replace('local 14','local 13'),
     $owner.Replace('Discord 14','Discord 13'), $owner.Replace('14','15'),
     $owner.Replace('Geph 0','Geph 1'), $owner.Replace('errors 0','errors 1')) {
@@ -277,18 +280,20 @@ function New-TestOwner([string]$Failure = '') {
     return $fake
 }
 function Invoke-PreviewGalleryTest {
+    param([Diagnostics.ProcessStartInfo]$Start)
+    if ($Start -ne $previewStart) { throw 'Wrong release gallery process settings.' }
     $model.Starts++
     $model.Steps += "run $($model.Starts)"
     $line = if ($model.Starts -eq 1) { $summary } else { $summary.Replace('14','12') }
     if ($model.Failure -eq "bad$($model.Starts)") { $line = $line.Replace('local=', 'missing=') }
     if ($model.Failure -eq "close$($model.Starts)") { $model.HasExited = $true }
-    return [pscustomobject]@{ ExitCode = 0; Lines = @($line, $result) }
+    return [pscustomobject]@{ ExitCode = 0; Output = "$line`r`n" }
 }
 $model = New-TestOwner
-$total = Invoke-PreviewGallerySeries $model 1 6>$null
+$total = Invoke-PreviewGallerySeries $model 1 $previewStart 6>$null
 if ($total -ne 14 -or ($model.Steps -join ',') -cne 'run 1') { throw 'Single preview changed.' }
 $model = New-TestOwner
-$total = Invoke-PreviewGallerySeries $model 2 6>$null
+$total = Invoke-PreviewGallerySeries $model 2 $previewStart 6>$null
 if ($total -ne 26 -or ($model.Steps -join ',') -cne 'run 1,wait 6000,run 2') {
     throw 'Wrong preview order, delay or connection total.'
 }
@@ -297,7 +302,7 @@ Assert-Rejected { Assert-PreviewOwner $total $owner } 'Preview gallery and syste
 foreach ($failure in 'before','bad1','close1','pause','bad2','close2') {
     $model = New-TestOwner $failure
     $expected = if ($failure -like 'bad*') { 'Missing or invalid preview*' } else { 'Adaptive desktop exited*' }
-    Assert-Rejected { Invoke-PreviewGallerySeries $model 2 6>$null } $expected
+    Assert-Rejected { Invoke-PreviewGallerySeries $model 2 $previewStart 6>$null } $expected
     $starts = if ($failure -eq 'before') { 0 } elseif ($failure -like '*2') { 2 } else { 1 }
     if ($model.Starts -ne $starts) { throw "Unexpected preview launch count on $failure." }
 }

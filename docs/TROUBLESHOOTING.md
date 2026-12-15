@@ -123,15 +123,17 @@ machine. Leave existing system DNS and proxy settings alone. Do not run
 alongside zapret, other packet tools or a signed-in client using these
 addresses. See the [physical PC checks](ROUTING_RESEARCH.md#x64-preview-handoff).
 
-From `crates/slipstream-windows-adapter`, build the test executable first.
+From `crates/slipstream-windows-adapter`, build Browser Preview.
 
 ```powershell
-cargo test --release --locked --features browser-preview --bin slipstream-windows-preview --no-run
+cargo build --release --locked --features browser-preview --bin slipstream-windows-preview
 ```
 
-Record the SHA-256 of the resulting test executable on the build host.
-Copy that file beside the verified system executable as
-`slipstream-preview-check.exe`. Set `$expected` to the recorded hash and
+Record the SHA-256 of `target/release/slipstream-windows-preview.exe`
+on the build host. Copy that binary beside the verified system executable.
+The script launches it with `--check-discord-gallery` and captures one
+summary through a pipe. It rejects test binaries, additional output and
+any mismatch between local and system media counts. Set `$expected` to the recorded hash and
 `$repo` to the matching repository root. From the extracted bundle run
 
 ```powershell

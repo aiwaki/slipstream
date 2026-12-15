@@ -1,5 +1,43 @@
 # Routing Research Notes
 
+<a id="x64-client-gallery"></a>
+## Windows · Browser Preview rendering without a test executable
+
+Trial 108 on the same physical x64 used the release-mode Browser Preview
+`91980086d59cf7d078931c35ec8890e23eacb6f9ac10e7bd38e47bbc909ab3c9`
+and the [same system executable as 107](#x64-media-same-window).
+The script held the verified client file open while running both passes.
+No zapret, Geph, address pin or separate test executable. The fresh
+profiles used the client's own local listener and normal DNS.
+
+Both passed on first load, six seconds apart. Each rendered 16 CDN
+and 13 mirror images with both 471,047-byte animation hashes and 25
+frame checks each. The client reported 14 local system media connections
+per profile. The system owner reported 28 exact names, zero other names,
+zero Geph and zero relay errors. Encrypted bytes delivered were 1,176,580
+and 1,161,534 respectively. Selection took 4,994 ms. Route restoration
+passed, all eight staged files matched before removal, and an independent
+check found no temporary browser, profile, driver stage, adapter, test
+address, route or folder. Settings matched before and after.
+
+Local receipts live in `continuity/{compare-origins108,post108,cleanup-origins108}.log`.
+`browser108-red.log` shows the old CLI rejecting the new flag.
+`browser108-all.log` and `off108green.log` cover the parser, proof
+boundaries and offline Windows checks. The client uses its existing
+process-scoped proxy. This result does not change the ordinary Edge
+result in 107 or show how the installed Discord client rendered media.
+
+**109.** A truncated DOM ending after the opening script tag passed in
+an offline test. Require closing script and body tags. Bound shutdown
+of the headless child, with an owned Windows job to close its remaining
+processes. No job or timeout for the normal interactive browser.
+Release client `a89539d6a839784928e448d553e57a7177c3c07b45b85d091d660178c359a8a1`
+rejected `--check-discord-gallery --media` on the PC with exit 1 and
+empty stdout. Both fresh gallery runs again passed, with the same
+28/28 connections and clean restoration, using normal name resolution.
+See `browser108-truncated-red.log`, `browser108-bounded-green.log`,
+`compare-origins109.log`, `cleanup-origins109.log` and `post109.log`.
+
 <a id="x64-media-same-window"></a>
 ## Windows · Two Edge profiles during the same media trial
 
