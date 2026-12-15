@@ -2,17 +2,20 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[CI f7d798e13](https://github.com/aiwaki/slipstream/actions/runs/49672179382)
-passed 117 browser, 13 session and 187 system tests, including the
-[duplex control](ROUTING_RESEARCH.md#x64-client-session), and both
-driver cleanup cases. Verified cleanup of 112 after SSH recovered.
+[CI 1993989d8](https://github.com/aiwaki/slipstream/actions/runs/49673962766)
+passed 117 browser, 13 session and 188 system tests plus both driver
+cleanup paths. [115](ROUTING_RESEARCH.md#x64-client-session) passed both
+galleries and 27 native checks but failed on a gateway record timeout
+at 22,761 bytes. The transfer error also hid a clean worker shutdown.
+Verify the separate transfer and removal verdicts on x64 in 116.
+The earlier SSH interruption in 112 was resolved and cleanup verified.
 
 [Physical 113](ROUTING_RESEARCH.md#x64-client-session) passed 58/58,
 four APNGs, 27 native checks and both catalogs. All 60 connections
 local, no recorded relay errors. CONNECTED without READY. Overall
 failure on the pending down link after five seconds. Post-check clean.
-114 refused busy peers before routing. Verify the bounded passive
-removal check in 115. Require complete link, address and route removal.
+114 refused busy peers before routing. Require full removal of the
+link, address and routes.
 
 [Physical x64 trials 108 and 109](ROUTING_RESEARCH.md#x64-client-gallery) passed
 with Browser Preview itself instead of the Rust test executable. Two

@@ -1070,6 +1070,8 @@ fn relay_ends_count_one_signal_without_promoting_a_record_boundary() {
     pending.record(true);
     pending.downstream.record(&[23, 3, 3, 0, 9, 1]);
     drop(ActiveRelay {
+        #[cfg(feature = "media-engine")]
+        session_gateway: false,
         stats: &s.stats,
         progress: Mutex::new(pending),
     });
@@ -1844,12 +1846,52 @@ async fn gateway_client_reset_after_reply_is_not_an_upstream_reset() {
 
 #[cfg(feature = "media-engine")]
 #[tokio::test]
+async fn gateway_diagnostics_only_count_live_session_relays_on_cancel() {
+    let s = session();
+    let failures = AtomicU64::new(0);
+    for (path, host, expected) in [
+        (TrialPath::Ordinary, "gateway.discord.gg", (0, 0, 0)),
+        (TrialPath::OuterGateway, "discord.com", (0, 0, 0)),
+        (TrialPath::OuterGateway, "gateway.discord.gg", (1, 10, 7)),
+        (TrialPath::EligibleGateway, "gateway.discord.gg", (2, 10, 7)),
+    ] {
+        let policy = s.classify(host).unwrap();
+        let (mut client, inbound) = tokio::io::duplex(128);
+        let (outbound, mut server) = pair().await;
+        timeout(Duration::from_secs(2), async {
+            tokio::select! {
+                _ = s.relay_trial(inbound, outbound, &policy, &failures, path) =>
+                    panic!("unexpected end before cancellation"),
+                _ = async {
+                    client.write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0]).await.unwrap();
+                    server.read_exact(&mut [0; 9]).await.unwrap();
+                    let reply = [23, 3, 3, 0, 2, 1, 2, 23, 3, 3];
+                    server.write_all(&reply).await.unwrap();
+                    let mut copy = [0; 10];
+                    client.read_exact(&mut copy).await.unwrap();
+                    assert_eq!(copy, reply);
+                } => {}
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(s.gateway_cancelled(), expected);
+        assert_eq!(s.gateway_gaps(), (0, 0, 0));
+        assert_eq!(s.gateway_reset(), (0, 0));
+        assert_eq!(failures.load(Ordering::Relaxed), 0);
+    }
+    assert_eq!(s.relay_ends().cancelled, 4);
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
 async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_peer_and_mode() {
     // A read reset at a complete boundary (physical 86b) is still an
     // error. Reproduce the total with dummy records, never client bytes.
     use TrialPath::{EligibleGateway, FixedGateway, OuterGateway};
     for (path, reset, bytes, boundary) in [
         (OuterGateway, true, 22_706, true),
+        (OuterGateway, false, 22_761, false),
         (EligibleGateway, true, 21_683usize, true),
         (EligibleGateway, true, 23_651, false),
         (FixedGateway, true, 21_683, true),
@@ -1878,6 +1920,14 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
             .unwrap();
         let mut reply = vec![23, 3, 3, 0x40, 0];
         reply.resize(16389, 0);
+        // The desktop client in 115 stopped 1,424 bytes into another
+        // record. Reproduce only the lengths with synthetic payloads.
+        if path == OuterGateway && !reset {
+            let size = (21_337 - reply.len() - 5) as u16;
+            reply.extend([23, 3, 3]);
+            reply.extend(size.to_be_bytes());
+            reply.resize(21_337, 0);
+        }
         let last = if boundary {
             (bytes - reply.len() - 5) as u16
         } else {
@@ -1913,6 +1963,10 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         .await
         .unwrap();
         assert_eq!(failures.load(Ordering::Relaxed), 1);
+        if path == OuterGateway && !reset {
+            assert_eq!(s.gateway_gaps(), (1, 22_761, 21_337));
+        }
+        assert_eq!(s.gateway_cancelled(), (0, 0, 0));
         assert_eq!(s.relay_ends().record_timeout, u64::from(!reset));
         assert_eq!(s.relay_ends().upstream_read, u64::from(reset));
         let fixed = u64::from(path != EligibleGateway);

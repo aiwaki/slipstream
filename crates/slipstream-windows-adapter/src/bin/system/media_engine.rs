@@ -117,6 +117,37 @@ impl DesktopReady {
     }
 }
 
+// This verdict is produced only after the pump and any session worker
+// have stopped. A transport failure must still fail the trial, but it
+// cannot undo an independently verified shutdown.
+pub(super) struct DesktopVerdict(io::Result<String>);
+
+impl DesktopVerdict {
+    pub(super) fn from_counts(
+        (delivery, enough): (String, bool),
+        (tcp, local, discord, geo): (u64, u64, u64, u64),
+        origins_ok: bool,
+        errors: u64,
+    ) -> Self {
+        let report = format!("{delivery}Adaptive desktop TCP {tcp} local {local} Discord {discord} Geph {geo} relay errors {errors}");
+        if !origins_ok
+            || discord == 0
+            || local < discord
+            || tcp < local
+            || geo != 0
+            || !enough
+            || errors != 0
+        {
+            return Self(Err(io::Error::other(report)));
+        }
+        Self(Ok(report))
+    }
+
+    pub(super) fn check(self) -> io::Result<String> {
+        self.0
+    }
+}
+
 // Publish the original verified public destinations only. In particular
 // the sum for a site cannot prove delivery on its preferred address.
 pub(super) fn delivery_report(
@@ -853,6 +884,25 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn completed_desktop_keeps_relay_and_delivery_failures_after_shutdown() {
+        let complete = (68, 68, 68, 0);
+        let verdict = |counts, origins, enough, errors| {
+            DesktopVerdict::from_counts((String::from("test\n"), enough), counts, origins, errors)
+                .check()
+        };
+        assert!(verdict(complete, true, true, 0).is_ok());
+        assert_eq!(
+            verdict(complete, true, true, 1).unwrap_err().to_string(),
+            "test\nAdaptive desktop TCP 68 local 68 Discord 68 Geph 0 relay errors 1"
+        );
+        assert!(verdict(complete, false, true, 0).is_err());
+        assert!(verdict(complete, true, false, 0).is_err());
+        for invalid in [(1, 1, 0, 0), (1, 1, 2, 0), (1, 2, 1, 0), (2, 1, 1, 1)] {
+            assert!(verdict(invalid, true, true, 0).is_err());
+        }
     }
 
     #[test]

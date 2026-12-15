@@ -268,7 +268,7 @@ pub(super) async fn desktop(
     scoped: Vec<crate::media_engine::Endpoint>,
     sites: &[Site],
     application: crate::media_engine::DiscordOrigins,
-) -> io::Result<String> {
+) -> io::Result<crate::media_engine::DesktopVerdict> {
     let peers = application.routes(&scoped)?;
     if gateway.geph
         || gateway.media_scope.is_some()
@@ -379,6 +379,13 @@ pub(super) async fn desktop(
             "Discord gateway upstream reset largest {reset_size} complete {reset_complete}"
         );
         let fixed_counts = gateway.session.fixed_gateway();
+        if desktop.link.is_some() {
+            let (cancelled, largest, complete) = gateway.session.gateway_cancelled();
+            let _ = writeln!(
+                io::stderr(),
+                "Discord gateway cancelled {cancelled} largest {largest} complete {complete}"
+            );
+        }
         for (path, row) in gateway.session.login_paths() {
             let _ = writeln!(
                 io::stderr(),
@@ -454,18 +461,12 @@ pub(super) async fn desktop(
             .map(|(endpoint, bytes)| (*endpoint, bytes.load(Relaxed))),
     )?;
     let errors = gateway.count.failed.load(Relaxed);
-    let report = format!("{delivery}Adaptive desktop TCP {tcp} local {local} Discord {discord} Geph {geo} relay errors {errors}");
-    if !origins_ok
-        || discord == 0
-        || local < discord
-        || tcp < local
-        || geo != 0
-        || !enough
-        || errors != 0
-    {
-        return Err(io::Error::other(report));
-    }
-    Ok(report)
+    Ok(crate::media_engine::DesktopVerdict::from_counts(
+        (delivery, enough),
+        (tcp, local, discord, geo),
+        origins_ok,
+        errors,
+    ))
 }
 
 pub(super) async fn trial(

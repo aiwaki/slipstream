@@ -1273,7 +1273,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         Tun::open(dir)
     };
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    let mut desktop_report = None;
+    let mut desktop_verdict = None;
     let mut measurements = None;
     let (result, cleanup) = match open {
         Ok(mut tun) => {
@@ -1283,7 +1283,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
                 if let Some(peer) = trial_peer {
                     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
                     if let Some(sites) = desktop_sites {
-                        desktop_report = Some(
+                        desktop_verdict = Some(
                             wintun_media::desktop(
                                 &mut tun,
                                 &base,
@@ -1319,7 +1319,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
             #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
             let observe_down = opts.mode == Mode::TrialDiscordSession
                 && result.is_ok()
-                && desktop_report.is_some()
+                && desktop_verdict.is_some()
                 && lease.is_none();
             #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
             let observe_down = false;
@@ -1327,6 +1327,15 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
             (result, Some(cleanup))
         }
         // Tun::open closes a partially configured adapter itself.
+        Err(error) => (Err(error), None),
+    };
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let (result, desktop_report) = match result.and_then(|()| {
+        desktop_verdict
+            .map(crate::media_engine::DesktopVerdict::check)
+            .transpose()
+    }) {
+        Ok(report) => (Ok(()), report),
         Err(error) => (Err(error), None),
     };
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]

@@ -86,6 +86,26 @@ not prove link removal. The later post-check found no residue and
 settings matched. See `compare-origins113.log`, `presence113.log`,
 `gateway113.log`, `cleanup-origins113.log` and `post113.log`.
 
+**114 and 115.** Preflight 114 timed out waiting for idle destinations.
+The new adapter check never ran. In 115 the observer waited for the last
+existing connection to drain before invoking the same trial. Both galleries
+passed on 14 and 21 local connections. Both catalogs and all 27 native
+checks passed. Ten renewals took 5,739 ms. 68 TCP connections, all local.
+Discord logged CONNECTED at 04:28:25 and CLOSED five seconds later.
+One gateway timed out at 22,761 bytes, 21,337 in complete TLS records.
+The original five-second check also failed with a down link, no routes
+and no address. Both independent post-checks were clean.
+
+The relay failure prevented the caller from seeing that the pump,
+worker and driver had already stopped cleanly. Keep the transfer
+verdict separate from the shutdown result. The trial must still fail
+on the first error. The loopback control reproduces the two record
+lengths and the next independent client attempt. For sessions cancelled
+at shutdown, report only the count and largest gateway byte totals.
+No new timeouts or feedback for a silent stream between complete records.
+See `compare-origins11{4,5}.log`, `prefix115.log`, `presence115.log`,
+`gateway115.log`, `post11{4,5}.log` and `gw116.log`.
+
 **Mixed transport control.** A simulated client ran UDP discovery and
 3,000 round trips at 20 ms intervals through the same stack as a
 471,047-byte TCP response. During the first 30 s the client did not

@@ -69,6 +69,9 @@ struct Stats {
     gateway_reset: (u64, u64),
     #[cfg(feature = "media-engine")]
     #[serde(skip)]
+    gateway_cancelled: (u64, u64, u64),
+    #[cfg(feature = "media-engine")]
+    #[serde(skip)]
     discord_read_errors: [(u64, u64, u64); 3],
     #[cfg(feature = "media-engine")]
     #[serde(skip)]
@@ -204,6 +207,8 @@ impl RelayEnds {
 
 // Dropping the relay future (e.g. at trial shutdown) is not a network error.
 struct ActiveRelay<'a> {
+    #[cfg(feature = "media-engine")]
+    session_gateway: bool,
     stats: &'a Mutex<Stats>,
     progress: Mutex<Progress>,
 }
@@ -214,6 +219,18 @@ impl Drop for ActiveRelay<'_> {
         let p = self.progress.get_mut().unwrap_or_else(|e| e.into_inner());
         if !p.reported {
             stats.ends.cancelled += 1;
+            // A live connection can end with the session without ever
+            // publishing a terminal outcome. Count bytes only, never
+            // infer a transport failure or update learning on cancellation.
+            #[cfg(feature = "media-engine")]
+            if self.session_gateway {
+                let (count, largest, complete) = &mut stats.gateway_cancelled;
+                *count += 1;
+                if p.downstream.bytes > *largest {
+                    *largest = p.downstream.bytes;
+                    *complete = p.downstream.progress_bytes();
+                }
+            }
         }
     }
 }
@@ -324,6 +341,12 @@ impl Session {
     #[allow(dead_code)]
     pub(crate) fn gateway_reset(&self) -> (u64, u64) {
         self.stats.lock().unwrap().gateway_reset
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[allow(dead_code)]
+    pub(crate) fn gateway_cancelled(&self) -> (u64, u64, u64) {
+        self.stats.lock().unwrap().gateway_cancelled
     }
 
     #[cfg(feature = "media-engine")]
@@ -797,7 +820,18 @@ impl Session {
                 stats.system_media += u64::from(system);
             }
         }
+        let gateway = matches!(
+            trial,
+            Some((
+                _,
+                TrialPath::FixedGateway | TrialPath::OuterGateway | TrialPath::EligibleGateway
+            ))
+        ) && policy.host == "gateway.discord.gg"
+            && policy.service_group == ServiceGroup::Discord
+            && policy.route_class == RouteClass::LocalBypass;
         let active = ActiveRelay {
+            #[cfg(feature = "media-engine")]
+            session_gateway: gateway,
             stats: &self.stats,
             progress: Mutex::new(Progress {
                 first_byte: if policy.route_class == RouteClass::LocalBypass {
@@ -909,15 +943,6 @@ impl Session {
             drop(stats);
             let timed_out = error == Some(io::ErrorKind::TimedOut);
             let outcome = p.outcome(timed_out);
-            let gateway = matches!(
-                trial,
-                Some((
-                    _,
-                    TrialPath::FixedGateway | TrialPath::OuterGateway | TrialPath::EligibleGateway
-                ))
-            ) && policy.host == "gateway.discord.gg"
-                && policy.service_group == ServiceGroup::Discord
-                && policy.route_class == RouteClass::LocalBypass;
             // A complete short response may be a normal HTTP reply. Two
             // such EOFs must not retire a concurrent gateway's ticket.
             let feedback = if gateway && outcome == Outcome::ShortClose {
