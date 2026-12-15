@@ -1,5 +1,41 @@
 # Routing Research Notes
 
+<a id="x64-desktop-ready85"></a>
+## Windows · Public media, Discord readiness and relay failures, December 16
+
+**85.** Physical x64 without zapret, external relays or Geph. The
+[private 90 s trial](DECISIONS.md#windows-discord-session) used
+[commit d6e924a24](https://github.com/aiwaki/slipstream/actions/runs/49645677102),
+executable SHA-256
+`ba4c625bf8faf6531a40c4c812dbe82c6f315ff27cb868d1fbc0539e243b92ec`.
+The test returned **1**. Do not treat a complete public download
+or the client's READY event as a successful desktop session.
+
+| Observation | Result |
+|---|---|
+| Public media via Windows curl | 17 gallery files, Wave in two encodings, eight full 471,047-byte APNG transfers. Digests matched. Both media hosts requalified on demand after the repeat at +40.025 s. |
+| Public origins | Discovery, gateway root and two catalog loads completed. Both catalogs decoded to 136,481 bytes and contained Wave. |
+| Installed Discord | CONNECTED 01:58:20, READY 01:58:21, READY_SUPPLEMENTAL 01:58:22, CLOSED 1006 at teardown 01:59:41. Twelve samples showed Discord TLS sockets on the trial adapter. No fixed-gateway failure or subsequent mode change. |
+| Transport | 40 TCP flows, 37 local Discord, zero Geph. Eight discord.com opens, three preferred, none changed. Three upstream read resets after reply bytes on discord.com. No gateway or media upstream read errors. One upload failure with no host attribution. |
+| Shared addresses | Three passthrough resets before any response, two with outer ECH and one with another name. Do not infer a hidden destination. |
+| Cleanup | Wintun removed, original routes verified, settings digest unchanged. No remaining trial process, route, address or adapter. Staging directory removed. |
+
+The seven errors remain in the verdict. Aggregate socket counts cannot
+identify an HTTP resource, assign the resets to a specific process or
+prove client rendering. The terms prompt was left untouched. No chat,
+call or stream was used. The installed preview remains unchanged.
+
+Across [77–78](#x64-discord-login-choice), [79–84](#x64-gateway-reopen)
+and 85 the same public set completed 243 media transfers and 18 catalog
+loads. These runs used different builds, including the diagnostic
+comparison in 84. Only 77 reported zero relay errors and it did not
+establish client readiness. In 80 and 81 independent cleanup was
+confirmed only after exit. The fixed-peer retry has Windows loopback
+evidence, but 85 never exercised it.
+
+Local receipts under `continuity/` include `compare-origins85.log`,
+`presence85.log`, `cleanup-origins85.log`, `media77-85.md` and `ci85.log`.
+
 <a id="x64-gateway-reopen"></a>
 ## Windows · A new gateway open after a stalled reply, December 16
 

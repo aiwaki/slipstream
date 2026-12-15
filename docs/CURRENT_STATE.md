@@ -2,15 +2,22 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[Windows CI b949c17f3](https://github.com/aiwaki/slipstream/actions/runs/49644632486)
-passed. [Physical 77–83](ROUTING_RESEARCH.md#x64-gateway-reopen) each
-delivered 27 media responses and four origin controls without zapret
-or Geph. Windows loopback proved the fixed-peer retry after both faults.
-In 83 teardown preceded the next client open. A separate diagnostic
-starting in the alternative mode (84) also reset without READY.
-Keep the default. Check reset byte counts in 85. Verify the six scoped
-gateway tests on hosted Windows and single-address handling. The
-installed preview has not changed.
+[Windows CI d6e924a24](https://github.com/aiwaki/slipstream/actions/runs/49645677102)
+passed 114 browser, six session and 170 system tests, including the
+single-address case. Both driver cleanup checks passed.
+[Physical 85](ROUTING_RESEARCH.md#x64-desktop-ready85) without zapret
+or Geph delivered all 27 public media responses and both catalogs.
+Installed Discord reached READY for 80 s until teardown. No gateway
+retry was needed. The overall trial **failed** with seven errors.
+Routes and settings matched after cleanup. The installed Slipstream
+preview still lacks the private session path.
+
+Separate the three discord.com read resets from the three successful
+public requests and the shared-address errors. Keep the first error,
+ECH boundaries and no-replay policy. Verify rendering in the client
+once the user has dealt with the terms prompt. Voice and video are
+unverified. Do not repeat the unchanged public gallery in isolation.
+
 [73–74](ROUTING_RESEARCH.md#x64-discord-catalog) documented READY for
 83 s and two complete Browser Preview catalog responses. The installed UI,
 voice and streams still need verification.
