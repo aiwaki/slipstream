@@ -148,37 +148,63 @@ impl Ticket {
     }
 }
 
+// Never park a connected socket behind a batch of independent probes.
+// Each selection creates at most one follow-up and no follow-up selects
+// another endpoint, so a backlog of handoffs can only drain.
+pub(super) async fn next_request<T>(
+    selects: &mut tokio::sync::mpsc::Receiver<T>,
+    handoffs: &mut tokio::sync::mpsc::Receiver<T>,
+    stop: &mut tokio::sync::oneshot::Receiver<()>,
+) -> io::Result<Option<T>> {
+    let next = tokio::select! {
+        biased;
+        _ = stop => return Ok(None),
+        request = handoffs.recv() => request,
+        request = selects.recv() => request,
+    };
+    next.map(Some)
+        .ok_or_else(|| io::Error::other("Discord session worker stopped"))
+}
+
 pub(super) struct Book {
     // At most sixteen entries. Refreshing can only replace an existing slot.
-    tickets: Vec<Ticket>,
+    strategies: Strategies,
+    index: u32,
+    deadline: Instant,
 }
 
 impl Book {
     pub(super) fn new(strategies: Strategies, index: u32, deadline: Instant) -> Self {
         Self {
-            tickets: strategies
-                .verified
-                .into_iter()
-                .map(|proof| Ticket {
-                    endpoint: proof.endpoint,
-                    decision: proof.decision,
-                    index,
-                    completed_at: proof.completed_at,
-                    deadline,
-                })
-                .collect(),
+            strategies,
+            index,
+            deadline,
         }
     }
 
-    fn slot(&self, endpoint: Endpoint) -> io::Result<usize> {
-        self.tickets
+    fn ticket(&self, endpoint: Endpoint) -> io::Result<Ticket> {
+        self.strategies
+            .verified
             .iter()
-            .position(|ticket| ticket.endpoint == endpoint)
+            .find(|p| p.endpoint == endpoint)
+            .map(|p| Ticket {
+                endpoint,
+                decision: p.decision,
+                completed_at: p.completed_at,
+                index: self.index,
+                deadline: self.deadline,
+            })
             .ok_or_else(|| io::Error::other("Unverified Discord peer"))
     }
 
+    // Past transfers only affect timing and order. They cannot authorize
+    // a new connection or supply the result of any other peer's check.
+    pub(super) fn plan(&self, site: super::Site) -> super::ProbePlan {
+        self.strategies.plan(site)
+    }
+
     pub(super) fn current(&self, endpoint: Endpoint, now: Instant) -> io::Result<Option<Ticket>> {
-        let ticket = self.tickets[self.slot(endpoint)?];
+        let ticket = self.ticket(endpoint)?;
         Ok((ticket.age(now)? < REFRESH_AFTER).then_some(ticket))
     }
 
@@ -188,9 +214,8 @@ impl Book {
         sample: Selection,
         now: Instant,
     ) -> io::Result<Ticket> {
-        let slot = self.slot(endpoint)?;
-        let previous = self.tickets[slot];
-        let (selected, _, completed_at) = sample;
+        let previous = self.ticket(endpoint)?;
+        let (selected, elapsed, completed_at) = sample;
         let ticket = Ticket {
             decision: selected.map_or(Decision::Relay, Decision::Engine),
             completed_at,
@@ -200,14 +225,15 @@ impl Book {
         if completed_at <= previous.completed_at || ticket.age(now)? >= REFRESH_AFTER {
             return Err(io::Error::other("Stale Discord media refresh"));
         }
-        self.tickets[slot] = ticket;
+        self.strategies
+            .record_at(endpoint, selected, elapsed, completed_at);
         Ok(ticket)
     }
 
     // Recheck ownership after waiting, even if the newer proof chose the
     // same strategy and the earlier ticket has time left.
     pub(super) fn validate(&self, ticket: Ticket, now: Instant) -> io::Result<()> {
-        let current = self.tickets[self.slot(ticket.endpoint)?];
+        let current = self.ticket(ticket.endpoint)?;
         if current != ticket {
             return Err(io::Error::other("Superseded Discord media proof"));
         }
@@ -232,6 +258,85 @@ mod tests {
         choices.record_at(CDN, None, Duration::ZERO, start);
         choices.record_at(MIRROR, Some(Trial::Flight), Duration::ZERO, start);
         Book::new(choices, INDEX, start + Duration::from_secs(90))
+    }
+
+    #[tokio::test]
+    async fn shutdown_then_connected_sockets_then_new_measurements() {
+        let (select, mut selects) = tokio::sync::mpsc::channel(2);
+        let (handoff, mut handoffs) = tokio::sync::mpsc::channel(2);
+        let (stop, mut shutdown) = tokio::sync::oneshot::channel();
+        select.try_send(1).unwrap();
+        select.try_send(2).unwrap();
+        handoff.try_send(3).unwrap();
+        handoff.try_send(4).unwrap();
+        for expected in [3, 4, 1] {
+            assert_eq!(
+                next_request(&mut selects, &mut handoffs, &mut shutdown)
+                    .await
+                    .unwrap(),
+                Some(expected)
+            );
+        }
+        // The first select has started. Its handoff arrives while the
+        // second select is still queued.
+        handoff.try_send(5).unwrap();
+        assert_eq!(
+            next_request(&mut selects, &mut handoffs, &mut shutdown)
+                .await
+                .unwrap(),
+            Some(5)
+        );
+        handoff.try_send(6).unwrap();
+        stop.send(()).unwrap();
+        assert_eq!(
+            next_request(&mut selects, &mut handoffs, &mut shutdown)
+                .await
+                .unwrap(),
+            None
+        );
+        let (_stop, mut shutdown) = tokio::sync::oneshot::channel();
+        drop(handoff);
+        assert_eq!(
+            next_request(&mut selects, &mut handoffs, &mut shutdown)
+                .await
+                .unwrap(),
+            Some(6)
+        );
+        assert!(next_request(&mut selects, &mut handoffs, &mut shutdown)
+            .await
+            .is_err());
+    }
+
+    #[test]
+    fn refresh_remembers_cost_but_never_reuses_an_expired_result() {
+        let start = Instant::now();
+        let other = (Site::Cdn, SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 2), 443));
+        let mut choices = Strategies::default();
+        for pair in [CDN, other] {
+            choices.record_at(
+                pair,
+                Some(Trial::Original),
+                Duration::from_millis(205),
+                start,
+            );
+        }
+        choices.record_at(MIRROR, None, Duration::ZERO, start);
+        let mut book = Book::new(choices, INDEX, start + Duration::from_secs(90));
+        let at = start + Duration::from_secs(41);
+        assert!(book.current(CDN, at).unwrap().is_none());
+        assert_eq!(book.plan(Site::Cdn).head_start, Duration::from_millis(205));
+        assert_eq!(book.plan(Site::Cdn).trials[0], Trial::Original);
+        assert_eq!(book.plan(Site::Mirror), super::super::ProbePlan::default());
+        assert!(book.record(CDN, (None, Duration::ZERO, start), at).is_err());
+        assert_eq!(book.plan(Site::Cdn).head_start, Duration::from_millis(205));
+        let ticket = book
+            .record(CDN, (None, Duration::from_millis(55), at), at)
+            .unwrap();
+        assert_eq!(ticket.decision, Decision::Relay);
+        assert_eq!(book.plan(Site::Cdn).head_start, Duration::from_millis(650));
+        assert!(book.current(other, at).unwrap().is_none());
+        assert!(book.current(MIRROR, at).unwrap().is_none());
+        assert_eq!(book.strategies.verified.len(), 3);
     }
 
     #[test]

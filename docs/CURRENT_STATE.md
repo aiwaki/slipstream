@@ -2,6 +2,17 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[110 and 111](ROUTING_RESEARCH.md#x64-client-session) failed.
+A late busy address stopped 110 before the first gallery. In 111 the
+first gallery passed, the second failed during serialized refresh.
+One gateway reset and delayed adapter removal. Post-check clean.
+[112](ROUTING_RESEARCH.md#x64-client-session) passed both galleries
+(58/58), 27 native media checks and both catalog checks. Ten renewals
+took 7.50 s vs 11.67 s. Overall failure on a separate gateway reset
+and unconfirmed adapter removal. Verify cleanup after SSH recovers.
+Loopback reproduced and fixed shared outer gateway history. Next,
+verify the rebuilt private pair and desktop readiness on the same PC.
+
 [Physical x64 trials 108 and 109](ROUTING_RESEARCH.md#x64-client-gallery) passed
 with Browser Preview itself instead of the Rust test executable. Two
 profiles per trial rendered 58/58 images, four verified animations and 28
@@ -21,7 +32,6 @@ No zapret. Verified route, adapter, test files and settings cleanup.
 
 The installed preview lacks this path. [103–105](ROUTING_RESEARCH.md#x64-media-visible-names)
 used the older test binary. Never infer a hidden name from a shared IP.
-Next, check the same client before and after session proof expiry.
 Keep the installed Discord UI check separate from public galleries.
 Leave any account prompts to the user.
 

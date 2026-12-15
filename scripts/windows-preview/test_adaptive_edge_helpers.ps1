@@ -7,7 +7,7 @@ $tokens = $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
 foreach ($name in 'Get-AdaptiveProfileCount', 'Get-PairedDnsRules', 'Assert-PreferredDelivery',
-    'Get-WindowsGallery', 'Test-GalleryAsset', 'Assert-PreviewHash', 'New-PreviewGalleryStart', 'Get-PreviewGalleryProof', 'Assert-PreviewOwner',
+    'Get-WindowsGallery', 'Test-GalleryAsset', 'Assert-PreviewHash', 'New-PreviewGalleryStart', 'Get-PreviewGalleryProof', 'Assert-PreviewOwner', 'Invoke-PreviewSession',
     'Assert-WaveTransfer', 'Assert-DiscordApplicationTransfer', 'Assert-WindowsCurlOwner', 'Invoke-PreviewGallerySeries',
     'Invoke-DiscordSessionRepeat', 'Assert-DiscordCatalog', 'New-SiteImages', 'Get-EdgeImageSummary', 'Test-SiteDom') {
     $definition = $ast.Find({
@@ -163,6 +163,23 @@ foreach ($option in 'PinCurrentAnswer', 'MediaMirror', 'TwoProfiles', 'WindowsCu
     Assert-Rejected { Get-AdaptiveProfileCount @conflict } 'Use -PreviewGallery*'
     Assert-Rejected { Get-AdaptiveProfileCount @conflict -RepeatPreview } 'Use -PreviewGallery*'
 }
+$previewSession = $previewArgs.Clone()
+$previewSession.WindowsCurl = $true
+$previewSession.DiscordApplication = $true
+$previewSession.DiscordSession = $true
+if ((Get-AdaptiveProfileCount @previewSession) -ne 7) { throw 'Expected five native pairs and two client galleries.' }
+foreach ($option in 'PinCurrentAnswer', 'MediaMirror', 'TwoProfiles', 'WindowsGallery', 'SessionEdge', 'RepeatPreview') {
+    $conflict = $previewSession.Clone()
+    $conflict[$option] = $true
+    Assert-Rejected { Get-AdaptiveProfileCount @conflict } 'Use -PreviewGallery*'
+}
+$report = 'Adaptive desktop TCP 42 local 42 Discord 42 Geph 0 relay errors 0'
+$diagnostics = "$sessionOrigins`n$fresh"
+Assert-WindowsCurlOwner $report $diagnostics @sessionArgs -PreviewConnections 26
+Assert-Rejected { Assert-WindowsCurlOwner $report $diagnostics @sessionArgs -PreviewConnections 27 } 'Expected all preview*'
+Assert-Rejected { Assert-WindowsCurlOwner $report $diagnostics @sessionArgs -PreviewConnections 3 } 'Invalid preview*'
+Assert-Rejected { Assert-WindowsCurlOwner $report $diagnostics -PreviewConnections 26 } 'Invalid preview*'
+Assert-Rejected { Assert-WindowsCurlOwner $report $diagnostics @sessionArgs -PreviewConnections 26 -SessionEdge } 'Invalid preview*'
 Assert-PreviewHash $digest $digest.ToUpperInvariant()
 Assert-Rejected { Assert-PreviewHash $digest ('ac' * 32) } 'Unexpected * SHA-256.'
 Assert-Rejected { Assert-PreviewHash '' '' } 'Unexpected * SHA-256.'
@@ -182,7 +199,25 @@ foreach ($ending in '', "`n", "`r`n") {
 if ((Get-PreviewGalleryProof 0 $summary.Replace('14','2')).Connections -ne 2) {
     throw 'Rejected the minimum number of connections.'
 }
-Assert-Rejected { Get-PreviewGalleryProof 1 $summary } 'Preview gallery exited*'
+$failurePrefix = 'Preview gallery exited with code 1.'
+$negative = 'paired_gallery=false system_media=14 local=13 geph=1 exit_ok=false'
+$state = 'gallery_state cdn=15/16 pack=timeout mirror=13/13 pack=load'
+Assert-Rejected { Get-PreviewGalleryProof 1 $summary } "$failurePrefix $summary"
+Assert-Rejected { Get-PreviewGalleryProof 1 "$negative`r`n" "$state`n" } "$failurePrefix $negative $state"
+Assert-Rejected { Get-PreviewGalleryProof 0 $negative $state } 'Missing or invalid preview gallery summary.'
+foreach ($valid in 'gallery_state cdn=0/16 pack=error mirror=0/13 pack=abort',
+    'gallery_state cdn=16/16 pack=pending mirror=9/13 pack=unknown') {
+    Assert-Rejected { Get-PreviewGalleryProof 1 '' $valid } "$failurePrefix $valid"
+}
+foreach ($bad in "$negative`nextra", "prefix`n$negative", "$negative`n$negative", $negative.Replace('false','False'),
+    $negative.Replace('14','18446744073709551616'), $negative.Replace('local=13','local=-1'), $negative.Replace('geph=1','geph=x')) {
+    Assert-Rejected { Get-PreviewGalleryProof 1 $bad $state } "$failurePrefix $state"
+}
+foreach ($bad in "$state`nextra", "prefix`n$state", "$state`n$state", "$state`n`n", $state.Replace('15/16','17/16'),
+    $state.Replace('13/13','14/13'), $state.Replace('13/13','13/16'), $state.Replace('load','LOAD'), $state.Replace('timeout','other')) {
+    Assert-Rejected { Get-PreviewGalleryProof 1 $negative $bad } "$failurePrefix $negative"
+}
+Assert-Rejected { Get-PreviewGalleryProof 1 'untrusted stdout' 'untrusted stderr' } $failurePrefix
 foreach ($bad in '', "$summary`n$summary", "$summary`n`n", "prefix`n$summary", "$summary`ntest result: ok.",
     "$summary ", $summary.Replace('14','0'), $summary.Replace('14','1'), $summary.Replace('14','02'),
     $summary.Replace('14','18446744073709551616'), $summary.Replace('local=14','local=13'),
@@ -287,8 +322,14 @@ function Invoke-PreviewGalleryTest {
     $line = if ($model.Starts -eq 1) { $summary } else { $summary.Replace('14','12') }
     if ($model.Failure -eq "bad$($model.Starts)") { $line = $line.Replace('local=', 'missing=') }
     if ($model.Failure -eq "close$($model.Starts)") { $model.HasExited = $true }
-    return [pscustomobject]@{ ExitCode = 0; Output = "$line`r`n" }
+    if ($model.Failure -eq 'nonzero') {
+        return [pscustomobject]@{ ExitCode = 1; Output = $negative; Diagnostics = $state }
+    }
+    return [pscustomobject]@{ ExitCode = 0; Output = "$line`r`n"; Diagnostics = '' }
 }
+$model = New-TestOwner 'nonzero'
+Assert-Rejected { Invoke-PreviewGallerySeries $model 2 $previewStart 6>$null } "$failurePrefix $negative $state"
+if ($model.Starts -ne 1) { throw 'Repeated preview after a nonzero gallery exit.' }
 $model = New-TestOwner
 $total = Invoke-PreviewGallerySeries $model 1 $previewStart 6>$null
 if ($total -ne 14 -or ($model.Steps -join ',') -cne 'run 1') { throw 'Single preview changed.' }
@@ -311,6 +352,18 @@ foreach ($failure in 'before','bad1','close1','pause','bad2','close2') {
 # Model the monotonic clock and owner together. The first gallery consumes
 # part of the 40 seconds. An owner exit must prevent all repeat requests.
 function Invoke-OrdinaryWindows($Owner) { $Owner.Steps += 'repeat' }
+$model = New-TestOwner
+$model.ElapsedMilliseconds = 13000
+$total = Invoke-PreviewSession $model $model $previewStart 6>$null
+if ($total -ne 26 -or ($model.Steps -join ',') -cne 'run 1,wait 27000,run 2,repeat') {
+    throw 'Unexpected gallery order or connection total across proof expiry.'
+}
+foreach ($failure in 'bad1','bad2') {
+    $model = New-TestOwner $failure
+    $model.ElapsedMilliseconds = 13000
+    Assert-Rejected { Invoke-PreviewSession $model $model $previewStart 6>$null } 'Missing or invalid preview*'
+    if ($model.Steps -contains 'repeat') { throw 'Repeated after a bad client proof.' }
+}
 foreach ($elapsed in 13000,40000,43000) {
     $model = New-TestOwner
     $model.ElapsedMilliseconds = $elapsed

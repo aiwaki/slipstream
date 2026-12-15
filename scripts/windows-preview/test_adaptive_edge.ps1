@@ -22,7 +22,8 @@ function Get-AdaptiveProfileCount {
     }
     if ($RepeatPreview -and !$PreviewGallery) { throw '-RepeatPreview requires -PreviewGallery.' }
     if ($PreviewGallery) {
-        if (!$BothSites -or $PinCurrentAnswer -or $MediaMirror -or $TwoProfiles -or $WindowsCurl -or $WindowsGallery) {
+        if (!$BothSites -or $PinCurrentAnswer -or $MediaMirror -or $TwoProfiles -or $WindowsGallery -or
+            $SessionEdge -or ($WindowsCurl -and !$DiscordSession) -or ($DiscordSession -and $RepeatPreview)) {
             throw 'Use -PreviewGallery only with -BothSites and ordinary Windows DNS.'
         }
         if ($ExpectedPreviewSha256 -cnotmatch '\A[0-9a-fA-F]{64}\z') {
@@ -40,7 +41,7 @@ function Get-AdaptiveProfileCount {
         throw 'Use -WindowsCurl only with -BothSites and ordinary Windows DNS.'
     }
     # Every round or cold profile requires one full animation per site.
-    if ($SessionEdge) { return 7 } # Five native pairs and one pair per clean profile.
+    if ($SessionEdge -or ($DiscordSession -and $PreviewGallery)) { return 7 } # Five native pairs and one pair per clean profile.
     if ($DiscordSession) { return 5 } # Two more pairs after the first proofs expire.
     if ($DiscordApplication) { return 3 } # One parallel gallery and two sequential pairs.
     if ($TwoProfiles -or $WindowsCurl -or $RepeatPreview) { return 2 }
@@ -69,8 +70,23 @@ function Assert-PreviewHash {
 }
 
 function Get-PreviewGalleryProof {
-    param([int]$ExitCode, [string]$Output)
-    if ($ExitCode -ne 0) { throw "Preview gallery exited with code $ExitCode." }
+    param([int]$ExitCode, [string]$Output, [string]$Diagnostics = '')
+    if ($ExitCode -ne 0) {
+        # Never echo partial matches or any other browser diagnostics.
+        $message = "Preview gallery exited with code $ExitCode."
+        $count = '(0|[1-9][0-9]{0,19})'
+        [uint64]$value = 0
+        if ($Output -cmatch "\Apaired_gallery=(?:true|false) system_media=$count local=$count geph=$count exit_ok=(?:true|false)(?:\r?\n)?\z" -and
+            [uint64]::TryParse($Matches[1], [ref]$value) -and [uint64]::TryParse($Matches[2], [ref]$value) -and
+            [uint64]::TryParse($Matches[3], [ref]$value)) {
+            $message += " $($Output.TrimEnd())"
+        }
+        $pack = '(?:load|error|timeout|abort|pending|unknown)'
+        if ($Diagnostics -cmatch "\Agallery_state cdn=(?:[0-9]|1[0-6])/16 pack=$pack mirror=(?:[0-9]|1[0-3])/13 pack=$pack(?:\r?\n)?\z") {
+            $message += " $($Diagnostics.TrimEnd())"
+        }
+        throw $message
+    }
     [uint64]$connections = 0
     if ($Output -cnotmatch '\Apaired_gallery=true system_media=([1-9][0-9]{0,19}) local=\1 geph=0 exit_ok=true(?:\r?\n)?\z' -or
         ![uint64]::TryParse($Matches[1], [ref]$connections) -or $connections -lt 2) {
@@ -100,7 +116,7 @@ function Invoke-PreviewGalleryTest {
         $diagnostics = $child.StandardError.ReadToEndAsync()
         if (!$child.WaitForExit(30000)) { throw 'Preview gallery timed out.' }
         if (!$output.Wait(1000) -or !$diagnostics.Wait(1000)) { throw 'Preview gallery output did not close.' }
-        return [pscustomobject]@{ ExitCode = $child.ExitCode; Output = $output.Result }
+        return [pscustomobject]@{ ExitCode = $child.ExitCode; Output = $output.Result; Diagnostics = $diagnostics.Result }
     } finally {
         try {
             if (!$child.HasExited) {
@@ -124,12 +140,27 @@ function Invoke-PreviewGallerySeries {
         if ($Owner.HasExited) { throw 'Adaptive desktop exited before preview gallery startup.' }
         $run = Invoke-PreviewGalleryTest $Start
         if ($Owner.HasExited) { throw 'Adaptive desktop exited before the preview gallery finished.' }
-        $proof = Get-PreviewGalleryProof $run.ExitCode $run.Output
+        $proof = Get-PreviewGalleryProof $run.ExitCode $run.Output $run.Diagnostics
         $total += $proof.Connections
         $label = if ($Count -gt 1) { " $round/$Count" } else { '' }
         Write-Host "Desktop browser gallery$label rc=$($run.ExitCode) $($proof.Summary)"
     }
     return $total
+}
+
+function Invoke-PreviewSession {
+    param($Owner, $SinceReady, [Diagnostics.ProcessStartInfo]$Start)
+    # The same clock and proof-expiry interval as the ordinary Edge comparison.
+    # Each fresh client process returns its own validated connection count.
+    $counts = @(Invoke-DiscordSessionRepeat $Owner $SinceReady {
+        param($phase)
+        Write-Host "Desktop client session $phase at $($SinceReady.ElapsedMilliseconds) ms"
+        Invoke-PreviewGallerySeries $Owner 1 $Start
+    })
+    if ($counts.Count -ne 2 -or $counts[0] -lt 2 -or $counts[1] -lt 2) {
+        throw 'Missing one of the two preview client proofs.'
+    }
+    return [uint64]$counts[0] + [uint64]$counts[1]
 }
 
 function Assert-PreviewOwner {
@@ -461,7 +492,12 @@ function Invoke-DiscordSessionRepeat {
 }
 
 function Assert-WindowsCurlOwner {
-    param([string]$Report, [string]$Diagnostics, [switch]$DiscordApplication, [switch]$DiscordSession, [switch]$SessionEdge)
+    param([string]$Report, [string]$Diagnostics, [switch]$DiscordApplication, [switch]$DiscordSession,
+        [switch]$SessionEdge, [uint64]$PreviewConnections)
+    if ($PSBoundParameters.ContainsKey('PreviewConnections') -and
+        (!$DiscordSession -or $SessionEdge -or $PreviewConnections -lt 4)) {
+        throw 'Invalid preview connection count or mode.'
+    }
     if ($SessionEdge -and !$DiscordSession) { throw 'Edge comparison requires the session.' }
     if ($DiscordSession -and !$DiscordApplication) { throw 'Discord session requires both application origins.' }
     if (!$DiscordApplication) {
@@ -488,6 +524,9 @@ function Assert-WindowsCurlOwner {
         }
         if ($discordTotal -lt (12 + $ordinary)) {
             throw 'Expected at least twelve independent media connections in addition to both origins.'
+        }
+        if ($PreviewConnections -and $discordTotal -lt (12 + $ordinary + $PreviewConnections)) {
+            throw 'Expected all preview connections in addition to native and origin connections.'
         }
         # A cold profile may reuse one HTTP/2 connection across names.
         if ($SessionEdge -and $discordTotal -lt (14 + $ordinary)) {
@@ -867,7 +906,7 @@ try {
         if ($DiscordSession) { $sinceReady = [Diagnostics.Stopwatch]::StartNew() }
         $peer = $Matches[1]
         $tail = $client.StandardOutput.ReadToEndAsync()
-        if ($PreviewGallery) {
+        if ($PreviewGallery -and !$DiscordSession) {
             $previewConnections = Invoke-PreviewGallerySeries $client $profileCount $previewStart
         } elseif ($WindowsGallery) {
             Invoke-WindowsGallery $client
@@ -886,7 +925,11 @@ try {
                             Invoke-AdaptiveEdge $peer $client $preferred $winners 1
                         }
                     }
-                    Invoke-DiscordSessionRepeat $client $sinceReady $gallery
+                    if ($PreviewGallery) {
+                        $previewConnections = Invoke-PreviewSession $client $sinceReady $previewStart
+                    } else {
+                        Invoke-DiscordSessionRepeat $client $sinceReady $gallery
+                    }
                     Invoke-DiscordCatalog $client identity
                 }
             }
@@ -923,9 +966,11 @@ try {
             throw 'Unexpected adaptive desktop connection counts.'
         }
         if ($WindowsCurl) {
-            Assert-WindowsCurlOwner $reports[0] $errors.Result -DiscordApplication:$DiscordApplication -DiscordSession:$DiscordSession -SessionEdge:$SessionEdge
+            $extra = @{}
+            if ($PreviewGallery) { $extra.PreviewConnections = $previewConnections }
+            Assert-WindowsCurlOwner $reports[0] $errors.Result -DiscordApplication:$DiscordApplication -DiscordSession:$DiscordSession -SessionEdge:$SessionEdge @extra
         }
-        if ($PreviewGallery -and $null -ne $previewConnections) {
+        if ($PreviewGallery -and !$DiscordSession -and $null -ne $previewConnections) {
             Assert-PreviewOwner $previewConnections $reports[0]
         }
         if ($BothSites) {

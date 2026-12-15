@@ -730,6 +730,29 @@ async fn wait_idle(
     .await
 }
 
+// The application can reconnect during the media-only measurements.
+// Check the full activation scope while there are still zero trial routes.
+// A route validation error, even AddrInUse, is never evidence of a busy TCP peer.
+async fn session_idle(
+    first: Instant,
+    mut check_routes: impl FnMut() -> io::Result<()>,
+    mut check_peers: impl FnMut() -> io::Result<()>,
+    now: impl Fn() -> Instant,
+) -> io::Result<u32> {
+    let mut checks = 0;
+    wait_idle(
+        || {
+            check_routes().map_err(io::Error::other)?;
+            checks += 1;
+            check_peers()
+        },
+        first,
+        now,
+    )
+    .await?;
+    Ok(checks)
+}
+
 // During a desktop reconnect the original gateway can stay busy until
 // its connection attempt times out. Wait before any driver or probe exists.
 // This budget cannot refresh a selection or extend the actual trial.
@@ -784,6 +807,52 @@ mod tests {
 
     fn address(last: u8) -> SocketAddrV4 {
         SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, last), 443)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn session_idle_drains_a_late_origin_without_renewing_the_selection() {
+        let first = Instant::now();
+        let mut routes = 0;
+        let mut peers = 0;
+        let busy = || io::Error::from(io::ErrorKind::AddrInUse);
+        let checks = session_idle(
+            first,
+            || {
+                routes += 1;
+                Ok(())
+            },
+            || {
+                peers += 1;
+                if peers == 1 {
+                    Err(busy())
+                } else {
+                    Ok(())
+                }
+            },
+            || first + Duration::from_secs(6),
+        )
+        .await
+        .unwrap();
+        assert_eq!((checks, routes, peers), (2, 2, 2));
+
+        // A bad route does not enter the busy retry loop. A successful
+        // read at the proof boundary must not authorize a new window.
+        assert!(session_idle(first, || Err(busy()), || panic!(), || first)
+            .await
+            .is_err());
+        let clock = std::cell::Cell::new(first);
+        let err = session_idle(
+            first,
+            || Ok(()),
+            || {
+                clock.set(first + SELECTION_LIFETIME - TRIAL_WINDOW);
+                Ok(())
+            },
+            || clock.get(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     }
 
     #[test]

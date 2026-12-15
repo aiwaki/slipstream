@@ -130,7 +130,12 @@ cargo build --release --locked --features browser-preview --bin slipstream-windo
 ```
 
 Record the SHA-256 of `target/release/slipstream-windows-preview.exe`
-on the build host. Copy that binary beside the verified system executable.
+on the build host. For a reproducible private directory, pass
+`--preview-exe <path> --preview-sha256 <hash>` to
+`scripts/windows-preview/prepare_media_engine.py` with the same system
+executable, pinned driver archives and a new output directory. The
+optional file must be the x64 GUI client. The default bundle stays
+unchanged. Keep this internal check separate from both installers.
 The script launches it with `--check-discord-gallery` and captures one
 summary through a pipe. It rejects test binaries, additional output and
 any mismatch between local and system media counts. Set `$expected` to the recorded hash and
@@ -150,6 +155,23 @@ Geph connections and zero relay errors. Confirm the adapter is gone and the
 original routes were restored. For a separate native control use
 `-BothSites -WindowsGallery` alone. It verifies 17 public files through
 Windows curl. Neither check covers the installed Discord client.
+
+For a longer check with Browser Preview, use the same verified files.
+
+```powershell
+& "$repo/scripts/windows-preview/test_adaptive_edge.ps1" -BothSites -WindowsCurl -DiscordApplication -DiscordSession -PreviewGallery -ExpectedPreviewSha256 $expected
+```
+
+Require two successful client reports in the same session. The second
+starts at least 40 s after readiness and 27 s after the first finished.
+Check `Discord session idle checks` for a late connection during startup.
+An occupied address can still prevent activation or cause rollback.
+A failed startup is not an image failure. Do not close a user's socket.
+On a failed client check, `gallery_state` reports how many images had
+the expected dimensions and the animation request status for each host.
+An XHR load alone does not verify the digest or frames. Missing counts
+mean no usable report. Compare [the two late galleries](ROUTING_RESEARCH.md#x64-client-session)
+with the gateway counters before attributing a reset to an image.
 
 For animation transfers use `-BothSites -WindowsCurl` alone. Check Wave
 with compression and identity encoding. Both must decode to 173,015 bytes

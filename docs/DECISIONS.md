@@ -18,8 +18,19 @@ after TCP open, including the adapter deadline and original uplink.
 An admitted connection continues copying data while proofs age.
 Do not replay requests or refresh idle peers in the background.
 
-A separate worker serializes measurements and initial deliveries. Open
-a short-lived owner only when the selected method needs one. A reset
+A separate worker serializes measurements and initial deliveries. Its
+32 queue positions split evenly between selection and TCP handoff.
+Shutdown comes first, then pending confirmations and deliveries, then
+new selections. One selection creates at most one handoff. No handoff
+can enqueue another selection. An active owner always finishes cleanup.
+
+Keep the verified per-site timing history for the life of this session.
+Use the same probe order and bounded initial wait as during preflight.
+An old measurement can order a new check but cannot authorize a socket.
+Only a fresh, successful check replaces the exact name and address in
+the table. A late ordinary win restores the default initial wait.
+
+Open a short-lived owner only when the selected method needs one. A reset
 can cancel a client waiting for the worker. It cannot take away ownership
 of cleanup. Only a connection reset from a media socket write may
 fail just that request and leave the worker running. Preserve it in the
@@ -37,6 +48,22 @@ compression first and identity second. Require HTTP 200 on the trial
 adapter and a complete JSON document containing the public Wave sticker.
 Count these two additional origin requests separately from the media
 minimum. Neither this control nor discovery uses account data.
+
+### 2026-12-16 — Late Discord connections and the Windows preview client
+
+A client can reconnect during the media checks after a clean preflight.
+For the 90 s session only, repeat the combined idle check before the
+final address and route checks. Wait only on a busy TCP snapshot, while
+no capture routes are installed. Recheck the uplink, cancellation and
+the original selection deadline. Do not renew a proof or a lease. Once
+installation starts, fail on newly busy remaining addresses as before.
+
+In this session `-PreviewGallery` with the verified release client
+replaces only the optional Edge control. Never combine with
+`-PinCurrentAnswer`, `-SessionEdge` or `-RepeatPreview`. Require both
+cold galleries, all five native pairs per host and both catalog checks.
+Add all client connections to the minimum expected from the system owner.
+Retain the same freshness checks, deadline and overall failure rules.
 
 <a id="windows-cold-session-edge"></a>
 ### 2026-12-16 — Render public media across the session refresh on Windows
@@ -84,6 +111,15 @@ Share one bounded public login check across parallel opens. With no
 login hint, DNS drift, ECH, a preconnected socket or a shorter trial,
 keep the original login peer. Allow fallback only during TCP open, never
 after sending client bytes. The media selector and proofs are separate.
+
+### 2026-12-16 — Independent outer gateway history
+
+Use the same separation as login for a gateway with an ECH extension
+in the 90 s session. Keep the original peer and the existing failure
+counters, including for a preconnected socket. Feedback from a visible
+gateway cannot affect the outer gateway and vice versa. The separate
+in-memory table is keyed by host. No additional open or request.
+See the [reset regression](ROUTING_RESEARCH.md#x64-client-session).
 
 ### 2026-12-16 — Gateway reconnect after a partial record
 

@@ -7,9 +7,10 @@ from contextlib import ExitStack
 import hashlib
 import io
 from pathlib import Path
+import struct
 import zipfile
 
-from build import ARCHES, check_client
+from build import ARCHES, CLIENTS, check_client
 from build_system import CLIENT, wintun_files
 
 # https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip
@@ -34,7 +35,23 @@ def driver_files(path: Path) -> dict[str, bytes]:
     return files
 
 
-def prepare(exe: Path, wintun: Path, windivert: Path, out: Path) -> None:
+def gallery_client(path: Path, expected: str) -> bytes:
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != expected.lower():
+        raise ValueError("Browser Preview SHA-256 mismatch")
+    # The Rust test harness can contain both literals, but is a console
+    # program. Read the PE32+ subsystem field from the bytes being staged.
+    if len(data) < 64:
+        raise ValueError("Truncated Browser Preview executable")
+    subsystem = struct.unpack_from("<I", data, 60)[0] + 24 + 68
+    if (data[subsystem:subsystem + 2] != b"\x02\x00" or ENGINE_MARKER in data
+            or b"--check-discord-gallery" not in data or b"paired_gallery=" not in data):
+        raise ValueError("Expected a GUI Browser Preview build with gallery support")
+    return data
+
+
+def prepare(exe: Path, wintun: Path, windivert: Path, out: Path,
+            preview_exe: Path | None = None, preview_sha256: str | None = None) -> None:
     cpu, machine = ARCHES["x64"]
     client = exe.read_bytes()
     if ENGINE_MARKER not in client or exe.name.lower() in ("winws.exe", "winws2.exe"):
@@ -44,7 +61,11 @@ def prepare(exe: Path, wintun: Path, windivert: Path, out: Path) -> None:
         if any(marker.lower().encode(codec) in folded for codec in ("ascii", "utf-16-le")):
             raise ValueError(f"Unexpected lab dependency: {marker}")
 
+    if (preview_exe is None) != (preview_sha256 is None):
+        raise ValueError("--preview-exe and --preview-sha256 must be supplied together")
     files = driver_files(windivert)
+    if preview_exe is not None and preview_sha256 is not None:
+        files[CLIENTS[0]] = gallery_client(preview_exe, preview_sha256)
     files.update(wintun_files(wintun, cpu, machine))
     with ExitStack() as cleanup:
         out.mkdir(mode=0o700)
@@ -57,7 +78,7 @@ def prepare(exe: Path, wintun: Path, windivert: Path, out: Path) -> None:
             with path.open("xb") as stream:
                 cleanup.callback(path.unlink)
                 stream.write(data)
-            if name == CLIENT:
+            if name in (CLIENT, CLIENTS[0]):
                 check_client(path, machine)
         cleanup.pop_all()
 
@@ -66,9 +87,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("--exe", "--wintun", "--windivert", "--out"):
         parser.add_argument(option, type=Path, required=True)
+    parser.add_argument("--preview-exe", type=Path, help="Optional release Browser Preview client")
+    parser.add_argument("--preview-sha256", help="Expected hash from the client build")
     args = parser.parse_args()
     try:
-        prepare(args.exe, args.wintun, args.windivert, args.out)
+        prepare(args.exe, args.wintun, args.windivert, args.out, args.preview_exe, args.preview_sha256)
     except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
         parser.exit(1, f"Preparation failed: {exc}\n")
 

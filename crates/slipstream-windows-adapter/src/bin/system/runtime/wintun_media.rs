@@ -277,7 +277,24 @@ pub(super) async fn desktop(
             .iter()
             .copied()
             .eq(peers.iter().map(|p| crate::routes::Net(*p.ip(), 32)))
-        || endpoints(sites).await? != scoped
+    {
+        return Err(io::Error::other("Invalid desktop media scope"));
+    }
+    let verified = gateway
+        .verified
+        .as_ref()
+        .ok_or_else(|| io::Error::other("Missing desktop media selection"))?;
+    if verified.is_session() {
+        if !application.enabled() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        // Recheck all four DNS sets below after waiting. Once installation
+        // begins even one newly occupied peer still aborts the transaction.
+        verified
+            .wait_session_idle(base, tun.index(), &CANCEL)
+            .await?;
+    }
+    if endpoints(sites).await? != scoped
         || (application.enabled() && origins().await? != application)
     {
         return Err(io::Error::other(
@@ -302,13 +319,7 @@ pub(super) async fn desktop(
         hellos: Default::default(),
         forwarded: Default::default(),
     });
-    let stop = Some(
-        gateway
-            .verified
-            .as_ref()
-            .ok_or_else(|| io::Error::other("Missing desktop media selection"))?
-            .deadline(Instant::now())?,
-    );
+    let stop = Some(verified.deadline(Instant::now())?);
     for (installed, &crate::routes::Net(ip, len)) in base.prefixes.iter().enumerate() {
         base.check_remaining_idle(installed)?;
         if done(stop) {

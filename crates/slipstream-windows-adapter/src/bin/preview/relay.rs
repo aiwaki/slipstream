@@ -228,9 +228,9 @@ pub(super) struct Session {
     pub(crate) media_trace: Option<std::sync::OnceLock<socket_observer::Report>>,
     learning: Mutex<Learning>,
     // An ECH extension may be GREASE or hide another origin. Its
-    // transfers can never validate or revoke a ranked login address.
+    // transfers cannot affect visible login or gateway history.
     #[cfg(feature = "media-engine")]
-    outer_login: Mutex<Learning>,
+    outer_origins: Mutex<Learning>,
     discord_checked: tokio::sync::Mutex<bool>,
     geph: Option<Geph>,
     // Test output can correlate separate cold attempts without printing
@@ -254,6 +254,7 @@ enum Request {
 pub(crate) enum TrialPath {
     Ordinary,
     FixedGateway,
+    OuterGateway,
     EligibleGateway,
     #[cfg(feature = "media-engine")]
     Login(LoginPath),
@@ -397,7 +398,7 @@ impl Session {
             }),
             learning: Mutex::default(),
             #[cfg(feature = "media-engine")]
-            outer_login: Mutex::default(),
+            outer_origins: Mutex::default(),
             #[cfg(all(windows, feature = "system-preview"))]
             media_trace: None,
             discord_checked: tokio::sync::Mutex::new(false),
@@ -756,7 +757,11 @@ impl Session {
             Some((_, TrialPath::Login(LoginPath::OuterEch)))
                 if crate::adaptive::discord_origin(policy) =>
             {
-                &self.outer_login
+                &self.outer_origins
+            }
+            #[cfg(feature = "media-engine")]
+            Some((_, TrialPath::OuterGateway)) if policy.host == "gateway.discord.gg" => {
+                &self.outer_origins
             }
             _ => &self.learning,
         };
@@ -858,8 +863,10 @@ impl Session {
                     return result;
                 }
                 #[cfg(feature = "media-engine")]
-                if matches!(trial, Some((_, TrialPath::FixedGateway)))
-                    && attempt.map(|a| a.mode) != Learning::initial_mode(policy)
+                if matches!(
+                    trial,
+                    Some((_, TrialPath::FixedGateway | TrialPath::OuterGateway))
+                ) && attempt.map(|a| a.mode) != Learning::initial_mode(policy)
                 {
                     self.stats.lock().unwrap().fixed_gateway.1 += 1;
                 }
@@ -904,7 +911,10 @@ impl Session {
             let outcome = p.outcome(timed_out);
             let gateway = matches!(
                 trial,
-                Some((_, TrialPath::FixedGateway | TrialPath::EligibleGateway))
+                Some((
+                    _,
+                    TrialPath::FixedGateway | TrialPath::OuterGateway | TrialPath::EligibleGateway
+                ))
             ) && policy.host == "gateway.discord.gg"
                 && policy.service_group == ServiceGroup::Discord
                 && policy.route_class == RouteClass::LocalBypass;
@@ -918,7 +928,10 @@ impl Session {
             // Only a partial-record deadline on an eligible socket can
             // authorize another address. A reset cannot, even with several
             // DNS answers. Skip the same-mode retry on the original peer.
-            let fixed = matches!(trial, Some((_, TrialPath::FixedGateway)));
+            let fixed = matches!(
+                trial,
+                Some((_, TrialPath::FixedGateway | TrialPath::OuterGateway))
+            );
             let keep_peer_failure = gateway
                 && outcome == Outcome::Failure
                 && p.server_failed

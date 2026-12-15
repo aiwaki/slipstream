@@ -1,5 +1,71 @@
 # Routing Research Notes
 
+<a id="x64-client-session"></a>
+## Windows · Client gallery before and after selection expiry
+
+On December 16 the physical x64 used the private system executable
+with the [release-mode browser client](#x64-client-gallery). Two clean
+profiles, no address pins, zapret or Geph. Discord remained open.
+The system owner retained its original 90 s limit.
+
+In 110 preflight saw no connections. A later check found a busy
+destination after media selection. The owner refused to start and
+no gallery ran. A later TCP snapshot cannot identify the earlier
+connection. We now recheck the combined set before installation.
+The late-busy wait is covered by a deterministic test. In 111 this
+check returned idle after a single snapshot.
+
+In 111 the initial gallery passed on 14 local connections. The second
+started 40,018 ms after readiness and exited with code 1. The harness
+discarded its negative report. Ten serialized renewals took a total
+of 11,674 ms before accounting for DNS, handoff and delivery. Each
+used the default 650 ms head start even after consistent measurements.
+A connected socket could wait behind all remaining renewals. The page
+allows 12 s for the animation and 13 s for the DOM. These costs put
+the transfer at risk. They do not identify a particular failed image.
+
+The only recorded relay error was a gateway reset after 21,710 bytes
+of complete TLS records. The installed client logged CONNECTED at
+04:02:14 and CLOSED at 04:02:41 without READY. There was no upstream
+media read error. The adapter still existed at the owner's removal
+deadline with its routes and address gone. An independent check later
+found no adapter, trial routes, temporary profiles, processes or staged
+files and the settings digest matched. Count 111 as failed.
+See local `continuity/compare-origins11{0,1}.log`, `presence111.log`,
+`gateway111.log`, `cleanup-origins111.log` and `post111.log`.
+
+**112, same PC and deadlines.** With connected sockets ahead of new
+measurements and the same per-site timing history after refresh, the
+ten renewals took 7,495 ms in total. Both galleries passed, including
+the one started at 40,012 ms. This covers 58 images and four APNGs
+verified by digest and 25 decoded frames each. Browser Preview reported
+14 and 21 local connections. All 27 native media checks and both catalog
+encodings completed. No address pins. The system counted 66 local
+connections, zero Geph and one gateway reset at 22,706 complete bytes.
+Neither gallery certifies the installed Discord UI. Keep 112 failed.
+The adapter remained down past the removal check again. A separate
+watcher saw the test IP disappear. The SSH post-check was interrupted.
+
+The release client now emits only two counts and two transfer outcomes
+for a failed DOM check. The harness accepts only the exact shapes of
+the summary and failure line and retains the bad exit code. The offline
+preparer reproduced all eight staged files byte for byte. SHA-256
+`3c1def3febe02ed8c5e4b2f5e7599f7ff61bb0374ba8d92005a8f0fe341646b3`
+for Browser Preview and
+`c761e8ca099e37fc439ad1957e6941dee4285238b91dcc0dadbfdf6ea7132290`
+for System Preview. Evidence under `continuity/` includes
+`compare-origins112.log`, `presence112.log` and `off112green.log`.
+
+In 111 and 112 the gateway counters showed one connection with a
+visible name and one with an ECH extension. The fixed connection
+failed. Replaying the **size** of the second reset on loopback with
+synthetic records exposed shared feedback. It changed the next visible
+attempt even though the failed connection had an outer name. With
+separate history only a subsequent connection in the same group sees
+the change. The visible and fixed controls still pass. No evidence
+that sharing history caused the first reset. See `outer113-red.log` and
+`outer113-green.log`.
+
 <a id="x64-client-gallery"></a>
 ## Windows · Browser Preview rendering without a test executable
 

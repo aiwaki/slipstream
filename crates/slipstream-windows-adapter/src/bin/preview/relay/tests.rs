@@ -1847,8 +1847,9 @@ async fn gateway_client_reset_after_reply_is_not_an_upstream_reset() {
 async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_peer_and_mode() {
     // A read reset at a complete boundary (physical 86b) is still an
     // error. Reproduce the total with dummy records, never client bytes.
-    use TrialPath::{EligibleGateway, FixedGateway};
+    use TrialPath::{EligibleGateway, FixedGateway, OuterGateway};
     for (path, reset, bytes, boundary) in [
+        (OuterGateway, true, 22_706, true),
         (EligibleGateway, true, 21_683usize, true),
         (EligibleGateway, true, 23_651, false),
         (FixedGateway, true, 21_683, true),
@@ -1914,7 +1915,7 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         assert_eq!(failures.load(Ordering::Relaxed), 1);
         assert_eq!(s.relay_ends().record_timeout, u64::from(!reset));
         assert_eq!(s.relay_ends().upstream_read, u64::from(reset));
-        let fixed = u64::from(path == FixedGateway);
+        let fixed = u64::from(path != EligibleGateway);
         assert_eq!(s.fixed_gateway(), (fixed, 0));
         assert_eq!(
             s.gateway_reset(),
@@ -1930,8 +1931,23 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
             Err(crate::adaptive::GatewaySkip::NoStall)
         );
         let later = Instant::now() + Duration::from_secs(60);
-        let second = s.learning.lock().unwrap().begin(&policy, later).unwrap();
-        assert_ne!(first.mode, second.mode);
+        let visible = s.learning.lock().unwrap().begin(&policy, later).unwrap();
+        let outer = s
+            .outer_origins
+            .lock()
+            .unwrap()
+            .begin(&policy, later)
+            .unwrap();
+        if path == OuterGateway {
+            assert_eq!(
+                first.mode, visible.mode,
+                "outer reset changed the visible gateway"
+            );
+            assert_ne!(first.mode, outer.mode);
+        } else {
+            assert_ne!(first.mode, visible.mode);
+            assert_eq!(first.mode, outer.mode);
+        }
         // A new client open goes to the same listening port. Confirm the
         // new mode on the wire and finish a complete response on it.
         let (outbound, mut server) = open().await;

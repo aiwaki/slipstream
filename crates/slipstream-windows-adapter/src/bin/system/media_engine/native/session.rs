@@ -3,8 +3,8 @@
 //! an active measurement or delivery, and must report cleanup to the pump.
 use super::*;
 use crate::media_engine::{
-    continuity::{finish_delivery, Book, Ticket, WriteResets},
-    DiscordOrigins, Endpoint, ProbePlan,
+    continuity::{finish_delivery, next_request, Book, Ticket, WriteResets},
+    DiscordOrigins, Endpoint,
 };
 use crate::runtime::wintun_media;
 use crate::uplink::Uplink;
@@ -29,7 +29,10 @@ enum Request {
 }
 
 #[derive(Clone)]
-pub(crate) struct SessionLink(mpsc::Sender<Request>);
+pub(crate) struct SessionLink {
+    selects: mpsc::Sender<Request>,
+    handoffs: mpsc::Sender<Request>,
+}
 
 fn stopped() -> io::Error {
     io::Error::other("Discord session worker stopped")
@@ -37,7 +40,7 @@ fn stopped() -> io::Error {
 
 impl SessionLink {
     pub(crate) fn check(&self) -> io::Result<()> {
-        if self.0.is_closed() {
+        if self.selects.is_closed() || self.handoffs.is_closed() {
             Err(stopped())
         } else {
             Ok(())
@@ -52,7 +55,7 @@ impl SessionLink {
         stream: &mut (impl tokio::io::AsyncRead + Unpin),
     ) -> io::Result<(TcpStream, Decision)> {
         let (tx, rx) = oneshot::channel();
-        self.0
+        self.selects
             .send(Request::Select(endpoint, tx))
             .await
             .map_err(|_| stopped())?;
@@ -64,7 +67,7 @@ impl SessionLink {
                 let remote = timeout(MEDIA_CONNECT, uplink.tcp(peer)).await??;
                 // A later caller could have replaced the decision during TCP open.
                 let (reply, confirmed) = oneshot::channel();
-                self.0
+                self.handoffs
                     .send(Request::Confirm(ticket, reply))
                     .await
                     .map_err(|_| stopped())?;
@@ -83,7 +86,7 @@ impl SessionLink {
                 crate::relay::configure_engine_delivery(&remote, policy, endpoint.0.host())?;
                 let record = timeout(Duration::from_secs(2), read_hello(stream)).await??;
                 let (reply, delivered) = oneshot::channel();
-                self.0
+                self.handoffs
                     .send(Request::Deliver {
                         ticket,
                         flow,
@@ -190,7 +193,10 @@ impl Verified {
         let deadline = now + DURATION;
         // At most one pending operation per flow. Backpressure here
         // affects new media opens only, never the adapter packet loop.
-        let (send, recv) = mpsc::channel(32);
+        // Reserve half of the same bounded queue budget for sockets
+        // that have already connected. Keep one serialized driver owner.
+        let (selects, requests) = mpsc::channel(16);
+        let (handoffs, connected) = mpsc::channel(16);
         let (stop, shutdown) = oneshot::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let mut state = Active {
@@ -211,7 +217,7 @@ impl Verified {
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()?;
-                let result = runtime.block_on(state.run(recv, shutdown));
+                let result = runtime.block_on(state.run(requests, connected, shutdown));
                 crate::media_engine::continuity::finish_request(
                     result,
                     state.cancel.load(Ordering::Relaxed),
@@ -224,7 +230,7 @@ impl Verified {
                 )
             })?;
         Ok(Worker {
-            link: SessionLink(send),
+            link: SessionLink { selects, handoffs },
             deadline,
             cancel,
             stop: Some(stop),
@@ -236,15 +242,11 @@ impl Verified {
 impl Active {
     async fn run(
         &mut self,
-        mut queue: mpsc::Receiver<Request>,
+        mut requests: mpsc::Receiver<Request>,
+        mut connected: mpsc::Receiver<Request>,
         mut stop: oneshot::Receiver<()>,
     ) -> io::Result<()> {
-        loop {
-            let request = tokio::select! {
-                biased;
-                _ = &mut stop => break,
-                next = queue.recv() => next.ok_or_else(stopped)?,
-            };
+        while let Some(request) = next_request(&mut requests, &mut connected, &mut stop).await? {
             match request {
                 Request::Confirm(ticket, reply) if !reply.is_closed() => {
                     self.base.unchanged(Some(self.tun))?;
@@ -312,7 +314,7 @@ impl Active {
             &self.cancel,
             site,
             &gate,
-            ProbePlan::default(),
+            self.book.plan(site),
         ))
         .await?;
         driver::absent()?;

@@ -466,6 +466,33 @@ impl Verified {
             .admit(peer, self.index, uplink.index(), self.start, Instant::now())
     }
 
+    pub(crate) async fn wait_session_idle(
+        &self,
+        base: &Baseline,
+        tun: u32,
+        cancel: &AtomicBool,
+    ) -> io::Result<()> {
+        if !self.session || self.index != base.uplink.index() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let since = Instant::now();
+        let checks = interruptible(
+            cancel,
+            super::session_idle(
+                self.start,
+                || base.before_routes(tun),
+                || base.check_stickers_idle(),
+                Instant::now,
+            ),
+        )
+        .await?;
+        writeln!(
+            io::stdout(),
+            "Discord session idle checks {checks} elapsed {} ms",
+            since.elapsed().as_millis()
+        )
+    }
+
     pub(crate) fn deadline(&self, now: Instant) -> io::Result<Instant> {
         super::window_deadline(self.start, now)
     }

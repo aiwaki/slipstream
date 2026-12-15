@@ -356,6 +356,8 @@ impl Gateway {
                     } else {
                         LoginPath::Fallback
                     })
+                } else if !visible {
+                    TrialPath::OuterGateway
                 } else if movable_gateway {
                     TrialPath::EligibleGateway
                 } else {

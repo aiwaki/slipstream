@@ -82,6 +82,27 @@ class PrepareTests(unittest.TestCase):
                     self.prepare()
                 self.assertFalse(self.out.exists())
 
+    def test_optional_gallery_is_bound_to_exact_gui_build(self):
+        path = self.exe.parent / "preview.exe"
+        gui = (pe().ljust(64 + 24 + 68, b"\0") + struct.pack("<H", 2)
+               + b"--check-discord-gallery paired_gallery=")
+        path.write_bytes(gui)
+        for invalid in (gui.replace(b"gallery", b"missing"), gui[:156] + b"\x03" + gui[157:],
+                        pe(machine=0xAA64) + gui[90:], gui + engine.ENGINE_MARKER):
+            with self.subTest(invalid=invalid):
+                path.write_bytes(invalid)
+                with self.assertRaises(ValueError):
+                    engine.prepare(self.exe, self.wt, self.wd, self.out, path, digest(invalid))
+                self.assertFalse(self.out.exists())
+        path.write_bytes(gui)
+        for binary, pin in ((None, digest(gui)), (path, None), (path, digest(gui + b"!"))):
+            with self.assertRaises(ValueError):
+                engine.prepare(self.exe, self.wt, self.wd, self.out, binary, pin)
+            self.assertFalse(self.out.exists())
+        engine.prepare(self.exe, self.wt, self.wd, self.out, path, digest(gui).upper())
+        self.assertEqual((self.out / "slipstream-windows-preview.exe").read_bytes(), gui)
+        self.assertEqual(len([p for p in self.out.rglob("*") if p.is_file()]), 8)
+
     def test_archive_changes_fail_before_output(self):
         for path in (self.wt, self.wd):
             original = path.read_bytes()

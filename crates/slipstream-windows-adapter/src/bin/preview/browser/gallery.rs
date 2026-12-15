@@ -9,7 +9,53 @@ const MAX_DOM: u64 = 1024 * 1024;
 pub(crate) fn read_proof(input: impl Read) -> io::Result<bool> {
     let mut html = String::new();
     input.take(MAX_DOM + 1).read_to_string(&mut html)?;
-    Ok(html.len() as u64 <= MAX_DOM && verified(&html))
+    if html.len() as u64 > MAX_DOM {
+        return Ok(false);
+    }
+    let ok = verified(&html);
+    if !ok {
+        let _ = std::io::Write::write_all(
+            &mut std::io::stderr().lock(),
+            failure_summary(&html).as_bytes(),
+        );
+    }
+    Ok(ok)
+}
+
+// Summarize the fixed local fixture only. A failure must never export
+// browser text, URLs or dynamic attributes and cannot become a proof.
+fn failure_summary(html: &str) -> String {
+    let sections = html.split_once("<script>").map_or(html, |(head, _)| head);
+    let state = |name: &str, avatars: usize| {
+        let marker = format!(r#"<section id="{name}" "#);
+        let Some((_, tail)) = sections.split_once(&marker) else {
+            return (0, "unknown");
+        };
+        let images = tail.split("</section>").next().unwrap_or_default();
+        let mut loaded = 0usize;
+        let mut pack = "unknown";
+        for (i, part) in images.split("<img ").skip(1).take(avatars + 13).enumerate() {
+            let Some((tag, _)) = part.split_once('>') else {
+                break;
+            };
+            let expected = if i < avatars {
+                r#"alt="256x256""#
+            } else if i < avatars + 12 {
+                r#"alt="160x160""#
+            } else {
+                pack = ["load", "error", "timeout", "abort"]
+                    .into_iter()
+                    .find(|v| tag.contains(&format!(r#"data-transfer="{v}""#)))
+                    .unwrap_or("pending");
+                r#"alt="320x320""#
+            };
+            loaded += usize::from(tag.contains(expected));
+        }
+        (loaded, pack)
+    };
+    let (cdn, a) = state("CDN", 3);
+    let (mirror, b) = state("Mirror", 0);
+    format!("gallery_state cdn={cdn}/16 pack={a} mirror={mirror}/13 pack={b}\n")
 }
 
 pub(super) fn page() -> String {
@@ -94,6 +140,26 @@ pub(crate) fn verified(html: &str) -> bool {
         }
     }
     true
+}
+
+#[test]
+fn failure_counts_cannot_leak_arbitrary_browser_text() {
+    let input = r#"<section id="CDN" data-proof="partial">"#.to_owned()
+        + &r#"<img src="private" alt="256x256">"#.repeat(3)
+        + &r#"<img src="private" alt="160x160">"#.repeat(12)
+        + r#"<img data-src="private" data-transfer="timeout"></section>"#
+        + r#"<section id="Mirror" data-proof="private">"#
+        + &r#"<img src="private" alt="160x160">"#.repeat(12)
+        + r#"<img data-transfer="private"></section><script>private</script>"#;
+    assert_eq!(
+        failure_summary(&input),
+        "gallery_state cdn=15/16 pack=timeout mirror=12/13 pack=pending\n"
+    );
+    assert_eq!(
+        failure_summary("private"),
+        "gallery_state cdn=0/16 pack=unknown mirror=0/13 pack=unknown\n"
+    );
+    assert!(!verified(&input));
 }
 
 #[test]
