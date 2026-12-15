@@ -30,11 +30,20 @@ after TCP open, including the adapter deadline and original uplink.
 An admitted connection continues copying data while proofs age.
 Do not replay requests or refresh idle peers in the background.
 
-A separate worker serializes measurements and initial deliveries. Its
-32 queue positions split evenly between selection and TCP handoff.
+A separate worker serializes driver ownership and initial deliveries.
+Its 32 queue positions split evenly between selection and TCP handoff.
 Shutdown comes first, then pending confirmations and deliveries, then
 new selections. One selection creates at most one handoff. No handoff
 can enqueue another selection. An active owner always finishes cleanup.
+
+After [the late mirror timeout](ROUTING_RESEARCH.md#x64-renewal-burst),
+allow two adjacent, already queued stale requests to overlap their
+ordinary checks. Never wait to fill a pair. Use one shared driver gate,
+as in preflight. Coalesce only an exact duplicate. If the next proof is
+still fresh, defer that request and check its age again after pending
+handoffs. Drain both probes and verify driver absence and scope before
+issuing either ticket. Several bare interruptions count as one only on
+a requested stop. Report any other failure, including cleanup errors.
 
 Keep the verified per-site timing history for the life of this session.
 Use the same probe order and bounded initial wait as during preflight.

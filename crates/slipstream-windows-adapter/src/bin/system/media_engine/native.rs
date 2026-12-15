@@ -321,8 +321,9 @@ async fn select_one(
                 site,
             ))
             .await;
-            check()?;
-            let sample = result?;
+            // A simultaneous stop must not replace a failed owner cleanup.
+            let mut checked = super::finish_batch(vec![result], check())?;
+            let sample = checked.pop().ok_or(io::ErrorKind::InvalidData)?;
             let _ = writeln!(
                 io::stderr(),
                 "Public sticker {trial:?} {} ms verified={}",

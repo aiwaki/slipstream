@@ -1,4 +1,4 @@
-//! The session owner may refresh one verified endpoint at a time. A new
+//! A session may renew two queued endpoints with one driver owner. A new
 //! connection needs a fresh proof, while an admitted handshake has a short
 //! margin for its TCP open and owner startup.
 use super::{Decision, Endpoint, Selection, Strategies, SELECTION_LIFETIME};
@@ -86,16 +86,13 @@ pub(super) fn finish_delivery(
 
 // Only the bare interruption from our own stop flag is expected. An OS
 // error or a wrapped error can include a failed observer/owner cleanup.
+pub(super) fn is_stop(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::Interrupted && e.get_ref().is_none() && e.raw_os_error().is_none()
+}
+
 pub(super) fn finish_request(result: io::Result<()>, stopping: bool) -> io::Result<()> {
     match result {
-        Err(e)
-            if stopping
-                && e.kind() == io::ErrorKind::Interrupted
-                && e.get_ref().is_none()
-                && e.raw_os_error().is_none() =>
-        {
-            Ok(())
-        }
+        Err(e) if stopping && is_stop(&e) => Ok(()),
         other => other,
     }
 }
@@ -152,6 +149,7 @@ impl Ticket {
 // Each selection creates at most one follow-up and no follow-up selects
 // another endpoint, so a backlog of handoffs can only drain.
 pub(super) async fn next_request<T>(
+    deferred: &mut Option<T>,
     selects: &mut tokio::sync::mpsc::Receiver<T>,
     handoffs: &mut tokio::sync::mpsc::Receiver<T>,
     stop: &mut tokio::sync::oneshot::Receiver<()>,
@@ -160,10 +158,35 @@ pub(super) async fn next_request<T>(
         biased;
         _ = stop => return Ok(None),
         request = handoffs.recv() => request,
-        request = selects.recv() => request,
+        request = async {
+            match deferred.take() {
+                Some(request) => Some(request),
+                None => selects.recv().await,
+            }
+        } => request,
     };
     next.map(Some)
         .ok_or_else(|| io::Error::other("Discord session worker stopped"))
+}
+
+// Only requests already waiting for a fresh proof participate. Never
+// hold up a single caller to fill the second slot. As in preflight,
+// abandoning a sibling on error could drop a live driver operation.
+pub(super) async fn renew_pending<F: std::future::Future<Output = io::Result<Selection>>>(
+    first: Endpoint,
+    next: Option<Endpoint>,
+    probe: impl Fn(Endpoint) -> F,
+    checked: impl std::future::Future<Output = io::Result<()>>,
+) -> io::Result<Vec<(Endpoint, Selection)>> {
+    let select = async |peer| probe(peer).await.map(|proof| (peer, proof));
+    let results = match next {
+        Some(second) if first != second => {
+            let (a, b) = tokio::join!(select(first), select(second));
+            vec![a, b]
+        }
+        _ => vec![select(first).await],
+    };
+    super::finish_batch(results, checked.await)
 }
 
 pub(super) struct Book {
@@ -261,7 +284,120 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn renewal_overlaps_public_checks_but_keeps_proofs_separate() {
+        // These names share the same IP. Neither result may stand in
+        // for the other. A serialized implementation cannot pass the barrier.
+        let both = tokio::sync::Barrier::new(2);
+        let complete = std::cell::Cell::new(0);
+        let started = Instant::now();
+        let measure = async |endpoint| {
+            both.wait().await;
+            complete.set(complete.get() + 1);
+            let trial = (endpoint == CDN).then_some(Trial::Original);
+            Ok((trial, Duration::ZERO, started + REFRESH_AFTER))
+        };
+        let proofs = tokio::time::timeout(
+            Duration::from_secs(2),
+            renew_pending(CDN, Some(MIRROR), measure, async {
+                assert_eq!(complete.get(), 2);
+                Ok(())
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let mut choices = book(started);
+        let now = started + REFRESH_AFTER;
+        for (endpoint, proof) in proofs {
+            choices.record(endpoint, proof, now).unwrap();
+        }
+        assert_eq!(
+            choices.current(CDN, now).unwrap().unwrap().decision,
+            Decision::Engine(Trial::Original)
+        );
+        assert_eq!(
+            choices.current(MIRROR, now).unwrap().unwrap().decision,
+            Decision::Relay
+        );
+    }
+
+    #[tokio::test]
+    async fn renewal_of_the_same_peer_uses_one_measurement_without_a_wait() {
+        for other in [None, Some(CDN)] {
+            let calls = std::cell::Cell::new(0);
+            let result = renew_pending(
+                CDN,
+                other,
+                async |endpoint| {
+                    assert_eq!(endpoint, CDN);
+                    calls.set(calls.get() + 1);
+                    Ok((None, Duration::ZERO, Instant::now()))
+                },
+                async { Ok(()) },
+            )
+            .await
+            .unwrap();
+            assert_eq!((calls.get(), result.len()), (1, 1));
+        }
+    }
+
+    #[tokio::test]
+    async fn renewal_stop_never_wraps_a_clean_stop_or_hides_a_cleanup_failure() {
+        for other in [None, Some(MIRROR)] {
+            for cleanup in [false, true] {
+                let result = renew_pending(
+                    CDN,
+                    other,
+                    async |ep| {
+                        if ep == CDN && cleanup {
+                            return Err(io::Error::other("observer cleanup failed"));
+                        }
+                        Err(io::ErrorKind::Interrupted.into())
+                    },
+                    async { Err(io::ErrorKind::Interrupted.into()) },
+                )
+                .await;
+                let stopped = finish_request(result.map(drop), true);
+                if cleanup {
+                    assert!(stopped
+                        .unwrap_err()
+                        .to_string()
+                        .contains("observer cleanup failed"));
+                } else {
+                    stopped.unwrap();
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn renewal_drains_a_sibling_and_reports_cleanup_on_failure() {
+        let drained = std::cell::Cell::new(false);
+        let error = renew_pending(
+            CDN,
+            Some(MIRROR),
+            async |endpoint| {
+                if endpoint == CDN {
+                    return Err(io::Error::other("first probe failed"));
+                }
+                tokio::task::yield_now().await;
+                drained.set(true);
+                Ok((None, Duration::ZERO, Instant::now()))
+            },
+            async {
+                assert!(drained.get());
+                Err(io::Error::other("owner still active"))
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("first probe failed") && error.contains("owner still active"));
+    }
+
+    #[tokio::test]
     async fn shutdown_then_connected_sockets_then_new_measurements() {
+        let mut deferred = None;
         let (select, mut selects) = tokio::sync::mpsc::channel(2);
         let (handoff, mut handoffs) = tokio::sync::mpsc::channel(2);
         let (stop, mut shutdown) = tokio::sync::oneshot::channel();
@@ -271,7 +407,7 @@ mod tests {
         handoff.try_send(4).unwrap();
         for expected in [3, 4, 1] {
             assert_eq!(
-                next_request(&mut selects, &mut handoffs, &mut shutdown)
+                next_request(&mut deferred, &mut selects, &mut handoffs, &mut shutdown)
                     .await
                     .unwrap(),
                 Some(expected)
@@ -279,17 +415,26 @@ mod tests {
         }
         // The first select has started. Its handoff arrives while the
         // second select is still queued.
+        deferred = Some(7);
         handoff.try_send(5).unwrap();
         assert_eq!(
-            next_request(&mut selects, &mut handoffs, &mut shutdown)
+            next_request(&mut deferred, &mut selects, &mut handoffs, &mut shutdown)
                 .await
                 .unwrap(),
             Some(5)
         );
+        assert_eq!(deferred, Some(7));
+        assert_eq!(
+            next_request(&mut deferred, &mut selects, &mut handoffs, &mut shutdown)
+                .await
+                .unwrap(),
+            Some(7)
+        );
+        assert!(deferred.is_none());
         handoff.try_send(6).unwrap();
         stop.send(()).unwrap();
         assert_eq!(
-            next_request(&mut selects, &mut handoffs, &mut shutdown)
+            next_request(&mut deferred, &mut selects, &mut handoffs, &mut shutdown)
                 .await
                 .unwrap(),
             None
@@ -297,14 +442,16 @@ mod tests {
         let (_stop, mut shutdown) = tokio::sync::oneshot::channel();
         drop(handoff);
         assert_eq!(
-            next_request(&mut selects, &mut handoffs, &mut shutdown)
+            next_request(&mut deferred, &mut selects, &mut handoffs, &mut shutdown)
                 .await
                 .unwrap(),
             Some(6)
         );
-        assert!(next_request(&mut selects, &mut handoffs, &mut shutdown)
-            .await
-            .is_err());
+        assert!(
+            next_request(&mut deferred, &mut selects, &mut handoffs, &mut shutdown)
+                .await
+                .is_err()
+        );
     }
 
     #[test]

@@ -1,5 +1,38 @@
 # Routing Research Notes
 
+<a id="x64-renewal-burst"></a>
+## Windows · Queued media checks on the physical x64 PC, December 16
+
+**118.** Private system SHA-256
+`22e37481b73e36157b03e50a1ea54dc7c2b26b318ca0f37fb1074f9520c467f8`
+and the browser from [117](#x64-client-session). Original settings
+matched before routing. No external client, address pins or zapret.
+The early profile passed 29/29. The second at 40,015 ms passed 16/16
+on the CDN and 12/13 on the mirror. Its animation request timed out.
+Five renewals per site ran one at a time, 10,160 ms in aggregate. The
+browser gives the entire request 12 seconds, including delivery. These
+numbers describe contention, not the measured wait of any one request.
+No media read errors. The failed gallery stopped the final native checks.
+
+Changing the first mode of the separate outer gateway did not resolve
+the problem. Two gateway partial record deadlines, largest 23,374 bytes
+with 19,102 complete. 56 local TCP connections, zero Geph. The installed
+client logged CONNECTED at 04:44:13 and CLOSED at 04:44:19. The adapter
+still had a down row with no IPv4 address or routes after 150 samples.
+SSH reset on fresh connections. An independent observer already running
+on the PC recorded zero active trial connections, address, interface and
+owner at 04:46:13. This is separate from the driver's cleanup verdict.
+See `continuity/compare-origins118.log`, `presence118.log` and
+`gateway118-interim.log`.
+
+**Offline control.** Two different names at the same IP reached a barrier
+concurrently. Repeating the same endpoint issued one measurement. Failure
+of one lane still drained the other. Joining two stop signals initially
+produced a wrapped error even after clean shutdown (`stop119red.log`).
+Preserving the bare interruption only when all errors are bare stops
+passed the regression and still reported a failed observer close. See
+`tests120.log` and [the worker contract](DECISIONS.md#windows-discord-session).
+
 <a id="x64-client-session"></a>
 ## Windows · Client gallery before and after selection expiry
 

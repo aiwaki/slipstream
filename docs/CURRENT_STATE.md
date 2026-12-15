@@ -2,22 +2,21 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[CI 80316850e](https://github.com/aiwaki/slipstream/actions/runs/49674811579)
-passed 117 browser, 14 session and 189 system tests plus ordinary and
-forced driver cleanup. [116 and 117](ROUTING_RESEARCH.md#x64-client-session)
-used the same private x64 owner. Reproduced a five-second first-byte
-timeout during system handoff. With the browser fix, the late gallery
-improved from 22/29 to 29/29. Both galleries, 27 native checks and both
-catalogs passed. No zapret, Geph or pins. The installed Discord client
-reached READY for 14 s after reconnect. Two relay errors and a down link
-past 15 s still failed 117. Independent post-check clean.
+[CI bd095b66d](https://github.com/aiwaki/slipstream/actions/runs/49676482013)
+passed 118 browser, 15 session and 189 system tests plus normal and
+forced driver cleanup. On the physical x64 PC without zapret or Geph,
+[117](ROUTING_RESEARCH.md#x64-client-session) passed both galleries,
+27 native media checks and both catalog encodings. The client reached
+READY only after reconnect. [118](ROUTING_RESEARCH.md#x64-renewal-burst)
+passed 29/29 early and 28/29 late. The mirror animation timed out.
+Two gateway record gaps and a Wintun row down at 15 s still fail 118.
+The final passive sample showed no owner, address or interface. SSH
+reset before the independent settings and directory check.
 
-118 starts the separate outer gateway history with the next candidate.
-Loopback passed. For the physical check, leave current connections
-intact. `continuity/prefix118.log` saw 2–5 busy sockets in 73 samples.
-No active check during this observation. Keep the private owner out
-of public builds. The earlier SSH interruption in 112 was resolved
-and cleanup verified.
+Candidate 120 overlaps the ordinary part of two queued checks. Driver
+ownership stays exclusive. 71 media tests passed locally. Verify 118
+cleanup before another physical trial. Keep the internal owner out
+of public builds. No installed chat, voice or stream verdict.
 
 [Physical 113](ROUTING_RESEARCH.md#x64-client-session) passed 58/58,
 four APNGs, 27 native checks and both catalogs. All 60 connections

@@ -3,7 +3,7 @@
 //! an active measurement or delivery, and must report cleanup to the pump.
 use super::*;
 use crate::media_engine::{
-    continuity::{finish_delivery, next_request, Book, Ticket, WriteResets},
+    continuity::{finish_delivery, next_request, renew_pending, Book, Ticket, WriteResets},
     DiscordOrigins, Endpoint,
 };
 use crate::runtime::wintun_media;
@@ -246,15 +246,18 @@ impl Active {
         mut connected: mpsc::Receiver<Request>,
         mut stop: oneshot::Receiver<()>,
     ) -> io::Result<()> {
-        while let Some(request) = next_request(&mut requests, &mut connected, &mut stop).await? {
+        let mut deferred = None;
+        while let Some(request) =
+            next_request(&mut deferred, &mut requests, &mut connected, &mut stop).await?
+        {
             match request {
                 Request::Confirm(ticket, reply) if !reply.is_closed() => {
                     self.base.unchanged(Some(self.tun))?;
                     let _ = reply.send(self.book.validate(ticket, Instant::now()));
                 }
                 Request::Select(endpoint, reply) if !reply.is_closed() => {
-                    let ticket = self.select(endpoint).await?;
-                    let _ = reply.send(ticket);
+                    self.select(endpoint, reply, &mut requests, &mut deferred)
+                        .await?;
                 }
                 Request::Deliver {
                     ticket,
@@ -294,34 +297,80 @@ impl Active {
         self.base.unchanged(Some(self.tun))
     }
 
-    async fn select(&mut self, endpoint: Endpoint) -> io::Result<Ticket> {
+    async fn select(
+        &mut self,
+        endpoint: Endpoint,
+        reply: oneshot::Sender<Ticket>,
+        requests: &mut mpsc::Receiver<Request>,
+        deferred: &mut Option<Request>,
+    ) -> io::Result<()> {
         if let Some(ticket) = self.book.current(endpoint, Instant::now())? {
-            return Ok(ticket);
+            let _ = reply.send(ticket);
+            return Ok(());
         }
+        // Pair only adjacent, already queued requests. The handoff queue
+        // is independent and has priority again after this batch.
+        let next = match requests.try_recv() {
+            Ok(Request::Select(peer, tx)) if !tx.is_closed() => {
+                if self.book.current(peer, Instant::now())?.is_some() {
+                    // Its ticket might age out during the other probe.
+                    // Re-evaluate it after any queued socket handoffs.
+                    *deferred = Some(Request::Select(peer, tx));
+                    None
+                } else {
+                    Some((peer, tx))
+                }
+            }
+            Ok(Request::Select(..)) | Err(_) => None,
+            Ok(_) => return Err(stopped()),
+        };
         self.verify_scope().await?;
         let routes = ProbeRoutes {
             base: &self.base,
             active: Some(self.tun),
         };
-        let (site, peer) = endpoint;
+        // Ordinary checks may overlap. Both alternatives share one
+        // driver gate, exactly as during initial qualification.
         let gate = tokio::sync::Mutex::new(true);
-        // No second client request, stored credential or replay. A new
-        // independent public control must succeed on this exact peer.
-        let fresh = Box::pin(select_one(
-            &self.dir,
-            routes,
-            peer,
-            &self.cancel,
-            site,
-            &gate,
-            self.book.plan(site),
-        ))
+        let started = Instant::now();
+        let samples = renew_pending(
+            endpoint,
+            next.as_ref().map(|(peer, _)| *peer),
+            |(site, peer)| {
+                Box::pin(select_one(
+                    &self.dir,
+                    routes,
+                    peer,
+                    &self.cancel,
+                    site,
+                    &gate,
+                    self.book.plan(site),
+                ))
+            },
+            async {
+                let absent = driver::absent();
+                let scope = self.verify_scope().await;
+                crate::runtime::with_cleanup(scope, absent, "Discord renewal driver")
+            },
+        )
         .await?;
-        driver::absent()?;
-        self.verify_scope().await?;
-        let ticket = self.book.record(endpoint, fresh, Instant::now())?;
-        self.renewed[usize::from(site == Site::Mirror)] += 1;
-        Ok(ticket)
+        let now = Instant::now();
+        let _ = writeln!(
+            io::stderr(),
+            "Discord session renewed {} in {} ms",
+            samples.len(),
+            started.elapsed().as_millis()
+        );
+        for (key, sample) in samples {
+            self.book.record(key, sample, now)?;
+            self.renewed[usize::from(key.0 == Site::Mirror)] += 1;
+        }
+        // A duplicate shares a proof only for the exact same name and
+        // address. No ticket is handed out until both checks have drained.
+        for (key, tx) in std::iter::once((endpoint, reply)).chain(next) {
+            let _ = tx.send(self.book.current(key, now)?.ok_or_else(stopped)?);
+        }
+        Ok(())
     }
 
     async fn deliver(

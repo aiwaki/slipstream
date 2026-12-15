@@ -205,7 +205,11 @@ fn finish_batch<T>(results: Vec<io::Result<T>>, checked: io::Result<()>) -> io::
     }
     match failures.len() {
         0 => Ok(values),
+        // A shared stop can interrupt both lanes and the final check.
+        // Preserve the bare signal for finish_request. Never suppress
+        // a wrapped interruption, an OS error or a cleanup failure.
         1 => Err(failures.remove(0)),
+        _ if failures.iter().all(continuity::is_stop) => Err(failures.remove(0)),
         _ => Err(io::Error::new(
             failures[0].kind(),
             failures
@@ -708,7 +712,9 @@ async fn choose_with_gate(
             guard = active.lock() => guard,
         };
         if !*healthy {
-            return Err(io::Error::other("Earlier media check failed"));
+            // The owner reports the original error. A waiting sibling
+            // was interrupted before it could start any driver work.
+            return Err(io::ErrorKind::Interrupted.into());
         }
         *healthy = false;
         // From this point on always join the candidate, including its
@@ -1503,6 +1509,43 @@ mod tests {
             .unwrap();
         assert_eq!((choice.0, choice.1), (None, Duration::from_millis(74)));
         assert!(*guard);
+    }
+
+    #[tokio::test]
+    async fn interrupted_renewal_stops_the_waiting_driver_without_losing_the_owner_error() {
+        for clean in [true, false] {
+            let gate = tokio::sync::Mutex::new(true);
+            let owners = std::cell::Cell::new(0);
+            let probe = async || {
+                choose_with_gate(
+                    async { sample(false) },
+                    async |_| {
+                        owners.set(owners.get() + 1);
+                        tokio::task::yield_now().await;
+                        if clean {
+                            Err(io::ErrorKind::Interrupted.into())
+                        } else {
+                            Err(io::Error::other("owner close failed"))
+                        }
+                    },
+                    ProbePlan::default(),
+                    &gate,
+                )
+                .await
+            };
+            let (first, second) = tokio::join!(probe(), probe());
+            assert_eq!(owners.get(), 1);
+            let result = finish_batch(vec![first, second], Ok(())).map(drop);
+            let shutdown = continuity::finish_request(result, true);
+            if clean {
+                shutdown.unwrap();
+            } else {
+                assert!(shutdown
+                    .unwrap_err()
+                    .to_string()
+                    .contains("owner close failed"));
+            }
+        }
     }
 
     #[tokio::test]
