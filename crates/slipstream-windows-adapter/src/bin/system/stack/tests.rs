@@ -1687,6 +1687,78 @@ async fn large_download_drains_before_fin_even_when_client_stops_reading() {
 }
 
 #[tokio::test]
+async fn duplex_udp_continues_while_a_large_tcp_response_is_backpressured() {
+    // Drive one virtual minute at 20 ms intervals without a real clock,
+    // network, microphone or account. Hold the TCP window shut for half
+    // of it, then verify the complete response while UDP is still active.
+    let (mut client, mut server, tcp_handle, mut stream) = handshake();
+    let udp_handle = client.udp(31200);
+    let source = SocketAddrV4::new(SOURCE, 31200);
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let (request, reply) = discovery_packets();
+    let body: Vec<_> = (0..471_047).map(|i| (i % 251) as u8).collect();
+    let mut received = Vec::new();
+    let mut sent = 0;
+    let mut closed = false;
+    let mut cx = Context::from_waker(Waker::noop());
+    for round in 0..=3000u32 {
+        let mut outgoing = [0x31; 96];
+        outgoing[..4].copy_from_slice(&round.to_be_bytes());
+        let voice: &[u8] = if round == 0 { &request } else { &outgoing };
+        client
+            .sockets
+            .get_mut::<udp::Socket>(udp_handle)
+            .send_slice(voice, peer)
+            .unwrap();
+        if sent < body.len() {
+            if let Poll::Ready(result) = Pin::new(&mut stream).poll_write(&mut cx, &body[sent..]) {
+                let n = result.unwrap();
+                assert_ne!(n, 0);
+                sent += n;
+                if sent == body.len() {
+                    stream.shutdown().await.unwrap();
+                }
+            }
+        }
+        client.step(&mut server);
+        let batch = server.take_udp();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(
+            (batch[0].0, batch[0].1, batch[0].2.as_slice()),
+            (source, peer, voice)
+        );
+        let mut incoming = [0x72; 1200];
+        incoming[..4].copy_from_slice(&round.to_be_bytes());
+        let frame: &[u8] = if round == 0 { &reply } else { &incoming };
+        assert!(server.reply_udp(source, peer, frame));
+        for _ in 1..10 {
+            client.step(&mut server);
+        }
+        let udp = client.sockets.get_mut::<udp::Socket>(udp_handle);
+        let (packet, meta) = udp.recv().unwrap();
+        assert_eq!(meta.endpoint, peer.into());
+        assert_eq!(packet, frame);
+        assert!(!udp.can_recv());
+        if round == 1500 {
+            assert!(sent > 0 && sent < body.len());
+        }
+        if round >= 1500 && !closed {
+            let tcp = client.sockets.get_mut::<tcp::Socket>(tcp_handle);
+            if tcp.can_recv() {
+                let mut chunk = [0; 4079];
+                let n = tcp.recv_slice(&mut chunk).unwrap();
+                received.extend_from_slice(&chunk[..n]);
+            }
+            closed = !tcp.may_recv();
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(closed, "sent {sent}, received {}", received.len());
+    assert_eq!(sent, body.len());
+    assert!(received == body);
+}
+
+#[tokio::test]
 async fn lost_last_segment_is_retransmitted_after_client_fin() {
     const RESPONSE_LEN: usize = 471_047;
     let (mut client, mut server, handle, relay) = handshake_relay();

@@ -2,14 +2,16 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[110 and 111](ROUTING_RESEARCH.md#x64-client-session) failed.
-A late busy address stopped 110 before the first gallery. In 111 the
-first gallery passed, the second failed during serialized refresh.
-One gateway reset and delayed adapter removal. Post-check clean.
+[CI 4074e7cad](https://github.com/aiwaki/slipstream/actions/runs/49671369165)
+passed 117 browser, 13 session and 186 system tests on Windows,
+the offline gallery and bundle checks, and both driver cleanup cases.
+A separate local [duplex test](ROUTING_RESEARCH.md#x64-client-session)
+covers a 30 s TCP read pause during 60 s of simulated UDP traffic.
+
 [112](ROUTING_RESEARCH.md#x64-client-session) passed both galleries
 (58/58), 27 native media checks and both catalog checks. Ten renewals
-took 7.50 s vs 11.67 s. Overall failure on a separate gateway reset
-and unconfirmed adapter removal. Verify cleanup after SSH recovers.
+took 7.50 s vs 11.67 s in 111. Overall failure on a separate gateway
+reset and unconfirmed adapter removal. Verify cleanup after SSH recovers.
 Loopback reproduced and fixed shared outer gateway history. Next,
 verify the rebuilt private pair and desktop readiness on the same PC.
 

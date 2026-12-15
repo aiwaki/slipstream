@@ -66,6 +66,16 @@ the change. The visible and fixed controls still pass. No evidence
 that sharing history caused the first reset. See `outer113-red.log` and
 `outer113-green.log`.
 
+**Mixed transport control.** A simulated client ran UDP discovery and
+3,000 round trips at 20 ms intervals through the same stack as a
+471,047-byte TCP response. During the first 30 s the client did not
+read the response. The writer encountered backpressure. Every UDP
+payload and source matched throughout, and the client received the
+complete TCP body and FIN after reading resumed. The test yields to
+the Tokio runtime as the real packet pump does. It uses no Discord
+account, media device or external call. See `duplex113.log` and
+`udp113-check.log`.
+
 <a id="x64-client-gallery"></a>
 ## Windows · Browser Preview rendering without a test executable
 
