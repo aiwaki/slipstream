@@ -690,19 +690,63 @@ async fn choose_with_gate(
 // Wait only on a confirmed busy peer. An invalid table or changed route
 // must abort without activating the adapter.
 async fn wait_idle(
-    mut check: impl FnMut() -> io::Result<()>,
+    check: impl FnMut() -> io::Result<()>,
     first: Instant,
     now: impl Fn() -> Instant,
 ) -> io::Result<()> {
+    poll_idle(
+        check,
+        || remaining_setup(first, now()),
+        Duration::from_millis(125),
+    )
+    .await
+}
+
+// During a desktop reconnect the original gateway can stay busy until
+// its connection attempt times out. Wait before any driver or probe exists.
+// This budget cannot refresh a selection or extend the actual trial.
+pub(super) const APPLICATION_PREFLIGHT: Duration = Duration::from_secs(32);
+
+pub(super) async fn application_idle<T>(
+    check: impl FnMut() -> io::Result<T>,
+    start: Instant,
+    now: impl Fn() -> Instant,
+) -> io::Result<T> {
+    poll_idle(
+        check,
+        || {
+            now()
+                .checked_duration_since(start)
+                .and_then(|elapsed| APPLICATION_PREFLIGHT.checked_sub(elapsed))
+                .filter(|remaining| !remaining.is_zero())
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "Discord destinations did not become idle before preflight expired",
+                    )
+                })
+        },
+        Duration::from_millis(250),
+    )
+    .await
+}
+
+async fn poll_idle<T>(
+    mut check: impl FnMut() -> io::Result<T>,
+    remaining: impl Fn() -> io::Result<Duration>,
+    interval: Duration,
+) -> io::Result<T> {
     loop {
-        remaining_setup(first, now())?;
+        remaining()?;
         match check() {
             Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
-                let left = remaining_setup(first, now())?;
-                tokio::time::sleep(left.min(Duration::from_millis(125))).await;
+                tokio::time::sleep(remaining()?.min(interval)).await;
             }
             Err(e) => return Err(e),
-            Ok(()) => return remaining_setup(first, now()).map(|_| ()),
+            Ok(result) => {
+                remaining()?;
+                return Ok(result);
+            }
         }
     }
 }
@@ -895,6 +939,64 @@ mod tests {
         assert_eq!(choices.decision(cdn), Some(Decision::Engine(Trial::Flight)));
         choices.record(cdn, None, Duration::ZERO);
         assert!(choices.all_relay(&[cdn, mirror]).unwrap());
+    }
+
+    #[tokio::test]
+    async fn application_idle_requires_a_fresh_success_within_its_own_budget() {
+        let start = Instant::now();
+        let mut calls = 0;
+        let result = application_idle(
+            || {
+                calls += 1;
+                if calls == 1 {
+                    Err(io::ErrorKind::AddrInUse.into())
+                } else {
+                    Ok(calls)
+                }
+            },
+            start,
+            Instant::now,
+        )
+        .await;
+        assert_eq!(result.unwrap(), 2);
+
+        for kind in [
+            io::ErrorKind::Interrupted,
+            io::ErrorKind::InvalidData,
+            io::ErrorKind::Other,
+        ] {
+            let mut calls = 0;
+            let result = application_idle(
+                || {
+                    calls += 1;
+                    Err::<(), _>(kind.into())
+                },
+                start,
+                Instant::now,
+            )
+            .await;
+            assert_eq!(result.unwrap_err().kind(), kind);
+            assert_eq!(calls, 1);
+        }
+
+        // Even a successful final read cannot move the deadline.
+        for busy in [true, false] {
+            let clock = std::cell::Cell::new(start);
+            let result = application_idle(
+                || {
+                    clock.set(start + APPLICATION_PREFLIGHT);
+                    if busy {
+                        Err(io::ErrorKind::AddrInUse.into())
+                    } else {
+                        Ok(())
+                    }
+                },
+                start,
+                || clock.get(),
+            )
+            .await;
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        }
     }
 
     #[tokio::test]

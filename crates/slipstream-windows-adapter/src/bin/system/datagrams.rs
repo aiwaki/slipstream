@@ -6,6 +6,8 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, SocketAddrV4, UdpSocket};
 use std::time::{Duration, Instant};
+#[cfg(windows)]
+use windows_sys::Win32::Networking::WinSock::WSAEMSGSIZE;
 
 type Pair = (SocketAddrV4, SocketAddrV4);
 
@@ -258,14 +260,16 @@ impl Datagrams {
                         flow.may_rebind = false;
                         self.dropped = self.dropped.saturating_add(1);
                     }
-                    Err(e)
-                        if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
-                    {
-                        break
-                    }
-                    Err(_) => {
-                        // Includes WSAEMSGSIZE, which consumes the oversized
-                        // datagram. Never forward a truncated prefix.
+                    Err(e) => {
+                        if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) {
+                            break;
+                        }
+                        // Winsock consumes an oversized datagram on WSAEMSGSIZE.
+                        // As with Ok(_) above, this mapping has received traffic.
+                        #[cfg(windows)]
+                        if e.raw_os_error() == Some(WSAEMSGSIZE) {
+                            flow.may_rebind = false;
+                        }
                         self.dropped = self.dropped.saturating_add(1);
                         break;
                     }

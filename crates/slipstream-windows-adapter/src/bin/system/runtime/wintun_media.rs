@@ -185,7 +185,52 @@ pub(super) async fn endpoints(sites: &[Site]) -> io::Result<Vec<crate::media_eng
 }
 
 #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-pub(super) async fn origins() -> io::Result<crate::media_engine::DiscordOrigins> {
+pub(super) async fn preflight(
+    base: &Baseline,
+    media: &[crate::media_engine::Endpoint],
+    sites: &[Site],
+    start: Instant,
+) -> io::Result<(crate::media_engine::DiscordOrigins, Baseline)> {
+    use crate::media_engine::{application_idle, APPLICATION_PREFLIGHT};
+    let deadline = start + APPLICATION_PREFLIGHT;
+    let mut checks = 0u32;
+    let application = origins().await?;
+    let combined = application_idle(
+        || {
+            checks += 1;
+            base.for_discord(media, &application)
+        },
+        start,
+        Instant::now,
+    )
+    .await?;
+
+    if checks > 1 {
+        // Existing sockets may have outlived the original DNS answers.
+        let (fresh_media, fresh_origins) = tokio::time::timeout_at(deadline.into(), async {
+            tokio::try_join!(endpoints(sites), origins())
+        })
+        .await??;
+        if fresh_media != media || fresh_origins != application {
+            return Err(io::Error::other(
+                "Discord addresses changed during preflight",
+            ));
+        }
+        combined.check_stickers_idle()?;
+        if Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+    }
+    writeln!(
+        io::stdout(),
+        "Discord preflight checks {checks} elapsed {} ms",
+        start.elapsed().as_millis()
+    )?;
+    Ok((application, combined))
+}
+
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+async fn origins() -> io::Result<crate::media_engine::DiscordOrigins> {
     let (login, gateway) = tokio::try_join!(
         addresses(crate::adaptive::DISCORD_ORIGIN),
         addresses("gateway.discord.gg")

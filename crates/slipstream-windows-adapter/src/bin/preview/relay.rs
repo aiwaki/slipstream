@@ -17,7 +17,15 @@ mod cold;
 pub(crate) mod socket_observer;
 #[path = "relay/system_media.rs"]
 mod system_media;
-use std::{io, net::SocketAddr, sync::Mutex, time::Duration};
+use std::{
+    io,
+    net::SocketAddr,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
+    time::Duration,
+};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::TcpStream,
@@ -497,7 +505,7 @@ impl Session {
         } else {
             Framing::Adaptive
         };
-        self.transfer(client, remote, policy, framing).await
+        self.transfer(client, remote, policy, framing, None).await
     }
 
     /// The caller verifies the exact site, peer and live selection. Reproduce
@@ -510,7 +518,31 @@ impl Session {
         remote: TcpStream,
         policy: &RoutePolicyResult,
     ) {
-        self.transfer(client, remote, policy, Framing::MeasuredMedia)
+        self.transfer(client, remote, policy, Framing::MeasuredMedia, None)
+            .await
+    }
+
+    /// Only for already admitted application origins and media peers whose
+    /// measured decision was Relay. The two scopes keep separate framing.
+    #[cfg(any(test, feature = "media-engine"))]
+    #[allow(dead_code)] // Only the system trial owns the adapter counter.
+    pub(crate) async fn relay_trial<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        client: S,
+        remote: TcpStream,
+        policy: &RoutePolicyResult,
+        failures: &AtomicU64,
+    ) {
+        let framing = if policy.route_class == RouteClass::LocalBypass
+            && policy.service_group == ServiceGroup::Discord
+            && matches!(policy.host.as_str(), "discord.com" | "gateway.discord.gg")
+        {
+            Framing::Adaptive
+        } else {
+            // transfer rejects every other policy outside the two media sites.
+            Framing::MeasuredMedia
+        };
+        self.transfer(client, remote, policy, framing, Some(failures))
             .await
     }
 
@@ -520,10 +552,18 @@ impl Session {
         mut remote: TcpStream,
         policy: &RoutePolicyResult,
         framing: Framing,
+        failures: Option<&AtomicU64>,
     ) {
-        if let Some(reason) = self.rejection(policy) {
+        // Publish the same failure to the trial at the point it is known.
+        // The adapter can drop this future during a final drain after EOF.
+        let fail = |reason| {
             self.error(reason);
-            return;
+            if let Some(counter) = failures {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+        };
+        if let Some(reason) = self.rejection(policy) {
+            return fail(reason);
         }
         // Only a learned choice can earn or revoke a hint. Both isolated
         // paths still validate TLS records and report transfer outcomes.
@@ -538,11 +578,10 @@ impl Session {
             Framing::MeasuredMedia if discord_asset(policy) => {
                 (None, Learning::initial_mode(policy).and_then(|m| m.cap()))
             }
-            _ => return self.error("policy"),
+            _ => return fail("policy"),
         };
         if policy.route_class == RouteClass::LocalBypass && cap.is_none() && !system {
-            self.error("policy");
-            return;
+            return fail("policy");
         }
         {
             let mut stats = self.stats.lock().unwrap();
@@ -683,11 +722,11 @@ impl Session {
             // Keep a client cancellation separate from an upstream failure. In
             // particular a failed write to the browser must not train a bad route.
             if timed_out {
-                self.error("timeout");
+                fail("timeout");
             } else if outcome == Outcome::Failure
                 || (error.is_some() && !p.client_done && p.server_first)
             {
-                self.error("transfer");
+                fail("transfer");
             }
             #[cfg(test)]
             if let Some(kind) = error {

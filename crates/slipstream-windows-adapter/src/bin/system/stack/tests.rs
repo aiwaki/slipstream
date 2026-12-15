@@ -1391,6 +1391,78 @@ fn discord_discovery_reply_arriving_during_rebind_returns_once_to_client() -> io
 }
 
 #[test]
+fn oversized_udp_reply_keeps_the_discovery_port_without_forwarding_a_prefix() -> io::Result<()> {
+    use super::super::datagrams::{Datagrams, Discovery};
+    use std::net::UdpSocket;
+
+    let mut stack = Stack::new(SOURCE);
+    let mut client = Client::new();
+    let mut relay = Datagrams::default();
+    let sender = client.udp(33009);
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let (request, reply) = discovery_packets();
+    let remote = UdpSocket::bind("127.0.0.1:0")?;
+    remote.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut original = None;
+    let mut opens = 0;
+
+    // The first datagram exceeds even the relay's one-byte oversize probe.
+    // Wait until it has been consumed before the client retries discovery.
+    for (ms, response) in [(0, &[0xAA; UDP_PAYLOAD + 27][..]), (1_050, &reply[..])] {
+        client.time = ms;
+        client
+            .sockets
+            .get_mut::<udp::Socket>(sender)
+            .send_slice(&request, peer)
+            .unwrap();
+        client.step(&mut stack);
+        let now = stack.last_tick;
+        relay.pump(&mut stack, now, |destination| {
+            assert_eq!(destination, peer);
+            opens += 1;
+            let socket = UdpSocket::bind("127.0.0.1:0")?;
+            socket.connect(remote.local_addr()?)?;
+            socket.set_nonblocking(true)?;
+            Ok(socket)
+        })?;
+        let mut buf = [0; 75];
+        let (n, endpoint) = remote.recv_from(&mut buf)?;
+        assert_eq!(&buf[..n], &request);
+        assert_eq!(endpoint, *original.get_or_insert(endpoint));
+        let before = relay.received + relay.dropped;
+        remote.send_to(response, endpoint)?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while relay.received + relay.dropped == before {
+            assert!(Instant::now() < deadline);
+            relay.pump(&mut stack, now, |_| panic!("unexpected new mapping"))?;
+            std::thread::yield_now();
+        }
+        client.step(&mut stack);
+        client.step(&mut stack);
+        let socket = client.sockets.get_mut::<udp::Socket>(sender);
+        if ms != 0 {
+            let (data, info) = socket.recv().unwrap();
+            assert_eq!(data, reply);
+            assert_eq!(info.endpoint, peer.into());
+        }
+        assert!(!socket.can_recv());
+    }
+    assert_eq!(opens, 1);
+    assert_eq!((relay.sent, relay.received, relay.dropped), (2, 1, 1));
+    assert_eq!(
+        relay.discovery,
+        Discovery {
+            requests: 2,
+            sent: 2,
+            replies: 1,
+            queued: 1,
+            rebound: 0
+        }
+    );
+    Ok(())
+}
+
+#[test]
 fn only_client_retransmission_of_unanswered_discovery_gets_one_new_mapping() {
     use super::super::datagrams::Datagrams;
     use std::net::UdpSocket;

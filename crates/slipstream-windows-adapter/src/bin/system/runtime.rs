@@ -136,7 +136,9 @@ impl Gateway {
                 self.count.discord.fetch_add(1, Relaxed);
                 desktop.origin_connections[usize::from(p.host == "gateway.discord.gg")]
                     .fetch_add(1, Relaxed);
-                self.session.relay_tls(client, remote, p).await;
+                self.session
+                    .relay_trial(client, remote, p, &self.count.failed)
+                    .await;
                 return Ok(());
             }
             let approved_host = policy
@@ -295,7 +297,9 @@ impl Gateway {
                 {
                     return Err(io::Error::other("Expected ordinary media relay"));
                 }
-                self.session.relay_measured_media(client, remote, &p).await;
+                self.session
+                    .relay_trial(client, remote, &p, &self.count.failed)
+                    .await;
                 return Ok(());
             }
             self.session.relay_tls(client, remote, &p).await;
@@ -901,6 +905,8 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let sticker_trial = sticker_trial || adaptive;
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let preflight_start = Instant::now();
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let desktop_endpoints = match desktop_sites {
         Some(sites) => runtime.block_on(wintun_media::endpoints(sites))?,
         None => Vec::new(),
@@ -909,8 +915,15 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     // combined baseline is independently validated before any route.
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let (origins, combined) = if opts.mode == Mode::TrialAdaptiveDiscord {
-        let origins = runtime.block_on(wintun_media::origins())?;
-        let combined = base.for_discord(&desktop_endpoints, &origins)?;
+        // No owner, route or custom console handler yet. Cancelling
+        // during preflight leaves all existing application sockets alone.
+        let sites = desktop_sites.ok_or(io::ErrorKind::InvalidInput)?;
+        let (origins, combined) = runtime.block_on(wintun_media::preflight(
+            &base,
+            &desktop_endpoints,
+            sites,
+            preflight_start,
+        ))?;
         (origins, Some(combined))
     } else {
         (Default::default(), None)

@@ -1,5 +1,49 @@
 # Routing Research Notes
 
+<a id="x64-shared-origin"></a>
+## Windows · Different names sharing active addresses, December 16
+
+Run 70 on the physical PC, 00:49:37–00:50:13 local. Internal x64 binary
+SHA-256 `e0fbf5c273459dee78eb4d400a77f023b9ad21fde3632231708dff8ccd900f66`.
+The new preflight completed in one check (2 ms). Selection took 5,508 ms.
+The separate unit test covers a busy first result, errors and expiry.
+The setup does not close any existing desktop connections.
+
+Windows curl requested two public roots before and during the adapter
+window using ordinary DNS with no redirects or pinned addresses. Each
+actual peer was in the current set of a different routed name.
+
+| Request | Shared with | Before | Through the adapter |
+|---|---|---|---|
+| `discordapp.com/` | `cdn.discordapp.com` | 301, 0 bytes | 301, 0 bytes, 229 ms |
+| `discord.gg/` | `gateway.discord.gg` | 301, 0 bytes | 301, 0 bytes, 218 ms |
+
+Both controls used source 192.0.2.1. The relay counted two other names
+with traffic both ways, neither credited to Discord media or application
+origins. No unfinished or failed forwarding. Of 26 connections, 22
+matched media, one login and one gateway. No relay errors or Geph.
+All [23 media and two origin checks](#x64-discord-application) passed.
+These two names belong to Discord too. This result establishes separation
+by name on real shared addresses, without evidence about other tenants or
+the signed-in UI. Original routes and settings verified. Scratch directory
+removed. See `compare-origins70.log` and `cleanup-origins70.log` alongside
+the previous receipts.
+
+The earlier trial error counter saw only outer connection failures.
+An incomplete TLS record could fail inside the session while the outer
+task returned normally. The trial now counts each reported failure once
+even during the final drain. Loopback tests cover partial EOF, a timeout,
+unused connections and successful transfers before a failure.
+
+A separate discovery regression involved an oversized UDP reply.
+[Winsock recv](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-recv)
+reports a truncated datagram with WSAEMSGSIZE. The receiver dropped that
+reply but left the flow eligible for rebinding. A loopback test sends
+a reply 27 bytes over the limit, waits for a client retry at 1,050 ms
+and requires an unchanged source port, one dropped datagram and a
+complete second reply. This test does not establish the cause of a
+Discord call failure.
+
 <a id="x64-discord-application"></a>
 ## Windows · Discord origins and media in one adapter lifetime, December 16
 

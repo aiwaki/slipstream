@@ -1249,6 +1249,126 @@ async fn check_browser_open(host: &str) {
 }
 
 #[tokio::test]
+async fn trial_relay_counts_failed_responses_even_after_large_successful_transfers() {
+    let s = session();
+    let failures = AtomicU64::new(0);
+    let mut record = vec![0; 16389];
+    record[..5].copy_from_slice(&[23, 3, 3, 64, 0]);
+    let complete = record.repeat(29);
+    let partial = &record[..17];
+    for (name, reply, expected) in [
+        ("cdn.discordapp.com", complete.as_slice(), 0),
+        ("media.discordapp.net", complete.as_slice(), 0),
+        ("cdn.discordapp.com", partial, 1),
+        ("media.discordapp.net", partial, 2),
+        ("discord.com", &[][..], 3),
+        ("gateway.discord.gg", partial, 4),
+    ] {
+        let policy = s.classify(name).unwrap();
+        let (mut client, inbound) = tokio::io::duplex(8192);
+        let (outbound, mut server) = pair().await;
+        timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                s.relay_trial(inbound, outbound, &policy, &failures),
+                async {
+                    let mut hello = [0; 105];
+                    hello[..9].copy_from_slice(&[22, 3, 1, 0, 100, 1, 0, 0, 96]);
+                    client.write_all(&hello).await.unwrap();
+                    client.shutdown().await.unwrap();
+                    let mut wire = Vec::new();
+                    server.read_to_end(&mut wire).await.unwrap();
+                    assert!(!wire.is_empty());
+                    let mut received = Vec::new();
+                    tokio::try_join!(
+                        async {
+                            server.write_all(reply).await?;
+                            server.shutdown().await
+                        },
+                        client.read_to_end(&mut received)
+                    )
+                    .unwrap();
+                    assert_eq!(received, reply);
+                }
+            );
+        })
+        .await
+        .unwrap();
+        assert_eq!(failures.load(Ordering::Relaxed), expected, "{name}");
+    }
+    let stats = s.stats.lock().unwrap();
+    assert_eq!((stats.ends.partial_eof, stats.ends.empty_eof), (3, 1));
+    assert_eq!((stats.failed, stats.active), (4, 0));
+}
+
+#[tokio::test]
+async fn trial_relay_counts_a_partial_record_timeout_without_waiting_for_eof() {
+    let s = session();
+    let policy = s.classify("gateway.discord.gg").unwrap();
+    let failures = AtomicU64::new(0);
+    let (mut client, inbound) = tokio::io::duplex(128);
+    let (outbound, mut server) = pair().await;
+    let relay = s.relay_trial(inbound, outbound, &policy, &failures);
+    timeout(DISCORD_START_RECORD_GAP + Duration::from_secs(3), async {
+        tokio::join!(relay, async {
+            client
+                .write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0])
+                .await
+                .unwrap();
+            server.read_exact(&mut [0; 9]).await.unwrap();
+            server.write_all(&[23, 3, 3, 0, 5, 1]).await.unwrap();
+            let mut received = Vec::new();
+            client.read_to_end(&mut received).await.unwrap();
+            assert_eq!(received.len(), 6);
+        });
+    })
+    .await
+    .unwrap();
+    assert_eq!(failures.load(Ordering::Relaxed), 1);
+    assert_eq!(s.relay_ends().record_timeout, 1);
+}
+
+#[tokio::test]
+async fn trial_relay_reports_a_confirmed_eof_before_cancellation_but_ignores_unused_connections() {
+    let s = session();
+    let policy = s.classify("gateway.discord.gg").unwrap();
+    let failures = AtomicU64::new(0);
+    for used in [false, true] {
+        let (mut client, inbound) = tokio::io::duplex(128);
+        let (outbound, mut server) = pair().await;
+        let relay = s.relay_trial(inbound, outbound, &policy, &failures);
+        timeout(Duration::from_secs(3), async {
+            if used {
+                tokio::select! {
+                    _ = relay => panic!("the client kept its upload open"),
+                    _ = async {
+                        client.write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0]).await.unwrap();
+                        server.read_exact(&mut [0; 9]).await.unwrap();
+                        server.write_all(&[23, 3, 3, 0, 5, 1]).await.unwrap();
+                        server.shutdown().await.unwrap();
+                        let mut received = Vec::new();
+                        client.read_to_end(&mut received).await.unwrap();
+                        assert_eq!(received.len(), 6);
+                        assert_eq!(failures.load(Ordering::Relaxed), 1);
+                    } => {}
+                }
+            } else {
+                tokio::join!(relay, async {
+                    client.shutdown().await.unwrap();
+                    assert_eq!(server.read(&mut [0]).await.unwrap(), 0);
+                    server.shutdown().await.unwrap();
+                });
+                assert_eq!(failures.load(Ordering::Relaxed), 0);
+            }
+        })
+        .await
+        .unwrap();
+    }
+    let stats = s.stats.lock().unwrap();
+    assert_eq!((stats.ends.unused, stats.ends.partial_eof), (1, 1));
+    assert_eq!((stats.active, stats.failed), (0, 1));
+}
+
+#[tokio::test]
 async fn media_failed_eof_frees_the_relay_but_clean_half_close_keeps_upload_open() {
     let partial = [23, 3, 3, 0, 9, 1];
     let complete = [23, 3, 3, 0, 1, 1];
@@ -1681,7 +1801,7 @@ async fn adapter_handoff_keeps_the_hello_intact_and_does_not_teach_browser_frami
         let reply = record.repeat(16);
         let mut received = vec![0; reply.len()];
         timeout(Duration::from_secs(5), async {
-            let relay = s.transfer(inbound, outbound, &policy, Framing::SystemHandoff);
+            let relay = s.transfer(inbound, outbound, &policy, Framing::SystemHandoff, None);
             tokio::join!(relay, async {
                 client.write_all(&hello).await.unwrap();
                 client.shutdown().await.unwrap();
@@ -1721,7 +1841,7 @@ async fn adapter_handoff_still_rejects_non_tls_bytes() {
     client.shutdown().await.unwrap();
     timeout(
         Duration::from_secs(2),
-        s.transfer(inbound, outbound, &policy, Framing::SystemHandoff),
+        s.transfer(inbound, outbound, &policy, Framing::SystemHandoff, None),
     )
     .await
     .unwrap();

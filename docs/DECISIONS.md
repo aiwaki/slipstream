@@ -9,7 +9,16 @@ trial](#windows-flight-trial). The selector still receives only the two
 original media names and their own routes. The adapter sees the union
 of at most four independent sets of eight addresses. Recheck all four
 sets, the interface, the original routes and the idle destinations before
-routing. Do not extend any deadline or accept an external address.
+routing. Do not extend any selection or adapter deadline or accept an
+external address.
+
+For this combined check only, allow up to 32 seconds from the first
+lookup for outstanding connections to drain before selection. Poll
+only on a positive busy result, never closing existing sockets. Recheck
+all four DNS answers after waiting and refuse a changed answer, route
+or interface. No driver, probe or adapter during this wait. A relay
+failure must count against the trial at its first report, even during
+shutdown after the client has received part of a response.
 
 Require a local Discord policy, a complete visible name and membership
 of the original peer in the corresponding answer. Only the two media
@@ -229,7 +238,10 @@ additional queue or change to packet contents, order, routes or uplink.
 Leave inbound datagrams on the connected socket if its shared port
 cannot queue a complete reply. Reserve one slot and enough contiguous
 payload space for the largest accepted datagram. Resume after draining.
-Rotate the leading pair after each complete pass. A partial pass resumes
+When Winsock returns [WSAEMSGSIZE](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-recv)
+for an oversized reply, drop the datagram without forwarding a prefix.
+Preserve the port on subsequent discovery retries as for any incoming
+traffic. Rotate the leading pair after each complete pass. A partial pass resumes
 at the first unvisited pair. Keep existing flow expiry, stale mapping
 rejection, per-pair burst and total work limits. No extra queue or retry.
 

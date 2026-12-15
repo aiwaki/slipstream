@@ -2,6 +2,14 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[Physical 70](ROUTING_RESEARCH.md#x64-shared-origin) kept both public
+redirects on shared addresses separate from 22 media connections and
+two origins. All 23 files passed. No active adapter left on the PC.
+[Windows CI f2dfb55b4](https://github.com/aiwaki/slipstream/actions/runs/49631058632)
+passed the gallery checks and cleanup tests. Local follow-up covers busy
+preflight, trial error reporting and port retention on oversized UDP replies.
+105 browser tests and 153 system tests passed locally, four ignored.
+
 [Physical 67–69](ROUTING_RESEARCH.md#x64-discord-application) on x64
 without zapret verified the [combined trial](DECISIONS.md#windows-discord-application-trial).
 Run 69 passed 23 media downloads and two origin controls in one 26 s window.
@@ -67,10 +75,9 @@ ownership with 10 additional unknown connections. No attribution.
 Browser Preview or address overrides returned 0/32 CDN, 14/26 mirror.
 All 14 relay errors were on the unmatched outer ECH path. Never infer
 a hidden host from an IP. The selector remains an internal trial. Normal system
-start, shared-address live isolation, Desktop, calls and streams remain
-open. SSH session 0 cannot verify the Discord UI in session 1. Next,
-qualify unrelated traffic on a naturally shared address and first and
-repeated loads in the installed client.
+start, Desktop, calls and streams remain open. The later shared-address
+check covers two other public Discord names. SSH session 0 cannot
+verify the Discord UI in session 1.
 
 [01:17–01:23](ROUTING_RESEARCH.md#x64-edge-frames).
 [3d4c89fa8](https://github.com/aiwaki/slipstream/actions/runs/49382360870)

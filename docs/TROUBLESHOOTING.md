@@ -158,8 +158,9 @@ A valid response through curl cannot certify playback in Discord.
 To check discovery and media together from the internal x64 bundle, run
 `./test_adaptive_edge.ps1 -BothSites -WindowsCurl -DiscordApplication`
 in PowerShell. The [combined trial](DECISIONS.md#windows-discord-application-trial)
-requires all four address sets to be idle. A busy destination blocks
-setup. Leave existing connections intact. Require six animation requests,
+requires all four address sets to be idle. Check `Discord preflight
+checks` for a busy start. Existing connections can drain for up to 32
+seconds before any probes. If the wait expires, leave them intact. Require six animation requests,
 two public origin checks, the full 17-file gallery and at least eight
 media connections after subtracting login and gateway. The root 404
 does not qualify a live gateway. Compare the client's READY or RESUMED
