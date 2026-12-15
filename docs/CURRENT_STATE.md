@@ -2,11 +2,15 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 15
 
+[Windows x64, d77a29f1c](https://github.com/aiwaki/slipstream/actions/runs/49614142133)
+passed 150 system and 99 browser tests (14 ignored), Wave assertions
+and two driver cleanups. [Same Rust sources at 4dd1968b6](https://github.com/aiwaki/slipstream/actions/runs/49613978350)
+chose Relay in 166 ms and verified both public files via Wintun.
 [SSH 52](ROUTING_RESEARCH.md#x64-wave-relay) verified Wave compressed and
 identity (173,015 decoded bytes each) and four complete APNGs on 3992dc5d6.
-Subsequent local tests reproduced an ambiguous Relay lookup and lost TCP
-upload tail. Check the changes on native Windows and the physical PC
-before crediting either with a live result. SSH timed out at 23:20.
+The newer build isolates ordinary decisions and fixes a TCP upload tail.
+Physical rerun pending. After reboot Windows showed SSH stopped (manual).
+Next, verify native curl and compare ordinary Edge with Browser Preview.
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
 [Latest adaptive trial](ROUTING_RESEARCH.md#x64-forward-outcomes).

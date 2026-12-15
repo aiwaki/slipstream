@@ -32,6 +32,23 @@ under that same limit. The test verifies byte order and EOF. See
 `timewait-red.log` and `timewait-green.log`. This was an upload test and
 does not explain the earlier unmatched ECH failures in Edge.
 
+[Native public control](https://github.com/aiwaki/slipstream/actions/runs/49613978350)
+on Windows x64 at 4dd1968b6 measured Relay in 149 ms, selected it in
+166 ms total and waited 131 ms for idle. Both Wintun transfers verified
+by SHA-256 (471,047 bytes in 531 ms and 1,268 bytes in 235 ms). Two
+local connections, zero Geph, timeouts, partial EOF or relay errors.
+The adapter was removed and the original routes verified.
+
+The first offline PowerShell check extracted the function body without
+its parameter list. Moving the parameters into the body fixed that test
+and adding an assertion prevents a repeat. Only the two test scripts
+changed in d77a29f1c. [Native lifecycle](https://github.com/aiwaki/slipstream/actions/runs/49614142133)
+then passed the helper assertions, 150 system tests, 99 browser tests
+(14 ignored) and both normal and forced driver cleanup. The browser
+loopback test exercised a previously failed peer, a complete ordinary
+transfer and a truncated one. The sibling kept its learned mode through
+both. This does not establish physical-PC delivery for the new build.
+
 <a id="x64-forward-outcomes"></a>
 ## Windows x64 · Delivery and ordinary forwarding, December 15
 
