@@ -214,8 +214,14 @@ impl Replay {
         None
     }
 
-    // A visible login or gateway name allows only normal local handling
-    // on its original peer. Never attach a media counter to that stream.
+    // A shared address or an outer ECH name cannot change a login peer.
+    #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+    pub(super) fn visible_login(&self) -> bool {
+        self.desktop_identity()
+            .is_some_and(|(name, ech)| !ech && name == "discord.com")
+    }
+
+    // Never attach a media counter to either application origin.
     #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
     pub(super) fn discord_origin(
         &self,

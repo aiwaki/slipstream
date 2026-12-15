@@ -14,7 +14,7 @@ use crate::{
     wintun::Tun,
     Mode, Options, ADDRESS,
 };
-use slipstream_core::routing_policy::{RouteClass, ServiceGroup};
+use slipstream_core::routing_policy::{RouteClass, RoutePolicyResult, ServiceGroup};
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::{
@@ -65,6 +65,10 @@ struct Desktop {
     routes: Vec<SocketAddrV4>,
     origins: crate::media_engine::DiscordOrigins,
     origin_connections: [AtomicU64; 2],
+    login_checked: AtomicU64,
+    login_preferred: AtomicU64,
+    login_changed: AtomicU64,
+    login_fallback: AtomicU64,
     peers: Vec<(crate::media_engine::Endpoint, Arc<AtomicU64>)>,
     hellos: [AtomicU64; 4],
     forwarded: [tls::Forwarded; 4],
@@ -82,6 +86,86 @@ struct Gateway {
     desktop: Option<Desktop>,
 }
 impl Gateway {
+    async fn order_uplink(&self, p: &RoutePolicyResult, peers: &mut [SocketAddr]) -> Option<u64> {
+        let uplink = self.uplink;
+        self.session
+            .peer_order(p, peers, move |peer| async move {
+                match peer {
+                    SocketAddr::V4(addr) => uplink.tcp(addr).await,
+                    SocketAddr::V6(_) => Err(io::ErrorKind::InvalidInput.into()),
+                }
+            })
+            .await
+    }
+
+    async fn open_uplink(
+        &self,
+        original: SocketAddrV4,
+        dest: SocketAddrV4,
+        backup: Option<SocketAddrV4>,
+        policy: Option<&RoutePolicyResult>,
+        preferred: Option<u64>,
+        preconnected: Option<tokio::net::TcpStream>,
+    ) -> io::Result<tokio::net::TcpStream> {
+        // May retry a failed TCP open. Never resend a single client byte.
+        let prepare = |addr: SocketAddrV4| {
+            let socket = self.uplink.tcp_socket(addr)?;
+            Ok::<_, io::Error>(async move {
+                socket.connect(addr.into()).await.inspect_err(|error| {
+                    if addr == dest && crate::tcp_open::transient(error) {
+                        if let Some((policy, hint)) = policy.zip(preferred) {
+                            self.session
+                                .preferred_open_failed(policy, addr.into(), hint);
+                        }
+                    }
+                })
+            })
+        };
+        let remote = if let Some(socket) = preconnected {
+            socket
+        } else if dest != original && policy.is_some_and(crate::adaptive::discord_asset) {
+            crate::tcp_open::ranked_media(dest, original, prepare).await?
+        } else if dest != original {
+            crate::tcp_open::ranked_origin(dest, original, prepare).await?
+        } else {
+            crate::tcp_open::original(original, backup, prepare).await?
+        };
+        Ok(remote)
+    }
+
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    async fn login_preference(
+        &self,
+        desktop: &Desktop,
+        original: SocketAddrV4,
+        policy: &RoutePolicyResult,
+    ) -> Option<(SocketAddrV4, u64)> {
+        // The common ranker can reorder without a positive hint. In this
+        // narrow trial only a live preference can change the original.
+        let current = || async {
+            let fresh = timeout(
+                Duration::from_millis(500),
+                wintun_media::addresses(crate::adaptive::DISCORD_ORIGIN),
+            )
+            .await
+            .ok()?
+            .ok()?;
+            desktop.origins.login_candidates(original, &fresh)
+        };
+        let mut peers = current().await?;
+        desktop.login_checked.fetch_add(1, Relaxed);
+        self.order_uplink(policy, &mut peers).await?;
+        let SocketAddr::V4(peer) = *peers.first()? else {
+            return None;
+        };
+        if peer != original && !current().await?.contains(&SocketAddr::V4(peer)) {
+            return None;
+        }
+        let hint = self.session.current_preference(policy, peer.into())?;
+        desktop.login_preferred.fetch_add(1, Relaxed);
+        Some((peer, hint))
+    }
+
     async fn relay(&self, mut client: DuplexStream, original: SocketAddrV4) -> io::Result<()> {
         if self
             .media_scope
@@ -125,12 +209,36 @@ impl Gateway {
                     && p.service_group == ServiceGroup::Discord
                     && client.discord_origin(&desktop.origins, original, &p.host)
             }) {
-                let remote = match preconnected {
-                    Some(socket) => socket,
-                    None => timeout(Duration::from_secs(8), self.uplink.tcp(original)).await??,
+                let preference = if desktop.link.is_some()
+                    && preconnected.is_none()
+                    && crate::adaptive::discord_origin(p)
+                    && client.visible_login()
+                {
+                    self.login_preference(desktop, original, p).await
+                } else {
+                    None
                 };
-                if remote.peer_addr()? != SocketAddr::V4(original) {
+                let dest = preference.map_or(original, |(peer, _)| peer);
+                let remote = self
+                    .open_uplink(
+                        original,
+                        dest,
+                        None,
+                        Some(p),
+                        preference.map(|(_, id)| id),
+                        preconnected,
+                    )
+                    .await?;
+                let connected = remote.peer_addr()?;
+                if connected != SocketAddr::V4(original) && connected != SocketAddr::V4(dest) {
                     return Err(io::Error::other("Discord application peer changed"));
+                }
+                if dest != original {
+                    if connected == SocketAddr::V4(dest) {
+                        desktop.login_changed.fetch_add(1, Relaxed);
+                    } else {
+                        desktop.login_fallback.fetch_add(1, Relaxed);
+                    }
                 }
                 self.count.connected.fetch_add(1, Relaxed);
                 self.count.local.fetch_add(1, Relaxed);
@@ -260,19 +368,10 @@ impl Gateway {
                 }
                 if let Some(mut peers) = peers {
                     peers.retain(SocketAddr::is_ipv4);
-                    let uplink = self.uplink;
-                    let hint = self
-                        .session
-                        .peer_order(p, &mut peers, move |peer| async move {
-                            match peer {
-                                SocketAddr::V4(addr) => uplink.tcp(addr).await,
-                                SocketAddr::V6(_) => Err(io::ErrorKind::InvalidInput.into()),
-                            }
-                        })
-                        .await;
+                    let hint = self.order_uplink(p, &mut peers).await;
                     if let Some(SocketAddr::V4(peer)) = peers.first() {
                         dest = *peer;
-                        preferred = hint.map(|id| (p, id));
+                        preferred = hint;
                         if crate::adaptive::discord_asset(p) {
                             backup = crate::tcp_open::media_backup(original, &peers);
                         }
@@ -280,29 +379,16 @@ impl Gateway {
                 }
             }
         }
-        // May retry a failed TCP open. Never resend a single client byte.
-        let prepare = |addr: SocketAddrV4| {
-            let socket = self.uplink.tcp_socket(addr)?;
-            Ok::<_, io::Error>(async move {
-                socket.connect(addr.into()).await.inspect_err(|error| {
-                    if addr == dest && crate::tcp_open::transient(error) {
-                        if let Some((policy, hint)) = preferred {
-                            self.session
-                                .preferred_open_failed(policy, addr.into(), hint);
-                        }
-                    }
-                })
-            })
-        };
-        let mut remote = if let Some(socket) = preconnected {
-            socket
-        } else if dest != original && policy.as_ref().is_some_and(crate::adaptive::discord_asset) {
-            crate::tcp_open::ranked_media(dest, original, prepare).await?
-        } else if dest != original {
-            crate::tcp_open::ranked_origin(dest, original, prepare).await?
-        } else {
-            crate::tcp_open::original(original, backup, prepare).await?
-        };
+        let mut remote = self
+            .open_uplink(
+                original,
+                dest,
+                backup,
+                policy.as_ref(),
+                preferred,
+                preconnected,
+            )
+            .await?;
         if fixed_peer && remote.peer_addr()? != SocketAddr::V4(original) {
             return Err(io::Error::other("Discord trial upstream changed"));
         }

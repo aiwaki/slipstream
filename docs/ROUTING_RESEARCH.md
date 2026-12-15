@@ -1,5 +1,68 @@
 # Routing Research Notes
 
+<a id="x64-discord-login-choice"></a>
+## Windows · Discord catalog by address, December 16
+
+**75.** [Same binary as 73](#x64-discord-catalog), new public catalog
+control. The first preflight caught a busy destination before the
+client checks. After natural idle, 75b verified discovery, gateway
+and 23 media files. Windows curl timed out on the compressed catalog
+after 6.01 s with 23,217 bytes received. The repeat and identity
+requests never ran. One upstream login read reset after reply data.
+That counter is aggregate and cannot identify the request. Wintun
+removal was unconfirmed within its deadline. A subsequent independent
+check found no Slipstream adapter including hidden ones, routes,
+trial address or system process. The settings digest matched.
+See `continuity/compare-origins75b.log` and `cleanup-origins75.log`.
+
+**76.** Both Browser Preview controls in 74 logged a cold hint.
+To separate that from Wintun, use an independent loopback relay
+and a fresh Windows curl process per public discord.com IPv4 answer,
+with the same ordinary login relay as 75b but no ranking or adapter.
+Four of five transfers timed out inside TLS records after about 3.2 s
+and returned 90,517–90,595 decoded bytes. One returned all 136,481
+bytes with the Wave entry in 313 ms. These are decoded counts, not
+the compressed transfer count from curl in 75b. One sample per
+address cannot establish a permanent winner. Receipt in
+`continuity/catalog76-pair.log`.
+
+**77.** The first 90 s trial with the Browser Preview login selection
+used SHA-256 `4a7924d7424a0847f6972035f867db30aa41ff210ce7543bfd13567b08fd8d5a`.
+On the physical PC without zapret or Geph all 27 media downloads
+and four application controls passed. The catalog took 333 ms
+compressed (34,301 bytes) and 383 ms identity (136,481 bytes).
+Both decoded to 136,481 bytes including the Wave entry. The repeat
+started at +40,010 ms. Both sites obtained fresh proofs. All 31
+connections were local, no relay errors, one task cancelled at teardown.
+All three preferences matched the original. This verifies completion,
+not a switch. Discord logged CONNECTED at 01:26:07 and CLOSED 1006 at
+01:26:55 during teardown. No READY observed. Routes and settings
+restored, files removed. Five focused tests on Windows also passed.
+See `continuity/compare-origins77.log`, `stack77.log` and
+`cleanup-origins77.log`.
+
+**78.** A competing connection could revoke the login hint during
+the second DNS lookup. Recheck the current preference without mutating
+the order. Keep a renewed hint only for the same peer, and restore the
+original choice when it has moved, expired or been revoked.
+
+Tested SHA-256 `f8560bab336fd4b11a601e85bdcf0f5d6e9e2a399153de2d9a0e45327c0a407a`.
+On the physical x64 PC without zapret or Geph, three of three login
+opens actually changed peer. Zero TCP fallbacks. All 27 files passed,
+both catalog responses contained Wave in 136,481 decoded bytes
+(358 and 371 ms), and both media sites refreshed at +40,016 ms.
+No login or media read errors. This demonstrates a real switch
+and full responses in one run, not a universal guarantee.
+
+**Overall failure.** One of 32 local connections hit a partial gateway
+record deadline at 23,651 bytes (22,227 complete). The installed app
+logged CONNECTED at 01:27:56, CLOSED 1006 at 01:28:02, then CONNECTED
+at 01:29:02 and CLOSED 1006 at teardown at 01:29:05. The gateway
+kept its original peer. No READY observed. Adapter removed, original
+routes confirmed, settings digest unchanged and test directory removed.
+See `continuity/compare-origins78.log`, `cleanup-origins78.log`,
+`ordinary78.log` and `tests78.log`.
+
 <a id="x64-discord-catalog"></a>
 ## Windows · Discord catalog and installed client, December 16
 

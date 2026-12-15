@@ -417,6 +417,19 @@ impl Session {
             .rank(policy, Instant::now(), peers)
     }
 
+    #[cfg(all(windows, feature = "media-engine", target_arch = "x86_64"))]
+    #[allow(dead_code)] // Only the session trial performs a second DNS lookup.
+    pub(crate) fn current_preference(
+        &self,
+        policy: &RoutePolicyResult,
+        peer: SocketAddr,
+    ) -> Option<u64> {
+        self.learning
+            .lock()
+            .unwrap()
+            .current_preference(policy, Instant::now(), peer)
+    }
+
     pub(crate) fn preferred_open_failed(
         &self,
         policy: &RoutePolicyResult,

@@ -74,7 +74,10 @@ macro_rules! table_any {
         let mut table = ptr::null_mut();
         status(stringify!($get), unsafe { $get($($arg,)* &mut table) })?;
         if table.is_null() {
-            return Err(io::Error::other("missing IP Helper table"));
+            return Err(io::Error::other(concat!(
+                stringify!($get),
+                " returned no IP Helper table"
+            )));
         }
         // SAFETY: the successful call owns NumEntries initialized rows until
         // FreeMibTable. This block returns a boolean only, never a borrowed row.
@@ -104,32 +107,58 @@ pub(super) fn check_address() -> io::Result<()> {
     Ok(())
 }
 
+fn removal_complete(
+    [adapter, routes, address]: [bool; 3],
+    expired: bool,
+    lookup_status: impl FnOnce() -> u32,
+) -> io::Result<bool> {
+    if !adapter && !routes && !address {
+        return Ok(true);
+    }
+    if !expired {
+        return Ok(false);
+    }
+    // The lookup is diagnostic only. It cannot override a matching table row.
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        format!(
+            "Wintun removal unconfirmed (adapter_present={adapter} routes_present={routes} \
+             address_present={address} ConvertInterfaceLuidToIndex={})",
+            lookup_status()
+        ),
+    ))
+}
+
 #[cfg(not(test))]
 pub(super) fn wait_for_removal(luid: NET_LUID_LH) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         // Check the final state independently. A successful delete request is
         // not proof that pending interface and route changes have settled.
-        let present = table_any!(
+        let adapter = table_any!(
             GetIfTable2(),
             |row: &windows_sys::Win32::NetworkManagement::IpHelper::MIB_IF_ROW2| unsafe {
                 row.InterfaceLuid.Value == luid.Value
             }
-        ) || table_any!(
+        );
+        let routes = table_any!(
             GetIpForwardTable2(AF_INET),
             |row: &MIB_IPFORWARD_ROW2| unsafe { row.InterfaceLuid.Value == luid.Value }
-        ) || table_any!(
+        );
+        let address = table_any!(
             GetUnicastIpAddressTable(AF_INET),
             |row: &MIB_UNICASTIPADDRESS_ROW| unsafe { row.InterfaceLuid.Value == luid.Value }
         );
-        if !present {
+        if removal_complete(
+            [adapter, routes, address],
+            Instant::now() >= deadline,
+            || {
+                let mut index = 0;
+                // SAFETY: both pointers are valid for this synchronous lookup.
+                unsafe { ConvertInterfaceLuidToIndex(&luid, &mut index) }
+            },
+        )? {
             return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "Wintun adapter, routes or address removal unconfirmed",
-            ));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -363,6 +392,31 @@ fn remove_route(row: MIB_IPFORWARD_ROW2) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removal_requires_all_three_tables_clear_even_when_luid_lookup_fails() {
+        let unexpected = || -> u32 { panic!("unexpected lookup before timeout or after removal") };
+        for expired in [false, true] {
+            assert!(removal_complete([false; 3], expired, unexpected).unwrap());
+        }
+        for mask in 1..8 {
+            let present = [mask & 1 != 0, mask & 2 != 0, mask & 4 != 0];
+            assert!(!removal_complete(present, false, unexpected).unwrap());
+            for code in [0, windows_sys::Win32::Foundation::ERROR_NOT_FOUND] {
+                let error = removal_complete(present, true, || code).unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+                assert_eq!(
+                    error.to_string(),
+                    format!(
+                        "Wintun removal unconfirmed (adapter_present={} routes_present={} \
+                         address_present={} ConvertInterfaceLuidToIndex={code})",
+                        present[0], present[1], present[2]
+                    )
+                );
+            }
+        }
+    }
+
     #[test]
     fn only_aligned_non_default_prefixes() {
         let host = Ipv4Addr::new(1, 2, 3, 4);

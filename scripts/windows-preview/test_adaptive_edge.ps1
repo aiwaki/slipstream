@@ -390,12 +390,16 @@ function Invoke-DiscordCatalog {
         $encoding = @('--compressed')
         if ($Mode -eq 'identity') { $encoding = @('-H','Accept-Encoding: identity') }
         $meta = & $curl -q -4 -sS --noproxy '*' --interface '192.0.2.1' @encoding `
-            --max-time 6 --max-filesize 4194304 -o $file --write-out '%{http_code} %{local_ip}' `
+            --max-time 6 --max-filesize 4194304 -o $file --write-out '%{http_code} %{local_ip}|%{size_download}|%{time_total}' `
             'https://discord.com/api/v10/sticker-packs'
-        if ($LASTEXITCODE -ne 0 -or $Owner.HasExited) { throw "Discord catalog $Mode transfer failed." }
+        $result = $LASTEXITCODE
         $bytes = (Get-Item -LiteralPath $file).Length
+        $status, $download, $seconds = ([string]$meta).Split('|')
+        $http = $status.Split(' ')[0]
+        Write-Host "Discord catalog $Mode curl=$result http=$http downloaded=$download decoded=$bytes seconds=$seconds"
+        if ($result -ne 0 -or $Owner.HasExited) { throw "Discord catalog $Mode transfer failed." }
         if ($bytes -gt 4194304) { throw 'Decoded Discord catalog exceeds 4 MiB.' }
-        Assert-DiscordCatalog $meta ([IO.File]::ReadAllText($file))
+        Assert-DiscordCatalog $status ([IO.File]::ReadAllText($file))
         Write-Host "Desktop native catalog $Mode verified bytes=$bytes"
     } finally { Remove-Item -LiteralPath $file -Force }
 }

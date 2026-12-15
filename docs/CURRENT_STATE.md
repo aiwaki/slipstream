@@ -2,15 +2,20 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[Physical 73–74](ROUTING_RESEARCH.md#x64-discord-catalog) on x64 without
-zapret or Geph verified all 27 media files and both refreshes. The
-installed client reached READY for 83 s before teardown. Three reads
-on discord.com reset after response data. One upload and two unmatched
-outer ECH copies also failed. Both catalog requests and a public login
-render passed through isolated Browser Preview. Check the same catalog
-on Wintun. [Windows CI 978527017](https://github.com/aiwaki/slipstream/actions/runs/49635947892)
-passed before the extra catalog checks. Only the internal x64 build
-supports the 90 s trial.
+[Windows CI 954ab87f5](https://github.com/aiwaki/slipstream/actions/runs/49637613113)
+passed. [Physical 75–76](ROUTING_RESEARCH.md#x64-discord-login-choice)
+confirmed the catalog stalled after 23,217 bytes. Only one of five
+independent IPv4 transfers returned complete JSON. Physical 77 passed
+both catalog responses, all 27 media files, both refreshes, relay
+health and teardown. All three preferences matched the original.
+Physical 78 with the post-DNS guard changed peer on all three
+discord.com opens. All files and both catalogs passed again. The
+gateway stalled inside a record at 23,651 bytes. Next check how a
+fresh client connection recovers after a gateway stall. Do not replay.
+No changes to the installed preview.
+[73–74](ROUTING_RESEARCH.md#x64-discord-catalog) documented READY for
+83 s and two complete Browser Preview catalog responses. The installed UI,
+voice and streams still need verification.
 
 [Physical 71](ROUTING_RESEARCH.md#x64-discord-continuity) exposed a
 gateway record timeout. [Windows CI 0002fe28f](https://github.com/aiwaki/slipstream/actions/runs/49634688572)

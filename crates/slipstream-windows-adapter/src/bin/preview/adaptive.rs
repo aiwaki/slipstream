@@ -373,6 +373,21 @@ impl Learning {
         })
     }
 
+    // Read without ranking again. A second DNS lookup may have yielded to
+    // another transfer that revoked, moved or renewed this preference.
+    pub(super) fn current_preference(
+        &self,
+        policy: &RoutePolicyResult,
+        now: Instant,
+        peer: SocketAddr,
+    ) -> Option<u64> {
+        let entry = self.entries.get(&policy.host)?;
+        if now >= entry.expires || entry.peers.good != Some(peer) {
+            return None;
+        }
+        entry.peers.hint_id
+    }
+
     // The TCP open may fail before relay_tls sees the socket. Revoke only
     // the exact preference selected for that open, never a later download.
     pub(super) fn preferred_open_failed(
@@ -382,15 +397,12 @@ impl Learning {
         peer: SocketAddr,
         hint: u64,
     ) -> bool {
+        if self.current_preference(policy, now, peer) != Some(hint) {
+            return false;
+        }
         let Some(entry) = self.entries.get_mut(&policy.host) else {
             return false;
         };
-        if now >= entry.expires
-            || entry.peers.good != Some(peer)
-            || entry.peers.hint_id != Some(hint)
-        {
-            return false;
-        }
         if discord_origin(policy) {
             // rank already moved this peer to the back of recent. Don't
             // spend a TLS retry on a connection that never reached TLS.
@@ -1084,6 +1096,25 @@ mod tests {
             assert_eq!(book.entries[host].expires, expiry);
             assert_eq!(book.resume_progress(&policy, attempt, now, c), None);
         }
+    }
+
+    #[test]
+    fn a_second_dns_lookup_must_not_resurrect_a_superseded_login_hint() {
+        let now = Instant::now();
+        let policy = route("discord.com");
+        let [a, b] = [1, 2].map(|n| SocketAddr::from(([1, 1, 1, n], 443)));
+        let mut book = Learning::default();
+        let ticket = book.cold_attempt(&policy, now).unwrap();
+        book.seed(&policy, ticket, now, b);
+        let ranked = book.rank(&policy, now, &mut [a, b]).unwrap();
+        let renewed = book.progressing(&policy, ticket, now, b).unwrap();
+        assert_ne!(renewed, ranked);
+        assert_eq!(book.current_preference(&policy, now, b), Some(renewed));
+        let changed = book.progressing(&policy, ticket, now, a).unwrap();
+        assert_eq!(book.current_preference(&policy, now, b), None);
+        assert_eq!(book.current_preference(&policy, now + MEMORY, a), None);
+        assert!(book.preferred_open_failed(&policy, now, a, changed));
+        assert_eq!(book.current_preference(&policy, now, a), None);
     }
 
     #[test]

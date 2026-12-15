@@ -1,7 +1,10 @@
 //! DNS scope for the two application origins in the combined desktop trial.
 //! Only the route table may merge addresses shared by different names.
 use super::{Endpoint, Site};
-use std::{io, net::SocketAddrV4};
+use std::{
+    io,
+    net::{SocketAddr, SocketAddrV4},
+};
 
 #[derive(Clone, Default, Debug, Eq, PartialEq)]
 pub(crate) struct DiscordOrigins {
@@ -31,6 +34,17 @@ impl DiscordOrigins {
         answer.binary_search(&peer).is_ok()
     }
 
+    // Both sets have passed peers(), including the public address check.
+    // Original membership alone cannot authorize a new DNS answer.
+    pub(crate) fn login_candidates(
+        &self,
+        original: SocketAddrV4,
+        fresh: &[SocketAddrV4],
+    ) -> Option<Vec<SocketAddr>> {
+        (self.login.len() > 1 && self.login == fresh && self.login.binary_search(&original).is_ok())
+            .then(|| self.login.iter().copied().map(SocketAddr::V4).collect())
+    }
+
     pub(crate) fn routes(&self, media: &[Endpoint]) -> io::Result<Vec<SocketAddrV4>> {
         let mut routes = super::routes_for(media)?;
         if self.enabled() {
@@ -57,6 +71,25 @@ mod tests {
 
     fn peer(n: u8) -> SocketAddrV4 {
         SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, n), 443)
+    }
+
+    #[test]
+    fn login_ranking_requires_the_same_complete_answer_and_the_original() {
+        let (a, b, c) = (peer(1), peer(2), peer(3));
+        let origins = DiscordOrigins::new(vec![b, a], vec![c]).unwrap();
+        assert_eq!(
+            origins.login_candidates(b, &[a, b]),
+            Some(vec![a.into(), b.into()])
+        );
+        for fresh in [vec![], vec![a], vec![a, c], vec![a, b, c]] {
+            assert!(origins.login_candidates(a, &fresh).is_none());
+        }
+        assert!(origins.login_candidates(c, &[a, b]).is_none());
+        assert!(DiscordOrigins::new(vec![a], vec![c])
+            .unwrap()
+            .login_candidates(a, &[a])
+            .is_none());
+        assert!(DiscordOrigins::default().login_candidates(a, &[]).is_none());
     }
 
     #[test]

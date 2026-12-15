@@ -239,7 +239,7 @@ pub(crate) async fn origins() -> io::Result<crate::media_engine::DiscordOrigins>
 }
 
 #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-async fn addresses(host: &'static str) -> io::Result<Vec<SocketAddrV4>> {
+pub(super) async fn addresses(host: &'static str) -> io::Result<Vec<SocketAddrV4>> {
     let all = timeout(MEDIA_CONNECT, connect::resolve(format!("{host}."), true))
         .await?
         .map_err(io::Error::other)?;
@@ -291,6 +291,10 @@ pub(super) async fn desktop(
         routes: peers,
         origins: application,
         origin_connections: Default::default(),
+        login_checked: Default::default(),
+        login_preferred: Default::default(),
+        login_changed: Default::default(),
+        login_fallback: Default::default(),
         peers: scoped.into_iter().map(|p| (p, Arc::default())).collect(),
         hellos: Default::default(),
         forwarded: Default::default(),
@@ -363,6 +367,16 @@ pub(super) async fn desktop(
             io::stderr(),
             "Discord ordinary connections login {login} gateway {gateway}"
         );
+        if desktop.link.is_some() {
+            let _ = writeln!(
+                io::stderr(),
+                "Discord login selection checked {} preferred {} changed {} fallback {}",
+                desktop.login_checked.load(Relaxed),
+                desktop.login_preferred.load(Relaxed),
+                desktop.login_changed.load(Relaxed),
+                desktop.login_fallback.load(Relaxed)
+            );
+        }
         login > 0 && gateway > 0
     } else {
         true

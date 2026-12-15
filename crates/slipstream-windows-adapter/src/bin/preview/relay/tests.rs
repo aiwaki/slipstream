@@ -698,6 +698,108 @@ async fn public_discord_sticker_catalog() {
     );
 }
 
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "one public catalog check per address for up to five discord.com IPv4 answers"]
+async fn public_discord_catalog_origins() {
+    use std::{
+        path::PathBuf,
+        process::{Command, Stdio},
+    };
+    let curl = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\curl.exe");
+    let addrs = crate::connect::resolve("discord.com.".into(), true)
+        .await
+        .unwrap();
+    let peers = addrs
+        .into_iter()
+        .filter(SocketAddr::is_ipv4)
+        .take(5)
+        .collect::<Vec<_>>();
+    assert!(!peers.is_empty());
+    let total = peers.len();
+    let mut passed = 0;
+    for (index, peer) in peers.into_iter().enumerate() {
+        let local = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bound = local.local_addr().unwrap();
+        let s = Session::new(bound, "unused", None);
+        let child = Command::new(&curl)
+            .args([
+                "-q",
+                "--compressed",
+                "--silent",
+                "--fail",
+                "--noproxy",
+                "nonmatch.invalid",
+                "--max-time",
+                "8",
+                "--max-filesize",
+                "4194304",
+                "--proxy",
+                &format!("http://{bound}"),
+                CATALOG,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let proc = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap());
+        let start = Instant::now();
+        let (mut client, source) = timeout(Duration::from_secs(3), local.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        drop(local);
+        assert!(source.ip().is_loopback());
+        let req = timeout(Duration::from_secs(2), read_header(&mut client))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(crate::owner::belongs_to_browser(source, bound, pid));
+        assert!(
+            matches!(s.parse(&req),Some(Request::Connect(p)) if crate::adaptive::discord_origin(&p))
+        );
+        let Ok(Ok(server)) = timeout(Duration::from_secs(3), TcpStream::connect(peer)).await else {
+            drop(client);
+            let _ = proc.await;
+            eprintln!("origin {} TCP open failed", index + 1);
+            continue;
+        };
+        server.set_nodelay(true).unwrap();
+        client
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await
+            .unwrap();
+
+        let policy = s.classify("discord.com").unwrap();
+        let failures = AtomicU64::default();
+        let (result, drained) = observe_transfer(
+            proc,
+            s.relay_trial(client, server, &policy, &failures),
+            Duration::from_secs(11),
+        )
+        .await;
+        let result = result.unwrap().unwrap();
+        let valid = catalog_complete(&result.stdout);
+        let errs = failures.load(Ordering::Relaxed);
+        eprintln!(
+            "origin {} exit={:?} decoded={} valid={} drained={} errors={} ms={}",
+            index + 1,
+            result.status.code(),
+            result.stdout.len(),
+            valid,
+            drained,
+            errs,
+            start.elapsed().as_millis()
+        );
+        if valid && result.status.success() && drained && errs == 0 {
+            passed += 1;
+        }
+    }
+    assert_eq!(passed, total);
+}
+
 async fn check_attempts(pages: &[(&str, &str)], limit: usize) {
     let failures = check_transfers(pages, limit, false).await;
     assert!(failures.is_empty(), "Failed public pages: {failures:?}");

@@ -183,8 +183,28 @@ catalog from Wintun on Windows, use the following from the adapter crate.
 cargo test --locked --features browser-preview --bin slipstream-windows-preview -- --ignored --exact relay::tests::public_discord_sticker_catalog --nocapture
 ```
 
-A successful repeat measures file delivery only. Check the desktop
-client and voice separately.
+Use `Discord catalog` to compare HTTP status, curl exit code, transfer
+size and decoded file length separately. A compressed transfer can be
+smaller than the decoded JSON. A prefix with HTTP 200 cannot pass.
+If only part of the file arrived, the following isolated diagnostic uses
+one fresh local relay per address, up to five IPv4 answers. It omits the
+cold-start check and reports each download, without credentials or Wintun.
+A failure means at least one unranked answer did not deliver the catalog.
+
+```powershell
+cargo test --locked --features browser-preview --bin slipstream-windows-preview -- --ignored --exact relay::tests::public_discord_catalog_origins --nocapture
+```
+
+During the 90 s trial compare `Discord login selection` counts. A checked
+set still needs a live preference. Only `changed` counts opens on a
+different actual peer. `fallback` counts successful original opens after
+a preferred dial failed. A successful repeat measures file delivery only.
+Check the desktop client and voice separately.
+
+If Wintun removal times out, preserve the adapter, route and address
+presence flags. The index lookup is diagnostic. A later empty table
+does not show which record survived the deadline. Never remove other
+adapters or assume a shared driver belongs to this process.
 
 When a combined trial reports a server read error, compare the
 `Discord upstream read` lines for login, gateway and media. Each row

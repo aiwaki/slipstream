@@ -33,6 +33,19 @@ adapter and a complete JSON document containing the public Wave sticker.
 Count these two additional origin requests separately from the media
 minimum. Neither this control nor discovery uses account data.
 
+### 2026-12-16 — Login preference in the 90-second trial
+
+[The catalog checks](ROUTING_RESEARCH.md#x64-discord-login-choice)
+justify one exception to original-peer delivery. Only in the 90 s
+session, the visible, single-record, local discord.com origin may use
+the ordinary local login preference before opening its upstream.
+Require the original in the same complete public IPv4 answer, recheck
+that set before changing peer and bind every dial to the original uplink.
+Share one bounded public login check across parallel opens. No hint,
+DNS drift, ECH, preconnected sockets, gateway and the shorter trials
+keep their original peer. Allow fallback only during TCP open, never
+after sending client bytes. The media selector and proofs are separate.
+
 <a id="windows-discord-application-trial"></a>
 ### 2026-12-16 — Concurrent Windows Discord discovery, gateway and media check
 
