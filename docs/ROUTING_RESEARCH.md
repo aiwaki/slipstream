@@ -1,5 +1,42 @@
 # Routing Research Notes
 
+<a id="x64-discord-application"></a>
+## Windows · Discord origins and media in one adapter lifetime, December 16
+
+On the same physical x64 PC without zapret, the [combined
+trial](DECISIONS.md#windows-discord-application-trial) used 20 IPv4
+addresses, including ten media addresses. Each media address selected
+Flight independently. Windows curl verified both Wave responses (173,015
+bytes decoded), four 471,047-byte APNGs, the gateway discovery response
+and the expected 404 from the public gateway root. The last request does
+not test a WebSocket. Local times below use Asia/Yekaterinburg.
+
+| Run | Selection | Exact media / login / gateway connections | Installed client |
+|---|---:|---:|---|
+| 67 | 5,588 ms | 6 / 1 / 2 | Connected at 00:37:45, closed 1006 at 00:37:49 before teardown. No READY. |
+| 68 | 5,540 ms | 7 / 2 / 2 | Connected at 00:40:20, READY and READY_SUPPLEMENTAL at :21. A terms update covered Friends. Closed 1006 at :38 during teardown. |
+| 69 | 5,731 ms | 22 / 2 / 2 | Connected at 00:43:03, requested RESUME, closed 1006 at :18 during teardown. No confirmation of resumption observed. |
+
+Run 69 added 17 parallel public files. All returned HTTP 200 from the
+adapter with the expected type, size and digest. Individual files may
+share a connection. The first start refused busy destinations before
+routing. Once all four sets were idle, a fresh check passed. Neither
+the checks nor the counters identify which process received a file.
+Across completed runs, zero Geph connections or relay errors, original
+routes restored and scratch files removed. Runs 68 and 69 reported zero
+partial-record deadlines at the gateway. Run 67 lacked this counter.
+An earlier close cannot be attributed to the timer from these results.
+No interaction with the terms prompt. In-channel rendering, voice and
+streams remain open. The regular build still has the [earlier
+limitation](#x64-login-open).
+
+Local receipts in the adapter's
+`target/dist/system-preview/media018/engine-native/continuity/` include
+`compare-origins67.log`, `compare-origins68.log`, `compare-origins69.log`
+(busy), `compare-origins69-idle.log` and corresponding cleanup logs.
+Run 67 SHA-256 `905150a3814abe1aa30f7939eb56aa08b41e8530ef5fea1bb1d0e262512ff8dc`.
+Runs 68–69 SHA-256 `0fff296bef49f9a67a944d9b20a72387e1c54377139a9c112e9e0f1b15209c74`.
+
 <a id="x64-login-open"></a>
 ## Windows · A failed open retained the login address, December 16
 

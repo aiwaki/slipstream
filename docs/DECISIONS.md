@@ -22,7 +22,11 @@ credentials, client restarts, or interaction with the user account.
 Require a connection on each application origin and keep the existing
 per-site delivery and cleanup checks. The Windows client additionally
 checks the public gateway URL, the HTTP response at the gateway root,
-both Wave representations and two complete APNG transfers per site.
+both Wave representations, two complete APNG transfers per site and
+a parallel 17-file gallery. Require at least eight media connections
+after excluding all login and gateway connections. Count partial-record
+timeouts separately for the local gateway, reporting only the count
+and received and complete byte totals for its largest timed-out stream.
 Desktop readiness and visible rendering require separate evidence.
 The new switch is absent from the regular binaries and `--start`.
 

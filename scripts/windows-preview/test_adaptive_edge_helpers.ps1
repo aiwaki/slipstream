@@ -34,7 +34,7 @@ if ((Get-AdaptiveProfileCount) -ne 1 -or
     (Get-AdaptiveProfileCount -BothSites -TwoProfiles -PinCurrentAnswer) -ne 2 -or
     (Get-AdaptiveProfileCount -BothSites -WindowsGallery) -ne 1 -or
     (Get-AdaptiveProfileCount -BothSites -WindowsCurl) -ne 2 -or
-    (Get-AdaptiveProfileCount -BothSites -WindowsCurl -DiscordApplication) -ne 2) {
+    (Get-AdaptiveProfileCount -BothSites -WindowsCurl -DiscordApplication) -ne 3) {
     throw 'Wrong delivery threshold multiplier.'
 }
 Assert-Rejected { Get-AdaptiveProfileCount -TwoProfiles } '-TwoProfiles requires*'
@@ -69,9 +69,14 @@ $eight = $six.Replace('6','8')
 $origins = 'Discord ordinary connections login 1 gateway 1'
 Assert-WindowsCurlOwner $six ''
 Assert-Rejected { Assert-WindowsCurlOwner $eight $origins } 'Expected six*'
-Assert-WindowsCurlOwner $eight $origins -DiscordApplication
-Assert-WindowsCurlOwner 'Adaptive desktop TCP 14 local 11 Discord 11 Geph 0 relay errors 0' `
+Assert-WindowsCurlOwner $eight.Replace('8','10') $origins -DiscordApplication
+Assert-WindowsCurlOwner 'Adaptive desktop TCP 15 local 13 Discord 13 Geph 0 relay errors 0' `
     "other`r`nDiscord ordinary connections login 3 gateway 2`r`n" -DiscordApplication
+foreach ($report in $eight, $eight.Replace('8','10'), $eight.Replace('8','12')) {
+    Assert-Rejected {
+        Assert-WindowsCurlOwner $report 'Discord ordinary connections login 3 gateway 2' -DiscordApplication
+    } 'Expected at least eight independent media*'
+}
 foreach ($bad in $six, $eight.Replace('TCP 8','TCP 7'), $eight.Replace('Discord 8','Discord 7'),
     $eight.Replace('Geph 0','Geph 1'), $eight.Replace('errors 0','errors 1')) {
     Assert-Rejected { Assert-WindowsCurlOwner $bad $origins -DiscordApplication } 'Unexpected Discord application connection*'

@@ -936,6 +936,26 @@ fn short_record_gap_only_during_early_discord_download() {
     assert_eq!(record_gap(&discord, &data), None);
 }
 
+#[cfg(feature = "media-engine")]
+#[test]
+fn gateway_diagnostics_only_count_local_partial_record_expiry() {
+    let s = session();
+    let gateway = s.classify("gateway.discord.gg").unwrap();
+    let other = s.classify("discord.com").unwrap();
+    let mut p = Progress::default();
+    p.downstream.record(&[23, 3, 3, 0, 1, 1, 23, 3, 3, 0, 2, 1]);
+    p.server_failed = true;
+    let mut stats = s.stats.lock().unwrap();
+    let timed = Some(io::ErrorKind::TimedOut);
+    stats.observe_end(&gateway, &p, timed);
+    p.read_gap_expired = true;
+    stats.observe_end(&other, &p, timed);
+    assert_eq!(stats.gateway_gaps, (0, 0, 0));
+    stats.observe_end(&gateway, &p, timed);
+    drop(stats);
+    assert_eq!(s.gateway_gaps(), (1, 12, 6));
+}
+
 #[test]
 fn gateway_between_complete_records_survives_the_33_second_gap() {
     let policy = session().classify("gateway.discord.gg").unwrap();

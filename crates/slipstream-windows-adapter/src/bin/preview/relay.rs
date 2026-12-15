@@ -49,6 +49,38 @@ struct Stats {
     last_error: Option<&'static str>,
     #[serde(skip)]
     ends: RelayEnds,
+    // Internal aggregate only. Keep all application data out of diagnostics.
+    #[cfg(feature = "media-engine")]
+    #[serde(skip)]
+    gateway_gaps: (u64, u64, u64),
+}
+
+impl Stats {
+    fn observe_end(
+        &mut self,
+        policy: &RoutePolicyResult,
+        p: &Progress,
+        error: Option<io::ErrorKind>,
+    ) {
+        #[cfg(feature = "media-engine")]
+        let previous = self.ends.record_timeout;
+        self.ends.observe(p, error);
+        #[cfg(feature = "media-engine")]
+        if self.ends.record_timeout != previous
+            && policy.route_class == RouteClass::LocalBypass
+            && policy.service_group == ServiceGroup::Discord
+            && policy.host == "gateway.discord.gg"
+        {
+            let (count, largest, complete) = &mut self.gateway_gaps;
+            *count += 1;
+            if p.downstream.bytes > *largest {
+                *largest = p.downstream.bytes;
+                *complete = p.downstream.progress_bytes();
+            }
+        }
+        #[cfg(not(feature = "media-engine"))]
+        let _ = policy;
+    }
 }
 
 // Mutually exclusive observations per finished relay. A clean record
@@ -155,6 +187,12 @@ enum Framing {
 }
 
 impl Session {
+    #[cfg(feature = "media-engine")]
+    #[allow(dead_code)] // Only read after the internal combined trial.
+    pub(crate) fn gateway_gaps(&self) -> (u64, u64, u64) {
+        self.stats.lock().unwrap().gateway_gaps
+    }
+
     #[allow(dead_code)] // Only the system preview reports this snapshot.
     pub(crate) fn relay_ends(&self) -> RelayEnds {
         self.stats.lock().unwrap().ends
@@ -611,7 +649,7 @@ impl Session {
                 return;
             }
             p.reported = true;
-            self.stats.lock().unwrap().ends.observe(p, error);
+            self.stats.lock().unwrap().observe_end(policy, p, error);
             let timed_out = error == Some(io::ErrorKind::TimedOut);
             let outcome = p.outcome(timed_out);
             #[cfg(test)]

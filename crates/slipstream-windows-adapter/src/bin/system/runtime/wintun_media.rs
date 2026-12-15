@@ -280,6 +280,11 @@ pub(super) async fn desktop(
     let (tcp, local, discord, geo) = counts(&gateway);
     let desktop = gateway.desktop.as_ref().ok_or(io::ErrorKind::InvalidData)?;
     let origins_ok = if desktop.origins.enabled() {
+        let (gaps, largest, complete) = gateway.session.gateway_gaps();
+        let _ = writeln!(
+            io::stderr(),
+            "Discord gateway partial record deadlines {gaps} largest {largest} complete {complete}"
+        );
         let [login, gateway] = desktop
             .origin_connections
             .each_ref()

@@ -36,6 +36,7 @@ function Get-AdaptiveProfileCount {
         throw 'Use -WindowsCurl only with -BothSites and ordinary Windows DNS.'
     }
     # Every round or cold profile requires one full animation per site.
+    if ($DiscordApplication) { return 3 } # One parallel gallery and two sequential pairs.
     if ($TwoProfiles -or $WindowsCurl -or $RepeatPreview) { return 2 }
     return 1
 }
@@ -369,9 +370,15 @@ function Assert-WindowsCurlOwner {
         [uint64]$Matches[2] -lt 8 -or [uint64]$Matches[1] -lt [uint64]$Matches[2]) {
         throw 'Unexpected Discord application connection totals.'
     }
+    $discordTotal = [uint64]$Matches[2]
     $origins = @($Diagnostics -split '\r?\n' | Where-Object { $_ -clike 'Discord ordinary connections*' })
-    if ($origins.Count -ne 1 -or $origins[0] -cnotmatch '\ADiscord ordinary connections login [1-9][0-9]* gateway [1-9][0-9]*\z') {
+    if ($origins.Count -ne 1 -or $origins[0] -cnotmatch '\ADiscord ordinary connections login ([1-9][0-9]*) gateway ([1-9][0-9]*)\z') {
         throw 'Expected one Discord origin report with both connections.'
+    }
+    # Login and gateway connections are already included in the Discord total.
+    # The parallel gallery needs at least one additional connection per name.
+    if ($discordTotal -lt (8 + [uint64]$Matches[1] + [uint64]$Matches[2])) {
+        throw 'Expected at least eight independent media connections in addition to both origins.'
     }
 }
 
@@ -684,7 +691,10 @@ try {
         } elseif ($WindowsCurl) {
             Invoke-WaveTest $client
             Invoke-OrdinaryWindows $client
-            if ($DiscordApplication) { Invoke-DiscordApplicationTest $client }
+            if ($DiscordApplication) {
+                Invoke-DiscordApplicationTest $client
+                Invoke-WindowsGallery $client
+            }
         } else {
             Invoke-AdaptiveEdge $peer $client $preferred $winners
         }

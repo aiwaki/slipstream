@@ -2,10 +2,14 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[Combined check](DECISIONS.md#windows-discord-application-trial) prepared
-for the same x64 PC. Local system tests 151/151. Keep selection scoped
-to media, confirm discovery and gateway separately and verify six media
-transfers during the same adapter lifetime. No change to regular activation.
+[Physical 67–69](ROUTING_RESEARCH.md#x64-discord-application) on x64
+without zapret verified the [combined trial](DECISIONS.md#windows-discord-application-trial).
+Run 69 passed 23 media downloads and two origin controls in one 26 s window.
+The client reported READY in 68. A terms prompt remains untouched. A
+prior early gateway close is unexplained. Regular activation still lacks
+this media path. Verify visible client media separately, then voice and video.
+[Windows CI ca03d902c](https://github.com/aiwaki/slipstream/actions/runs/49629136635)
+passed before adding the gallery and gateway counters.
 [Windows CI f030db77c](https://github.com/aiwaki/slipstream/actions/runs/49628088707)
 passed for the preceding login correction.
 

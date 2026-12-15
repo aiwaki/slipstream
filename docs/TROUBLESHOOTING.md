@@ -155,6 +155,17 @@ with the same pinned digest. Two fresh APNGs per host follow. Require six
 local connections, no Geph or relay errors and successful route cleanup.
 A valid response through curl cannot certify playback in Discord.
 
+To check discovery and media together from the internal x64 bundle, run
+`./test_adaptive_edge.ps1 -BothSites -WindowsCurl -DiscordApplication`
+in PowerShell. The [combined trial](DECISIONS.md#windows-discord-application-trial)
+requires all four address sets to be idle. A busy destination blocks
+setup. Leave existing connections intact. Require six animation requests,
+two public origin checks, the full 17-file gallery and at least eight
+media connections after subtracting login and gateway. The root 404
+does not qualify a live gateway. Compare the client's READY or RESUMED
+time and any close with the adapter lifetime. A zero gateway deadline
+count rules out only that particular relay timeout in that run.
+
 If the images pass but the connection totals disagree, keep the run
 unqualified. Read `Desktop TLS` alongside `Desktop passthrough` for the
 same run. The latter reports only aggregate copy outcomes.
