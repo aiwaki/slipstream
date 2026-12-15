@@ -2,23 +2,27 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[96, physical x64](ROUTING_RESEARCH.md#x64-login-isolation). No zapret,
-Geph or forced addresses. 27/27 native media, four controls, no reported
-login or gateway read errors. CONNECTED without READY. Removal failed
-the five-second deadline again. Post-check clean. 95 never opened the
-adapter. Login feedback and UDP discovery regressions reproduced and
-fixed. Eight login and 28 focused system tests passed on the PC.
-[CI f77717bf6](https://github.com/aiwaki/slipstream/actions/runs/49657217057)
-passed 304 tests and both driver cleanup checks before these changes.
+[Physical Windows x64, 103–105](ROUTING_RESEARCH.md#x64-media-visible-names).
+Same system binary, no zapret, Geph routing or address pins. Browser
+Preview twice rendered 58/58 images in two profiles with four verified
+animations. Ordinary Edge repeated 102, 26/58, mirror only. 14 unmatched
+outer ECH connections reset before a reply. 105 removed the adapter
+and verified routes, then SSH reset. Recheck the settings and remove
+only the verified trial folder on reconnect.
 
-[94](ROUTING_RESEARCH.md#x64-session-reset) logged READY for 86 s and
-58/58 images in two cold Edge profiles using the current per-name
-answers. Six other resets. [Ordinary Edge](ROUTING_RESEARCH.md#x64-cold-session-edge)
-passed only 13/29. Next verify late adapter removal without accepting
-a stale row. Preserve original peers for ECH, the active 90 s limit
-and all cleanup checks. No gateway probes, replay or terms acceptance.
-The installed preview lacks this path. Desktop rendering, voice and
-streams remain unverified.
+[Delivery sockets](ROUTING_RESEARCH.md#x64-media-socket-options)
+now request the selection timeout. Read back four seconds on loopback
+and passed five seconds of idle reuse. [99](ROUTING_RESEARCH.md#x64-edge-image-state)
+reached desktop READY for 41 s. The separate early DLL unload experiment
+failed in 101 and was removed. Keep the existing removal checks.
+
+[CI b6afaef68](https://github.com/aiwaki/slipstream/actions/runs/49658857737)
+passed 308 tests and both cleanup checks before these changes.
+[94](ROUTING_RESEARCH.md#x64-session-reset) passed 58/58 images only
+with current per-name answers pinned for Edge and six other resets.
+Preserve original peers for ECH, the active 90 s limit and all cleanup
+checks. No gateway probes, replay or terms acceptance. The installed
+preview lacks this path. Desktop rendering, voice and streams unverified.
 
 [87–91](ROUTING_RESEARCH.md#x64-gateway-controls) all passed 27 native
 media checks and four origin controls each. READY in 89 lasted 77 s,

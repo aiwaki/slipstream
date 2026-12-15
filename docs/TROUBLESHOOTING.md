@@ -183,6 +183,25 @@ catalog from Wintun on Windows, use the following from the adapter crate.
 cargo test --locked --features browser-preview --bin slipstream-windows-preview -- --ignored --exact relay::tests::public_discord_sticker_catalog --nocapture
 ```
 
+Add `-SessionEdge` to the combined 90-second check for two cold
+profiles. Start the second profile at least 27 seconds after the
+first finishes so it can trigger fresh measurements. Start with ordinary
+resolution. On a failure compare CDN and Mirror separately. The
+[Browser Preview control](ROUTING_RESEARCH.md#x64-media-visible-names)
+can pass while the same system binary fails in ordinary Edge.
+
+| Gallery output | What it establishes |
+|---|---|
+| `pending` | The image had a source and no load or error event yet when Edge captured the page. |
+| `error` | The image failed. The event alone cannot distinguish transfer from decoding. |
+| `wrong-size` | The decoded dimensions did not match this kind of image. |
+| `no-source` on the animation | The page had not assigned the local blob. Check the request outcome and length first. |
+| `xhr=timeout` | The animation request exceeded 12 seconds. A zero status alone is ambiguous. |
+
+Require the file digest and all 25 frames even on `xhr=load`. A first
+gallery failure stops the second profile and the late downloads. Keep
+those results untested. See [the x64 example](ROUTING_RESEARCH.md#x64-edge-image-state).
+
 Use `Discord catalog` to compare HTTP status, curl exit code, transfer
 size and decoded file length separately. A compressed transfer can be
 smaller than the decoded JSON. A prefix with HTTP 200 cannot pass.
@@ -241,6 +260,9 @@ If Wintun removal times out, preserve the adapter, route and address
 presence flags. The index lookup is diagnostic. A later empty table
 does not show which record survived the deadline. Never remove other
 adapters or assume a shared driver belongs to this process.
+For a delayed row, compare the same LUID in `GetIfTable2` before and
+after process exit. [The .NET view](ROUTING_RESEARCH.md#x64-removal-observation)
+can already be empty while IP Helper still lists the interface.
 
 When a combined trial reports a server read error, compare the
 `Discord upstream read` lines for login, gateway and media. Each row

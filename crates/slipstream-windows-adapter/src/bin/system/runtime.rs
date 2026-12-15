@@ -391,7 +391,7 @@ impl Gateway {
                 drop(preconnected);
                 let p = policy.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
                 let (mut remote, decision) = link
-                    .open(&self.uplink, (site, original), &mut client)
+                    .open(&self.uplink, (site, original), p, &mut client)
                     .await?;
                 self.count.connected.fetch_add(1, Relaxed);
                 self.count.local.fetch_add(1, Relaxed);
@@ -437,8 +437,9 @@ impl Gateway {
                 drop(preconnected);
                 // Count the connected stream before pumping. The local client
                 // can finish and cancel the relay before the upstream FIN.
+                let p = policy.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
                 verified
-                    .relay(&self.uplink, (site, original), client, || {
+                    .relay(&self.uplink, (site, original), p, client, || {
                         self.count.connected.fetch_add(1, Relaxed);
                         self.count.local.fetch_add(1, Relaxed);
                         self.count.discord.fetch_add(1, Relaxed);

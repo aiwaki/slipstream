@@ -9,7 +9,7 @@ if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
 foreach ($name in 'Get-AdaptiveProfileCount', 'Get-PairedDnsRules', 'Assert-PreferredDelivery',
     'Get-WindowsGallery', 'Test-GalleryAsset', 'Assert-PreviewHash', 'Get-PreviewGalleryProof', 'Assert-PreviewOwner',
     'Assert-WaveTransfer', 'Assert-DiscordApplicationTransfer', 'Assert-WindowsCurlOwner', 'Invoke-PreviewGallerySeries',
-    'Invoke-DiscordSessionRepeat', 'Assert-DiscordCatalog') {
+    'Invoke-DiscordSessionRepeat', 'Assert-DiscordCatalog', 'New-SiteImages', 'Get-EdgeImageSummary', 'Test-SiteDom') {
     $definition = $ast.Find({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name
@@ -196,6 +196,51 @@ foreach ($bad in $owner.Replace('TCP 14','TCP 15'), $owner.Replace('local 14','l
     Assert-Rejected { Assert-PreviewOwner $proof.Connections $bad } 'Preview gallery and system TCP*'
 }
 'Offline preview gallery hash, results and owner checks passed.'
+
+# Only generated categories and counts are reported. Neither source
+# addresses nor content of failed images belongs in a diagnostic.
+$stickers = 1..12
+$fixture = (New-SiteImages 'fixture.invalid' 3 'cdn-pack').Replace("'", '"')
+if ((Get-EdgeImageSummary $fixture avatar '256x256' 3).Report -cne 'avatar seen=3/3 pending=3 error=0 wrong-size=0 no-source=0' -or
+    (Get-EdgeImageSummary $fixture thumbnail '160x160' 12).Report -cne 'thumbnail seen=12/12 pending=12 error=0 wrong-size=0 no-source=0' -or
+    (Get-EdgeImageSummary $fixture pack '320x320' 1).Report -cne 'pack seen=1/1 pending=0 error=0 wrong-size=0 no-source=1') {
+    throw 'Wrong initial Edge image categories.'
+}
+$partial = '<img data-kind="thumbnail" src="private" alt="failed"><img data-kind="thumbnail" src="private">' +
+    '<img data-kind="thumbnail" src="private" alt="32x32"><img data-kind="thumbnail" src="private" alt="160x160">'
+if ((Get-EdgeImageSummary $partial thumbnail '160x160' 12).Report -cne 'thumbnail seen=4/12 pending=1 error=1 wrong-size=1 no-source=0') {
+    throw 'Mixed Edge image failures were not separated.'
+}
+$good = '<section id="Mirror" data-proof="verified" data-frames="verified-25">' +
+    ('<img data-kind="thumbnail" src="private" alt="160x160">' * 12) +
+    '<img data-kind="pack" data-transfer="load" src="blob:private" alt="320x320"></section>'
+if (!(Test-SiteDom $good 0 Mirror 6>$null)) { throw 'Complete Mirror proof rejected.' }
+foreach ($bad in $good.Replace('verified-25','incomplete'), $good.Replace('proof="verified"','proof="hash-mismatch"'),
+    $good.Replace('160x160','failed'), $good.Replace('320x320','')) {
+    if (Test-SiteDom $bad 0 Mirror 6>$null) { throw 'Incomplete Mirror proof accepted.' }
+}
+# Total dimensions can be right while an unrelated image supplies
+# the only matching size. Check each kind and require a completed XHR.
+$swapped = $good.Replace('kind="pack"', 'kind="thumbnail"')
+$misplaced = $good.Replace('kind="thumbnail"', 'kind="avatar"')
+foreach ($bad in $swapped, $misplaced, $good.Replace('transfer="load"','transfer="error"'),
+         $good.Replace('src="blob:private"','data-src="private"'),
+         $good.Replace('blob:private','https://example.invalid/static.png'),
+         $good.Replace('blob:private','blob:'),
+         $good.Replace('src="private"','data-src="private"')) {
+    if (Test-SiteDom $bad 0 Mirror 6>$null) { throw 'Accepted incorrect image kind, source or transfer.' }
+}
+foreach ($transferEvent in 'timeout','error','abort','load','unexpected') {
+    $expected = if ($transferEvent -ceq 'unexpected') { 'unobserved' } else { $transferEvent }
+    $dom = '<section id="CDN" data-proof="pending">' + $partial +
+        '<img data-kind="pack" data-src="private" data-transfer="' + $transferEvent + '"></section>' + $good
+    $messages = @(Test-SiteDom $dom 3 CDN 6>&1)
+    if ($messages[-1] -ne $false -or ($messages -join ' ') -cmatch 'private|Mirror' -or
+        ($messages -join ' ') -cnotmatch "Edge CDN pack seen=1/1 pending=0 error=0 wrong-size=0 no-source=1 xhr=$expected ") {
+        throw 'Wrong Edge transfer event or leaked another site or image data.'
+    }
+}
+'Offline Edge gallery diagnostics and proof checks passed.'
 
 # The executable launcher is deliberately not loaded from the trial.
 # Simulate distinct socket counts and a process exit during each phase.

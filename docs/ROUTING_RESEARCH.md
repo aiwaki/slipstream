@@ -1,5 +1,183 @@
 # Routing Research Notes
 
+<a id="x64-media-socket-options"></a>
+## Windows · Use the same media socket settings in tests and delivery
+
+The public engine measurement requested the [existing four-second
+limit](DECISIONS.md#windows-media-writes) for unacknowledged uploads,
+while the short and session delivery paths only enabled TCP_NODELAY.
+All three now use the same function after admission and before the
+first write. Require an exact match between the site's name and the
+local media policy. Neither a shared address nor an unknown name qualifies.
+
+Physical x64 loopback reproduced a zero TCP_MAXRT on a fresh delivery
+socket configured with TCP_NODELAY alone. Both exact names then passed
+readback at four seconds. A different name or route left the other
+socket unchanged. The test also exchanged data across five seconds
+of idle time. This covers a missing option. It cannot explain a gateway
+or other-name reset. Receipts `socketpc100{red,green}.log`, `continuity/`.
+
+**100, physical x64.** Executable SHA-256
+`6b96dad1c556a90cc735ddb67b51d1ea36643c11f839c080c856b47626b4054f`
+also tried releasing the Wintun library before checking the tables.
+The 32-second idle check expired before activation. Existing client
+connections remained open. Settings unchanged. No adapter, route,
+driver stage, profile, process or test directory remained. See
+`compare-origins100.log`, `presence100.log` and `post100.log`.
+
+**101, same executable, ordinary Edge.** Waited for idle peers outside
+the trial. On the first check after startup, preflight took 33 ms.
+23 early native media checks passed. The first gallery again showed
+13/13 on the mirror and 0/16 on the CDN. 15 pending and the animation
+XHR timed out. Seven connections with a different outer name and ECH reset before data
+and one gateway read reset after data. Desktop CONNECTED at 03:22:53
+and CLOSED at 03:23:40 without READY. No second profile or late checks.
+
+The independent observer saw the row down at 03:24:15.196 and absent
+at 03:24:21.829. The process was gone by 03:24:20.151. Early DLL release
+did not prevent this failure and was removed. The five-second check
+and its three required absences remain. Settings and post-checks clean.
+
+**102, media only.** Same binary with `-BothSites -TwoProfiles`, ordinary
+resolution. No login or gateway routes. Two simultaneous clean Edge
+profiles each had 15 CDN images pending and one CDN animation timeout.
+Both passed all 13 mirror images and the 25-frame proof. 14 exact TLS
+names, 14 connections with a different outer name and ECH, all 14 of the latter reset
+before a response. Zero CDN delivery bytes, 1,162,542 mirror bytes.
+This reproduces the gallery problem independently of a Discord login
+or gateway failure. It does not identify the hidden hosts. Adapter and
+route verification passed. Settings matched and post-checks clean.
+
+Local `continuity/` receipts include `compare-origins{101,102}.log`,
+`gateway101.log`, `iphelper101.log`, `teardown101.log`,
+`post{101,102}.log` and `unload100.diff`.
+
+<a id="x64-media-visible-names"></a>
+## Windows · Same system binary with and without Browser Preview
+
+Physical Windows x64, no zapret, no Geph route and no browser address
+pins. Each trial used two clean profiles, ordinary name resolution and
+a separate 26-second owner. System SHA-256
+`e9b4f2b5e6bc216203107f5f250337d3911b1d5059d46f56ca3eb9849a633d1d`.
+The independent Wintun unload experiment in 100–102 is absent here.
+
+| Trial | Client | CDN | Mirror | Exact TLS names | Other outer name with ECH |
+|---|---|---|---|---|---|
+| 103 | Browser Preview, six seconds apart | 32/32 | 26/26 | 28 | 0 |
+| 104 | Same with per-image assertions | 32/32 | 26/26 | 28 | 0 |
+| 105 | Ordinary Edge, two concurrent profiles | 0/32 | 26/26 | 14 | 14 resets before any reply |
+
+104 used Browser Preview test SHA-256
+`6bcf0aad0bd583090e70b02e8ea3ac91be01a14f3013a276db97c77054c4b2e7`.
+Reproduced a false pass by swapping dimensions between a thumbnail and
+an animation. Require each image to have the expected size and an actual
+source, including a loaded blob for the animation. Both profiles verified
+the two 471,047-byte files and decoded 25 frames per animation. All 28
+connections used the system media path. No relay errors. Both 103 and
+104 restored routes, matched the settings digest and passed cleanup.
+
+105 reproduced 102. Each profile still had three avatars and twelve
+thumbnails pending on the CDN. Both animation requests there timed out.
+The admitted CDN sockets delivered zero bytes, the mirror 1,161,612.
+Adapter removal and original routes passed. SSH reset on the separate
+post-check. The final settings and temporary files still need verification.
+
+The different clients and timing matter. These counts do not establish
+the inner names or prove why the earlier 24 KB transfers stopped.
+A CONNECT proxy can preserve a visible destination in this control.
+For transparent routing, preserve the original peer on unmatched names.
+Neither client demonstrates rendering inside the installed Discord app.
+
+Local `continuity/` receipts include `compare-origins{103,104,105}.log`,
+`gallery104{red,green}.log`, `post{103,104}.log` and
+`cleanup-origins{103,104,105}.log`.
+
+<a id="x64-edge-image-state"></a>
+## Windows · Distinguish incomplete transfers and missing images
+
+**99, ordinary Edge on physical x64.** Used the same Rust binary as
+[96](#x64-login-isolation), without the extra adapter wait. No zapret,
+Geph or forced answers. The previous gallery counted dimensions across
+a whole site. A snapshot with a thumbnail in place of the animation
+could pass. Reproduced on Windows, then verified per-kind counts,
+actual sources and a completed animation request in addition to both
+hashes. Failure reports include only fixture categories, counts and
+a bounded event label. No additional downloads.
+
+After 5.45 s waiting for idle peers the 17-file native gallery and all
+23 early native media checks passed. In the same session ordinary Edge
+completed all 13 mirror images, including 25 frames. The three CDN
+avatars and twelve thumbnails were pending at snapshot time, and the
+CDN animation request had timed out without returning any bytes.
+No second profile or late native checks after the gallery failure.
+Nine outer ECH connections with a different name and one other name
+reset without a reply. Two login reads reset after data. These aggregate
+counters cannot attribute a hidden name to a particular request.
+The installed client reported READY and READY_SUPPLEMENTAL at 03:17:00
+and CLOSED at 03:17:41 on teardown. No desktop UI claim.
+
+Independent IP Helper sampling found the interface down at 03:17:41.926.
+.NET no longer listed it at 03:17:42.036. Process absent at 03:17:46.960,
+IP Helper row first absent at 03:17:48.960. Both [98 and 99](#x64-removal-observation)
+showed the same row in another process beyond the respective deadline.
+The timing suggests testing resource lifetime before verification.
+Post-check clean. Receipts in `continuity/` include `off98{red,green}.log`,
+`compare-origins99.log`, `iphelper99.log`, `teardown99.log`, `gateway99.log`
+and `post99.log`.
+
+<a id="x64-removal-observation"></a>
+## Windows · Observe late removal separately from network activity
+
+Trials [92](#x64-cold-session-edge), [94](#x64-session-reset) and
+[96](#x64-login-isolation) each reported a down interface row with
+unchanged counters and no remaining IPv4 address or route five seconds
+after close. Independent checks later found no adapter.
+[Wintun 0.14.1](https://github.com/WireGuard/wintun/blob/0.14.1/api/adapter.c#L171-L188)
+uses [SwDeviceClose](https://learn.microsoft.com/en-us/windows/win32/api/swdevice/nf-swdevice-swdeviceclose),
+which can return before Plug and Play completes removal. This alone
+cannot identify what delayed the IP Helper row on this computer.
+
+A deterministic Windows test clearing the last row at 6.1 seconds
+failed at 5.0 seconds on the prior code. Six removal tests passed in
+a temporary comparison that allowed a further five seconds of passive
+observation only for an unchanged down row with no address or route,
+including a row which never cleared, newly appearing routes, index or
+byte counter changes, cancellation and ordinary mode. Local receipts
+`continuity/removalpc97{red,green}.log`.
+
+**97, physical x64.** [CI b6afaef68](https://github.com/aiwaki/slipstream/actions/runs/49658857737)
+passed 114 browser, 12 session and 182 system tests plus ordinary and
+forced driver cleanup. The temporary comparison used binary SHA-256
+`31980d1d310f4d96b4c18c8d40c8cfa7ad60aa1713038f0386b9610a6c2d6d2a`.
+No zapret, Geph or address override. All 27 native media checks and
+four origin controls passed, including eight complete 471,047-byte
+APNGs. The installed client connected at 03:06:24 and 03:07:30 with no
+READY. One gateway transfer timed out inside a record after 22,777
+bytes, 21,353 in complete records.
+
+The .NET interface disappeared by 03:07:47.492. IP Helper still returned
+the adapter for all 101 samples over ten seconds with no route, address,
+index change or counter change. Independent checks confirmed no trial
+address, adapter, route, process, profile, staging directory or test
+directory after exit. Settings matched. Increasing the timeout alone
+did not resolve this failure. Receipts in `continuity/` include
+`compare-origins97.log`, `gateway97.log`, `teardown97.log` and `post97.log`.
+
+**98, independent IP Helper observer.** The same executable and
+network conditions as 97. All 27 native media downloads and four origin
+checks passed with zero recorded relay errors. The client logged
+CONNECTED at 03:11:50 and CLOSED at 03:12:58 without READY. One task
+cancelled at teardown. The ten-second check still failed.
+
+A separate process sampled `GetIfTable2` every 200 ms. It tracked the
+original Slipstream interface by LUID even if its name changed. It saw
+the row down at 03:12:58.249 and first absent at 03:13:09.695. The .NET
+view was already empty at 03:12:58.384. The other observer therefore
+confirmed the row outside the test process for about 11.4 seconds.
+No stale row was accepted and the extra five seconds were removed.
+Post-check clean. See `iphelper98.log`, `teardown98.log`, `gateway98.log`,
+`compare-origins98.log`, `post98.log` and `settle97.diff` in `continuity/`.
+
 <a id="x64-login-isolation"></a>
 ## Windows · Login selection and queued voice discovery
 

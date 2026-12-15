@@ -502,16 +502,17 @@ $stickers = @(
     '781321970301796372', '781322427820277791', '781322566060343296',
     '781322673527193620', '781322765641973770', '781322967127818240'
 )
-function New-SiteImages([string]$SiteHost, [int]$AvatarCount, [string]$PackId) {
+function New-SiteImages {
+    param([string]$SiteHost, [int]$AvatarCount, [string]$PackId)
     $measure = 'onload="this.alt=this.naturalWidth+&quot;x&quot;+this.naturalHeight" onerror="this.alt=&quot;failed&quot;"'
     $images = ''
     for ($n = 0; $n -lt $AvatarCount; $n++) {
-        $images += "<img $measure src='https://$SiteHost/embed/avatars/$n.png'>"
+        $images += "<img data-kind='avatar' $measure src='https://$SiteHost/embed/avatars/$n.png'>"
     }
     foreach ($id in $stickers) {
-        $images += "<img $measure src='https://$SiteHost/stickers/$id.webp?size=160'>"
+        $images += "<img data-kind='thumbnail' $measure src='https://$SiteHost/stickers/$id.webp?size=160'>"
     }
-    return $images + "<img $measure id='$PackId' data-src='https://$SiteHost/stickers/781291131828699156.png'>"
+    return $images + "<img data-kind='pack' $measure id='$PackId' data-src='https://$SiteHost/stickers/781291131828699156.png'>"
 }
 
 if ($BothSites) {
@@ -605,6 +606,10 @@ if (sites.length) {
         png.open("GET", pack.dataset.src, true);
         png.overrideMimeType("text/plain; charset=x-user-defined");
         png.timeout = 12000;
+        // A status of zero alone cannot distinguish a timeout from an error.
+        for (const event of ["load", "error", "timeout", "abort"]) {
+            png.addEventListener(event, () => { pack.dataset.transfer = event; });
+        }
         await new Promise(resolve => { png.onloadend = resolve; png.send(); });
         return verifyPack(png, pack, site.dataset);
     });
@@ -614,13 +619,38 @@ if (sites.length) {
     const png = new XMLHttpRequest();
     png.open("GET", pack.dataset.src, false);
     png.overrideMimeType("text/plain; charset=x-user-defined");
-    png.send();
+    try { png.send(); pack.dataset.transfer = "load"; }
+    catch (error) { pack.dataset.transfer = "error"; throw error; }
     untilDecoded(verifyPack(png, pack, document.body.dataset));
 }
 </script></body>
 '@
 
-function Test-SiteDom([string]$Dom, [int]$AvatarCount, [string]$Site = '') {
+# Project the fixed fixture DOM to counts only. An image error can be
+# either a transfer or a decode failure. The APNG has its own XHR and
+# frame evidence, and gets a blob source only after the body checks.
+function Get-EdgeImageSummary {
+    param([string]$Dom, [string]$Kind, [string]$Dimensions, [int]$Expected)
+    $pending = $failed = $wrongSize = $noSource = 0
+    $source = if ($Kind -ceq 'pack') { ' src="blob:[^"]+"' } else { ' src="[^"]+"' }
+    $images = [regex]::Matches($Dom, ('<img data-kind="' + $Kind + '" [^>]*>'))
+    foreach ($image in $images) {
+        $alt = [regex]::Match($image.Value, ' alt="([^"]*)"').Groups[1].Value
+        if ($image.Value -cnotmatch $source) { $noSource++ }
+        elseif ($alt -ceq 'failed') { $failed++ }
+        elseif (!$alt) { $pending++ }
+        elseif ($alt -cne $Dimensions) { $wrongSize++ }
+    }
+    $decoded = $images.Count - $pending - $failed - $wrongSize - $noSource
+    return @{
+        Decoded = $decoded
+        Complete = ($images.Count -eq $Expected -and $decoded -eq $Expected)
+        Report = "$Kind seen=$($images.Count)/$Expected pending=$pending error=$failed wrong-size=$wrongSize no-source=$noSource"
+    }
+}
+
+function Test-SiteDom {
+    param([string]$Dom, [int]$AvatarCount, [string]$Site = '')
     $tag = '<body'
     $prefix = 'Edge'
     if ($Site) {
@@ -628,16 +658,24 @@ function Test-SiteDom([string]$Dom, [int]$AvatarCount, [string]$Site = '') {
         $tag = '<section id="' + $Site + '"'
         $Dom = [regex]::Match($Dom, ('(?s)' + $tag + ' [^>]*>.*?</section>')).Value
     }
-    $avatars = [regex]::Matches($Dom, 'alt="256x256"').Count
-    $thumbs = [regex]::Matches($Dom, 'alt="160x160"').Count
-    $pack = [regex]::Matches($Dom, 'alt="320x320"').Count
+    $avatars = Get-EdgeImageSummary $Dom avatar '256x256' $AvatarCount
+    $thumbs = Get-EdgeImageSummary $Dom thumbnail '160x160' 12
+    $pack = Get-EdgeImageSummary $Dom pack '320x320' 1
+    $transfer = [regex]::Match($Dom, '<img data-kind="pack" [^>]*data-transfer="(load|error|timeout|abort)"').Groups[1].Value
+    if (!$transfer) { $transfer = 'unobserved' }
     $proof = [regex]::Match($Dom, ($tag + ' data-proof="([a-z0-9-]+)"')).Groups[1].Value
     $frames = [regex]::Match($Dom, ($tag + ' [^>]*data-frames="([a-z0-9-]+)"')).Groups[1].Value
     Write-Host "$prefix APNG frame alpha $frames"
-    $avatarReport = if ($AvatarCount) { "avatars $avatars/3, " } else { '' }
-    Write-Host "$prefix decoded ${avatarReport}thumbnails $thumbs/12, APNG $pack/1, SHA-256 $proof."
-    return ($avatars -eq $AvatarCount -and $thumbs -eq 12 -and $pack -eq 1 -and
-        $proof -ceq 'verified' -and $frames -ceq 'verified-25')
+    $avatarReport = if ($AvatarCount) { "avatars $($avatars.Decoded)/3, " } else { '' }
+    Write-Host "$prefix decoded ${avatarReport}thumbnails $($thumbs.Decoded)/12, APNG $($pack.Decoded)/1, SHA-256 $proof."
+    $passed = ($avatars.Complete -and $thumbs.Complete -and $pack.Complete -and
+        $transfer -ceq 'load' -and $proof -ceq 'verified' -and $frames -ceq 'verified-25')
+    if (!$passed) {
+        if ($AvatarCount -or !$avatars.Complete) { Write-Host "$prefix $($avatars.Report)" }
+        Write-Host "$prefix $($thumbs.Report)"
+        Write-Host "$prefix $($pack.Report) xhr=$transfer"
+    }
+    return $passed
 }
 
 function Invoke-AdaptiveEdge([string]$Peer, [Diagnostics.Process]$Owner, [string[]]$Preferred, [hashtable]$Winners, [int]$Profiles) {

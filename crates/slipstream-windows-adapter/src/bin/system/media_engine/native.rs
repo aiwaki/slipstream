@@ -131,13 +131,12 @@ async fn measure(
         {
             return Err(io::Error::other("Media engine socket mismatch"));
         }
-        remote.set_nodelay(true)?;
         let session = crate::relay::Session::new(SocketAddr::from(([127, 0, 0, 1], 0)), "", None);
         let policy = session
             .classify(site.host())
             .filter(crate::adaptive::discord_asset)
             .ok_or_else(|| io::Error::other("Discord media policy unavailable"))?;
-        crate::relay::configure_media_retransmission(&remote, &policy);
+        crate::relay::configure_engine_delivery(&remote, &policy, site.host())?;
         let mut observer = Observer::open(dir, Some(&flow))?;
         let mut progress = CheckProgress::default();
         let start = Instant::now();
@@ -488,6 +487,7 @@ impl Verified {
         &self,
         uplink: &crate::uplink::Uplink,
         (site, peer): super::Endpoint,
+        policy: &slipstream_core::routing_policy::RoutePolicyResult,
         mut stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
         connected: impl FnOnce(),
     ) -> io::Result<()> {
@@ -509,7 +509,7 @@ impl Verified {
         {
             return Err(io::Error::other("Verified media socket mismatch"));
         }
-        remote.set_nodelay(true)?;
+        crate::relay::configure_engine_delivery(&remote, policy, site.host())?;
         let record = timeout(Duration::from_secs(2), read_hello(&mut stream)).await??;
         let handshake = self.handshake.lock().await;
         if self.start.elapsed() >= super::SELECTION_LIFETIME {

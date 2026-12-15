@@ -50,11 +50,34 @@ pub(crate) fn verified(html: &str) -> bool {
         if !head.contains(r#"data-proof="verified""#)
             || !head.contains(r#"data-frames="verified-25""#)
             || count(images, "<img ") != avatars + 13
-            || count(images, r#"alt="256x256""#) != avatars
-            || count(images, r#"alt="160x160""#) != 12
-            || count(images, r#"alt="320x320""#) != 1
         {
             return false;
+        }
+        // This page is generated above in a fixed order. data-src alone
+        // is just the URL to fetch, not an image available to the browser.
+        for (i, fragment) in images.split("<img").skip(1).enumerate() {
+            let Some((tag, _)) = fragment.split_once('>') else {
+                return false;
+            };
+            let Some((src, _)) = tag
+                .split_once(" src=\"")
+                .and_then(|(_, s)| s.split_once('"'))
+            else {
+                return false;
+            };
+            let expected = if i < avatars {
+                r#" alt="256x256""#
+            } else if i < avatars + 12 {
+                r#" alt="160x160""#
+            } else {
+                if !src.starts_with("blob:") || !tag.contains(r#" data-transfer="load""#) {
+                    return false;
+                }
+                r#" alt="320x320""#
+            };
+            if src.is_empty() || !tag.contains(expected) {
+                return false;
+            }
         }
     }
     true
@@ -74,12 +97,22 @@ fn paired_gallery_needs_two_complete_independent_proofs() {
             r#"<section id="{name}" data-proof="verified" data-frames="verified-25">"#
         )
         .unwrap();
-        dom.push_str(&r#"<img alt="256x256">"#.repeat(avatars));
-        dom.push_str(&r#"<img alt="160x160">"#.repeat(12));
-        dom.push_str(r#"<img alt="320x320"></section>"#);
+        dom.push_str(&r#"<img src="avatar" alt="256x256">"#.repeat(avatars));
+        dom.push_str(&r#"<img src="thumbnail" alt="160x160">"#.repeat(12));
+        dom.push_str(r#"<img data-transfer="load" src="blob:pack" alt="320x320"></section>"#);
     }
     dom.push_str("<script></script></body>");
     assert!(verified(&dom));
+    // The totals are correct even though one thumbnail and the APNG
+    // have traded dimensions. Each must match its own fixture.
+    let swapped = dom
+        .replacen("160x160", "swap", 1)
+        .replacen("320x320", "160x160", 1)
+        .replacen("swap", "320x320", 1);
+    assert!(!verified(&swapped));
+    assert!(!verified(&dom.replacen(" src=", " data-src=", 1)));
+    assert!(!verified(&dom.replacen("blob:pack", "", 1)));
+    assert!(!verified(&dom.replacen("load", "timeout", 1)));
     for proof in [
         "verified-25",
         "verified",

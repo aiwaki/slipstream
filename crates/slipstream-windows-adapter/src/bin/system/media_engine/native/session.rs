@@ -48,6 +48,7 @@ impl SessionLink {
         &self,
         uplink: &Uplink,
         endpoint: Endpoint,
+        policy: &slipstream_core::routing_policy::RoutePolicyResult,
         stream: &mut (impl tokio::io::AsyncRead + Unpin),
     ) -> io::Result<(TcpStream, Decision)> {
         let (tx, rx) = oneshot::channel();
@@ -79,7 +80,7 @@ impl SessionLink {
                 let flow = Flow::new(uplink.index(), source, local, peer)?;
                 let socket = TcpSocket::from_std_stream(reservation.into());
                 let remote = timeout(MEDIA_CONNECT, socket.connect(peer.into())).await??;
-                remote.set_nodelay(true)?;
+                crate::relay::configure_engine_delivery(&remote, policy, endpoint.0.host())?;
                 let record = timeout(Duration::from_secs(2), read_hello(stream)).await??;
                 let (reply, delivered) = oneshot::channel();
                 self.0

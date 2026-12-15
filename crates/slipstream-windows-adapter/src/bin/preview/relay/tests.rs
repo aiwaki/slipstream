@@ -1480,6 +1480,23 @@ async fn media_retransmission_limit_is_per_socket_and_allows_idle_reuse() {
     let s = session();
     let (mut asset, mut peer) = pair().await;
     let original = seconds(&peer);
+    #[cfg(feature = "media-engine")]
+    for host in ["media.discordapp.net", "cdn.discordapp.com"] {
+        let (socket, other) = pair().await;
+        let mut policy = s.classify(host).unwrap();
+        let wrong = if host.starts_with("cdn.") {
+            "media.discordapp.net"
+        } else {
+            "cdn.discordapp.com"
+        };
+        assert!(configure_engine_delivery(&other, &policy, wrong).is_err());
+        configure_engine_delivery(&socket, &policy, host).unwrap();
+        assert!(socket.nodelay().unwrap());
+        assert_eq!(seconds(&socket), 4, "engine delivery {host}");
+        policy.route_class = RouteClass::DirectFirst;
+        assert!(configure_engine_delivery(&other, &policy, host).is_err());
+        assert_eq!(seconds(&other), original);
+    }
     for host in [
         "discord.com",
         "gateway.discord.gg",

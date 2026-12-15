@@ -553,6 +553,7 @@ length and SHA-256. No listener, caller-supplied target, Geph, Wintun
 activation, production fallback or persistent learning. Keep the existing
 single-request gateway check and the desktop qualification separate.
 
+<a id="windows-media-writes"></a>
 ### 2026-12-13 — Unacknowledged writes on Windows Discord media sockets
 
 Only for local Discord routes to `cdn.discordapp.com` and

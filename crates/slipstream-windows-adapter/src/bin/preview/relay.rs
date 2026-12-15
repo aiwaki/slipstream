@@ -1189,6 +1189,24 @@ async fn watch(progress: &Mutex<Progress>) {
     }
 }
 
+// The internal Windows system binary imports this module by path.
+#[cfg(all(windows, feature = "media-engine"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn configure_engine_delivery(
+    remote: &TcpStream,
+    policy: &RoutePolicyResult,
+    expected: &str,
+) -> io::Result<()> {
+    if policy.host != expected || !discord_asset(policy) {
+        return Err(io::Error::other("Discord media policy mismatch"));
+    }
+    // Apply the same socket options before the first write in the
+    // measurement, single transfer and longer-lived media session.
+    remote.set_nodelay(true)?;
+    configure_media_retransmission(remote, policy);
+    Ok(())
+}
+
 // A reused CDN connection can stop acknowledging the next upload at a
 // complete TLS record boundary. Let Winsock report that loss to the client,
 // which alone knows whether it can retry. An idle socket with no outstanding
