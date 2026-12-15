@@ -68,6 +68,15 @@ pub(super) struct Attempt {
     generation: u64,
 }
 
+#[cfg(feature = "media-engine")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GatewayChoice {
+    pub peer: SocketAddr,
+    original: SocketAddr,
+    attempt: Attempt,
+    hint: Option<u64>,
+}
+
 struct Entry {
     attempt: Attempt,
     // One eligible ticket for late progress after a failed transfer or open.
@@ -148,6 +157,8 @@ struct Peers {
     // Multiple downloads can share the same peer AND strategy ticket.
     hint_id: Option<u64>,
     failed: Vec<SocketAddr>,
+    #[cfg(feature = "media-engine")]
+    gateway_stalls: Vec<SocketAddr>,
     // A speculative selection must not reorder the evidence in failed.
     last_retry: Option<SocketAddr>,
     // Least recently selected first. A speculative CONNECT is not a
@@ -217,6 +228,8 @@ impl Peers {
             self.good = None;
             self.hint_id = None;
         }
+        #[cfg(feature = "media-engine")]
+        self.gateway_stalls.retain(|p| *p != peer);
         Self::remember(&mut self.failed, peer);
     }
 }
@@ -373,6 +386,73 @@ impl Learning {
         })
     }
 
+    // Only a current failure on this exact gateway in the session trial
+    // can affect a subsequent, independent connect. Never borrow a login
+    // hint for the gateway, even if the current DNS sets overlap.
+    #[cfg(feature = "media-engine")]
+    pub(super) fn mark_gateway_gap(&mut self, policy: &RoutePolicyResult, peer: SocketAddr) {
+        if let Some(entry) = self.entries.get_mut(&policy.host) {
+            if entry.peers.failed.contains(&peer) {
+                Peers::remember(&mut entry.peers.gateway_stalls, peer);
+            }
+        }
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[allow(dead_code)] // Used only in the x64 session and relay tests.
+    pub(super) fn gateway_retry(
+        &self,
+        policy: &RoutePolicyResult,
+        now: Instant,
+        original: SocketAddr,
+        candidates: &[SocketAddr],
+    ) -> Option<GatewayChoice> {
+        if policy.host != "gateway.discord.gg"
+            || policy.route_class != RouteClass::LocalBypass
+            || policy.service_group != ServiceGroup::Discord
+            || !candidates.contains(&original)
+        {
+            return None;
+        }
+        let entry = self.entries.get(&policy.host)?;
+        let peers = &entry.peers;
+        if now >= entry.expires
+            || !peers.gateway_stalls.contains(&original)
+            || !peers.failed.contains(&original)
+        {
+            return None;
+        }
+        let peer = candidates
+            .iter()
+            .copied()
+            .filter(|addr| !peers.failed.contains(addr))
+            .min_by_key(|&addr| Some(addr) != peers.good)?;
+        Some(GatewayChoice {
+            peer,
+            original,
+            attempt: entry.attempt,
+            hint: peers.hint_id,
+        })
+    }
+
+    // A refused TCP connect must not keep winning, or invalidate progress
+    // learned by another connection while this socket was opening.
+    #[cfg(feature = "media-engine")]
+    #[allow(dead_code)]
+    pub(super) fn gateway_open_failed(&mut self, choice: GatewayChoice, now: Instant) {
+        let Some(entry) = self.entries.get_mut("gateway.discord.gg") else {
+            return;
+        };
+        if now < entry.expires
+            && entry.attempt == choice.attempt
+            && entry.peers.hint_id == choice.hint
+            && entry.peers.gateway_stalls.contains(&choice.original)
+            && !entry.peers.failed.contains(&choice.peer)
+        {
+            entry.peers.demote(choice.peer);
+        }
+    }
+
     // Read without ranking again. A second DNS lookup may have yielded to
     // another transfer that revoked, moved or renewed this preference.
     pub(super) fn current_preference(
@@ -439,6 +519,8 @@ impl Learning {
         }
         entry.peers.last_retry = None;
         entry.peers.failed.retain(|p| *p != peer);
+        #[cfg(feature = "media-engine")]
+        entry.peers.gateway_stalls.retain(|p| *p != peer);
         entry.peers.prefer(
             peer,
             (policy.service_group == ServiceGroup::Discord).then_some(&mut self.next_hint),
@@ -1096,6 +1178,40 @@ mod tests {
             assert_eq!(book.entries[host].expires, expiry);
             assert_eq!(book.resume_progress(&policy, attempt, now, c), None);
         }
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[test]
+    fn gateway_open_failure_skips_a_refused_alternative_but_respects_new_progress() {
+        let now = Instant::now();
+        let p = route("gateway.discord.gg");
+        let peers = [1, 2, 3].map(|i| SocketAddr::from(([1, 1, 1, i], 443)));
+        let [a, b, c] = peers;
+        let mut book = Learning::default();
+        let first = book.begin(&p, now).unwrap();
+        let failure = Transport {
+            peer: Some(a),
+            received: 23651,
+            ..Default::default()
+        };
+        assert!(book.finish(&p, first, Outcome::Failure, now, failure));
+        let retry = |book: &Learning| book.gateway_retry(&p, now, a, &peers);
+        assert!(retry(&book).is_none());
+        book.mark_gateway_gap(&p, a);
+        let preferred = retry(&book).unwrap();
+        assert_eq!(preferred.peer, b);
+        assert!(book.gateway_retry(&p, now + MEMORY, a, &peers).is_none());
+        assert!(book.gateway_retry(&p, now, a, &[b, c]).is_none());
+        book.gateway_open_failed(preferred, now);
+        let next = retry(&book).unwrap();
+        assert_eq!(next.peer, c);
+        assert!(book.gateway_retry(&p, now, a, &[a, b]).is_none());
+        let ticket = book.begin(&p, now).unwrap();
+        book.progressing(&p, ticket, now, c).unwrap();
+        book.gateway_open_failed(next, now);
+        assert_eq!(retry(&book).unwrap().peer, c);
+        book.progressing(&p, ticket, now, a).unwrap();
+        assert!(retry(&book).is_none());
     }
 
     #[test]

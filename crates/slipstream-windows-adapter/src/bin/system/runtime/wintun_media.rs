@@ -295,6 +295,8 @@ pub(super) async fn desktop(
         login_preferred: Default::default(),
         login_changed: Default::default(),
         login_fallback: Default::default(),
+        gateway_changed: Default::default(),
+        gateway_fallback: Default::default(),
         peers: scoped.into_iter().map(|p| (p, Arc::default())).collect(),
         hellos: Default::default(),
         forwarded: Default::default(),
@@ -368,6 +370,12 @@ pub(super) async fn desktop(
             "Discord ordinary connections login {login} gateway {gateway}"
         );
         if desktop.link.is_some() {
+            let _ = writeln!(
+                io::stderr(),
+                "Discord gateway recovery changed {} fallback {}",
+                desktop.gateway_changed.load(Relaxed),
+                desktop.gateway_fallback.load(Relaxed)
+            );
             let _ = writeln!(
                 io::stderr(),
                 "Discord login selection checked {} preferred {} changed {} fallback {}",

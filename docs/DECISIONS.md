@@ -41,10 +41,29 @@ session, the visible, single-record, local discord.com origin may use
 the ordinary local login preference before opening its upstream.
 Require the original in the same complete public IPv4 answer, recheck
 that set before changing peer and bind every dial to the original uplink.
-Share one bounded public login check across parallel opens. No hint,
-DNS drift, ECH, preconnected sockets, gateway and the shorter trials
-keep their original peer. Allow fallback only during TCP open, never
+Share one bounded public login check across parallel opens. With no
+login hint, DNS drift, ECH, a preconnected socket or a shorter trial,
+keep the original login peer. Allow fallback only during TCP open, never
 after sending client bytes. The media selector and proofs are separate.
+
+### 2026-12-16 — Gateway reconnect after a partial record
+
+Only in the private 90 s session, a confirmed partial-record deadline
+on `gateway.discord.gg` may affect a later independent connection from
+Discord. Require a current demotion of that exact peer in the session.
+Keep the error in the report, including on successful recovery.
+
+Do not probe the gateway. Use the original peer on cold starts,
+preconnected sockets, ECH, incomplete names, changed DNS or missing
+alternatives. Require the same complete gateway IPv4 set containing
+the original. Select only an address without a current failure,
+preferring prior progress for that gateway. Retain TCP fallback only
+before delivery of any client bytes. No application request replay,
+new timeout, shared login hints, persistent state or changes to voice.
+Apply the same eligibility checks when recording a stalled gateway.
+A transient TCP refusal can demote a replacement only if the recorded
+attempt and concurrent progress are unchanged. Route or bind failure
+provides no evidence against that peer.
 
 <a id="windows-discord-application-trial"></a>
 ### 2026-12-16 — Concurrent Windows Discord discovery, gateway and media check

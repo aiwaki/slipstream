@@ -776,7 +776,7 @@ async fn public_discord_catalog_origins() {
         let failures = AtomicU64::default();
         let (result, drained) = observe_transfer(
             proc,
-            s.relay_trial(client, server, &policy, &failures),
+            s.relay_trial(client, server, &policy, &failures, false),
             Duration::from_secs(11),
         )
         .await;
@@ -1493,7 +1493,7 @@ async fn trial_relay_counts_failed_responses_even_after_large_successful_transfe
         let (outbound, mut server) = pair().await;
         timeout(Duration::from_secs(5), async {
             tokio::join!(
-                s.relay_trial(inbound, outbound, &policy, &failures),
+                s.relay_trial(inbound, outbound, &policy, &failures, false),
                 async {
                     let mut hello = [0; 105];
                     hello[..9].copy_from_slice(&[22, 3, 1, 0, 100, 1, 0, 0, 96]);
@@ -1531,7 +1531,12 @@ async fn trial_relay_counts_a_partial_record_timeout_without_waiting_for_eof() {
     let failures = AtomicU64::new(0);
     let (mut client, inbound) = tokio::io::duplex(128);
     let (outbound, mut server) = pair().await;
-    let relay = s.relay_trial(inbound, outbound, &policy, &failures);
+    #[cfg(feature = "media-engine")]
+    let peers = {
+        let peer = outbound.peer_addr().unwrap();
+        [peer, SocketAddr::from(([127, 0, 0, 2], peer.port()))]
+    };
+    let relay = s.relay_trial(inbound, outbound, &policy, &failures, true);
     timeout(DISCORD_START_RECORD_GAP + Duration::from_secs(3), async {
         tokio::join!(relay, async {
             client
@@ -1539,16 +1544,39 @@ async fn trial_relay_counts_a_partial_record_timeout_without_waiting_for_eof() {
                 .await
                 .unwrap();
             server.read_exact(&mut [0; 9]).await.unwrap();
+            #[cfg(feature = "media-engine")]
+            {
+                // A complete short reply must leave the same address eligible.
+                let reply = [23, 3, 3, 0, 1, 7];
+                server.write_all(&reply).await.unwrap();
+                let mut received = [0; 6];
+                client.read_exact(&mut received).await.unwrap();
+                assert_eq!(received, reply);
+                assert_eq!(s.gateway_retry(&policy, peers[0], &peers), None);
+            }
             server.write_all(&[23, 3, 3, 0, 5, 1]).await.unwrap();
             let mut received = Vec::new();
             client.read_to_end(&mut received).await.unwrap();
-            assert_eq!(received.len(), 6);
+            assert_eq!(received, [23, 3, 3, 0, 5, 1]);
         });
     })
     .await
     .unwrap();
     assert_eq!(failures.load(Ordering::Relaxed), 1);
     assert_eq!(s.relay_ends().record_timeout, 1);
+    #[cfg(feature = "media-engine")]
+    {
+        // The failed stream ended. Only a new open on that gateway may move.
+        let [original, other] = peers;
+        assert_eq!(
+            s.gateway_retry(&policy, original, &peers).map(|c| c.peer),
+            Some(other)
+        );
+        assert_eq!(s.gateway_retry(&policy, original, &[original]), None);
+        assert_eq!(s.gateway_retry(&policy, other, &peers), None);
+        let login = s.classify("discord.com").unwrap();
+        assert_eq!(s.gateway_retry(&login, original, &peers), None);
+    }
 }
 
 #[tokio::test]
@@ -1559,7 +1587,7 @@ async fn trial_relay_reports_a_confirmed_eof_before_cancellation_but_ignores_unu
     for used in [false, true] {
         let (mut client, inbound) = tokio::io::duplex(128);
         let (outbound, mut server) = pair().await;
-        let relay = s.relay_trial(inbound, outbound, &policy, &failures);
+        let relay = s.relay_trial(inbound, outbound, &policy, &failures, false);
         timeout(Duration::from_secs(3), async {
             if used {
                 tokio::select! {

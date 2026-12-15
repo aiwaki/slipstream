@@ -223,6 +223,29 @@ impl Session {
         self.stats.lock().unwrap().gateway_gaps
     }
 
+    #[cfg(feature = "media-engine")]
+    #[allow(dead_code)] // Used only in the x64 session and relay tests.
+    pub(crate) fn gateway_retry(
+        &self,
+        policy: &RoutePolicyResult,
+        original: SocketAddr,
+        peers: &[SocketAddr],
+    ) -> Option<crate::adaptive::GatewayChoice> {
+        self.learning
+            .lock()
+            .unwrap()
+            .gateway_retry(policy, Instant::now(), original, peers)
+    }
+
+    #[cfg(all(windows, feature = "media-engine", target_arch = "x86_64"))]
+    #[allow(dead_code)]
+    pub(crate) fn gateway_open_failed(&self, choice: crate::adaptive::GatewayChoice) {
+        self.learning
+            .lock()
+            .unwrap()
+            .gateway_open_failed(choice, Instant::now());
+    }
+
     /// Login, gateway and media. Resets are a subset of the first two
     /// counters (before and after the first upstream byte) in each row.
     #[cfg(feature = "media-engine")]
@@ -575,6 +598,7 @@ impl Session {
         remote: TcpStream,
         policy: &RoutePolicyResult,
         failures: &AtomicU64,
+        eligible_gateway: bool,
     ) {
         let framing = if policy.route_class == RouteClass::LocalBypass
             && policy.service_group == ServiceGroup::Discord
@@ -585,8 +609,14 @@ impl Session {
             // transfer rejects every other policy outside the two media sites.
             Framing::MeasuredMedia
         };
-        self.transfer(client, remote, policy, framing, Some(failures))
-            .await
+        self.transfer(
+            client,
+            remote,
+            policy,
+            framing,
+            Some((failures, eligible_gateway)),
+        )
+        .await
     }
 
     async fn transfer<S: AsyncRead + AsyncWrite + Unpin>(
@@ -595,13 +625,13 @@ impl Session {
         mut remote: TcpStream,
         policy: &RoutePolicyResult,
         framing: Framing,
-        failures: Option<&AtomicU64>,
+        trial: Option<(&AtomicU64, bool)>,
     ) {
         // Publish the same failure to the trial at the point it is known.
         // The adapter can drop this future during a final drain after EOF.
         let fail = |reason| {
             self.error(reason);
-            if let Some(counter) = failures {
+            if let Some((counter, _)) = trial {
                 counter.fetch_add(1, Ordering::Relaxed);
             }
         };
@@ -731,7 +761,13 @@ impl Session {
                 return;
             }
             p.reported = true;
-            self.stats.lock().unwrap().observe_end(policy, p, error);
+            let mut stats = self.stats.lock().unwrap();
+            #[cfg(feature = "media-engine")]
+            let previous = stats.gateway_gaps.0;
+            stats.observe_end(policy, p, error);
+            #[cfg(feature = "media-engine")]
+            let gateway_gap = matches!(trial, Some((_, true))) && stats.gateway_gaps.0 != previous;
+            drop(stats);
             let timed_out = error == Some(io::ErrorKind::TimedOut);
             let outcome = p.outcome(timed_out);
             #[cfg(test)]
@@ -744,7 +780,8 @@ impl Session {
                 );
             }
             if let Some(attempt) = attempt {
-                let change = self.learning.lock().unwrap().record_outcome(
+                let mut book = self.learning.lock().unwrap();
+                let change = book.record_outcome(
                     policy,
                     attempt,
                     outcome,
@@ -756,6 +793,13 @@ impl Session {
                         hint_id: p.hint_id,
                     },
                 );
+                #[cfg(feature = "media-engine")]
+                if gateway_gap && matches!(change, Change::Advanced) {
+                    if let Some(peer) = peer {
+                        book.mark_gateway_gap(policy, peer);
+                    }
+                }
+                drop(book);
                 match change {
                     Change::Advanced => self.stats.lock().unwrap().switches += 1,
                     Change::PreferenceReleased => self.stats.lock().unwrap().media_revocations += 1,

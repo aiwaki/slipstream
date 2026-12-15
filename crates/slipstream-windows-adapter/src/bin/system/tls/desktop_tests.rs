@@ -21,7 +21,8 @@ async fn discord_origins_cannot_borrow_media_delivery_or_another_names_dns() {
         client.write_all(&wire).await.unwrap();
         client.shutdown().await.unwrap();
         let (_, mut replay) = inspect_now(stream).await.unwrap();
-        assert_eq!(replay.visible_login(), host == "discord.com");
+        assert_eq!(replay.visible_origin("discord.com"), host == "discord.com");
+        assert_eq!(replay.visible_origin("gateway.discord.gg"), host=="gateway.discord.gg");
         assert_eq!(replay.discord_origin(&origins, peer, host), valid);
         assert!(!replay.discord_origin(&origins, peer, "updates.discord.com"));
         assert!(!replay.discord_origin(&origins, peer, if host == "discord.com" { "gateway.discord.gg" } else { "discord.com" }));
@@ -204,6 +205,7 @@ async fn desktop_outer_extension_keeps_the_exact_name_and_every_byte() {
         ("cdn.discordapp.com", true),
         ("other.example", false),
         ("discord.com", false),
+        ("gateway.discord.gg", false),
         ("media.discordapp.net", false),
     ] {
         let mut ext = sni(name.as_bytes());
@@ -214,7 +216,8 @@ async fn desktop_outer_extension_keeps_the_exact_name_and_every_byte() {
         client.write_all(&wire).await.unwrap();
         client.shutdown().await.unwrap();
         let (_, mut replay) = inspect_now(stream).await.unwrap();
-        assert!(!replay.visible_login());
+        assert!(!replay.visible_origin("discord.com"));
+        assert!(!replay.visible_origin("gateway.discord.gg"));
         assert_eq!(
             cdn_only(&mut replay),
             if eligible {

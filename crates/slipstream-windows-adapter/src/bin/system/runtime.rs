@@ -69,9 +69,18 @@ struct Desktop {
     login_preferred: AtomicU64,
     login_changed: AtomicU64,
     login_fallback: AtomicU64,
+    gateway_changed: AtomicU64,
+    gateway_fallback: AtomicU64,
     peers: Vec<(crate::media_engine::Endpoint, Arc<AtomicU64>)>,
     hellos: [AtomicU64; 4],
     forwarded: [tls::Forwarded; 4],
+}
+
+#[derive(Clone, Copy)]
+enum Preference {
+    Ranked(u64),
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    Gateway(crate::adaptive::GatewayChoice),
 }
 
 struct Gateway {
@@ -104,7 +113,7 @@ impl Gateway {
         dest: SocketAddrV4,
         backup: Option<SocketAddrV4>,
         policy: Option<&RoutePolicyResult>,
-        preferred: Option<u64>,
+        preferred: Option<Preference>,
         preconnected: Option<tokio::net::TcpStream>,
     ) -> io::Result<tokio::net::TcpStream> {
         // May retry a failed TCP open. Never resend a single client byte.
@@ -113,9 +122,17 @@ impl Gateway {
             Ok::<_, io::Error>(async move {
                 socket.connect(addr.into()).await.inspect_err(|error| {
                     if addr == dest && crate::tcp_open::transient(error) {
-                        if let Some((policy, hint)) = policy.zip(preferred) {
-                            self.session
-                                .preferred_open_failed(policy, addr.into(), hint);
+                        match preferred {
+                            Some(Preference::Ranked(hint)) => {
+                                if let Some(p) = policy {
+                                    self.session.preferred_open_failed(p, addr.into(), hint);
+                                }
+                            }
+                            #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+                            Some(Preference::Gateway(choice)) => {
+                                self.session.gateway_open_failed(choice)
+                            }
+                            None => {}
                         }
                     }
                 })
@@ -166,6 +183,32 @@ impl Gateway {
         Some((peer, hint))
     }
 
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    async fn gateway_retry(
+        &self,
+        desktop: &Desktop,
+        original: SocketAddrV4,
+        p: &RoutePolicyResult,
+    ) -> Option<(SocketAddrV4, Preference)> {
+        // Check for an exact, live failure before DNS, then re-evaluate
+        // after the await in case a parallel connection has made progress.
+        self.session
+            .gateway_retry(p, original.into(), &desktop.origins.pinned_gateway())?;
+        let fresh = timeout(
+            Duration::from_millis(500),
+            wintun_media::addresses("gateway.discord.gg"),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        let peers = desktop.origins.gateway_candidates(original, &fresh)?;
+        let choice = self.session.gateway_retry(p, original.into(), &peers)?;
+        let SocketAddr::V4(peer) = choice.peer else {
+            return None;
+        };
+        Some((peer, Preference::Gateway(choice)))
+    }
+
     async fn relay(&self, mut client: DuplexStream, original: SocketAddrV4) -> io::Result<()> {
         if self
             .media_scope
@@ -209,44 +252,43 @@ impl Gateway {
                     && p.service_group == ServiceGroup::Discord
                     && client.discord_origin(&desktop.origins, original, &p.host)
             }) {
-                let preference = if desktop.link.is_some()
+                let eligible = desktop.link.is_some()
                     && preconnected.is_none()
-                    && crate::adaptive::discord_origin(p)
-                    && client.visible_login()
-                {
-                    self.login_preference(desktop, original, p).await
+                    && client.visible_origin(&p.host);
+                let gateway = p.host == "gateway.discord.gg";
+                let selected = if eligible && crate::adaptive::discord_origin(p) {
+                    self.login_preference(desktop, original, p)
+                        .await
+                        .map(|(peer, id)| (peer, Preference::Ranked(id)))
+                } else if eligible && gateway {
+                    self.gateway_retry(desktop, original, p).await
                 } else {
                     None
                 };
-                let dest = preference.map_or(original, |(peer, _)| peer);
+                let (dest, hint) =
+                    selected.map_or((original, None), |(peer, pref)| (peer, Some(pref)));
                 let remote = self
-                    .open_uplink(
-                        original,
-                        dest,
-                        None,
-                        Some(p),
-                        preference.map(|(_, id)| id),
-                        preconnected,
-                    )
+                    .open_uplink(original, dest, None, Some(p), hint, preconnected)
                     .await?;
                 let connected = remote.peer_addr()?;
                 if connected != SocketAddr::V4(original) && connected != SocketAddr::V4(dest) {
                     return Err(io::Error::other("Discord application peer changed"));
                 }
                 if dest != original {
-                    if connected == SocketAddr::V4(dest) {
-                        desktop.login_changed.fetch_add(1, Relaxed);
-                    } else {
-                        desktop.login_fallback.fetch_add(1, Relaxed);
-                    }
+                    let counter = match (gateway, connected == SocketAddr::V4(dest)) {
+                        (true, true) => &desktop.gateway_changed,
+                        (true, false) => &desktop.gateway_fallback,
+                        (false, true) => &desktop.login_changed,
+                        (false, false) => &desktop.login_fallback,
+                    };
+                    counter.fetch_add(1, Relaxed);
                 }
                 self.count.connected.fetch_add(1, Relaxed);
                 self.count.local.fetch_add(1, Relaxed);
                 self.count.discord.fetch_add(1, Relaxed);
-                desktop.origin_connections[usize::from(p.host == "gateway.discord.gg")]
-                    .fetch_add(1, Relaxed);
+                desktop.origin_connections[usize::from(gateway)].fetch_add(1, Relaxed);
                 self.session
-                    .relay_trial(client, remote, p, &self.count.failed)
+                    .relay_trial(client, remote, p, &self.count.failed, eligible && gateway)
                     .await;
                 return Ok(());
             }
@@ -283,7 +325,7 @@ impl Gateway {
                 match decision {
                     crate::media_engine::Decision::Relay => {
                         self.session
-                            .relay_trial(client, remote, p, &self.count.failed)
+                            .relay_trial(client, remote, p, &self.count.failed, false)
                             .await
                     }
                     crate::media_engine::Decision::Engine(_) => {
@@ -371,7 +413,7 @@ impl Gateway {
                     let hint = self.order_uplink(p, &mut peers).await;
                     if let Some(SocketAddr::V4(peer)) = peers.first() {
                         dest = *peer;
-                        preferred = hint;
+                        preferred = hint.map(Preference::Ranked);
                         if crate::adaptive::discord_asset(p) {
                             backup = crate::tcp_open::media_backup(original, &peers);
                         }
@@ -408,7 +450,7 @@ impl Gateway {
                     return Err(io::Error::other("Expected ordinary media relay"));
                 }
                 self.session
-                    .relay_trial(client, remote, &p, &self.count.failed)
+                    .relay_trial(client, remote, &p, &self.count.failed, false)
                     .await;
                 return Ok(());
             }

@@ -41,8 +41,29 @@ impl DiscordOrigins {
         original: SocketAddrV4,
         fresh: &[SocketAddrV4],
     ) -> Option<Vec<SocketAddr>> {
-        (self.login.len() > 1 && self.login == fresh && self.login.binary_search(&original).is_ok())
-            .then(|| self.login.iter().copied().map(SocketAddr::V4).collect())
+        Self::candidates(&self.login, original, fresh)
+    }
+
+    #[cfg(not(test))]
+    pub(crate) fn pinned_gateway(&self) -> Vec<SocketAddr> {
+        self.gateway.iter().copied().map(SocketAddr::V4).collect()
+    }
+
+    pub(crate) fn gateway_candidates(
+        &self,
+        original: SocketAddrV4,
+        fresh: &[SocketAddrV4],
+    ) -> Option<Vec<SocketAddr>> {
+        Self::candidates(&self.gateway, original, fresh)
+    }
+
+    fn candidates(
+        pinned: &[SocketAddrV4],
+        original: SocketAddrV4,
+        fresh: &[SocketAddrV4],
+    ) -> Option<Vec<SocketAddr>> {
+        (pinned.len() > 1 && pinned == fresh && pinned.binary_search(&original).is_ok())
+            .then(|| pinned.iter().copied().map(SocketAddr::V4).collect())
     }
 
     pub(crate) fn routes(&self, media: &[Endpoint]) -> io::Result<Vec<SocketAddrV4>> {
@@ -71,6 +92,20 @@ mod tests {
 
     fn peer(n: u8) -> SocketAddrV4 {
         SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, n), 443)
+    }
+
+    #[test]
+    fn gateway_recovery_cannot_borrow_the_login_set_even_on_a_shared_address() {
+        let (a, b, c) = (peer(1), peer(2), peer(3));
+        let origins = DiscordOrigins::new(vec![a, b], vec![a, c]).unwrap();
+        assert_eq!(
+            origins.gateway_candidates(a, &[a, c]),
+            Some(vec![a.into(), c.into()])
+        );
+        assert!(origins.gateway_candidates(a, &[a, b]).is_none());
+        assert!(origins.gateway_candidates(a, &[a]).is_none());
+        assert!(origins.gateway_candidates(b, &[a, c]).is_none());
+        assert!(origins.login_candidates(a, &[a, c]).is_none());
     }
 
     #[test]

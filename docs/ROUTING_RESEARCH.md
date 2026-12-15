@@ -1,5 +1,28 @@
 # Routing Research Notes
 
+<a id="x64-gateway-reopen"></a>
+## Windows · A new gateway open after a stalled reply, December 16
+
+[Login preference CI](https://github.com/aiwaki/slipstream/actions/runs/49640071161)
+passed. In [78](#x64-discord-login-choice), a failed gateway address
+could be selected again on a fresh connection. The 90 s session now
+checks for a confirmed demotion and only considers other members of
+the same current gateway answer. The trial never opens a new application
+connection on the client's behalf.
+
+**79.** Without zapret or Geph, SHA-256
+`677cec507f6e604bf6fe33d35257ebfe83272c7ea9ecd3f226ae006ffb1b3589`
+verified 27 media files and four origin controls again. Both catalogs
+decoded to 136,481 bytes, three login opens changed peer. One of 31
+local connections failed. The gateway paused at 21,690 encrypted bytes
+(20,266 complete) and the client logged CLOSED 1006 at 01:34:43.
+No further gateway attempt before cleanup at 01:35:24. The next
+connection started at 01:35:43. Zero changes and zero fallbacks.
+The result remains a failure. Routes and settings matched, files
+removed. Four targeted tests on Windows passed including a timed
+loopback relay. See `continuity/compare-origins79.log`,
+`gateway79.log` and `cleanup-origins79.log`.
+
 <a id="x64-discord-login-choice"></a>
 ## Windows · Discord catalog by address, December 16
 

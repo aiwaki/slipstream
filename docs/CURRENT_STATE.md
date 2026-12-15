@@ -2,16 +2,15 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[Windows CI 954ab87f5](https://github.com/aiwaki/slipstream/actions/runs/49637613113)
-passed. [Physical 75–76](ROUTING_RESEARCH.md#x64-discord-login-choice)
-confirmed the catalog stalled after 23,217 bytes. Only one of five
-independent IPv4 transfers returned complete JSON. Physical 77 passed
-both catalog responses, all 27 media files, both refreshes, relay
-health and teardown. All three preferences matched the original.
-Physical 78 with the post-DNS guard changed peer on all three
-discord.com opens. All files and both catalogs passed again. The
-gateway stalled inside a record at 23,651 bytes. Next check how a
-fresh client connection recovers after a gateway stall. Do not replay.
+[Windows CI c9c053562](https://github.com/aiwaki/slipstream/actions/runs/49640071161)
+passed. [Physical 77–79](ROUTING_RESEARCH.md#x64-discord-login-choice)
+delivered the 27 media files, discovery and both complete catalogs in
+three runs without zapret or Geph. Login switched peer on all three
+opens in both 78 and 79. Gateway stalled inside a record in both.
+[79](ROUTING_RESEARCH.md#x64-gateway-reopen) ended before the next
+natural reconnect. In 80 align the private 90 s trial with the
+client's own reconnect. Check the recovery counters and READY
+or RESUMED separately. Keep the initial failure in the result.
 No changes to the installed preview.
 [73–74](ROUTING_RESEARCH.md#x64-discord-catalog) documented READY for
 83 s and two complete Browser Preview catalog responses. The installed UI,

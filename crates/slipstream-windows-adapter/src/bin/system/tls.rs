@@ -214,11 +214,12 @@ impl Replay {
         None
     }
 
-    // A shared address or an outer ECH name cannot change a login peer.
+    // A shared address or an outer ECH name cannot change an application peer.
     #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
-    pub(super) fn visible_login(&self) -> bool {
-        self.desktop_identity()
-            .is_some_and(|(name, ech)| !ech && name == "discord.com")
+    pub(super) fn visible_origin(&self, expected: &str) -> bool {
+        self.desktop_identity().is_some_and(|(name, ech)| {
+            !ech && matches!(expected, "discord.com" | "gateway.discord.gg") && name == expected
+        })
     }
 
     // Never attach a media counter to either application origin.

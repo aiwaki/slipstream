@@ -201,6 +201,13 @@ different actual peer. `fallback` counts successful original opens after
 a preferred dial failed. A successful repeat measures file delivery only.
 Check the desktop client and voice separately.
 
+For the gateway, compare `Discord gateway partial record deadlines`
+with `Discord gateway recovery`. Recovery affects only a later connection
+to the same stalled address. A changed count of zero is expected if the
+client never retries, picks another address itself or lacks a usable
+alternative. A successful new TCP connection does not imply READY.
+The initial timeout must still count as a failure for the overall test.
+
 If Wintun removal times out, preserve the adapter, route and address
 presence flags. The index lookup is diagnostic. A later empty table
 does not show which record survived the deadline. Never remove other
