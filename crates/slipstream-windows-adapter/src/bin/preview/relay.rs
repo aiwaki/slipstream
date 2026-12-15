@@ -694,9 +694,12 @@ impl Session {
                         }
                     } else if !p.upload_failed
                         && after > before
-                        && p.hint_id.is_some()
+                        && before >= PROGRESS
                         && discord_asset(policy)
                     {
+                        // This stream may have crossed the threshold while
+                        // another owner still held the preference. It needs
+                        // fresh progress, but no prior hint of its own.
                         let changes = current_changes();
                         if let Some(peer) = peer.filter(|_| changes != seen_changes) {
                             seen_changes = changes;

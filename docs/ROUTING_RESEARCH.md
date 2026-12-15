@@ -15,6 +15,15 @@ independently of a strategy switch. A partial record cannot restore a hint.
 Tests on both media names cover ownership before and after the first failure,
 the one-ticket limit, expiry and failed peers. No second request is issued.
 
+[Windows x64 at 667f01d41](https://github.com/aiwaki/slipstream/actions/runs/49616771705)
+passed 103 browser and 150 system tests, 14 ignored, plus both cleanup
+checks. A further local test moved A's first 256 KiB crossing between
+the failures of C and B. B still held the slot, so A never had an ID.
+Requiring an earlier ID silently disqualified A after B failed. The relay
+now checks the complete byte count before the next record, retaining the
+same vacancy and ticket checks. See `late-threshold-red.log` and
+`late-threshold-green.log`. Both arrival orders passed locally.
+
 A separate test reproduced an extra retry when a client reset after 16 full
 16 KiB records. A reset without upstream EOF no longer renews the retry or
 expiry. A confirmed upstream failure still takes precedence. Browser Preview

@@ -3,8 +3,10 @@
 ## Windows — System Preview 0.1.8 candidate, December 15
 
 [Parallel downloads and resets](ROUTING_RESEARCH.md#x64-media-late-owner)
-reproduced on loopback and fixed in the ordinary relay. Local checks passed
-96 browser and 144 system tests. Native run and physical retest pending.
+reproduced on loopback. [667f01d41](https://github.com/aiwaki/slipstream/actions/runs/49616771705)
+passed 103 browser and 150 system tests on Windows x64, 14 ignored.
+Follow-up for the later 256 KiB crossing passed 36 focused local tests.
+Native follow-up and physical retest pending.
 
 [Windows x64, d77a29f1c](https://github.com/aiwaki/slipstream/actions/runs/49614142133)
 passed 150 system and 99 browser tests (14 ignored), Wave assertions

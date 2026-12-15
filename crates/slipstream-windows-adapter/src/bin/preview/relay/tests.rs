@@ -1885,16 +1885,23 @@ async fn media_surviving_download_reclaims_a_hint_after_two_truncations() {
     check_parallel_media_recovery(Withdrawal::LateTruncation).await;
 }
 
+#[tokio::test]
+async fn media_surviving_download_first_reaches_threshold_between_failures() {
+    check_parallel_media_recovery(Withdrawal::LateProgress).await;
+}
+
 #[derive(PartialEq)]
 enum Withdrawal {
     Truncated,
     OpenFailed,
     LateTruncation,
+    LateProgress,
 }
 
 async fn check_parallel_media_recovery(withdrawal: Withdrawal) {
     let open_failed = withdrawal == Withdrawal::OpenFailed;
-    let late = withdrawal == Withdrawal::LateTruncation;
+    let delayed = withdrawal == Withdrawal::LateProgress;
+    let late = delayed || withdrawal == Withdrawal::LateTruncation;
     let s = session();
     let policy = s.classify("cdn.discordapp.com").unwrap();
     let (mut client, inbound) = tokio::io::duplex(8192);
@@ -1929,11 +1936,17 @@ async fn check_parallel_media_recovery(withdrawal: Withdrawal) {
                 server.read_exact(&mut [0; 115]).await.unwrap();
                 server_b.read_exact(&mut [0; 115]).await.unwrap();
                 let mut first = vec![0; prefix.len()];
-                tokio::try_join!(server.write_all(&prefix), client.read_exact(&mut first)).unwrap();
-                assert_eq!(first, prefix);
-                let (selected, original) = rank();
-                assert_eq!(selected, a);
-                assert!(original.is_some());
+                let original = if delayed {
+                    None
+                } else {
+                    tokio::try_join!(server.write_all(&prefix), client.read_exact(&mut first))
+                        .unwrap();
+                    assert_eq!(first, prefix);
+                    let (selected, original) = rank();
+                    assert_eq!(selected, a);
+                    assert!(original.is_some());
+                    original
+                };
                 tokio::try_join!(server_b.write_all(&prefix), second.read_exact(&mut first))
                     .unwrap();
                 let (selected, hint) = rank();
@@ -1955,6 +1968,14 @@ async fn check_parallel_media_recovery(withdrawal: Withdrawal) {
                         third.read_to_end(&mut Vec::new()).await.unwrap();
                     });
                     assert_eq!(s.stats.lock().unwrap().switches, 1);
+                    if delayed {
+                        // A now crosses 256 KiB on the previous ticket.
+                        // B still owns the slot, so A has never had a hint.
+                        tokio::try_join!(server.write_all(&prefix), client.read_exact(&mut first))
+                            .unwrap();
+                        assert_eq!(first, prefix);
+                        assert_eq!(rank(), (b, hint));
+                    }
                     // A sees this change before B fails. A must be notified
                     // again when the old owner actually vacates the slot.
                     server.write_all(&record).await.unwrap();
