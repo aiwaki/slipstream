@@ -2,17 +2,26 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[Disposable measurements](ROUTING_RESEARCH.md#x64-disposable-probe)
-now release failed or cancelled probes consistently. Loopback and 62
-local engine tests passed. Native Windows verification pending.
-
 [Physical Windows x64, 103–105](ROUTING_RESEARCH.md#x64-media-visible-names).
 Same system binary, no zapret, Geph routing or address pins. Browser
-Preview twice rendered 58/58 images in two profiles with four verified
-animations. Ordinary Edge repeated 102, 26/58, mirror only. 14 unmatched
-outer ECH connections reset before a reply. 105 removed the adapter
-and verified routes, then SSH reset. Recheck the settings and remove
-only the verified trial folder on reconnect.
+Preview twice rendered 58/58 images with four verified animations per
+trial. Ordinary Edge repeated 102, 26/58, mirror only. 14 unmatched
+outer ECH connections reset without delivering a reply. 105 restored
+routes. After SSH recovered the settings digest matched, verified
+files were removed and the independent post-check was clean.
+
+[CI 71ab45948](https://github.com/aiwaki/slipstream/actions/runs/49665138558)
+passed 114 browser, 13 session and 183 system tests, both driver
+cleanup paths and offline gallery checks. [Disposable measurements](ROUTING_RESEARCH.md#x64-disposable-probe)
+now release incomplete transfers consistently. Physical x64 passed
+18 loopback tests including UDP and cancellation. No live route trial
+with this later binary yet. The ordinary installer is unchanged.
+
+Next, distinguish browser-visible names from client traffic without
+inferring a hidden destination from an IP. Compare only verified
+per-origin delivery. Do not repeat 105 on unchanged settings.
+Keep the installed Discord UI check separate from public galleries.
+Leave any account prompts to the user.
 
 [Delivery sockets](ROUTING_RESEARCH.md#x64-media-socket-options)
 now request the selection timeout. Read back four seconds on loopback
@@ -95,7 +104,7 @@ The newer build isolates ordinary decisions and fixes a TCP upload tail.
 SSH was restarted once after reboot. Startup type remains manual.
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
-[Latest adaptive trial](ROUTING_RESEARCH.md#x64-forward-outcomes).
+[Earlier adaptive trial](ROUTING_RESEARCH.md#x64-forward-outcomes).
 [3992dc5d6](https://github.com/aiwaki/slipstream/actions/runs/49409540060)
 passed 147 Windows system and 97 browser tests plus both driver cleanups.
 [Hosted Windows](https://github.com/aiwaki/slipstream/actions/runs/49409663170)

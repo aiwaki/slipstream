@@ -6,8 +6,8 @@
 The ordinary measurement already requested an immediate socket close on
 failure. The engine kept its exclusive reservation until the observer
 and owner finished, then dropped it normally even for an incomplete
-response. The peer could still wait for a normal close during the next
-idle check. Share the guard on this existing handle. Keep verified
+response. Windows could still be waiting for the peer to close during the
+next idle check. Share the guard on this existing handle. Keep verified
 responses on normal TCP shutdown. No change to client sockets, route
 selection, proof lifetime, cancellation or the priority of cleanup errors.
 
@@ -18,6 +18,16 @@ The local engine suite passed 62 tests and the x64 Windows binary passed
 Clippy. See `continuity/pending106{red,green}.log`, `engine106.log` and
 `cross106.log`. This is a socket test. It does not explain the down
 interface row in 98, SSH loss in 105 or the unmatched TLS connections.
+
+[Native Windows CI](https://github.com/aiwaki/slipstream/actions/runs/49665138558)
+on `71ab45948` passed the new test, both teardown paths and all
+three test groups (114 browser, 13 session, 183 system, 16 browser
+tests ignored). On the physical PC, `pendingpc106.log` covers this
+test and 17 UDP and adapter tests, all successful. The test binary
+was removed. No live call, stream, route or driver change for this
+check. The later x64 system build has SHA-256
+`74ba1ce445a4372f0629d379822c91e5c44387a4203a6efbbf22e8d79d43efc5`.
+It has not been installed or qualified for normal startup.
 
 <a id="x64-media-socket-options"></a>
 ## Windows · Use the same media socket settings in tests and delivery
@@ -84,7 +94,7 @@ The independent Wintun unload experiment in 100–102 is absent here.
 |---|---|---|---|---|---|
 | 103 | Browser Preview, six seconds apart | 32/32 | 26/26 | 28 | 0 |
 | 104 | Same with per-image assertions | 32/32 | 26/26 | 28 | 0 |
-| 105 | Ordinary Edge, two concurrent profiles | 0/32 | 26/26 | 14 | 14 resets before any reply |
+| 105 | Ordinary Edge, two concurrent profiles | 0/32 | 26/26 | 14 | 14 resets before delivery to the client |
 
 104 used Browser Preview test SHA-256
 `6bcf0aad0bd583090e70b02e8ea3ac91be01a14f3013a276db97c77054c4b2e7`.
@@ -99,7 +109,11 @@ connections used the system media path. No relay errors. Both 103 and
 thumbnails pending on the CDN. Both animation requests there timed out.
 The admitted CDN sockets delivered zero bytes, the mirror 1,161,612.
 Adapter removal and original routes passed. SSH reset on the separate
-post-check. The final settings and temporary files still need verification.
+post-check, then recovered. At 03:41:55 the settings digest matched
+and all seven files matched before deletion. At 03:42:20 no test
+profile, adapter, route, IP, process, driver stage or test folder remained.
+No repeat trial. Offline, the same PC reproduced a false positive with
+a non-blob animation source and rejected it after the PowerShell fix.
 
 The different clients and timing matter. These counts do not establish
 the inner names or prove why the earlier 24 KB transfers stopped.
@@ -109,7 +123,8 @@ Neither client demonstrates rendering inside the installed Discord app.
 
 Local `continuity/` receipts include `compare-origins{103,104,105}.log`,
 `gallery104{red,green}.log`, `post{103,104}.log` and
-`cleanup-origins{103,104,105}.log`.
+`cleanup-origins{103,104,105}.log`. The follow-up receipts are
+`late-cleanup105.log`, `post105.log` and `off106{red,green}.log`.
 
 <a id="x64-edge-image-state"></a>
 ## Windows · Distinguish incomplete transfers and missing images
