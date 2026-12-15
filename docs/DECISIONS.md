@@ -33,6 +33,30 @@ adapter and a complete JSON document containing the public Wave sticker.
 Count these two additional origin requests separately from the media
 minimum. Neither this control nor discovery uses account data.
 
+<a id="windows-cold-session-edge"></a>
+### 2026-12-16 — Render public media across the session refresh on Windows
+
+Optional `-SessionEdge` in the private `-BothSites -WindowsCurl
+-DiscordApplication -DiscordSession` check adds two independent cold
+Edge profiles. Require the first gallery to finish before 40 seconds
+and the second to start at least 40 seconds after readiness and
+27 seconds after the first finished. The second profile runs before
+the repeated native downloads so that it can trigger a fresh selection.
+The 90-second owner deadline does not move. Require both galleries,
+both hashes on each animation, the original native checks and fresh
+proofs for both sites.
+
+Only with `-SessionEdge` may this combined check also use
+`-PinCurrentAnswer`. Check the original two preferences against their
+own current answers before each Edge launch. Only disposable profiles
+receive these per-name rules. Curl and the installed client use their
+ordinary resolution. Count seven animations per site across the session
+and at least two on each preferred peer in the pinned comparison.
+Connection and byte counters cover all callers and cannot attribute
+a particular download to Edge. Keep the separate two-profile test for
+isolated browser measurements. A browser result does not certify
+Discord's own UI, a call or video. See [physical evidence](ROUTING_RESEARCH.md#x64-cold-session-edge).
+
 ### 2026-12-16 — Login preference in the 90-second trial
 
 [The catalog checks](ROUTING_RESEARCH.md#x64-discord-login-choice)

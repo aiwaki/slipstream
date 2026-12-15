@@ -3,7 +3,7 @@
 param(
     [switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles,
     [switch]$WindowsCurl, [switch]$WindowsGallery, [switch]$PreviewGallery, [string]$ExpectedPreviewSha256,
-    [switch]$RepeatPreview, [switch]$DiscordApplication, [switch]$DiscordSession
+    [switch]$RepeatPreview, [switch]$DiscordApplication, [switch]$DiscordSession, [switch]$SessionEdge
 )
 $ErrorActionPreference = 'Stop'
 
@@ -11,8 +11,9 @@ function Get-AdaptiveProfileCount {
     param(
         [switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles,
         [switch]$WindowsCurl, [switch]$WindowsGallery, [switch]$PreviewGallery, [string]$ExpectedPreviewSha256,
-        [switch]$RepeatPreview, [switch]$DiscordApplication, [switch]$DiscordSession
+        [switch]$RepeatPreview, [switch]$DiscordApplication, [switch]$DiscordSession, [switch]$SessionEdge
     )
+    if ($SessionEdge -and !$DiscordSession) { throw 'Use -SessionEdge only with -DiscordSession.' }
     if ($DiscordSession -and (!$BothSites -or !$WindowsCurl -or !$DiscordApplication)) {
         throw 'Use -DiscordSession only with -BothSites -WindowsCurl -DiscordApplication.'
     }
@@ -35,10 +36,11 @@ function Get-AdaptiveProfileCount {
     if ($WindowsGallery -and (!$BothSites -or $PinCurrentAnswer -or $TwoProfiles -or $WindowsCurl)) {
         throw 'Use -WindowsGallery only with -BothSites and ordinary Windows DNS.'
     }
-    if ($WindowsCurl -and (!$BothSites -or $PinCurrentAnswer -or $TwoProfiles -or $MediaMirror)) {
+    if ($WindowsCurl -and (!$BothSites -or ($PinCurrentAnswer -and !$SessionEdge) -or $TwoProfiles -or $MediaMirror)) {
         throw 'Use -WindowsCurl only with -BothSites and ordinary Windows DNS.'
     }
     # Every round or cold profile requires one full animation per site.
+    if ($SessionEdge) { return 7 } # Five native pairs and one pair per clean profile.
     if ($DiscordSession) { return 5 } # Two more pairs after the first proofs expire.
     if ($DiscordApplication) { return 3 } # One parallel gallery and two sequential pairs.
     if ($TwoProfiles -or $WindowsCurl -or $RepeatPreview) { return 2 }
@@ -49,7 +51,8 @@ $exe = Get-Item -LiteralPath '.\slipstream-windows-system.exe'
 if ($WindowsCurl -or $WindowsGallery) {
     $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
     if (!(Test-Path -LiteralPath $curl -PathType Leaf)) { throw 'Windows curl is missing.' }
-} elseif (!$PreviewGallery) {
+}
+if ($SessionEdge -or !($WindowsCurl -or $WindowsGallery -or $PreviewGallery)) {
     $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
     if (!(Test-Path -LiteralPath $edge -PathType Leaf)) { throw 'Microsoft Edge is missing.' }
 }
@@ -405,11 +408,27 @@ function Invoke-DiscordCatalog {
 }
 
 function Invoke-DiscordSessionRepeat {
-    param($Owner, $SinceReady)
+    param($Owner, $SinceReady, [scriptblock]$Gallery)
+    $repeatAt = 40000
+    if ($Gallery -and !$Owner.HasExited) {
+        if ($SinceReady.ElapsedMilliseconds -ge 40000) { throw 'First Edge gallery started too late.' }
+        & $Gallery 'first'
+        $finished = [int]$SinceReady.ElapsedMilliseconds
+        if ($finished -ge 40000) { throw 'First Edge gallery finished too late.' }
+        # A late first render must not put the two profiles back-to-back.
+        # Offer the second cold profile the first request after the 26 s
+        # refresh threshold, before the second round of native downloads.
+        $repeatAt = [Math]::Max(40000, $finished + 27000)
+        Write-Host "Edge first complete at $finished ms, repeat due at $repeatAt ms"
+    }
     while (!$Owner.HasExited) {
-        $delay = 40000 - [int]$SinceReady.ElapsedMilliseconds
+        $delay = $repeatAt - [int]$SinceReady.ElapsedMilliseconds
         if ($delay -le 0) {
             Write-Host "Discord session repeat at $($SinceReady.ElapsedMilliseconds) ms after readiness"
+            if ($Gallery) {
+                & $Gallery 'late'
+                if ($Owner.HasExited) { break }
+            }
             Invoke-OrdinaryWindows $Owner
             return
         }
@@ -419,7 +438,8 @@ function Invoke-DiscordSessionRepeat {
 }
 
 function Assert-WindowsCurlOwner {
-    param([string]$Report, [string]$Diagnostics, [switch]$DiscordApplication, [switch]$DiscordSession)
+    param([string]$Report, [string]$Diagnostics, [switch]$DiscordApplication, [switch]$DiscordSession, [switch]$SessionEdge)
+    if ($SessionEdge -and !$DiscordSession) { throw 'Edge comparison requires the session.' }
     if ($DiscordSession -and !$DiscordApplication) { throw 'Discord session requires both application origins.' }
     if (!$DiscordApplication) {
         if ($Report -cne 'Adaptive desktop TCP 6 local 6 Discord 6 Geph 0 relay errors 0') {
@@ -445,6 +465,10 @@ function Assert-WindowsCurlOwner {
         }
         if ($discordTotal -lt (12 + $ordinary)) {
             throw 'Expected at least twelve independent media connections in addition to both origins.'
+        }
+        # A cold profile may reuse one HTTP/2 connection across names.
+        if ($SessionEdge -and $discordTotal -lt (14 + $ordinary)) {
+            throw 'Expected two more media connections for the cold Edge profiles.'
         }
         $fresh = @($Diagnostics -split '\r?\n' | Where-Object { $_ -clike 'Discord session fresh proofs*' })
         if ($fresh.Count -ne 1 -or $fresh[0] -cnotmatch '\ADiscord session fresh proofs CDN [1-9][0-9]* Mirror [1-9][0-9]*\z') {
@@ -616,7 +640,7 @@ function Test-SiteDom([string]$Dom, [int]$AvatarCount, [string]$Site = '') {
         $proof -ceq 'verified' -and $frames -ceq 'verified-25')
 }
 
-function Invoke-AdaptiveEdge([string]$Peer, [Diagnostics.Process]$Owner, [string[]]$Preferred, [hashtable]$Winners) {
+function Invoke-AdaptiveEdge([string]$Peer, [Diagnostics.Process]$Owner, [string[]]$Preferred, [hashtable]$Winners, [int]$Profiles) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     if ($BothSites) {
         $first = [Net.Dns]::GetHostAddressesAsync($cdn)
@@ -653,7 +677,7 @@ function Invoke-AdaptiveEdge([string]$Peer, [Diagnostics.Process]$Owner, [string
         # Launch both cold profiles before waiting for either. DNS, browser
         # startup and output collection must fit the owner's 26-second window.
         $deadline = [Math]::Min(25000, 22000 + [int]$clock.ElapsedMilliseconds)
-        for ($index = 1; $index -le $profileCount; $index++) {
+        for ($index = 1; $index -le $Profiles; $index++) {
             Write-Host "Edge DNS pin $([bool]$PinCurrentAnswer)"
             $arguments = @("--user-data-dir=""$root\profile-$index""") + $options
             $start = [Diagnostics.ProcessStartInfo]::new($edge, ($arguments -join ' '))
@@ -772,12 +796,19 @@ try {
                 Invoke-WindowsGallery $client
                 if ($DiscordSession) {
                     Invoke-DiscordCatalog $client compressed
-                    Invoke-DiscordSessionRepeat $client $sinceReady
+                    $gallery = if ($SessionEdge) {
+                        {
+                            param($phase)
+                            Write-Host "Edge session $phase at $($sinceReady.ElapsedMilliseconds) ms"
+                            Invoke-AdaptiveEdge $peer $client $preferred $winners 1
+                        }
+                    }
+                    Invoke-DiscordSessionRepeat $client $sinceReady $gallery
                     Invoke-DiscordCatalog $client identity
                 }
             }
         } else {
-            Invoke-AdaptiveEdge $peer $client $preferred $winners
+            Invoke-AdaptiveEdge $peer $client $preferred $winners $profileCount
         }
     } catch {
         Write-Host "Adaptive desktop smoke failed. $($_.Exception.Message)"
@@ -809,7 +840,7 @@ try {
             throw 'Unexpected adaptive desktop connection counts.'
         }
         if ($WindowsCurl) {
-            Assert-WindowsCurlOwner $reports[0] $errors.Result -DiscordApplication:$DiscordApplication -DiscordSession:$DiscordSession
+            Assert-WindowsCurlOwner $reports[0] $errors.Result -DiscordApplication:$DiscordApplication -DiscordSession:$DiscordSession -SessionEdge:$SessionEdge
         }
         if ($PreviewGallery -and $null -ne $previewConnections) {
             Assert-PreviewOwner $previewConnections $reports[0]
@@ -827,7 +858,12 @@ try {
                     throw "Missing or insufficient adaptive desktop delivery for $site."
                 }
             }
-            if ($PinCurrentAnswer) { Assert-PreferredDelivery $lines $winners $minimum }
+            if ($PinCurrentAnswer) {
+                # Only Edge receives pins. Curl can independently pick the same
+                # addresses, so these are session totals, never process attribution.
+                $pinnedMinimum = if ($SessionEdge) { 2 * 471047 } else { $minimum }
+                Assert-PreferredDelivery $lines $winners $pinnedMinimum
+            }
         }
     }
 } finally {

@@ -305,6 +305,7 @@ impl Tun {
         }
         // Even when a row was modified externally or an IP Helper call
         // fails, always end our session and release our creation handle.
+        let index = self.interface.as_ref().map(|iface| iface.index);
         let rows = self
             .interface
             .take()
@@ -316,7 +317,7 @@ impl Tun {
         unsafe { (self.api.close)(self.adapter) };
         self.adapter = ptr::null_mut();
         if unsafe { self.luid.Value } != 0 {
-            if let Err(removal) = interface::wait_for_removal(self.luid) {
+            if let Err(removal) = interface::wait_for_removal(self.luid, index) {
                 return Err(match rows {
                     Ok(()) => removal,
                     Err(routes) => {

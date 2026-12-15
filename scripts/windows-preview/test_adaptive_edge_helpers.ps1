@@ -36,9 +36,14 @@ if ((Get-AdaptiveProfileCount) -ne 1 -or
     (Get-AdaptiveProfileCount -BothSites -WindowsGallery) -ne 1 -or
     (Get-AdaptiveProfileCount -BothSites -WindowsCurl) -ne 2 -or
     (Get-AdaptiveProfileCount -BothSites -WindowsCurl -DiscordApplication) -ne 3 -or
-    (Get-AdaptiveProfileCount -BothSites -WindowsCurl -DiscordApplication -DiscordSession) -ne 5) {
+    (Get-AdaptiveProfileCount -BothSites -WindowsCurl -DiscordApplication -DiscordSession) -ne 5 -or
+    (Get-AdaptiveProfileCount -BothSites -WindowsCurl -DiscordApplication -DiscordSession -SessionEdge) -ne 7 -or
+    (Get-AdaptiveProfileCount -BothSites -WindowsCurl -DiscordApplication -DiscordSession -SessionEdge -PinCurrentAnswer) -ne 7) {
     throw 'Wrong delivery threshold multiplier.'
 }
+Assert-Rejected { Get-AdaptiveProfileCount -BothSites -WindowsCurl -DiscordApplication -SessionEdge } 'Use -SessionEdge*'
+Assert-Rejected { Get-AdaptiveProfileCount -BothSites -WindowsCurl -DiscordApplication -DiscordSession -PinCurrentAnswer } 'Use -WindowsCurl*'
+Assert-Rejected { Get-AdaptiveProfileCount -BothSites -WindowsCurl -DiscordApplication -DiscordSession -SessionEdge -TwoProfiles } 'Use -WindowsCurl*'
 Assert-Rejected { Get-AdaptiveProfileCount -TwoProfiles } '-TwoProfiles requires*'
 Assert-Rejected { Get-AdaptiveProfileCount -WindowsCurl } 'Use -WindowsCurl*'
 Assert-Rejected { Get-AdaptiveProfileCount -BothSites -WindowsCurl -TwoProfiles } 'Use -WindowsCurl*'
@@ -113,6 +118,8 @@ Assert-WindowsCurlOwner 'Adaptive desktop TCP 20 local 17 Discord 17 Geph 0 rela
     "$fresh`nDiscord ordinary connections login 3 gateway 2" @sessionArgs
 Assert-Rejected { Assert-WindowsCurlOwner $sixteen "$fresh`nDiscord ordinary connections login 2 gateway 2" @sessionArgs } 'Expected discovery and two catalog*'
 Assert-Rejected { Assert-WindowsCurlOwner $sixteen "$fresh`nDiscord ordinary connections login 3 gateway 2" @sessionArgs } 'Expected at least twelve*'
+Assert-WindowsCurlOwner $eight.Replace('8','18') "$sessionOrigins`n$fresh" @sessionArgs -SessionEdge
+Assert-Rejected { Assert-WindowsCurlOwner $eight.Replace('8','17') "$sessionOrigins`n$fresh" @sessionArgs -SessionEdge } 'Expected two more*'
 Assert-Rejected { Assert-WindowsCurlOwner $sixteen $fresh @sessionArgs } 'Expected one Discord origin*'
 foreach ($bad in '', "$fresh`n$fresh", $fresh.Replace('CDN 1','CDN 0'), $fresh.Replace('Mirror 2','Mirror 0'),
     $fresh.Replace('CDN 1','CDN -1'), "$fresh extra") {
@@ -250,6 +257,45 @@ foreach ($failure in 'before','pause') {
     $model = New-TestOwner $failure
     Assert-Rejected { Invoke-DiscordSessionRepeat $model $model 6>$null } 'Discord session exited*'
     if ($model.Steps -contains 'repeat') { throw 'Session repeated after owner exit.' }
+}
+$gallery = { param($phase) $model.Steps += $phase }
+$model = New-TestOwner ''
+$model.ElapsedMilliseconds = 13000
+Invoke-DiscordSessionRepeat $model $model $gallery 6>$null
+if (($model.Steps -join ',') -cne 'first,wait 27000,late,repeat') { throw 'Expected a cold gallery on each side of the refresh.' }
+$model = New-TestOwner ''
+$model.ElapsedMilliseconds = 13000
+Invoke-DiscordSessionRepeat $model $model {
+    param($phase)
+    $model.Steps += $phase
+    if ($phase -eq 'first') { $model.ElapsedMilliseconds = 21000 }
+} 6>$null
+if ($model.ElapsedMilliseconds -ne 48000 -or ($model.Steps -join ',') -cne 'first,wait 27000,late,repeat') {
+    throw 'A slower first gallery must still have a full refresh interval.'
+}
+$model = New-TestOwner ''
+$model.ElapsedMilliseconds = 40000
+Assert-Rejected { Invoke-DiscordSessionRepeat $model $model $gallery 6>$null } 'First Edge gallery*'
+$model = New-TestOwner ''
+$model.ElapsedMilliseconds = 13000
+Assert-Rejected { Invoke-DiscordSessionRepeat $model $model { throw 'Gallery failed.' } 6>$null } 'Gallery failed*'
+if ($model.Steps -contains 'repeat') { throw 'Unexpected repeat after failed gallery.' }
+$model = New-TestOwner ''
+$model.ElapsedMilliseconds = 13000
+Assert-Rejected {
+    Invoke-DiscordSessionRepeat $model $model { $model.ElapsedMilliseconds = 40000 } 6>$null
+} 'First Edge gallery finished too late*'
+foreach ($boundary in 'first', 'late') {
+    $model = New-TestOwner ''
+    $model.ElapsedMilliseconds = 13000
+    Assert-Rejected {
+        Invoke-DiscordSessionRepeat $model $model {
+            param($phase)
+            $model.Steps += $phase
+            if ($phase -eq $boundary) { $model.HasExited = $true }
+        } 6>$null
+    } 'Discord session exited*'
+    if ($model.Steps[-1] -ne $boundary) { throw 'Work continued after session owner exited.' }
 }
 'Offline Discord session checks passed.'
 

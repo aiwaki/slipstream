@@ -1,5 +1,56 @@
 # Routing Research Notes
 
+<a id="x64-cold-session-edge"></a>
+## Windows · Two cold galleries in the 90-second Discord session
+
+[Windows CI 756b0cacd](https://github.com/aiwaki/slipstream/actions/runs/49654055646)
+passed 114 browser, ten session and 174 system tests, including the
+[handoff regression](#x64-media-handoff), and both driver cleanup cases.
+The following physical trials added passive timeout diagnostics and
+two disposable Edge profiles to that source. No zapret or Geph routing.
+Executable SHA-256 `e4bee2fe70a73010e1ffa54626bded47dccf0e9774f90248bdd2b8a475798c7a`.
+
+**92, current answers pinned for Edge only.** Cold profiles started
+at +7,224 and +40,013 ms. Both decoded 3/3 avatars, 24/24 thumbnails
+and 2/2 full animations. All four APNG hashes and four 25-frame alpha
+hashes matched. The 27 native files and four origin checks also passed.
+One CDN and two mirror proofs refreshed. All 73 connections were local.
+68 exact media names, zero unmatched names. The aggregate encrypted
+byte totals (3,932,904 and 3,572,918) include native traffic and cannot
+certify a specific process.
+
+The installed client logged CONNECTED at 02:43:28 and CLOSED at
+02:44:24. No READY. One gateway reset after 21,710 complete bytes.
+The test failed. At teardown the adapter row remained for all 51
+observations, with the same index and no counter changes. Windows
+reported [OperStatus 2 and MediaConnectState 0](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/ns-netioapi-mib_if_row2)
+throughout (down, media state unknown). No remaining address or route.
+The subsequent independent check found no adapter or temporary profiles.
+
+**93, ordinary resolution, same executable and gallery.** Edge decoded
+13/13 from the mirror, including the full animation, and 0/16 from
+the CDN. The first gallery therefore failed. No second profile,
+late downloads or late catalog in this case. All 23 early native
+media downloads completed. The adapter recorded 30 exact media names.
+Seven connections with a different outer name and ECH reset before
+any response. This does not identify their hidden names or explain
+which individual resource failed. Keep these connections on the
+original peer. Another gateway connection reset independently after
+21,379 complete bytes. CONNECTED 02:46:56, CLOSED 02:47:29. No READY.
+Adapter and route cleanup passed. Zero remaining temporary profiles,
+routes, processes, driver stages or test folders after either trial.
+Both settings digests matched.
+
+The [follow-up timing check](DECISIONS.md#windows-cold-session-edge)
+also enforces at least 27 seconds from the **end** of the first gallery.
+Trial 92 measured the two start times only. An offline Windows test
+simulated a first gallery finishing at +21 seconds and checked that
+the next cannot start before +48 seconds. Five x64 cleanup tests cover
+the original removal rules, deadline and diagnostic counters. Local
+receipts in `continuity/` include `compare-origins{92,93}.log`,
+`gateway{92,93}.log`, `post{92,93}.log`, `teardown93.log`,
+`removalpc92.log` and `off94.log`.
+
 <a id="x64-gateway-controls"></a>
 ## Windows · Separating gateway progress from shared-address resets
 

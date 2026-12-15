@@ -8,7 +8,6 @@ use std::time::Duration;
 use std::{ptr, time::Instant};
 #[cfg(not(test))]
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND};
-use windows_sys::Win32::NetworkManagement::IpHelper::MIB_IPFORWARD_ROW2;
 #[cfg(not(test))]
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     ConvertInterfaceIndexToLuid, ConvertInterfaceLuidToIndex, CreateIpForwardEntry2,
@@ -18,6 +17,7 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
     InitializeUnicastIpAddressEntry, SetIpInterfaceEntry, MIB_IPINTERFACE_ROW,
     MIB_UNICASTIPADDRESS_ROW,
 };
+use windows_sys::Win32::NetworkManagement::IpHelper::{MIB_IF_ROW2, MIB_IPFORWARD_ROW2};
 use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
 use windows_sys::Win32::Networking::WinSock::{
     AF_INET, IN_ADDR, IN_ADDR_0, SOCKADDR_IN, SOCKADDR_INET,
@@ -129,17 +129,75 @@ fn removal_complete(
 
 const REMOVAL_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[derive(Default)]
+struct AdapterSamples {
+    count: u32,
+    index_match: Option<bool>,
+    first: (i32, i32),
+    last: (i32, i32),
+    first_bytes: (u64, u64),
+    bytes_changed: bool,
+}
+
+impl AdapterSamples {
+    // Only the LUID determines presence. Even an unexpected index must block success.
+    fn observe(&mut self, row: &MIB_IF_ROW2, luid: NET_LUID_LH, index: Option<u32>) -> bool {
+        if unsafe { row.InterfaceLuid.Value != luid.Value } {
+            return false;
+        }
+        self.last = (row.OperStatus, row.MediaConnectState);
+        let bytes = (row.InOctets, row.OutOctets);
+        if self.count == 0 {
+            self.first = self.last;
+            self.first_bytes = bytes;
+        }
+        self.index_match =
+            index.map(|i| self.index_match.unwrap_or(true) && row.InterfaceIndex == i);
+        self.bytes_changed |= bytes != self.first_bytes;
+        self.count += 1;
+        true
+    }
+
+    fn annotate_timeout(&self, error: io::Error) -> io::Error {
+        if self.count == 0 {
+            return error;
+        }
+        let index_match = match self.index_match {
+            Some(true) => "true",
+            Some(false) => "false",
+            None => "unknown",
+        };
+        io::Error::new(
+            error.kind(),
+            format!(
+                "{error} adapter_samples={} index_match={index_match} oper_status={}->{} \
+                 media_connect_state={}->{} bytes_changed={}",
+                self.count,
+                self.first.0,
+                self.last.0,
+                self.first.1,
+                self.last.1,
+                self.bytes_changed
+            ),
+        )
+    }
+}
+
 fn poll_removal(
     remaining: impl Fn() -> Duration,
-    mut snapshot: impl FnMut() -> io::Result<[bool; 3]>,
+    mut snapshot: impl FnMut(&mut AdapterSamples) -> io::Result<[bool; 3]>,
     lookup_status: impl Fn() -> u32,
     mut sleep: impl FnMut(Duration),
 ) -> io::Result<()> {
+    let mut samples = AdapterSamples::default();
     loop {
         // A table read can straddle the deadline. A pending row in a
         // pre-deadline snapshot must not become the final observation.
         let final_read = remaining().is_zero();
-        if removal_complete(snapshot()?, final_read, &lookup_status)? {
+        let present = snapshot(&mut samples)?;
+        if removal_complete(present, final_read, &lookup_status)
+            .map_err(|error| samples.annotate_timeout(error))?
+        {
             return Ok(());
         }
         let pause = remaining().min(Duration::from_millis(100));
@@ -150,19 +208,15 @@ fn poll_removal(
 }
 
 #[cfg(not(test))]
-pub(super) fn wait_for_removal(luid: NET_LUID_LH) -> io::Result<()> {
+pub(super) fn wait_for_removal(luid: NET_LUID_LH, index: Option<u32>) -> io::Result<()> {
     let deadline = Instant::now() + REMOVAL_TIMEOUT;
     poll_removal(
         || deadline.saturating_duration_since(Instant::now()),
-        || {
+        |samples| {
             // Check the final state independently. A successful delete request is
             // not proof that pending interface and route changes have settled.
-            let adapter = table_any!(
-                GetIfTable2(),
-                |row: &windows_sys::Win32::NetworkManagement::IpHelper::MIB_IF_ROW2| unsafe {
-                    row.InterfaceLuid.Value == luid.Value
-                }
-            );
+            let adapter = table_any!(GetIfTable2(), |row: &MIB_IF_ROW2| samples
+                .observe(row, luid, index));
             let routes = table_any!(
                 GetIpForwardTable2(AF_INET),
                 |row: &MIB_IPFORWARD_ROW2| unsafe { row.InterfaceLuid.Value == luid.Value }
@@ -500,6 +554,48 @@ mod tests {
     }
 
     #[test]
+    fn removal_timeout_reports_only_aggregate_samples_for_the_owned_luid() {
+        use std::cell::Cell;
+
+        for (index, moved, changed, expected) in [
+            (Some(4321), false, true, "true"),
+            (Some(4321), true, false, "false"),
+            (None, false, false, "unknown"),
+        ] {
+            let luid = NET_LUID_LH { Value: 987654 };
+            let left = Cell::new(Duration::from_millis(200));
+            let error = poll_removal(
+                || left.get(),
+                |samples| {
+                    let first = left.get().as_millis() == 200;
+                    // A transient index mismatch or change in bytes must survive the last read.
+                    let middle = left.get().as_millis() == 100;
+                    let row = MIB_IF_ROW2 {
+                        InterfaceLuid: luid,
+                        InterfaceIndex: if moved && middle { 7654 } else { 4321 },
+                        OperStatus: if first { 1 } else { 7 },
+                        MediaConnectState: if first { 1 } else { 2 },
+                        InOctets: 123456,
+                        OutOctets: if changed && middle { 456789 } else { 456788 },
+                        ..Default::default()
+                    };
+                    assert!(!samples.observe(&row, NET_LUID_LH { Value: 999999 }, index));
+                    Ok([samples.observe(&row, luid, index), false, false])
+                },
+                || 0,
+                |pause| left.set(left.get() - pause),
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+            assert_eq!(error.to_string(), format!(
+                "Wintun removal unconfirmed (adapter_present=true routes_present=false \
+                 address_present=false ConvertInterfaceLuidToIndex=0) adapter_samples=3 \
+                 index_match={expected} oper_status=1->7 media_connect_state=1->2 bytes_changed={changed}"
+            ));
+        }
+    }
+
+    #[test]
     fn removal_waits_for_adapter_row_through_the_five_second_deadline() {
         use std::cell::Cell;
 
@@ -511,7 +607,7 @@ mod tests {
             let mut reads = 0;
             let result = poll_removal(
                 || REMOVAL_TIMEOUT.saturating_sub(elapsed.get()),
-                || {
+                |_| {
                     reads += 1;
                     assert!(reads <= 51);
                     Ok([
@@ -553,7 +649,7 @@ mod tests {
             let mut reads = 0;
             let result = poll_removal(
                 || left.get(),
-                || {
+                |_| {
                     reads += 1;
                     left.set(Duration::ZERO);
                     Ok([reads == 1 || still_present, false, false])

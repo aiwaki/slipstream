@@ -2,25 +2,30 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[x64, 87–91](ROUTING_RESEARCH.md#x64-gateway-controls) without zapret
-or Geph. All five runs passed 27 public media transfers and four origin
-checks each. Discord reached READY in 89 for 77 seconds, with three
-other errors. No run passed overall. In 90 and 91 a fixed gateway
-stopped between records. Both ended with 139 unacknowledged bytes.
-The comparison socket setting did not fix this. Keep it out of the app.
+[92–93, physical x64](ROUTING_RESEARCH.md#x64-cold-session-edge).
+Same executable, no zapret or Geph. With the current per-name addresses
+pinned only in disposable Edge profiles, 58/58 images and all four
+animations passed. Ordinary Edge 13/29 in the first profile. CDN 0/16.
+Seven unmatched outer ECH sockets reset without reply. Neither desktop
+session reached READY. No residual adapter, driver stage, browser
+profile or route. 92 failed removal within five seconds despite a down
+row with unchanged counters. 93 verified cleanup in time.
 
-[Windows CI 633b06227](https://github.com/aiwaki/slipstream/actions/runs/49650855242)
-passed 296 tests and both driver cleanup cases. The later
-[media handoff correction](ROUTING_RESEARCH.md#x64-media-handoff)
-passed eight tests locally and on x64. It fixes a reproducible rejection
-after successful delivery at the 36 s boundary. Verify the new head
-separately. The installed preview still lacks this delivery path.
+[CI 756b0cacd](https://github.com/aiwaki/slipstream/actions/runs/49654055646)
+passed 298 tests and both driver lifecycle checks including the earlier
+[36 s handoff fix](ROUTING_RESEARCH.md#x64-media-handoff).
+The new session gallery and removal diagnostics passed offline checks
+and five x64 cleanup tests. Verify the new head separately.
 
-Next isolate the first gateway loss on the original socket. No active
-gateway probes, replay, inferred ECH names or terms acceptance.
-The Wintun row outlasted the five-second limit in 87, 90 and 91.
-Post-checks showed no residual resources or settings drift. Preserve
-the timeout verdict. Desktop rendering, calls and streams remain open.
+Next isolate a reset of a single media socket from a failure of the
+shared session worker. Keep every failure visible. Keep the original
+peer for ECH and preserve the 90 s deadline. No active gateway probes,
+replay or terms acceptance. The installed preview lacks this path.
+Desktop rendering, voice and streams remain unverified.
+
+[87–91](ROUTING_RESEARCH.md#x64-gateway-controls) all passed 27 native
+media checks and four origin controls each. READY in 89 lasted 77 s,
+with three other errors. No run passed overall.
 
 [73–74](ROUTING_RESEARCH.md#x64-discord-catalog) documented READY for
 83 s and two complete Browser Preview catalog responses. The installed UI,
