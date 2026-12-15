@@ -3,7 +3,7 @@
 //! an active measurement or delivery, and must report cleanup to the pump.
 use super::*;
 use crate::media_engine::{
-    continuity::{Book, Ticket},
+    continuity::{finish_delivery, Book, Ticket, WriteResets},
     DiscordOrigins, Endpoint, ProbePlan,
 };
 use crate::runtime::wintun_media;
@@ -152,6 +152,7 @@ struct Active {
     book: Book,
     cancel: Arc<AtomicBool>,
     renewed: [u32; 2],
+    write_resets: WriteResets,
 }
 
 impl Verified {
@@ -200,6 +201,7 @@ impl Verified {
             book: Book::new(self.strategies, self.index, deadline),
             cancel: cancel.clone(),
             renewed: [0; 2],
+            write_resets: WriteResets::default(),
         };
         let worker = thread::Builder::new()
             .name("discord-media".into())
@@ -213,6 +215,7 @@ impl Verified {
                     result,
                     state.cancel.load(Ordering::Relaxed),
                 )?;
+                state.write_resets.finish()?;
                 let [cdn, mirror] = state.renewed;
                 writeln!(
                     io::stderr(),
@@ -319,7 +322,7 @@ impl Active {
     }
 
     async fn deliver(
-        &self,
+        &mut self,
         ticket: Ticket,
         flow: Flow,
         remote: &mut TcpStream,
@@ -357,18 +360,19 @@ impl Active {
                 }
                 // The socket remains registered with the packet-pump runtime.
                 // Its reactor need not keep running while the worker drains.
-                timeout(
+                let write = timeout(
                     Duration::from_secs(5),
                     observer.deliver(&flow, remote, record, trial, site),
                 )
-                .await?
+                .await?;
+                self.write_resets.scope_send(write, &mut admission)
             }
             .await;
             crate::runtime::with_cleanup(sent, observer.close(), "Session observer")?;
             owner.running()
         }
         .await;
-        crate::runtime::with_cleanup(result, owner.close(), "Session owner")?;
-        Ok(admission)
+        let session = crate::runtime::with_cleanup(result, owner.close(), "Session owner");
+        finish_delivery(admission, session)
     }
 }

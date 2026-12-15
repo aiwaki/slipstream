@@ -150,7 +150,7 @@ async fn measure(
                     .deliver(&flow, &mut remote, &record, trial, site)
                     .await;
                 let close = observer.finish_transmit();
-                seen = close.and(delivered);
+                seen = close.and(delivered.map_err(io::Error::from));
                 if seen.is_err() {
                     return Err(io::Error::other("Media engine delivery failed"));
                 }

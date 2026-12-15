@@ -19,6 +19,7 @@ use std::{
 };
 use tokio::io::{duplex, AsyncRead, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 use tokio::sync::oneshot;
+use tokio::task::JoinSet;
 
 const MTU: usize = 1420;
 const PACKETS: usize = 512;
@@ -33,6 +34,21 @@ pub(super) const UDP_PAYLOAD: usize = 4096 - 20 - 8;
 
 type Pair = (SocketAddrV4, SocketAddrV4); // original client, public peer
 type Datagram = (SocketAddrV4, SocketAddrV4, Vec<u8>);
+
+pub(super) async fn stop_flows(flows: &mut JoinSet<()>) -> io::Result<()> {
+    // JoinSet::shutdown discards panics between the last tick and stop.
+    // Keep the first failure but drain every task before adapter teardown.
+    flows.abort_all();
+    let mut result = Ok(());
+    while let Some(joined) = flows.join_next().await {
+        if let Err(error) = joined {
+            if !error.is_cancelled() && result.is_ok() {
+                result = Err(io::Error::other(error));
+            }
+        }
+    }
+    result
+}
 
 // Wintun reports WouldBlock before reserving space. Wait once per
 // bounded tick batch, retaining the current packet in order. Never

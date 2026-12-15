@@ -5,6 +5,33 @@ const SOURCE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 const HOST: Ipv4Addr = Ipv4Addr::new(93, 184, 216, 34);
 const REMOTE: SocketAddrV4 = SocketAddrV4::new(HOST, 443);
 
+#[tokio::test]
+async fn stop_flows_accepts_requested_cancellation() {
+    let mut flows = JoinSet::new();
+    let pending = flows.spawn(std::future::pending());
+    stop_flows(&mut flows).await.unwrap();
+    assert!(pending.is_finished());
+    assert!(flows.is_empty());
+}
+
+#[tokio::test]
+async fn stop_flows_reports_a_late_panic_and_drains_other_tasks() {
+    let mut flows = JoinSet::new();
+    let crashed = flows.spawn(async { panic!("late flow failure") });
+    // Complete after the last periodic join but before shutdown.
+    while !crashed.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    let pending = flows.spawn(std::future::pending());
+    let error = stop_flows(&mut flows).await.unwrap_err();
+    assert!(error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<tokio::task::JoinError>())
+        .is_some_and(tokio::task::JoinError::is_panic));
+    assert!(pending.is_finished());
+    assert!(flows.is_empty());
+}
+
 struct Client {
     link: Link,
     iface: Interface,

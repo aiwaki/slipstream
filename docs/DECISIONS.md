@@ -21,7 +21,12 @@ Do not replay requests or refresh idle peers in the background.
 A separate worker serializes measurements and initial deliveries. Open
 a short-lived owner only when the selected method needs one. A reset
 can cancel a client waiting for the worker. It cannot take away ownership
-of cleanup. Stop and join the worker before adapter teardown and fail
+of cleanup. Only a connection reset from a media socket write may
+fail just that request and leave the worker running. Preserve it in the
+final verdict even when the client drops its reply. A driver error,
+timeout or failed cleanup still stops the worker. Never replay a write.
+On shutdown join all remaining flow tasks and report unexpected panics.
+Stop and join the worker before adapter teardown and fail
 the check if the driver remains. The diagnostic requests four additional
 APNGs at least 40 seconds after readiness. Require fresh measurements
 for both names, all hashes and normal cleanup.

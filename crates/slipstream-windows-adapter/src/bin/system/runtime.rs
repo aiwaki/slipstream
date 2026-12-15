@@ -8,7 +8,7 @@ use crate::{
     media_check::{media_exchange, Site},
     media_series::{self, Probe, Sample},
     relay::Session,
-    stack::{flush_to_adapter, Stack},
+    stack::{flush_to_adapter, stop_flows, Stack},
     tls,
     uplink::{Baseline, Uplink},
     wintun::Tun,
@@ -583,11 +583,11 @@ async fn pump(
     // Keep ownership outside the fallible loop. Even a route mismatch or
     // a failed receive must drop every upstream socket before tun.close().
     let result = pump_packets(tun, base, &gateway, stop, &mut flows, &mut report_tls).await;
-    flows.shutdown().await;
+    let cleanup = stop_flows(&mut flows).await;
     if gateway.media_scope.is_none() {
         report_tls();
     }
-    result
+    with_cleanup(result, cleanup, "TCP flow shutdown")
 }
 
 async fn pump_packets(

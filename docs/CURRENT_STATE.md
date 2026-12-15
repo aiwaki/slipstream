@@ -2,24 +2,20 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[92–93, physical x64](ROUTING_RESEARCH.md#x64-cold-session-edge).
-Same executable, no zapret or Geph. With the current per-name addresses
-pinned only in disposable Edge profiles, 58/58 images and all four
-animations passed. Ordinary Edge 13/29 in the first profile. CDN 0/16.
-Seven unmatched outer ECH sockets reset without reply. Neither desktop
-session reached READY. No residual adapter, driver stage, browser
-profile or route. 92 failed removal within five seconds despite a down
-row with unchanged counters. 93 verified cleanup in time.
+[94, physical x64](ROUTING_RESEARCH.md#x64-session-reset). No zapret
+or Geph. Two cold Edge profiles using the current per-name answers
+passed 58/58 images and four 25-frame checks. All 27 native media and
+four origin checks passed. Installed Discord logged READY for 86 s up to
+teardown. **Failed overall** with four login resets, two other outer
+ECH resets and a late adapter row. Post-check clean. Ordinary Edge
+[93](ROUTING_RESEARCH.md#x64-cold-session-edge) passed only 13/29.
 
-[CI 756b0cacd](https://github.com/aiwaki/slipstream/actions/runs/49654055646)
-passed 298 tests and both driver lifecycle checks including the earlier
-[36 s handoff fix](ROUTING_RESEARCH.md#x64-media-handoff).
-The new session gallery and removal diagnostics passed offline checks
-and five x64 cleanup tests. Verify the new head separately.
-
-Next isolate a reset of a single media socket from a failure of the
-shared session worker. Keep every failure visible. Keep the original
-peer for ECH and preserve the 90 s deadline. No active gateway probes,
+A write reset now fails its own flow and the final result without
+stopping siblings. Follow-up x64 checks passed 13/13 including an
+unread reply and a late task panic. Check Windows CI for this head.
+Next isolate whether connections pinned to the original login peer can
+affect selection on the verified login path. Preserve original peers
+for ECH, 90 s lifetime and strict cleanup checks. No gateway probes,
 replay or terms acceptance. The installed preview lacks this path.
 Desktop rendering, voice and streams remain unverified.
 

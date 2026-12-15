@@ -1,5 +1,44 @@
 # Routing Research Notes
 
+<a id="x64-session-reset"></a>
+## Windows · Session write errors and trial 94
+
+A reset from any of the three initial media socket writes propagated
+through the owner to the shared worker. This closed the channel for
+unrelated clients. Tests reproduced this failure and distinguished
+socket resets from observer errors with the same OS code. The worker
+now completes observer and owner cleanup, replies to the affected
+client and serves the next request. The failed attempt remains visible.
+
+Physical x64 on December 16, no zapret or Geph, binary SHA-256
+`6f034e9375e215100e716111e6f42d642675fb0d47c74dd7ca72019f67c4952a`.
+Ten continuity tests passed. Two disposable Edge profiles pinned to
+the current answers rendered 29/29 each. First gallery +8,198 to
++11,301 ms, second started at +40,014 ms. All four APNGs and
+25-frame alpha checks passed. Native checks passed 27 media transfers
+and four controls. Fresh proofs CDN 2, mirror 1. Discord reported
+CONNECTED and READY at 02:53:01 local, CLOSED at 02:54:27 on teardown.
+No visible desktop media or voice assertion.
+
+The trial failed. 81 TCP connections, 70 exact media, seven login,
+two gateway, two unmatched outer ECH. Both unmatched connections reset
+before reply. Four login connections classified as `OuterEch` reset
+after reply, the largest had 2,775 complete bytes. All three changed
+login peers completed without a reported reset. No gateway reset.
+The login counter named upload counts errors, not byte volume. No
+evidence of a socket write reset in this run. The adapter row was still
+down with unchanged counters at five seconds (51 samples). No residual
+address, route, adapter, process, test profile, driver stage or folder
+on independent check. See `continuity/{compare-origins94,gateway94,
+presence94,post94,cleanup-origins94}.log` in the local trial outputs.
+
+Subsequent build `e09a9819ba507d112d7652a187a326a8b78efe5efe7c51d59e7affbec34183c7`
+records the write reset before handing the result to a caller that
+might disconnect without reading it. Final drain now also reports late
+task panics. The old drain lost the panic in a deterministic test.
+13/13 native x64 tests passed in `continuity/resetpc94b.log`.
+The network observations above belong to the earlier build only.
+
 <a id="x64-cold-session-edge"></a>
 ## Windows · Two cold galleries in the 90-second Discord session
 

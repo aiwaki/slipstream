@@ -7,6 +7,83 @@ use std::time::{Duration, Instant};
 
 const REFRESH_AFTER: Duration = Duration::from_secs(26);
 
+// Driver calls can surface the same OS error as a TCP socket. Only the
+// write itself can establish that a reset belongs to a single stream.
+#[derive(Debug)]
+pub(super) enum DeliveryError {
+    SocketReset(io::Error),
+    Session(io::Error),
+}
+
+impl From<io::Error> for DeliveryError {
+    fn from(error: io::Error) -> Self {
+        Self::Session(error)
+    }
+}
+
+impl From<DeliveryError> for io::Error {
+    fn from(error: DeliveryError) -> Self {
+        match error {
+            DeliveryError::Session(e) | DeliveryError::SocketReset(e) => e,
+        }
+    }
+}
+
+impl DeliveryError {
+    pub(super) fn write(error: io::Error) -> Self {
+        if error.kind() == io::ErrorKind::ConnectionReset {
+            Self::SocketReset(error)
+        } else {
+            Self::Session(error)
+        }
+    }
+}
+
+// The caller can close even after the oneshot accepts the reply. Record
+// every reset here, independent of whether the caller consumes that reply.
+#[derive(Default)]
+pub(super) struct WriteResets(u64);
+
+impl WriteResets {
+    pub(super) fn scope_send(
+        &mut self,
+        sent: Result<(), DeliveryError>,
+        admission: &mut io::Result<()>,
+    ) -> io::Result<()> {
+        match sent {
+            Err(DeliveryError::SocketReset(error)) => {
+                self.0 += 1;
+                *admission = Err(error);
+                Ok(())
+            }
+            other => other.map_err(io::Error::from),
+        }
+    }
+
+    pub(super) fn finish(self) -> io::Result<()> {
+        if self.0 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionReset,
+                format!("Discord session media socket write resets {}", self.0),
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn finish_delivery(
+    admission: io::Result<()>,
+    session: io::Result<()>,
+) -> io::Result<io::Result<()>> {
+    match (admission, session) {
+        (Err(flow), Err(fatal)) => Err(io::Error::new(
+            fatal.kind(),
+            format!("{flow}. Session: {fatal}"),
+        )),
+        (admission, status) => status.map(|_| admission),
+    }
+}
+
 // Only the bare interruption from our own stop flag is expected. An OS
 // error or a wrapped error can include a failed observer/owner cleanup.
 pub(super) fn finish_request(result: io::Result<()>, stopping: bool) -> io::Result<()> {
@@ -238,6 +315,61 @@ mod tests {
         assert!(relay.check_handoff(CDN, INDEX, expiry).is_err());
         engine.check_handoff(MIRROR, INDEX, expiry).unwrap();
         engine.check_handoff(MIRROR, INDEX, expiry + TICK).unwrap();
+    }
+
+    #[test]
+    fn a_reset_during_a_socket_write_fails_one_request_then_the_worker_can_continue() {
+        let mut errors = WriteResets::default();
+        let reset = io::ErrorKind::ConnectionReset;
+        let mut results = Vec::new();
+        for sent in [Err(DeliveryError::write(reset.into())), Ok(())] {
+            let mut admission = Ok(());
+            let session = errors.scope_send(sent, &mut admission);
+            let reply = finish_delivery(admission, session).expect("worker stays alive");
+            results.push(reply.err().map(|e| e.kind()));
+        }
+        assert_eq!(results, [Some(reset), None]);
+        assert_eq!(errors.finish().unwrap_err().kind(), reset);
+    }
+
+    #[test]
+    fn reset_survives_unread_reply_and_interrupted_shutdown() {
+        let mut errors = WriteResets::default();
+        let mut admission = Ok(());
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let reset = io::ErrorKind::ConnectionReset;
+        errors
+            .scope_send(Err(DeliveryError::write(reset.into())), &mut admission)
+            .unwrap();
+        tx.send(finish_delivery(admission, Ok(())).unwrap())
+            .unwrap();
+        drop(rx);
+        finish_request(Err(io::ErrorKind::Interrupted.into()), true).unwrap();
+        assert_eq!(errors.finish().unwrap_err().kind(), reset);
+        WriteResets::default().finish().unwrap();
+    }
+
+    #[test]
+    fn driver_reset_and_cleanup_failure_remain_fatal() {
+        let mut errors = WriteResets::default();
+        let reset = io::ErrorKind::ConnectionReset;
+        let mut admission = Ok(());
+        for failure in [
+            DeliveryError::from(io::Error::from(reset)),
+            DeliveryError::write(io::ErrorKind::PermissionDenied.into()),
+        ] {
+            assert!(errors.scope_send(Err(failure), &mut admission).is_err());
+            assert!(admission.is_ok());
+        }
+        let failure = Err(DeliveryError::write(io::Error::new(reset, "TCP reset")));
+        errors.scope_send(failure, &mut admission).unwrap();
+        let cleanup = Err(io::Error::new(reset, "observer cleanup"));
+        let fatal = finish_delivery(admission, cleanup).unwrap_err();
+        assert!(fatal.to_string().contains("observer cleanup"));
+        assert!(fatal.to_string().contains("TCP reset"));
+        assert_eq!(fatal.kind(), reset);
+        let err = io::Error::from(DeliveryError::write(reset.into()));
+        assert_eq!(err.kind(), reset);
     }
 
     #[test]

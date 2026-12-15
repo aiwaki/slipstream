@@ -2,7 +2,7 @@
 //! Original changes their order only. Flight is a separate internal test.
 //! Close the active handle before the HTTP request. A separate read-only
 //! handle counts incoming data until completion or the transfer deadline.
-use super::{stage::DLL, Flow, Ingress};
+use super::{continuity::DeliveryError, stage::DLL, Flow, Ingress};
 use slipstream_windows_adapter::packet_adapter::open_lab_dependency;
 use std::{ffi::CString, fs::File, io, os::windows::ffi::OsStrExt, path::Path, ptr};
 use windows_sys::{
@@ -266,7 +266,7 @@ impl Observer {
         record: &[u8],
         trial: super::Trial,
         site: super::Site,
-    ) -> io::Result<()> {
+    ) -> Result<(), DeliveryError> {
         use tokio::io::AsyncWriteExt;
         let info = crate::relay::socket_observer::Snapshot::sample(
             std::time::Instant::now(),
@@ -284,14 +284,17 @@ impl Observer {
             super::Trial::Flight => super::flight::split(record, mss as usize, site)?,
         };
         if socket.local_addr()? != flow.local.into() || socket.peer_addr()? != flow.peer.into() {
-            return Err(io::Error::other("Wrong media socket"));
+            return Err(io::Error::other("Wrong media socket").into());
         }
-        socket.write_all(first).await?;
+        socket
+            .write_all(first)
+            .await
+            .map_err(DeliveryError::write)?;
         let a = self.capture(flow, first)?;
-        socket.write_all(last).await?;
+        socket.write_all(last).await.map_err(DeliveryError::write)?;
         let b = self.capture(flow, last)?;
         if !super::adjacent(a.sequence, first.len(), b.sequence) {
-            return Err(io::Error::other("Non-contiguous ClientHello segments"));
+            return Err(io::Error::other("Non-contiguous ClientHello segments").into());
         }
         if trial == super::Trial::Flight {
             let flight = super::flight::Flight::prepare(flow, a.address.interface, &a.bytes)?;
@@ -306,7 +309,7 @@ impl Observer {
             self.release(part)?;
             self.release(b)?;
             self.finish_transmit()?;
-            return socket.write_all(rest).await;
+            return socket.write_all(rest).await.map_err(DeliveryError::write);
         }
         // Observe SACKs passively. Waiting here perturbs Windows' own
         // retransmission timing and cannot certify a complete response.
@@ -316,7 +319,8 @@ impl Observer {
             right: b.sequence.wrapping_add(last.len() as u32),
         });
         self.release(b)?;
-        self.release(a)
+        self.release(a)?;
+        Ok(())
     }
 
     pub(super) fn inbound(&self, flow: &Flow) -> io::Result<String> {
