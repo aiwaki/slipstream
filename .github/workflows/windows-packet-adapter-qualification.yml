@@ -3,6 +3,10 @@ name: windows-packet-adapter-qualification
 on:
   workflow_dispatch:
     inputs:
+      discord_pair_only:
+        description: Check both public sticker sites via Windows curl on a disposable Windows x64 host
+        type: boolean
+        default: false
       discord_selector_only:
         description: Run the internal one-address public Discord trial on a disposable Windows x64 host
         type: boolean
@@ -63,17 +67,17 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-packet-adapter-${{ github.workflow }}-${{ github.ref }}${{ inputs.discord_selector_only && '-selector' || inputs.discord_media_only && '-media' || '' }}
+  group: windows-packet-adapter-${{ github.workflow }}-${{ github.ref }}${{ inputs.discord_pair_only && '-pair' || inputs.discord_selector_only && '-selector' || inputs.discord_media_only && '-media' || '' }}
   cancel-in-progress: true
 
 jobs:
   discord-selector:
-    if: github.event_name == 'workflow_dispatch' && inputs.discord_selector_only
+    if: github.event_name == 'workflow_dispatch' && (inputs.discord_selector_only || inputs.discord_pair_only)
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
       - name: Require only the isolated selector
-        if: inputs.discord_media_only
+        if: inputs.discord_media_only || (inputs.discord_selector_only && inputs.discord_pair_only)
         shell: pwsh
         run: throw 'Choose only one Discord qualification mode'
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -103,7 +107,19 @@ jobs:
             --wintun $wt --windivert $wd --out selector
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Get-FileHash selector/slipstream-windows-system.exe -Algorithm SHA256 | Format-List
+      - name: Verify native Wave and repeated sticker downloads on both sites
+        if: inputs.discord_pair_only
+        shell: powershell
+        working-directory: selector
+        timeout-minutes: 3
+        run: |
+          $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+          & $curl -q --version
+          if ($LASTEXITCODE) { throw 'Windows curl is unavailable' }
+          & ../scripts/windows-preview/test_adaptive_edge.ps1 -BothSites -WindowsCurl
+          Write-Host 'Native pair passed including owner exit and route restoration.'
       - name: Select a strategy without a preset and check both public responses
+        if: inputs.discord_selector_only
         shell: pwsh
         timeout-minutes: 2
         run: |
@@ -123,7 +139,7 @@ jobs:
           }
 
   discord-media:
-    if: github.event_name == 'workflow_dispatch' && inputs.discord_media_only && !inputs.discord_selector_only
+    if: github.event_name == 'workflow_dispatch' && inputs.discord_media_only && !inputs.discord_selector_only && !inputs.discord_pair_only
     runs-on: windows-2022
     timeout-minutes: 12
     defaults:
@@ -180,7 +196,7 @@ jobs:
 
   native-wintun-lifecycle:
     if: >-
-      (github.event_name != 'workflow_dispatch' || (!inputs.discord_media_only && !inputs.discord_selector_only)) &&
+      (github.event_name != 'workflow_dispatch' || (!inputs.discord_media_only && !inputs.discord_selector_only && !inputs.discord_pair_only)) &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     timeout-minutes: 20
     strategy:

@@ -180,6 +180,13 @@ reported choice and verified sticker and avatar with the physical PC.
 The command neither pins a winner nor uses the browser profile. A green
 comparison does not qualify the ordinary system start command.
 
+To compare both sites on a clean Windows x64 network, enable only
+`discord_pair_only` on that workflow. It runs the existing paired Windows
+curl check from the disposable bundle. Look for both Wave encodings, two
+verified APNG pairs, exactly six local Discord connections, zero Geph
+connections or relay errors, and verified route cleanup. The step must
+finish successfully. A hash printed before cleanup is insufficient.
+
 ### DNS, partial pages and HTTP403 are different failure stages
 
 | Observed symptom | Decisive evidence | Limit of the conclusion |
