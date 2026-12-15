@@ -289,9 +289,9 @@ impl Gateway {
                     && p.service_group == ServiceGroup::Discord
                     && client.discord_origin(&desktop.origins, original, &p.host)
             }) {
-                let eligible = desktop.link.is_some()
-                    && preconnected.is_none()
-                    && client.visible_origin(&p.host);
+                let already_open = preconnected.is_some();
+                let eligible =
+                    desktop.link.is_some() && !already_open && client.visible_origin(&p.host);
                 let gateway = p.host == "gateway.discord.gg";
                 let movable_gateway =
                     gateway && eligible && desktop.origins.gateway_has_alternative(original);
@@ -337,13 +337,27 @@ impl Gateway {
                 self.count.local.fetch_add(1, Relaxed);
                 self.count.discord.fetch_add(1, Relaxed);
                 desktop.origin_connections[usize::from(gateway)].fetch_add(1, Relaxed);
-                use crate::relay::TrialGateway;
-                let feedback = if !gateway || desktop.link.is_none() {
-                    TrialGateway::Ordinary
+                use crate::relay::{LoginPath, TrialPath};
+                let feedback = if desktop.link.is_none() {
+                    TrialPath::Ordinary
+                } else if !gateway {
+                    TrialPath::Login(if already_open {
+                        LoginPath::Preconnected
+                    } else if !eligible {
+                        LoginPath::OuterEch
+                    } else if hint.is_none() {
+                        LoginPath::Unranked
+                    } else if dest == original {
+                        LoginPath::Preferred
+                    } else if connected == SocketAddr::V4(dest) {
+                        LoginPath::Changed
+                    } else {
+                        LoginPath::Fallback
+                    })
                 } else if movable_gateway {
-                    TrialGateway::Eligible
+                    TrialPath::EligibleGateway
                 } else {
-                    TrialGateway::Fixed
+                    TrialPath::FixedGateway
                 };
                 self.session
                     .relay_trial(client, remote, p, &self.count.failed, feedback)
@@ -388,7 +402,7 @@ impl Gateway {
                                 remote,
                                 p,
                                 &self.count.failed,
-                                crate::relay::TrialGateway::Ordinary,
+                                crate::relay::TrialPath::Ordinary,
                             )
                             .await
                     }
@@ -519,7 +533,7 @@ impl Gateway {
                         remote,
                         &p,
                         &self.count.failed,
-                        crate::relay::TrialGateway::Ordinary,
+                        crate::relay::TrialPath::Ordinary,
                     )
                     .await;
                 return Ok(());

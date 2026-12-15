@@ -368,6 +368,13 @@ pub(super) async fn desktop(
             "Discord gateway upstream reset largest {reset_size} complete {reset_complete}"
         );
         let fixed_counts = gateway.session.fixed_gateway();
+        for (path, row) in gateway.session.login_paths() {
+            let _ = writeln!(
+                io::stderr(),
+                "Discord login path {path:?} opens {} resets {} partial {} largest {} complete {} upload {}",
+                row.opens, row.resets, row.partial, row.largest, row.complete, row.upload,
+            );
+        }
         let [login, gateway] = desktop
             .origin_connections
             .each_ref()

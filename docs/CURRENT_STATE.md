@@ -12,9 +12,10 @@ retry was needed. The overall trial **failed** with seven errors.
 Routes and settings matched after cleanup. The installed Slipstream
 preview still lacks the private session path.
 
-Separate the three discord.com read resets from the three successful
-public requests and the shared-address errors. Keep the first error,
-ECH boundaries and no-replay policy. Verify rendering in the client
+Trial 86 separates discord.com resets by the opening decision. The
+local relay test verified partial and complete records on independent
+connections. Check the physical result and hosted Windows tests. Keep
+the original error, ECH boundaries and no-replay policy. Verify rendering in the client
 once the user has dealt with the terms prompt. Voice and video are
 unverified. Do not repeat the unchanged public gallery in isolation.
 

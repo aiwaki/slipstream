@@ -776,7 +776,7 @@ async fn public_discord_catalog_origins() {
         let failures = AtomicU64::default();
         let (result, drained) = observe_transfer(
             proc,
-            s.relay_trial(client, server, &policy, &failures, TrialGateway::Ordinary),
+            s.relay_trial(client, server, &policy, &failures, TrialPath::Ordinary),
             Duration::from_secs(11),
         )
         .await;
@@ -1094,6 +1094,106 @@ fn short_record_gap_only_during_early_discord_download() {
 }
 
 #[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn discord_read_errors_track_login_resets_by_open_path_without_overwriting_other_paths() {
+    let s = session();
+    let policy = s.classify("discord.com").unwrap();
+    let failures = AtomicU64::new(0);
+    for (path, len) in [
+        (LoginPath::OuterEch, 12),
+        (LoginPath::Preferred, 6),
+        (LoginPath::OuterEch, 6),
+    ] {
+        let (mut client, inbound) = tokio::io::duplex(256);
+        let (outbound, mut server) = pair().await;
+        let reply = &[23, 3, 3, 0, 1, 1, 23, 3, 3, 0, 2, 1][..len];
+        timeout(Duration::from_secs(4), async {
+            tokio::join!(
+                s.relay_trial(
+                    inbound,
+                    outbound,
+                    &policy,
+                    &failures,
+                    TrialPath::Login(path)
+                ),
+                async {
+                    client
+                        .write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0])
+                        .await
+                        .unwrap();
+                    server.read_exact(&mut [0; 9]).await.unwrap();
+                    server.write_all(reply).await.unwrap();
+                    let mut delivered = vec![0; len];
+                    client.read_exact(&mut delivered).await.unwrap();
+                    assert_eq!(delivered, reply);
+                    socket2::SockRef::from(&server)
+                        .set_linger(Some(Duration::ZERO))
+                        .unwrap();
+                    drop(server);
+                }
+            );
+        })
+        .await
+        .unwrap();
+    }
+    assert_eq!(failures.load(Ordering::Relaxed), 3);
+    assert_eq!(s.discord_read_errors()[0], (0, 3, 3));
+    let paths = s.login_paths();
+    assert_eq!(paths.len(), 2);
+    assert_eq!(
+        paths[&LoginPath::OuterEch],
+        LoginStats {
+            opens: 2,
+            resets: 2,
+            partial: 1,
+            largest: 12,
+            complete: 6,
+            upload: 0,
+        }
+    );
+    assert_eq!(
+        paths[&LoginPath::Preferred],
+        LoginStats {
+            opens: 1,
+            resets: 1,
+            partial: 0,
+            largest: 6,
+            complete: 6,
+            upload: 0,
+        }
+    );
+}
+
+#[cfg(feature = "media-engine")]
+#[test]
+fn discord_read_errors_keep_upload_and_non_login_failures_out_of_login_resets() {
+    let s = session();
+    let mut stats = s.stats.lock().unwrap();
+    let path = Some(TrialPath::Login(LoginPath::Changed));
+    let reset = Some(io::ErrorKind::ConnectionReset);
+    let mut p = Progress {
+        upload_failed: true,
+        ..Default::default()
+    };
+    stats.observe_end(&s.classify("discord.com").unwrap(), &p, reset, path);
+    p.server_failed = true;
+    for host in ["gateway.discord.gg", "cdn.discordapp.com"] {
+        stats.observe_end(&s.classify(host).unwrap(), &p, reset, path);
+    }
+    stats.observe_end(&s.classify("discord.com").unwrap(), &p, reset, None);
+    assert_eq!(stats.login_paths.len(), 1);
+    assert_eq!(
+        stats.login_paths[&LoginPath::Changed],
+        LoginStats {
+            upload: 1,
+            ..Default::default()
+        }
+    );
+    assert_eq!(stats.ends.upload_error, 1);
+    assert_eq!(stats.ends.upstream_read, 3);
+}
+
+#[cfg(feature = "media-engine")]
 #[test]
 fn discord_read_errors_split_first_byte_and_count_resets_in_each_scope() {
     use io::ErrorKind::{ConnectionAborted, ConnectionReset};
@@ -1116,7 +1216,7 @@ fn discord_read_errors_split_first_byte_and_count_resets_in_each_scope() {
             // Even the first byte of a record is a reply.
             p.downstream.record(&[23]);
         }
-        stats.observe_end(&s.classify(host).unwrap(), &p, Some(kind));
+        stats.observe_end(&s.classify(host).unwrap(), &p, Some(kind), None);
     }
     assert_eq!(stats.ends.upstream_read, 5);
     drop(stats);
@@ -1138,20 +1238,20 @@ fn discord_read_errors_exclude_other_policies_timeouts_and_client_errors() {
         "updates.discord.com",
         "gateway.discord.gg.example.org",
     ] {
-        stats.observe_end(&s.classify(host).unwrap(), &p, reset);
+        stats.observe_end(&s.classify(host).unwrap(), &p, reset, None);
     }
     let mut direct = s.classify("discord.com").unwrap();
     direct.route_class = RouteClass::DirectFirst;
-    stats.observe_end(&direct, &p, reset);
+    stats.observe_end(&direct, &p, reset, None);
     let gateway = s.classify("gateway.discord.gg").unwrap();
-    stats.observe_end(&gateway, &p, Some(io::ErrorKind::TimedOut));
+    stats.observe_end(&gateway, &p, Some(io::ErrorKind::TimedOut), None);
     p.record(true);
     p.downstream.record(&[23]);
     p.read_gap_expired = true;
-    stats.observe_end(&gateway, &p, Some(io::ErrorKind::TimedOut));
+    stats.observe_end(&gateway, &p, Some(io::ErrorKind::TimedOut), None);
     p.server_failed = false;
     p.download_failed = true;
-    stats.observe_end(&gateway, &p, reset);
+    stats.observe_end(&gateway, &p, reset, None);
     assert_eq!(stats.ends.upstream_read, 4);
     assert_eq!(stats.ends.other_timeout, 1);
     assert_eq!(stats.ends.record_timeout, 1);
@@ -1171,11 +1271,11 @@ fn gateway_diagnostics_only_count_local_partial_record_expiry() {
     p.server_failed = true;
     let mut stats = s.stats.lock().unwrap();
     let timed = Some(io::ErrorKind::TimedOut);
-    stats.observe_end(&gateway, &p, timed);
+    stats.observe_end(&gateway, &p, timed, None);
     p.read_gap_expired = true;
-    stats.observe_end(&other, &p, timed);
+    stats.observe_end(&other, &p, timed, None);
     assert_eq!(stats.gateway_gaps, (0, 0, 0));
-    stats.observe_end(&gateway, &p, timed);
+    stats.observe_end(&gateway, &p, timed, None);
     drop(stats);
     assert_eq!(s.gateway_gaps(), (1, 12, 6));
 }
@@ -1493,13 +1593,7 @@ async fn trial_relay_counts_failed_responses_even_after_large_successful_transfe
         let (outbound, mut server) = pair().await;
         timeout(Duration::from_secs(5), async {
             tokio::join!(
-                s.relay_trial(
-                    inbound,
-                    outbound,
-                    &policy,
-                    &failures,
-                    TrialGateway::Ordinary
-                ),
+                s.relay_trial(inbound, outbound, &policy, &failures, TrialPath::Ordinary),
                 async {
                     let mut hello = [0; 105];
                     hello[..9].copy_from_slice(&[22, 3, 1, 0, 100, 1, 0, 0, 96]);
@@ -1558,7 +1652,13 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         reply.resize(16389, 0);
         reply.extend([23, 3, 3, 0x40, 0]);
         reply.resize(23651, 0);
-        let relay = s.relay_trial(inbound, outbound, &policy, &failures, TrialGateway::Fixed);
+        let relay = s.relay_trial(
+            inbound,
+            outbound,
+            &policy,
+            &failures,
+            TrialPath::FixedGateway,
+        );
         timeout(DISCORD_PROGRESS_GAP + Duration::from_secs(3), async {
             tokio::join!(relay, async {
                 client
@@ -1610,7 +1710,13 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         let response = [23, 3, 3, 0, 1, 7];
         timeout(Duration::from_secs(3), async {
             tokio::join!(
-                s.relay_trial(inbound, outbound, &policy, &failures, TrialGateway::Fixed),
+                s.relay_trial(
+                    inbound,
+                    outbound,
+                    &policy,
+                    &failures,
+                    TrialPath::FixedGateway
+                ),
                 async {
                     client.write_all(&hello).await.unwrap();
                     client.shutdown().await.unwrap();
@@ -1652,7 +1758,7 @@ async fn trial_relay_counts_a_partial_record_timeout_without_waiting_for_eof() {
         outbound,
         &policy,
         &failures,
-        TrialGateway::Eligible,
+        TrialPath::EligibleGateway,
     );
     timeout(DISCORD_START_RECORD_GAP + Duration::from_secs(3), async {
         tokio::join!(relay, async {
@@ -1716,13 +1822,7 @@ async fn trial_relay_reports_a_confirmed_eof_before_cancellation_but_ignores_unu
     for used in [false, true] {
         let (mut client, inbound) = tokio::io::duplex(128);
         let (outbound, mut server) = pair().await;
-        let relay = s.relay_trial(
-            inbound,
-            outbound,
-            &policy,
-            &failures,
-            TrialGateway::Ordinary,
-        );
+        let relay = s.relay_trial(inbound, outbound, &policy, &failures, TrialPath::Ordinary);
         timeout(Duration::from_secs(3), async {
             if used {
                 tokio::select! {

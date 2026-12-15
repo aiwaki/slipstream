@@ -33,6 +33,16 @@ establish client readiness. In 80 and 81 independent cleanup was
 confirmed only after exit. The fixed-peer retry has Windows loopback
 evidence, but 85 never exercised it.
 
+The 90 s trial now groups discord.com opens, read resets, interrupted
+records and upload errors by the actual socket choice. A preconnected
+socket takes precedence over the outer-ECH label. The other rows cover
+an unranked original, an original matching the preference, a changed
+peer and a fallback. The largest read reset and its complete byte
+count come from the same connection. An outer ECH extension alone
+does not establish the presence of a hidden destination. The rows
+contain no peer identifiers, request data or process details. The
+route decision and failure criteria are unchanged.
+
 Local receipts under `continuity/` include `compare-origins85.log`,
 `presence85.log`, `cleanup-origins85.log`, `media77-85.md` and `ci85.log`.
 

@@ -70,6 +70,9 @@ struct Stats {
     #[cfg(feature = "media-engine")]
     #[serde(skip)]
     discord_read_errors: [(u64, u64, u64); 3],
+    #[cfg(feature = "media-engine")]
+    #[serde(skip)]
+    login_paths: std::collections::BTreeMap<LoginPath, LoginStats>,
 }
 
 impl Stats {
@@ -78,12 +81,13 @@ impl Stats {
         policy: &RoutePolicyResult,
         p: &Progress,
         error: Option<io::ErrorKind>,
+        _path: Option<TrialPath>,
     ) {
         #[cfg(feature = "media-engine")]
-        let (previous_timeout, previous_read) = (self.ends.record_timeout, self.ends.upstream_read);
+        let previous = self.ends;
         self.ends.observe(p, error);
         #[cfg(feature = "media-engine")]
-        if self.ends.record_timeout != previous_timeout
+        if self.ends.record_timeout != previous.record_timeout
             && policy.route_class == RouteClass::LocalBypass
             && policy.service_group == ServiceGroup::Discord
             && policy.host == "gateway.discord.gg"
@@ -96,7 +100,26 @@ impl Stats {
             }
         }
         #[cfg(feature = "media-engine")]
-        if self.ends.upstream_read != previous_read
+        if let Some(TrialPath::Login(path)) = _path {
+            if crate::adaptive::discord_origin(policy) {
+                // Attribute only the winning terminal event. A late upload
+                // error during drain must not also count as a read failure.
+                let row = self.login_paths.entry(path).or_default();
+                row.upload += self.ends.upload_error - previous.upload_error;
+                if self.ends.upstream_read != previous.upstream_read
+                    && error == Some(io::ErrorKind::ConnectionReset)
+                {
+                    row.resets += 1;
+                    row.partial += u64::from(p.downstream.truncated());
+                    if p.downstream.bytes > row.largest {
+                        row.largest = p.downstream.bytes;
+                        row.complete = p.downstream.progress_bytes();
+                    }
+                }
+            }
+        }
+        #[cfg(feature = "media-engine")]
+        if self.ends.upstream_read != previous.upstream_read
             && policy.route_class == RouteClass::LocalBypass
             && policy.service_group == ServiceGroup::Discord
         {
@@ -224,10 +247,37 @@ enum Request {
 
 #[derive(Clone, Copy, PartialEq)]
 #[allow(dead_code)] // Only the x64 session knows when the origin peer is fixed.
-pub(crate) enum TrialGateway {
+pub(crate) enum TrialPath {
     Ordinary,
-    Fixed,
-    Eligible,
+    FixedGateway,
+    EligibleGateway,
+    #[cfg(feature = "media-engine")]
+    Login(LoginPath),
+}
+
+// These labels describe only how the socket was opened. They do not
+// identify the process or any HTTP request inside the connection.
+#[cfg(feature = "media-engine")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[allow(dead_code)] // Constructed in the x64 trial.
+pub(crate) enum LoginPath {
+    Preconnected,
+    OuterEch,
+    Unranked,
+    Preferred,
+    Changed,
+    Fallback,
+}
+
+#[cfg(feature = "media-engine")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LoginStats {
+    pub opens: u64,
+    pub resets: u64,
+    pub partial: u64,
+    pub largest: u64,
+    pub complete: u64,
+    pub upload: u64,
 }
 
 enum Framing {
@@ -286,6 +336,12 @@ impl Session {
     #[allow(dead_code)] // Only read after the internal combined trial.
     pub(crate) fn discord_read_errors(&self) -> [(u64, u64, u64); 3] {
         self.stats.lock().unwrap().discord_read_errors
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[allow(dead_code)] // Only read after the internal combined trial.
+    pub(crate) fn login_paths(&self) -> std::collections::BTreeMap<LoginPath, LoginStats> {
+        self.stats.lock().unwrap().login_paths.clone()
     }
 
     #[allow(dead_code)] // Only the system preview reports this snapshot.
@@ -632,7 +688,7 @@ impl Session {
         remote: TcpStream,
         policy: &RoutePolicyResult,
         failures: &AtomicU64,
-        gateway: TrialGateway,
+        path: TrialPath,
     ) {
         let framing = if policy.route_class == RouteClass::LocalBypass
             && policy.service_group == ServiceGroup::Discord
@@ -643,7 +699,7 @@ impl Session {
             // transfer rejects every other policy outside the two media sites.
             Framing::MeasuredMedia
         };
-        self.transfer(client, remote, policy, framing, Some((failures, gateway)))
+        self.transfer(client, remote, policy, framing, Some((failures, path)))
             .await
     }
 
@@ -653,7 +709,7 @@ impl Session {
         mut remote: TcpStream,
         policy: &RoutePolicyResult,
         framing: Framing,
-        trial: Option<(&AtomicU64, TrialGateway)>,
+        trial: Option<(&AtomicU64, TrialPath)>,
     ) {
         // Publish the same failure to the trial at the point it is known.
         // The adapter can drop this future during a final drain after EOF.
@@ -688,6 +744,12 @@ impl Session {
             let mut stats = self.stats.lock().unwrap();
             stats.opened += 1;
             stats.active += 1;
+            #[cfg(feature = "media-engine")]
+            if let Some((_, TrialPath::Login(path))) = trial {
+                if crate::adaptive::discord_origin(policy) {
+                    stats.login_paths.entry(path).or_default().opens += 1;
+                }
+            }
             if policy.route_class == RouteClass::GeoExit {
                 stats.geph += 1;
             } else if cap.is_some() || system {
@@ -761,7 +823,7 @@ impl Session {
                     return result;
                 }
                 #[cfg(feature = "media-engine")]
-                if matches!(trial, Some((_, TrialGateway::Fixed)))
+                if matches!(trial, Some((_, TrialPath::FixedGateway)))
                     && attempt.map(|a| a.mode) != Learning::initial_mode(policy)
                 {
                     self.stats.lock().unwrap().fixed_gateway.1 += 1;
@@ -798,9 +860,9 @@ impl Session {
             let mut stats = self.stats.lock().unwrap();
             #[cfg(feature = "media-engine")]
             let previous = stats.gateway_gaps.0;
-            stats.observe_end(policy, p, error);
+            stats.observe_end(policy, p, error, trial.map(|(_, path)| path));
             #[cfg(feature = "media-engine")]
-            let gateway_gap = matches!(trial, Some((_, TrialGateway::Eligible)))
+            let gateway_gap = matches!(trial, Some((_, TrialPath::EligibleGateway)))
                 && stats.gateway_gaps.0 != previous;
             drop(stats);
             let timed_out = error == Some(io::ErrorKind::TimedOut);
@@ -808,7 +870,7 @@ impl Session {
             // An outer name cannot authorize a new address. On a confirmed
             // record timeout or upstream reset, avoid repeating both the
             // peer and the mode. Client errors never trigger this exception.
-            let fixed_gateway_failure = matches!(trial, Some((_, TrialGateway::Fixed)))
+            let fixed_gateway_failure = matches!(trial, Some((_, TrialPath::FixedGateway)))
                 && policy.host == "gateway.discord.gg"
                 && policy.service_group == ServiceGroup::Discord
                 && policy.route_class == RouteClass::LocalBypass
