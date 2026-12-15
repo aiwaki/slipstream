@@ -8,15 +8,22 @@ $tokens = $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
 $packSticker = 'stickers/781291131828699156.png'
+# AST body extraction omits parameters declared outside the function body.
+# Exercise the real bindings even on a machine without Edge.
+foreach ($name in 'Invoke-SlipstreamEdgeFixture','Test-SlipstreamDiscordEdge') {
+    $definition = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -eq $name
+    }, $false)
+    if (!$definition -or $definition.Parameters) { throw "Declare $name parameters inside the extracted body." }
+    Set-Item -Path "Function:$name" -Value $definition.Body.GetScriptBlock()
+}
+$fixture = Get-Command Invoke-SlipstreamEdgeFixture -CommandType Function
+if (!$fixture.Parameters.ContainsKey('Html') -or !$fixture.Parameters.ContainsKey('DisableHttp2')) {
+    throw 'Edge fixture lost its parameters.'
+}
 if ($PublicEdge) {
-    foreach ($name in 'Invoke-SlipstreamEdgeFixture','Test-SlipstreamDiscordEdge') {
-        $definition = $ast.Find({
-            param($node)
-            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-                $node.Name -eq $name
-        }, $false)
-        Set-Item -Path "Function:$name" -Value $definition.Body.GetScriptBlock()
-    }
     Test-SlipstreamDiscordEdge
     return
 }
@@ -58,11 +65,6 @@ foreach ($case in 'complete','partial','comparison','timeout') {
 }
 'Offline Edge thumbnail comparisons passed.'
 
-$edgeCheck = $ast.Find({
-    param($node)
-    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-        $node.Name -eq 'Test-SlipstreamDiscordEdge'
-}, $false).Body.GetScriptBlock()
 function Invoke-SlipstreamEdgeFixture([string]$Html, [switch]$DisableHttp2) {
     if ($DisableHttp2 -or !$Html.Contains($packSticker)) { throw 'Unexpected Edge fixture.' }
     return $edgeDom
@@ -85,7 +87,7 @@ foreach ($case in 'complete','poster','corrupt','frames','pending','wave','dimen
         'avatar' { $edgeDom = $edgeDom.Replace('256x256', 'pending') }
     }
     $failed = $false
-    try { $null = & $edgeCheck } catch { $failed = $true }
+    try { $null = Test-SlipstreamDiscordEdge } catch { $failed = $true }
     if ($failed -ne ($case -ne 'complete')) { throw "Incorrect Discord Edge verdict for $case." }
 }
 'Offline Edge file and frame checks passed.'

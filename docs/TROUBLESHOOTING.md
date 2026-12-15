@@ -192,8 +192,12 @@ runner, first check three avatars, Wave and a full animated sticker in a
 temporary Edge profile before starting the adapter. Then require both
 galleries in each of two new profiles through the trial, with ordinary
 DNS. Both steps must pass. Check the per-site counters and route cleanup
-even if the direct fixture fails. These checks do not exercise installed
-Discord or a user's own connection.
+even if the direct fixture fails. For a separate positive control,
+`edge-pinned` restricts each test profile to one verified DNS answer per
+site. Keep that result separate from ordinary Edge. A gallery may render
+through unrelated or unattributed connections even if the owner reports
+zero verified CDN bytes. These checks do not exercise installed Discord
+or a user's own connection.
 
 ### DNS, partial pages and HTTP403 are different failure stages
 

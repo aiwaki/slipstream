@@ -1,5 +1,44 @@
 # Routing Research Notes
 
+<a id="x64-physical-reboot"></a>
+## Windows · After reboot, physical x64 and a hosted control, December 16
+
+On the physical PC at 00:00–00:03, the [same two executables](#x64-media-late-owner)
+selected Flight on five addresses per site in each trial. The local
+evidence is in `continuity/compare-edge{59,60,61}.log`, with corresponding
+cleanup receipts. No zapret service, winws process or previous test driver.
+The external Geph manager was left alone. Wi-Fi was the only active
+uplink. Slipstream reported zero Geph connections.
+
+| Client | Result | Owner |
+|---|---|---|
+| 59, Windows curl | Wave compressed and identity, two APNGs per site, six matching digests | 6 exact, selection 5.494 s |
+| 60, ordinary Edge, two profiles | CDN 0/32, mirror 14/26 including both full animations | 14 exact, 14 unmatched outer ECH still unfinished, selection 6.017 s |
+| 61, Browser Preview, two profiles six seconds apart | 58/58, four complete APNGs with all frames | 28 exact, no unmatched or failed connections, selection 6.146 s |
+
+[Hosted 80bcf109d](https://github.com/aiwaki/slipstream/actions/runs/49621447365)
+selected Relay on every address. Both ordinary Edge profiles rendered
+all 58 images. Four animations passed both hashes. Fourteen connections
+with unmatched outer ECH completed in both directions. Only 11 connections
+matched the expected names. Exact CDN delivery was zero, so the owner
+correctly failed the trial. Neither this run nor trial 60 identifies the
+inner names. A zero error count in trial 60 includes unfinished copies.
+The separate direct fixture failed before opening Edge because PowerShell
+extracted a function body without its parameter list. Offline mock results
+did not cover this binding. Both machines restored the original routes.
+
+In the regular 90-second system trial (62, 00:04–00:06), the installed
+Discord client advanced from its update check to the home screen and an
+updated terms prompt. No acceptance or channel interaction. A GPU driver
+timeout was reported during startup. The public gateway discovery URL on
+discord.com failed TLS after 5.1 s in Windows curl through the adapter.
+The CDN avatar returned 200 and 1,268 bytes. The owner counted 18 local
+Discord connections including controls and zero Geph. It reported one
+partial-record timeout and three other timeouts across all traffic. These
+are aggregate counters. No attribution to a specific request or process.
+All four physical trials verified original routes and the same settings
+digest for the SSH test user and removed the temporary bundles.
+
 <a id="x64-hosted-pair"></a>
 ## Windows · Public Discord controls on a second uplink, December 15
 

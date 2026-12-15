@@ -1,15 +1,22 @@
 # Current Project State
 
-## Windows — System Preview 0.1.8 candidate, December 15
+## Windows — System Preview 0.1.8 candidate, December 16
+
+[Physical 59–62](ROUTING_RESEARCH.md#x64-physical-reboot) without zapret
+verified six files and Browser Preview 58/58. Ordinary Edge 14/58, 14
+unmatched outer ECH connections unfinished. [Hosted Edge](https://github.com/aiwaki/slipstream/actions/runs/49621447365)
+rendered 58/58 but failed the owner check with zero attributed CDN bytes.
+The direct Edge fixture lost its PowerShell parameters. Recheck it and
+the isolated pinned control separately from stock Edge. Discord Desktop
+reached updated terms during the normal 90-second trial. No acceptance,
+channel, voice or video checks. Routes and test settings restored.
 
 [Windows x64, c4a03b38b](https://github.com/aiwaki/slipstream/actions/runs/49617649823)
 passed 104 browser and 150 system tests (14 ignored) and both driver cleanup
 checks. [Parallel downloads and resets](ROUTING_RESEARCH.md#x64-media-late-owner)
-passed both arrival orders and 12 local stress rounds. Physical checks 59–61
-are staged locally only. No desktop or stock Edge acceptance yet.
+passed both arrival orders and 12 local stress rounds. Desktop media and stock Edge remain open.
 [Hosted Windows curl](https://github.com/aiwaki/slipstream/actions/runs/49619629121)
 verified [all six downloads](ROUTING_RESEARCH.md#x64-hosted-pair) with Relay.
-Next compare two ordinary Edge profiles on hosted Windows.
 
 [Windows x64, d77a29f1c](https://github.com/aiwaki/slipstream/actions/runs/49614142133)
 passed 150 system and 99 browser tests (14 ignored), Wave assertions
@@ -18,8 +25,7 @@ chose Relay in 166 ms and verified both public files via Wintun.
 [SSH 52](ROUTING_RESEARCH.md#x64-wave-relay) verified Wave compressed and
 identity (173,015 decoded bytes each) and four complete APNGs on 3992dc5d6.
 The newer build isolates ordinary decisions and fixes a TCP upload tail.
-Physical rerun pending. After reboot Windows showed SSH stopped (manual).
-Next, verify native curl and compare ordinary Edge with Browser Preview.
+SSH was restarted once after reboot. Startup type remains manual.
 
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
 [Latest adaptive trial](ROUTING_RESEARCH.md#x64-forward-outcomes).

@@ -193,7 +193,8 @@ function Test-SlipstreamDiscordMedia {
     if ($failures.Count) { throw ($failures -join [Environment]::NewLine) }
 }
 
-function Invoke-SlipstreamEdgeFixture([string]$Html, [switch]$DisableHttp2) {
+function Invoke-SlipstreamEdgeFixture {
+    param([string]$Html, [switch]$DisableHttp2)
     # Check what a new browser profile actually renders. Independent of the
     # curl source-address check above. No proxy override, private URLs or logs.
     $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'

@@ -10,7 +10,7 @@ on:
       pair_client:
         description: Client for the two-site check only
         type: choice
-        options: [curl, edge]
+        options: [curl, edge, edge-pinned]
         default: curl
       discord_selector_only:
         description: Run the internal one-address public Discord trial on a disposable Windows x64 host
@@ -92,11 +92,11 @@ jobs:
         with:
           toolchain: stable
       - name: Check offline media verdicts
-        if: inputs.discord_pair_only && inputs.pair_client == 'edge'
+        if: inputs.discord_pair_only && startsWith(inputs.pair_client, 'edge')
         shell: powershell
         run: ./scripts/windows-preview/test_system_smoke.ps1
       - name: Verify the public Edge fixture before starting the adapter
-        if: inputs.discord_pair_only && inputs.pair_client == 'edge'
+        if: inputs.discord_pair_only && startsWith(inputs.pair_client, 'edge')
         id: edge_control
         continue-on-error: true
         shell: powershell
@@ -124,7 +124,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Get-FileHash selector/slipstream-windows-system.exe -Algorithm SHA256 | Format-List
       - name: Verify native Wave and repeated sticker downloads on both sites
-        if: inputs.discord_pair_only && inputs.pair_client != 'edge'
+        if: inputs.discord_pair_only && !startsWith(inputs.pair_client, 'edge')
         shell: powershell
         working-directory: selector
         timeout-minutes: 3
@@ -135,13 +135,16 @@ jobs:
           & ../scripts/windows-preview/test_adaptive_edge.ps1 -BothSites -WindowsCurl
           Write-Host 'Native pair passed including owner exit and route restoration.'
       - name: Verify native Edge galleries in two fresh profiles on both sites
-        if: inputs.discord_pair_only && inputs.pair_client == 'edge'
+        if: inputs.discord_pair_only && startsWith(inputs.pair_client, 'edge')
         shell: powershell
         working-directory: selector
         timeout-minutes: 3
+        env:
+          PAIR_CLIENT: ${{ inputs.pair_client }}
         run: |
-          & ../scripts/windows-preview/test_adaptive_edge.ps1 -BothSites -TwoProfiles
-          Write-Host 'Edge pair passed including owner exit and route restoration.'
+          $pin = $env:PAIR_CLIENT -eq 'edge-pinned'
+          & ../scripts/windows-preview/test_adaptive_edge.ps1 -BothSites -TwoProfiles -PinCurrentAnswer:$pin
+          Write-Host "Edge pair passed including owner exit and route restoration. Pinned=$pin"
       - name: Require the independent Edge control as well
         if: steps.edge_control.outcome == 'failure'
         shell: powershell
