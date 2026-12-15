@@ -225,6 +225,12 @@ target, persistence or use by `--start`. The selection covers one peer
 and uplink for this trial. Shut the observer before HTTP. Join relays
 before removing the adapter and checking both cleanup results.
 
+For a cancelled or incomplete public measurement, request immediate
+close on the disposable socket. The engine retains its exclusive
+reservation through observer and owner cleanup. Preserve normal TCP
+close for a verified response. Never apply this rule to a client stream.
+See the [loopback test](ROUTING_RESEARCH.md#x64-disposable-probe).
+
 After the probes, wait only while a full trial still fits in the oldest
 proof lifetime and only when the TCP table reports a busy destination. Abort on unreadable state or a changed uplink. Repeat
 the strict idle check immediately before routing. Hold one instance

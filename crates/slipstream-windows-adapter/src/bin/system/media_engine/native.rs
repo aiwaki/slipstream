@@ -1,7 +1,7 @@
 mod session;
 pub(crate) use session::SessionLink;
 
-use super::{driver, observe::Observer, owner::Owner, Decision, Flow, ProbePurpose};
+use super::{driver, observe::Observer, owner::Owner, Decision, Flow, PendingProbe, ProbePurpose};
 use crate::{
     media_check::{self, CheckProgress, Site},
     media_series::{self, Probe, Sample, ENGINE_ORDER},
@@ -124,6 +124,9 @@ async fn measure(
         .ok_or(io::ErrorKind::InvalidInput)?;
     let flow = Flow::new(base.uplink.index(), source, local, peer)?;
     let socket = TcpSocket::from_std_stream(reservation.try_clone()?.into());
+    // Keep the original exclusive handle through observer and owner
+    // teardown, even if the connected copy is cancelled first.
+    let pending = PendingProbe(Some(reservation));
     let mut owner = Owner::start(dir)?;
     let connected = async |mut remote: tokio::net::TcpStream| {
         if remote.local_addr()? != SocketAddr::V4(local)
@@ -189,9 +192,10 @@ async fn measure(
         result
     }
     .await;
-    owner.close()?;
-    drop(reservation);
-    transfer
+    let cleanup = owner.close();
+    let result = pending.finish(transfer);
+    cleanup?;
+    result
 }
 
 async fn probe_once(
@@ -231,19 +235,6 @@ async fn probe_once(
     }
 }
 
-// Keep a handle only for this disposable probe. On cancellation or a
-// truncated response, close our pending public GET promptly instead of
-// routing while its socket is still waiting for a peer FIN. A successful
-// response keeps normal TCP shutdown semantics.
-struct PendingProbe(Option<socket2::Socket>);
-impl Drop for PendingProbe {
-    fn drop(&mut self) {
-        if let Some(socket) = &self.0 {
-            let _ = socket.set_linger(Some(Duration::ZERO));
-        }
-    }
-}
-
 async fn ordinary(
     base: &Baseline,
     peer: SocketAddrV4,
@@ -254,12 +245,8 @@ async fn ordinary(
     let result = interruptible(
         cancel,
         media_series::ordinary_sample(socket.connect(peer.into()), MEDIA_CONNECT, async |remote| {
-            let mut probe = PendingProbe(Some(socket2::SockRef::from(&remote).try_clone()?));
-            let sample = sample_site(peer, remote, Probe::Relay, site).await?;
-            if sample.response.is_ok() {
-                probe.0 = None;
-            }
-            Ok(sample)
+            let pending = PendingProbe(Some(socket2::SockRef::from(&remote).try_clone()?));
+            pending.finish(sample_site(peer, remote, Probe::Relay, site).await)
         }),
     )
     .await?;

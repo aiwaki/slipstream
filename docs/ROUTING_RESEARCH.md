@@ -1,5 +1,24 @@
 # Routing Research Notes
 
+<a id="x64-disposable-probe"></a>
+## Windows · Closing a cancelled or incomplete public measurement
+
+The ordinary measurement already requested an immediate socket close on
+failure. The engine kept its exclusive reservation until the observer
+and owner finished, then dropped it normally even for an incomplete
+response. The peer could still wait for a normal close during the next
+idle check. Share the guard on this existing handle. Keep verified
+responses on normal TCP shutdown. No change to client sockets, route
+selection, proof lifetime, cancellation or the priority of cleanup errors.
+
+A loopback peer saw EOF on an incomplete sample before this change.
+With the guard the peer saw EOF after success and reset after a short
+sample or a cancelled request. Setting zero linger remains best effort.
+The local engine suite passed 62 tests and the x64 Windows binary passed
+Clippy. See `continuity/pending106{red,green}.log`, `engine106.log` and
+`cross106.log`. This is a socket test. It does not explain the down
+interface row in 98, SSH loss in 105 or the unmatched TLS connections.
+
 <a id="x64-media-socket-options"></a>
 ## Windows · Use the same media socket settings in tests and delivery
 

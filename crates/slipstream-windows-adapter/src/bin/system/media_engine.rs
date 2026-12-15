@@ -573,6 +573,29 @@ fn first_write(record: &[u8], mss: usize, site: Site) -> io::Result<usize> {
     Ok((at + name.len() / 2).clamp(lower, upper))
 }
 
+// Keep a handle only for this disposable probe. On cancellation or a
+// truncated response, close our pending public GET promptly instead of
+// routing while its socket is still waiting for a peer FIN. A successful
+// response keeps normal TCP shutdown semantics.
+struct PendingProbe(Option<socket2::Socket>);
+
+impl PendingProbe {
+    fn finish(mut self, result: io::Result<Sample>) -> io::Result<Sample> {
+        if matches!(&result, Ok(sample) if sample.response.is_ok()) {
+            self.0 = None;
+        }
+        result
+    }
+}
+
+impl Drop for PendingProbe {
+    fn drop(&mut self) {
+        if let Some(socket) = &self.0 {
+            let _ = socket.set_linger(Some(Duration::ZERO));
+        }
+    }
+}
+
 enum ProbePurpose {
     Comparison,
     Selection,
@@ -1400,6 +1423,40 @@ mod tests {
                 Err(io::Error::other("short"))
             },
         ))
+    }
+
+    #[test]
+    fn disposable_probe_only_resets_incomplete_transfers() {
+        use std::io::Read;
+        use std::net::{TcpListener, TcpStream};
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        for verified in [Some(true), Some(false), None] {
+            let reservation =
+                socket2::Socket::from(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+            let (mut peer, _) = listener.accept().unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            // The observation owner retains the exclusive reservation
+            // after the copy doing I/O is gone. None models cancellation.
+            let engine = reservation.try_clone().unwrap();
+            drop(engine);
+            let pending = PendingProbe(Some(reservation));
+            if let Some(ok) = verified {
+                let outcome = pending.finish(sample(ok)).unwrap();
+                assert_eq!(outcome.response.is_ok(), ok);
+            } else {
+                drop(pending);
+            }
+            let result = peer.read(&mut [0u8; 1]);
+            if verified == Some(true) {
+                assert_eq!(result.unwrap(), 0);
+            } else {
+                assert!(
+                    matches!(result, Err(ref e) if e.kind() == io::ErrorKind::ConnectionReset),
+                    "incomplete sample {verified:?} closed as {result:?}"
+                );
+            }
+        }
     }
 
     #[tokio::test]

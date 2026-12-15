@@ -2,6 +2,10 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[Disposable measurements](ROUTING_RESEARCH.md#x64-disposable-probe)
+now release failed or cancelled probes consistently. Loopback and 62
+local engine tests passed. Native Windows verification pending.
+
 [Physical Windows x64, 103–105](ROUTING_RESEARCH.md#x64-media-visible-names).
 Same system binary, no zapret, Geph routing or address pins. Browser
 Preview twice rendered 58/58 images in two profiles with four verified
@@ -16,8 +20,9 @@ and passed five seconds of idle reuse. [99](ROUTING_RESEARCH.md#x64-edge-image-s
 reached desktop READY for 41 s. The separate early DLL unload experiment
 failed in 101 and was removed. Keep the existing removal checks.
 
-[CI b6afaef68](https://github.com/aiwaki/slipstream/actions/runs/49658857737)
-passed 308 tests and both cleanup checks before these changes.
+[CI dc1dce02e](https://github.com/aiwaki/slipstream/actions/runs/49664299221)
+passed 114 browser, 13 session and 182 system tests and both driver
+cleanup paths before the disposable probe guard.
 [94](ROUTING_RESEARCH.md#x64-session-reset) passed 58/58 images only
 with current per-name answers pinned for Edge and six other resets.
 Preserve original peers for ECH, the active 90 s limit and all cleanup
