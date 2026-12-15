@@ -1627,7 +1627,13 @@ async fn trial_relay_counts_failed_responses_even_after_large_successful_transfe
 #[cfg(feature = "media-engine")]
 #[tokio::test]
 async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_peer_and_mode() {
-    for reset in [true, false] {
+    // A read reset at a complete boundary (physical 86b) is still an
+    // error. Reproduce the total with dummy records, never client bytes.
+    for (reset, bytes, boundary) in [
+        (true, 21_683usize, true),
+        (true, 23_651, false),
+        (false, 23_651, false),
+    ] {
         let s = session();
         let policy = s.classify("gateway.discord.gg").unwrap();
         let failures = AtomicU64::new(0);
@@ -1650,8 +1656,14 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
             .unwrap();
         let mut reply = vec![23, 3, 3, 0x40, 0];
         reply.resize(16389, 0);
-        reply.extend([23, 3, 3, 0x40, 0]);
-        reply.resize(23651, 0);
+        let last = if boundary {
+            (bytes - reply.len() - 5) as u16
+        } else {
+            16_384
+        };
+        reply.extend([23, 3, 3]);
+        reply.extend(last.to_be_bytes());
+        reply.resize(bytes, 0);
         let relay = s.relay_trial(
             inbound,
             outbound,
@@ -1690,7 +1702,11 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         assert_eq!(s.fixed_gateway(), (1, 0));
         assert_eq!(
             s.gateway_reset(),
-            if reset { (23651, 16389) } else { (0, 0) }
+            if reset {
+                (bytes as u64, if boundary { bytes as u64 } else { 16_389 })
+            } else {
+                (0, 0)
+            }
         );
         let candidates = [peer, SocketAddr::from(([127, 0, 0, 2], peer.port()))];
         assert_eq!(

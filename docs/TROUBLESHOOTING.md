@@ -201,6 +201,16 @@ different actual peer. `fallback` counts successful original opens after
 a preferred dial failed. A successful repeat measures file delivery only.
 Check the desktop client and voice separately.
 
+If a catalog succeeds while other discord.com requests fail, compare
+`Discord login path` rows. `Preferred` means the original address
+matched the preference. `Changed` and `Fallback` describe the peer
+actually reached. `Unranked` had no usable hint. `Preconnected` and
+`OuterEch` kept their original sockets or addresses. `partial` counts
+only read resets inside a record. Compare `largest` and `complete` on
+the same row, never across rows. `upload` counts a separate error.
+These totals cannot tell a catalog request from another request to
+the same host. Keep shared-address passthrough failures separate.
+
 For the gateway, compare `Discord gateway partial record deadlines`
 with `Discord gateway recovery`. Recovery affects only a later connection
 to the same stalled address. A changed count of zero is expected if the

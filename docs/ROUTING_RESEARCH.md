@@ -1,5 +1,48 @@
 # Routing Research Notes
 
+<a id="x64-desktop-86"></a>
+## Windows · Reset after complete records, December 16
+
+[Runtime e3e22b859](https://github.com/aiwaki/slipstream/actions/runs/49647455272)
+on the physical x64 PC, executable SHA-256
+`b61711ffed71d810f7ffb40d74de01312188ed6c3805b93e43db333f1f1d2ebc`.
+No zapret. The external Geph processes were present and left untouched.
+Wi-Fi remained the uplink. Slipstream recorded zero Geph connections.
+
+**86.** A destination became busy after initial preflight. The final
+idle check stopped the trial and cleanup succeeded. The next check
+waited for natural idle without terminating any connections.
+
+**86b failed.** The public gallery, both encodings of Wave and all
+eight 471,047-byte APNG downloads passed. The two catalogs decoded
+to 136,481 bytes each. Three discord.com opens matched the preferred
+original peer. No login reset or upload error. This does not identify
+the cause of the errors in [85](#x64-desktop-ready85).
+
+Of 31 local Discord connections, one gateway read reset after 21,683
+bytes, all at complete TLS record boundaries. No partial-record timer
+expired. The installed client reported CONNECTED at 02:07:49, CLOSED
+at 02:08:22 and no READY or RESUMED. There was no next gateway attempt
+within the trial. No evidence of a retry on the physical gateway.
+
+Adapter removal could not be confirmed within five seconds. The
+adapter row was still present, with neither routes nor trial address.
+Post-exit checks found no adapter, route, trial address, process,
+driver staging or test folder. The settings digest matched. Keep
+the timeout as a failure. The final-snapshot correction in 81 does
+not eliminate this symptom.
+
+**Independent local test on the same PC.** Five tests passed. One
+now models the new reset at a complete 21,683-byte boundary as well
+as the partial reset and deadline at 23,651 bytes. The server uses
+synthetic records. Each fault remained recorded. A new connection
+to the same port changed mode and received the complete test reply.
+No real client payload, application request replay or new gateway probe.
+
+See `continuity/compare-origins86{,b}.log`, `presence86b.log`,
+`gateway86b.log`, `cleanup-origins86{,b}.log`, `post86b.log` and
+`wirepc86.log` in the local test output.
+
 <a id="x64-desktop-ready85"></a>
 ## Windows · Public media, Discord readiness and relay failures, December 16
 

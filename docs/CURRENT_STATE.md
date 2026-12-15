@@ -2,22 +2,22 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[Windows CI d6e924a24](https://github.com/aiwaki/slipstream/actions/runs/49645677102)
-passed 114 browser, six session and 170 system tests, including the
-single-address case. Both driver cleanup checks passed.
-[Physical 85](ROUTING_RESEARCH.md#x64-desktop-ready85) without zapret
-or Geph delivered all 27 public media responses and both catalogs.
-Installed Discord reached READY for 80 s until teardown. No gateway
-retry was needed. The overall trial **failed** with seven errors.
-Routes and settings matched after cleanup. The installed Slipstream
-preview still lacks the private session path.
+[Physical 86b](ROUTING_RESEARCH.md#x64-desktop-86) on
+[Windows runtime e3e22b859](https://github.com/aiwaki/slipstream/actions/runs/49647455272)
+passed 27 public transfers and both catalogs. Three preferred original
+discord.com opens had zero resets. Overall failure. Gateway reset
+at 21,683 complete bytes, no READY and no subsequent retry in the
+trial. Wintun removal timed out with only the adapter row present.
+Independent post-exit checks found no leftovers. Five Windows loopback
+checks passed, including recovery after a reset at the same boundary.
 
-Trial 86 separates discord.com resets by the opening decision. The
-local relay test verified partial and complete records on independent
-connections. Check the physical result and hosted Windows tests. Keep
-the original error, ECH boundaries and no-replay policy. Verify rendering in the client
-once the user has dealt with the terms prompt. Voice and video are
-unverified. Do not repeat the unchanged public gallery in isolation.
+[Physical 85](ROUTING_RESEARCH.md#x64-desktop-ready85) reached READY
+for 80 s until teardown but reported seven errors. The installed
+Slipstream preview lacks this private path. Next isolate adapter
+lifetime on a local fixture and verify the next actual gateway open
+without extending the trial or replaying requests. Preserve ECH
+boundaries and the original errors. The client's terms prompt remains
+untouched. In-client rendering, voice and video are unverified.
 
 [73–74](ROUTING_RESEARCH.md#x64-discord-catalog) documented READY for
 83 s and two complete Browser Preview catalog responses. The installed UI,
