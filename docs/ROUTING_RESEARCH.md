@@ -1,5 +1,37 @@
 # Routing Research Notes
 
+<a id="x64-wave-relay"></a>
+## Windows x64 · Native Wave animation and explicit Relay selection, December 15
+
+SSH 52 at 03:40 used the [same system executable](#x64-forward-outcomes)
+on the physical x64 PC, no zapret, no Geph and ordinary Windows resolution.
+All ten independent checks chose Flight in 5.083 s total, then 135 ms idle.
+Windows curl received public Wave sticker 749054660769218631 over Wintun.
+Both HTTP 200 responses decoded to the same 173,015 bytes and SHA-256
+`de893a35a69a958d7b16e0fcd253001bcfab8f9e81bcf8559181b63be1a909d8`.
+The compressed body took 19,035 bytes on the wire, identity took 173,015.
+Both parsed animations contained two layers with frame bounds 0 and 120.
+Two subsequent pairs of APNGs passed the 471,047-byte digest on each site.
+Six exact local connections, no relay errors. Restored routes, verified
+unchanged settings and removed the scratch folder. See `compare-edge52.log`
+and `cleanup-edge52.log`. The stricter permanent curl test pins this digest.
+This trial predates the changes below. It did not exercise Discord Desktop.
+
+A regression test showed that the trial lookup returned the same empty
+value for a proven ordinary connection and an untested endpoint. Subsequent
+connections on the former could read the general host's framing history.
+The selector now distinguishes Relay, a specific alternative and missing
+evidence. Both the probe and verified ordinary transfer use the same
+fresh framing in isolation. The test log is `relay-selection-red.log`.
+
+A separate loopback test lost all 40,960 final upload bytes when the remote
+closed first, the local pipe filled and the reader waited past TIME-WAIT.
+The original socket could expire before the relay's 30-second flush limit.
+The relay now drains the unread part of the TCP ring on the same connection,
+under that same limit. The test verifies byte order and EOF. See
+`timewait-red.log` and `timewait-green.log`. This was an upload test and
+does not explain the earlier unmatched ECH failures in Edge.
+
 <a id="x64-forward-outcomes"></a>
 ## Windows x64 · Delivery and ordinary forwarding, December 15
 

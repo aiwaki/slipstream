@@ -146,6 +146,14 @@ enum Request {
     NotFound,
 }
 
+enum Framing {
+    Adaptive,
+    SystemHandoff,
+    #[cfg(any(test, feature = "system-preview"))]
+    #[cfg_attr(not(test), allow(dead_code))] // Selected only by the system binary.
+    MeasuredMedia,
+}
+
 impl Session {
     #[allow(dead_code)] // Only the system preview reports this snapshot.
     pub(crate) fn relay_ends(&self) -> RelayEnds {
@@ -446,8 +454,26 @@ impl Session {
         remote: TcpStream,
         policy: &RoutePolicyResult,
     ) {
-        let system = system_media::handles(&remote, policy);
-        self.transfer(client, remote, policy, system).await
+        let framing = if system_media::handles(&remote, policy) {
+            Framing::SystemHandoff
+        } else {
+            Framing::Adaptive
+        };
+        self.transfer(client, remote, policy, framing).await
+    }
+
+    /// The caller verifies the exact site, peer and live selection. Reproduce
+    /// the ordinary probe's fresh framing without sharing its host's history.
+    #[cfg(any(test, feature = "system-preview"))]
+    #[cfg_attr(not(test), allow(dead_code))] // Both binaries compile this module.
+    pub(crate) async fn relay_measured_media<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        client: S,
+        remote: TcpStream,
+        policy: &RoutePolicyResult,
+    ) {
+        self.transfer(client, remote, policy, Framing::MeasuredMedia)
+            .await
     }
 
     async fn transfer<S: AsyncRead + AsyncWrite + Unpin>(
@@ -455,21 +481,27 @@ impl Session {
         client: S,
         mut remote: TcpStream,
         policy: &RoutePolicyResult,
-        system: bool,
+        framing: Framing,
     ) {
         if let Some(reason) = self.rejection(policy) {
             self.error(reason);
             return;
         }
-        // Never credit the browser's split modes for a transfer made
-        // by the system adapter, or train them on that adapter's errors.
-        let system = system && discord_asset(policy);
-        let attempt = if system {
-            None
-        } else {
-            self.learning.lock().unwrap().begin(policy, Instant::now())
+        // Only a learned choice can earn or revoke a hint. Both isolated
+        // paths still validate TLS records and report transfer outcomes.
+        let system = matches!(framing, Framing::SystemHandoff);
+        let (attempt, cap) = match framing {
+            Framing::Adaptive => {
+                let ticket = self.learning.lock().unwrap().begin(policy, Instant::now());
+                (ticket, ticket.and_then(|a| a.mode.cap()))
+            }
+            Framing::SystemHandoff if discord_asset(policy) => (None, None),
+            #[cfg(any(test, feature = "system-preview"))]
+            Framing::MeasuredMedia if discord_asset(policy) => {
+                (None, Learning::initial_mode(policy).and_then(|m| m.cap()))
+            }
+            _ => return self.error("policy"),
         };
-        let cap = attempt.and_then(|a| a.mode.cap());
         if policy.route_class == RouteClass::LocalBypass && cap.is_none() && !system {
             self.error("policy");
             return;
@@ -632,7 +664,7 @@ impl Session {
             |bytes| {
                 let mut p = progress.lock().unwrap();
                 p.record(true);
-                if system {
+                if !matches!(framing, Framing::Adaptive) {
                     p.downstream.record(bytes);
                 } else if let Some(attempt) = attempt {
                     let before = p.downstream.progress_bytes();

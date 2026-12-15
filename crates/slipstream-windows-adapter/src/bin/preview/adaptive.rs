@@ -236,18 +236,22 @@ impl Learning {
         }
     }
 
-    pub(super) fn begin(&mut self, policy: &RoutePolicyResult, now: Instant) -> Option<Attempt> {
-        let first = match (policy.route_class, policy.strategy_set) {
+    pub(super) fn initial_mode(policy: &RoutePolicyResult) -> Option<Mode> {
+        match (policy.route_class, policy.strategy_set) {
             (RouteClass::LocalBypass, StrategySet::FakeOnly)
                 if policy.service_group == ServiceGroup::Discord =>
             {
-                Mode::Split5
+                Some(Mode::Split5)
             }
-            (RouteClass::LocalBypass, StrategySet::FakeOnly) => Mode::Split64,
+            (RouteClass::LocalBypass, StrategySet::FakeOnly) => Some(Mode::Split64),
             (RouteClass::DirectFirst, StrategySet::DirectFirst)
-            | (RouteClass::Unknown, StrategySet::General) => Mode::Plain,
-            _ => return None,
-        };
+            | (RouteClass::Unknown, StrategySet::General) => Some(Mode::Plain),
+            _ => None,
+        }
+    }
+
+    pub(super) fn begin(&mut self, policy: &RoutePolicyResult, now: Instant) -> Option<Attempt> {
+        let first = Self::initial_mode(policy)?;
         if let Some(entry) = self.entries.get(&policy.host) {
             if now < entry.expires && entry.direct_retry.is_none_or(|t| now < t) {
                 return Some(entry.attempt);

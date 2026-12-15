@@ -105,6 +105,8 @@ pub(super) struct Replay {
     offset: usize,
     #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
     delivered: Option<Arc<AtomicU64>>,
+    #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+    has_reply: bool,
 }
 
 #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
@@ -126,17 +128,38 @@ pub(super) struct Forwarded {
     reply_only: AtomicU64,
     both: AtomicU64,
     errors: AtomicU64,
+    dial_failed: AtomicU64,
+    no_reply: AtomicU64,
+    reset: AtomicU64,
+    aborted: AtomicU64,
+    timeout: AtomicU64,
 }
 
 #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
 impl Forwarded {
-    fn record(&self, result: &io::Result<(u64, u64)>) {
+    fn record(&self, result: &io::Result<(u64, u64)>, opened: bool, has_reply: bool) {
         let count = match result {
             Ok((0, 0)) => &self.empty,
             Ok((_, 0)) => &self.request_only,
             Ok((0, _)) => &self.reply_only,
             Ok(_) => &self.both,
-            Err(_) => &self.errors,
+            Err(error) => {
+                if !opened {
+                    self.dial_failed.fetch_add(1, Ordering::Relaxed);
+                } else if !has_reply {
+                    self.no_reply.fetch_add(1, Ordering::Relaxed);
+                }
+                let kind = match error.kind() {
+                    io::ErrorKind::ConnectionReset => Some(&self.reset),
+                    io::ErrorKind::ConnectionAborted => Some(&self.aborted),
+                    io::ErrorKind::TimedOut => Some(&self.timeout),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    kind.fetch_add(1, Ordering::Relaxed);
+                }
+                &self.errors
+            }
         };
         count.fetch_add(1, Ordering::Relaxed);
     }
@@ -151,7 +174,21 @@ impl Forwarded {
         ]
         .map(|n| n.load(Ordering::Relaxed));
         let unfinished = started.saturating_sub(empty + request + reply + both + errors);
-        format!("empty {empty} request-only {request} reply-only {reply} both {both} errors {errors} unfinished {unfinished}")
+        let summary = format!("empty {empty} request-only {request} reply-only {reply} both {both} errors {errors} unfinished {unfinished}");
+        if errors == 0 {
+            return summary;
+        }
+        let [dial, no_reply, reset, aborted, timeout] = [
+            &self.dial_failed,
+            &self.no_reply,
+            &self.reset,
+            &self.aborted,
+            &self.timeout,
+        ]
+        .map(|n| n.load(Ordering::Relaxed));
+        let replied = errors.saturating_sub(dial + no_reply);
+        let other = errors.saturating_sub(reset + aborted + timeout);
+        format!("{summary} | dial {dial} no-reply {no_reply} after-reply {replied} | reset {reset} aborted {aborted} timeout {timeout} other {other}")
     }
 }
 
@@ -217,16 +254,18 @@ impl Replay {
         connected: impl FnOnce(),
         stats: &Forwarded,
     ) -> io::Result<()> {
+        let mut opened = false;
         let result = async {
             let mut remote = match preconnected {
                 Some(socket) => socket,
                 None => timeout(Duration::from_secs(8), dial).await??,
             };
+            opened = true;
             connected();
             tokio::io::copy_bidirectional(self, &mut remote).await
         }
         .await;
-        stats.record(&result);
+        stats.record(&result, opened, self.has_reply);
         result.map(|_| ())
     }
 
@@ -237,6 +276,8 @@ impl Replay {
             offset: 0,
             #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
             delivered: None,
+            #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+            has_reply: false,
         }
     }
 }
@@ -271,8 +312,11 @@ impl AsyncWrite for Replay {
     ) -> Poll<io::Result<usize>> {
         let result = Pin::new(&mut self.client).poll_write(cx, buf);
         #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
-        if let (Poll::Ready(Ok(n)), Some(delivered)) = (&result, &self.delivered) {
-            delivered.fetch_add(*n as u64, Ordering::Relaxed);
+        if let Poll::Ready(Ok(n)) = &result {
+            self.has_reply |= *n != 0;
+            if let Some(delivered) = &self.delivered {
+                delivered.fetch_add(*n as u64, Ordering::Relaxed);
+            }
         }
         result
     }

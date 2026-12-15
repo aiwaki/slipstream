@@ -410,8 +410,9 @@ pub(super) async fn trial(
         ordinary_relay: gateway
             .verified
             .as_ref()
-            .and_then(|v| v.strategy((Site::Cdn, peer)))
-            .is_none(),
+            .map(|v| v.decision((Site::Cdn, peer), &gateway.uplink))
+            .transpose()?
+            .is_none_or(|choice| choice == crate::media_engine::Decision::Relay),
         #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
         ordinary_relay: true,
         connected,

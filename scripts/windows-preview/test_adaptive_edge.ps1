@@ -252,6 +252,51 @@ function Invoke-WindowsGallery([Diagnostics.Process]$Owner) {
     }
 }
 
+function Assert-WaveTransfer([string]$Mode, [string]$Meta, [long]$Decoded, [string[]]$Encodings, [string]$Digest) {
+    if ($Meta -notmatch '^200 192\.0\.2\.1 application/json(?:;[^\r\n]*)? ([0-9]+)$' -or $Decoded -ne 173015) {
+        throw 'Wave source or length mismatch.'
+    }
+    $wire = [long]$Matches[1]
+    if ($Mode -ceq 'compressed') {
+        if ($wire -le 0 -or $wire -ge $Decoded -or $Encodings.Count -ne 1 -or
+            $Encodings[0] -notmatch '^Content-Encoding:\s*(gzip|deflate|br|zstd)\s*$') {
+            throw 'Wave not compressed.'
+        }
+    } elseif ($Mode -cne 'identity' -or $Encodings.Count -ne 0 -or $wire -ne $Decoded) {
+        throw 'Wave identity transfer mismatch.'
+    }
+    if ($Digest -ne 'DE893A35A69A958D7B16E0FCD253001BCFAB8F9E81BCF8559181B63BE1A909D8') {
+        throw 'Wave digest mismatch.'
+    }
+}
+
+function Invoke-WaveTest([Diagnostics.Process]$Owner) {
+    foreach ($case in 'compressed','identity') {
+        if ($Owner.HasExited) { throw 'Adapter stopped before Wave.' }
+        $file = [IO.Path]::GetTempFileName()
+        $headers = "$file.headers"
+        try {
+            $encoding = @('--compressed')
+            if ($case -eq 'identity') { $encoding = @('-H','Accept-Encoding: identity') }
+            $meta = & $curl -q -4 -sS --noproxy '*' @encoding --max-time 6 --max-filesize 1048576 -D $headers -o $file --write-out '%{http_code} %{local_ip} %{content_type} %{size_download}' 'https://cdn.discordapp.com/stickers/749054660769218631.json'
+            $code = $LASTEXITCODE
+            $bytes = (Get-Item -LiteralPath $file).Length
+            Write-Host "Desktop native Wave $case $meta decoded=$bytes curl=$code"
+            if ($code -ne 0 -or $Owner.HasExited) { throw 'Wave client failed or adapter stopped.' }
+            $enc = @(Get-Content -LiteralPath $headers | Where-Object { $_ -match '^Content-Encoding:' })
+            $digest = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+            Assert-WaveTransfer $case $meta $bytes $enc $digest
+            $doc = [IO.File]::ReadAllText($file) | ConvertFrom-Json
+            if ($doc.layers.Count -ne 2 -or $doc.ip -ne 0 -or $doc.op -ne 120) { throw 'Unexpected Wave animation.' }
+            Write-Host "Desktop native Wave $case layers=$($doc.layers.Count) from=$($doc.ip) to=$($doc.op) sha=$digest"
+        } finally {
+            Remove-Item -LiteralPath $file -Force
+            if (Test-Path -LiteralPath $headers) { Remove-Item -LiteralPath $headers -Force }
+        }
+    }
+    Write-Host 'Desktop native Wave both formats verified'
+}
+
 function Invoke-OrdinaryWindows([Diagnostics.Process]$Owner) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     foreach ($round in 1,2) {
@@ -582,6 +627,7 @@ try {
         } elseif ($WindowsGallery) {
             Invoke-WindowsGallery $client
         } elseif ($WindowsCurl) {
+            Invoke-WaveTest $client
             Invoke-OrdinaryWindows $client
         } else {
             Invoke-AdaptiveEdge $peer $client $preferred $winners
@@ -613,6 +659,9 @@ try {
         $discord = [uint64]$Matches[3]
         if ($discord -lt 1 -or [uint64]$Matches[1] -lt $discord -or [uint64]$Matches[2] -lt $discord) {
             throw 'Unexpected adaptive desktop connection counts.'
+        }
+        if ($WindowsCurl -and $reports[0] -cne 'Adaptive desktop TCP 6 local 6 Discord 6 Geph 0 relay errors 0') {
+            throw 'Expected six independent local Windows curl connections.'
         }
         if ($PreviewGallery -and $null -ne $previewConnections) {
             Assert-PreviewOwner $previewConnections $reports[0]

@@ -200,7 +200,7 @@ fn qualification_retains_sibling_and_cleanup_errors() {
 
 // A successful ordinary transfer is a decision, not a missing entry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Decision {
+pub(super) enum Decision {
     Relay,
     Engine(Trial),
 }
@@ -329,12 +329,32 @@ impl Strategies {
         plan
     }
 
-    fn trial(&self, endpoint: Endpoint) -> Option<Trial> {
-        let proof = self.verified.iter().find(|p| p.endpoint == endpoint)?;
-        match proof.decision {
-            Decision::Engine(trial) => Some(trial),
-            Decision::Relay => None,
+    fn decision(&self, endpoint: Endpoint) -> Option<Decision> {
+        self.verified
+            .iter()
+            .find(|proof| proof.endpoint == endpoint)
+            .map(|proof| proof.decision)
+    }
+
+    // Check ordinary and driver-backed choices at the same boundary.
+    // No implicit fallthrough from a missing or expired proof to Relay.
+    fn admit(
+        &self,
+        endpoint: Endpoint,
+        selected_index: u32,
+        current_index: u32,
+        oldest: Instant,
+        now: Instant,
+    ) -> io::Result<Decision> {
+        if current_index != selected_index
+            || now
+                .checked_duration_since(oldest)
+                .is_none_or(|age| age >= SELECTION_LIFETIME)
+        {
+            return Err(io::Error::other("Expired or mismatched media result"));
         }
+        self.decision(endpoint)
+            .ok_or_else(|| io::Error::other("Unverified Discord peer"))
     }
 
     fn all_relay(&self, endpoints: &[Endpoint]) -> io::Result<bool> {
@@ -813,14 +833,44 @@ mod tests {
         choices.record(c, Some(Trial::Original), Duration::ZERO);
         assert!(!choices.all_relay(&[a, b, c]).unwrap());
         assert!(choices.all_relay(&[a, b, other]).is_err());
-        assert_eq!(choices.trial(a), Some(Trial::Flight));
-        assert_eq!(choices.trial(b), None);
-        assert_eq!(choices.trial(c), Some(Trial::Original));
-        assert_eq!(choices.trial(other), None);
+        assert_eq!(choices.decision(a), Some(Decision::Engine(Trial::Flight)));
+        assert_eq!(choices.decision(b), Some(Decision::Relay));
+        assert_eq!(choices.decision(c), Some(Decision::Engine(Trial::Original)));
+        assert_eq!(choices.decision(other), None);
         assert_eq!(
-            choices.trial((a.0, SocketAddrV4::new(*a.1.ip(), 8443))),
+            choices.decision((a.0, SocketAddrV4::new(*a.1.ip(), 8443))),
             None
         );
+    }
+
+    #[test]
+    fn exact_relay_is_bound_to_the_same_scope_and_lifetime_as_alternatives() {
+        let start = Instant::now();
+        let mut choices = Strategies::default();
+        let cdn = (Site::Cdn, address(1));
+        let mirror = (Site::Mirror, address(1));
+        choices.record_at(cdn, None, Duration::ZERO, start);
+        choices.record_at(mirror, Some(Trial::Original), Duration::ZERO, start);
+        let last = start + SELECTION_LIFETIME - Duration::from_nanos(1);
+        assert_eq!(
+            choices.admit(cdn, 3, 3, start, last).unwrap(),
+            Decision::Relay
+        );
+        assert_eq!(
+            choices.admit(mirror, 3, 3, start, last).unwrap(),
+            Decision::Engine(Trial::Original)
+        );
+        for site in [Site::Cdn, Site::Mirror] {
+            let peer = (site, address(1));
+            assert!(choices
+                .admit((site, address(2)), 3, 3, start, start)
+                .is_err());
+            assert!(choices.admit(peer, 3, 4, start, start).is_err());
+            assert!(choices.admit(peer, 3, 3, last, start).is_err());
+            assert!(choices
+                .admit(peer, 3, 3, start, start + SELECTION_LIFETIME)
+                .is_err());
+        }
     }
 
     #[test]
@@ -829,15 +879,18 @@ mod tests {
         let mirror = (Site::Mirror, address(1));
         let mut choices = Strategies::default();
         choices.record(cdn, Some(Trial::Flight), Duration::ZERO);
-        assert_eq!(choices.trial(mirror), None);
+        assert_eq!(choices.decision(mirror), None);
         assert!(choices.all_relay(&[cdn, mirror]).is_err());
         choices.record(mirror, Some(Trial::Original), Duration::ZERO);
-        assert_eq!(choices.trial(cdn), Some(Trial::Flight));
-        assert_eq!(choices.trial(mirror), Some(Trial::Original));
+        assert_eq!(choices.decision(cdn), Some(Decision::Engine(Trial::Flight)));
+        assert_eq!(
+            choices.decision(mirror),
+            Some(Decision::Engine(Trial::Original))
+        );
         assert!(!choices.all_relay(&[cdn, mirror]).unwrap());
         choices.record(mirror, None, Duration::ZERO);
-        assert_eq!(choices.trial(mirror), None);
-        assert_eq!(choices.trial(cdn), Some(Trial::Flight));
+        assert_eq!(choices.decision(mirror), Some(Decision::Relay));
+        assert_eq!(choices.decision(cdn), Some(Decision::Engine(Trial::Flight)));
         choices.record(cdn, None, Duration::ZERO);
         assert!(choices.all_relay(&[cdn, mirror]).unwrap());
     }
@@ -991,7 +1044,7 @@ mod tests {
             (3, Trial::Flight),
         ] {
             let plan = history.plan(site);
-            assert_eq!(history.trial((site, address(ip))), None);
+            assert_eq!(history.decision((site, address(ip))), None);
             assert_eq!(history.plan(Site::Mirror), ProbePlan::default());
             assert_eq!(
                 plan.head_start,
@@ -1087,8 +1140,11 @@ mod tests {
             assert_eq!(plan.trials, [late, early]);
             assert_eq!(plan.head_start, ProbePlan::default().head_start);
             assert_eq!(history.plan(Site::Mirror).trials[0], early);
-            assert_eq!(history.trial((site, address(4))), Some(early));
-            assert_eq!(history.trial((site, address(3))), None);
+            assert_eq!(
+                history.decision((site, address(4))),
+                Some(Decision::Engine(early))
+            );
+            assert_eq!(history.decision((site, address(3))), None);
             let mut tried = Vec::new();
             let (selected, _, _) = choose_with_gate(
                 async { sample(false) },

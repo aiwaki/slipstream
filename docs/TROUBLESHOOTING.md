@@ -149,6 +149,12 @@ original routes were restored. For a separate native control use
 `-BothSites -WindowsGallery` alone. It verifies 17 public files through
 Windows curl. Neither check covers the installed Discord client.
 
+For animation transfers use `-BothSites -WindowsCurl` alone. Check Wave
+with compression and identity encoding. Both must decode to 173,015 bytes
+with the same pinned digest. Two fresh APNGs per host follow. Require six
+local connections, no Geph or relay errors and successful route cleanup.
+A valid response through curl cannot certify playback in Discord.
+
 If the images pass but the connection totals disagree, keep the run
 unqualified. Read `Desktop TLS` alongside `Desktop passthrough` for the
 same run. The latter reports only aggregate copy outcomes.
@@ -160,6 +166,8 @@ same run. The latter reports only aggregate copy outcomes.
 | `empty` | Neither direction transferred data before both sides finished cleanly. |
 | `request-only`, `reply-only`, `both` | One or both directions transferred data. These counters do not establish which process opened a socket. |
 | `errors`, `unfinished` | The copy failed or had no final result by shutdown. Neither establishes that the connection was empty. |
+| `dial`, `no-reply`, `after-reply` | On error, the upstream socket had not opened, had opened without any bytes written back to the client, or had delivered at least one byte. |
+| `reset`, `aborted`, `timeout`, `other` | The same errors grouped by I/O kind. These counts do not identify which endpoint caused a failure. |
 
 Do not subtract unknown sockets from the owner total, credit their bytes
 to a sticker, or infer the cause from a shared IP. See the

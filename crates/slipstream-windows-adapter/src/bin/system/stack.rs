@@ -17,7 +17,7 @@ use std::{
     task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
-use tokio::io::{duplex, AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
+use tokio::io::{duplex, AsyncRead, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 use tokio::sync::oneshot;
 
 const MTU: usize = 1420;
@@ -126,10 +126,15 @@ fn interface(link: &mut Link, address: Ipv4Addr) -> Interface {
     iface
 }
 
+struct UploadTail {
+    pipe: DuplexStream,
+    bytes: Vec<u8>,
+}
+
 pub(super) struct TcpRelay {
     destination: SocketAddrV4,
     stream: DuplexStream,
-    closed: oneshot::Receiver<()>,
+    closed: oneshot::Receiver<Option<UploadTail>>,
 }
 
 impl TcpRelay {
@@ -144,12 +149,22 @@ impl TcpRelay {
         tokio::select! {
             biased;
             end = self.closed => {
-                if end.is_err() {
+                let Ok(tail) = end else {
                     return Ok(());
-                }
-                // Both FINs were exchanged. Bytes accepted by the pipe can
-                // still be waiting for the uplink, so finish the same relay.
-                tokio::time::timeout(FINAL_FLUSH, relay).await?
+                };
+                // Both FINs were exchanged. Keep the same relay reading while
+                // any final bytes enter the pipe, sharing one flush deadline.
+                tokio::time::timeout(FINAL_FLUSH, async {
+                    let drain = async move {
+                        if let Some(mut tail) = tail {
+                            tail.pipe.write_all(&tail.bytes).await?;
+                            tail.pipe.shutdown().await?;
+                        }
+                        Ok::<_, io::Error>(())
+                    };
+                    tokio::try_join!(relay, drain)?;
+                    Ok(())
+                }).await?
             }
             result = &mut relay => result,
         }
@@ -159,7 +174,7 @@ impl TcpRelay {
 struct TcpFlow {
     handle: SocketHandle,
     activity: Instant,
-    pipe: Option<(DuplexStream, oneshot::Sender<()>)>,
+    pipe: Option<(DuplexStream, oneshot::Sender<Option<UploadTail>>)>,
     fin_sent: bool,
     relay_gone: bool,
     replied: bool,
@@ -181,10 +196,23 @@ impl TcpFlow {
         }
     }
 
-    fn finish(&mut self) {
-        if let Some((_, closed)) = self.pipe.take() {
-            let _ = closed.send(());
-        }
+    fn finish(&mut self, socket: &mut tcp::Socket<'_>) {
+        let Some((pipe, closed)) = self.pipe.take() else {
+            return;
+        };
+        // When the relay sends FIN first, the client's FIN can leave bytes
+        // behind a full pipe in TIME-WAIT. Detach just the unread TCP ring
+        // (at most TCP_BUFFER) before smoltcp's close timer clears it.
+        let tail = if !self.relay_gone && socket.can_recv() && !closed.is_closed() {
+            let mut bytes = vec![0; socket.recv_queue()];
+            if socket.recv_slice(&mut bytes) != Ok(bytes.len()) {
+                return;
+            }
+            Some(UploadTail { pipe, bytes })
+        } else {
+            None
+        };
+        let _ = closed.send(tail);
     }
 
     fn pump(&mut self, socket: &mut tcp::Socket<'_>, now: Instant) {
@@ -440,14 +468,12 @@ impl Stack {
             if let Admission::Tcp(pair) | Admission::Reset(pair) | Admission::Syn(pair) = admission
             {
                 if let Some(flow) = self.tcp.get_mut(&pair) {
-                    if matches!(
-                        self.sockets.get::<tcp::Socket>(flow.handle).state(),
-                        tcp::State::Listen | tcp::State::Closed
-                    ) {
+                    let socket = self.sockets.get_mut::<tcp::Socket>(flow.handle);
+                    if matches!(socket.state(), tcp::State::Listen | tcp::State::Closed) {
                         // Only act on a reset accepted by smoltcp. The final
                         // ACK of a normal LAST-ACK socket also closes it.
                         if !matches!(admission, Admission::Reset(_)) {
-                            flow.finish();
+                            flow.finish(socket);
                         }
                         self.sockets.remove(flow.handle);
                         self.tcp.remove(&pair);
@@ -525,16 +551,12 @@ impl Stack {
         }
         self.iface.poll(clock, &mut self.link, &mut self.sockets);
         self.tcp.retain(|_, flow| {
-            let socket = self.sockets.get::<tcp::Socket>(flow.handle);
-            // TIME-WAIT can still contain unread data if the remote end
-            // closed first and the client combined its final bytes and FIN.
-            if socket.is_active()
-                || (!flow.relay_gone && socket.state() == tcp::State::TimeWait && socket.can_recv())
-            {
+            let socket = self.sockets.get_mut::<tcp::Socket>(flow.handle);
+            if socket.is_active() {
                 true
             } else {
                 if socket.state() == tcp::State::TimeWait {
-                    flow.finish();
+                    flow.finish(socket);
                 }
                 self.sockets.remove(flow.handle);
                 false

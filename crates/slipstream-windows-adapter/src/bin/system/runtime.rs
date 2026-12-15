@@ -147,25 +147,26 @@ impl Gateway {
             return Err(io::Error::other("Expected local Discord CDN policy"));
         }
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-        if let Some(verified) = self
-            .verified
-            .as_ref()
-            .filter(|v| v.strategy((site, original)).is_some())
-        {
+        if let Some(verified) = &self.verified {
             if self.media_scope.is_none() && self.desktop.is_none() {
                 return Err(io::Error::other("Expected scoped Wintun media test"));
             }
-            drop(preconnected);
-            // Count the connected stream before pumping. The local client
-            // can finish and cancel the relay before the upstream FIN.
-            verified
-                .relay(&self.uplink, (site, original), client, || {
-                    self.count.connected.fetch_add(1, Relaxed);
-                    self.count.local.fetch_add(1, Relaxed);
-                    self.count.discord.fetch_add(1, Relaxed);
-                })
-                .await?;
-            return Ok(());
+            if matches!(
+                verified.decision((site, original), &self.uplink)?,
+                crate::media_engine::Decision::Engine(_)
+            ) {
+                drop(preconnected);
+                // Count the connected stream before pumping. The local client
+                // can finish and cancel the relay before the upstream FIN.
+                verified
+                    .relay(&self.uplink, (site, original), client, || {
+                        self.count.connected.fetch_add(1, Relaxed);
+                        self.count.local.fetch_add(1, Relaxed);
+                        self.count.discord.fetch_add(1, Relaxed);
+                    })
+                    .await?;
+                return Ok(());
+            }
         }
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
         let fixed_peer = self.media_scope.is_some() || self.desktop.is_some();
@@ -263,6 +264,18 @@ impl Gateway {
             self.count.local.fetch_add(1, Relaxed);
             if p.service_group == ServiceGroup::Discord {
                 self.count.discord.fetch_add(1, Relaxed);
+            }
+            #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+            if let Some(verified) = &self.verified {
+                // A TCP open can outlive a selection. Check again before
+                // forwarding, then use the exact framing that was probed.
+                if verified.decision((site, original), &self.uplink)?
+                    != crate::media_engine::Decision::Relay
+                {
+                    return Err(io::Error::other("Expected ordinary media relay"));
+                }
+                self.session.relay_measured_media(client, remote, &p).await;
+                return Ok(());
             }
             self.session.relay_tls(client, remote, &p).await;
         } else {
@@ -557,7 +570,7 @@ pub(super) async fn sample_site(
         async |client| media_check::fetch_site(client, &mut progress, site).await,
         async |mut stream| {
             if probe == Probe::Relay {
-                session.relay_tls(stream, remote, &policy).await;
+                session.relay_measured_media(stream, remote, &policy).await;
             } else {
                 copy_bidirectional(&mut stream, &mut remote).await?;
             }

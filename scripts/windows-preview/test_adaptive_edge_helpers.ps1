@@ -8,7 +8,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$to
 if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
 foreach ($name in 'Get-AdaptiveProfileCount', 'Get-PairedDnsRules', 'Assert-PreferredDelivery',
     'Get-WindowsGallery', 'Test-GalleryAsset', 'Assert-PreviewHash', 'Get-PreviewGalleryProof', 'Assert-PreviewOwner',
-    'Invoke-PreviewGallerySeries') {
+    'Assert-WaveTransfer', 'Invoke-PreviewGallerySeries') {
     $definition = $ast.Find({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name
@@ -45,6 +45,23 @@ Assert-Rejected { Get-AdaptiveProfileCount -BothSites -WindowsGallery -WindowsCu
 Assert-Rejected { Get-AdaptiveProfileCount -BothSites -WindowsGallery -TwoProfiles } 'Use -WindowsGallery*'
 Assert-Rejected { Get-AdaptiveProfileCount -BothSites -WindowsGallery -PinCurrentAnswer } 'Use -WindowsGallery*'
 Assert-Rejected { Get-AdaptiveProfileCount -BothSites -WindowsGallery -MediaMirror } 'Choose either*'
+
+# Both encodings must prove the same full animation on the adapter.
+$wave = 'de893a35a69a958d7b16e0fcd253001bcfab8f9e81bcf8559181b63be1a909d8'
+$identity = '200 192.0.2.1 application/json 173015'
+$compressed = '200 192.0.2.1 application/json; charset=utf-8 19035'
+$gzip = @('content-encoding: gzip')
+Assert-WaveTransfer identity $identity 173015 @() $wave
+Assert-WaveTransfer compressed $compressed 173015 $gzip $wave
+Assert-Rejected { Assert-WaveTransfer identity $identity 24354 @() $wave } 'Wave source*'
+Assert-Rejected { Assert-WaveTransfer identity ($identity.Replace('192.0.2.1','192.0.2.2')) 173015 @() $wave } 'Wave source*'
+Assert-Rejected { Assert-WaveTransfer identity ($identity.Replace('200 ','206 ')) 173015 @() $wave } 'Wave source*'
+Assert-Rejected { Assert-WaveTransfer identity $identity 173015 $gzip $wave } 'Wave identity*'
+Assert-Rejected { Assert-WaveTransfer identity $compressed 173015 @() $wave } 'Wave identity*'
+Assert-Rejected { Assert-WaveTransfer compressed $compressed 173015 @() $wave } 'Wave not compressed.'
+Assert-Rejected { Assert-WaveTransfer compressed $compressed 173015 ($gzip + $gzip) $wave } 'Wave not compressed.'
+Assert-Rejected { Assert-WaveTransfer compressed $identity 173015 $gzip $wave } 'Wave not compressed.'
+Assert-Rejected { Assert-WaveTransfer compressed $compressed 173015 $gzip ('a' * 64) } 'Wave digest*'
 
 # Only the fixed, hash-checked test binary may drive the preview gallery.
 $digest = 'ab' * 32

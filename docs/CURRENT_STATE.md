@@ -2,6 +2,12 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 15
 
+[SSH 52](ROUTING_RESEARCH.md#x64-wave-relay) verified Wave compressed and
+identity (173,015 decoded bytes each) and four complete APNGs on 3992dc5d6.
+Subsequent local tests reproduced an ambiguous Relay lookup and lost TCP
+upload tail. Check the changes on native Windows and the physical PC
+before crediting either with a live result. SSH timed out at 23:20.
+
 **[Target](ROADMAP.md#windows-discord-media) — physical Windows x64 PC.**
 [Latest adaptive trial](ROUTING_RESEARCH.md#x64-forward-outcomes).
 [3992dc5d6](https://github.com/aiwaki/slipstream/actions/runs/49409540060)

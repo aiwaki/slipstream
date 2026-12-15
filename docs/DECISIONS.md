@@ -146,6 +146,14 @@ DNS checks separate from the per-profile address control. The Windows
 curl check requires two fresh full responses from each host using the
 Wintun local address and matching SHA-256.
 
+Treat an ordinary win as an explicit decision for exactly that name,
+address, uplink and trial lifetime. Check again after opening the socket.
+Use the same fresh relay framing as the verified probe without consulting
+or updating another peer's host history. A missing decision cannot select
+ordinary framing. Keep unmatched TLS on the original pass-through path.
+For the paired curl control, also require the Wave JSON digest under both
+compressed and identity delivery and six independent local connections.
+
 <a id="windows-browser-media-handoff"></a>
 ### 2026-12-15 — One framing decision for a browser and system relay
 

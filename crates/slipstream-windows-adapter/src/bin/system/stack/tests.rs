@@ -436,6 +436,40 @@ async fn normal_close_allows_upstream_to_finish_reading_the_buffered_request() {
 }
 
 #[tokio::test]
+async fn relay_first_fin_preserves_upload_behind_full_pipe_past_time_wait() {
+    let (mut client, mut server, handle, relay) = handshake_relay();
+    let (worker, mut peer) = copy_worker(relay, 512);
+    peer.shutdown().await.unwrap();
+    tokio::task::yield_now().await;
+    for _ in 0..6 {
+        client.step(&mut server);
+    }
+
+    let sock = client.sockets.get_mut::<tcp::Socket>(handle);
+    assert!(!sock.may_recv());
+    let payload: Vec<u8> = (0..PIPE_BUFFER + 8192).map(|i| (i % 251) as u8).collect();
+    assert_eq!(sock.send_slice(&payload).unwrap(), payload.len());
+    sock.close();
+    for _ in 0..50 {
+        client.step(&mut server);
+    }
+    // Keep the worker blocked beyond smoltcp's 10 s TIME-WAIT timer.
+    client.time += 11_000;
+    for _ in 0..3 {
+        client.step(&mut server);
+    }
+    let mut received = vec![];
+    tokio::time::timeout(Duration::from_secs(2), peer.read_to_end(&mut received))
+        .await
+        .unwrap()
+        .unwrap();
+    worker.await.unwrap().unwrap();
+    assert_eq!(received.len(), payload.len());
+    assert!(received == payload);
+    assert!(server.tcp.is_empty());
+}
+
+#[tokio::test]
 async fn relay_fin_in_close_wait_preserves_client_tail_behind_a_full_pipe() {
     let (mut client, mut server, handle, mut stream) = handshake();
     let payload = vec![0x4d; PIPE_BUFFER + 8192];

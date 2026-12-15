@@ -239,6 +239,27 @@ async fn empty_passthrough_needs_two_finished_halves_and_no_payload() {
     // A fifth attempt with no outcome has not finished.
     assert_eq!(
         stats.report(5),
-        "empty 1 request-only 1 reply-only 1 both 0 errors 1 unfinished 1"
+        "empty 1 request-only 1 reply-only 1 both 0 errors 1 unfinished 1 | dial 1 no-reply 0 after-reply 0 | reset 0 aborted 0 timeout 0 other 1"
     );
+}
+
+#[tokio::test]
+async fn passthrough_errors_retain_the_last_delivery_stage() {
+    let stats = Forwarded::default();
+    let (mut client, stream) = duplex(8);
+    let mut replay = Replay::new(stream, vec![]);
+    let reset = Err(io::Error::from(io::ErrorKind::ConnectionReset));
+    assert_eq!(replay.write(&[]).await.unwrap(), 0);
+    stats.record(&reset, true, replay.has_reply);
+    replay.write_all(b"hello").await.unwrap();
+    let mut received = [0; 5];
+    client.read_exact(&mut received).await.unwrap();
+    assert_eq!(&received, b"hello");
+    stats.record(
+        &Err(io::ErrorKind::ConnectionAborted.into()),
+        true,
+        replay.has_reply,
+    );
+    stats.record(&Err(io::ErrorKind::TimedOut.into()), false, false);
+    assert_eq!(stats.report(3), "empty 0 request-only 0 reply-only 0 both 0 errors 3 unfinished 0 | dial 1 no-reply 1 after-reply 1 | reset 1 aborted 1 timeout 1 other 0");
 }

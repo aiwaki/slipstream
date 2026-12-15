@@ -1478,6 +1478,122 @@ fn malformed_reply_never_counts_as_download_progress() {
 }
 
 #[tokio::test]
+async fn measured_media_uses_fresh_wire_framing_without_reading_or_training_sibling_history() {
+    for name in ["cdn.discordapp.com", "media.discordapp.net"] {
+        let s = session();
+        let policy = s.classify(name).unwrap();
+        let mut hello = [0; 155];
+        hello[..9].copy_from_slice(&[22, 3, 1, 0, 150, 1, 0, 0, 146]);
+        hello[90..90 + name.len()].copy_from_slice(name.as_bytes());
+        let mut record = vec![0; 16389];
+        record[..5].copy_from_slice(&[23, 3, 3, 64, 0]);
+        let large = record.repeat(16);
+        let partial = &record[..11];
+        let mut sibling = None;
+        // Two truncated replies exhaust the normal Split5 retry. The next
+        // two sockets must use the separately verified Relay choice.
+        for (measured, cap, reply) in [
+            (false, 5, partial),
+            (false, 5, partial),
+            (true, 5, large.as_slice()),
+            (true, 5, partial),
+            (false, 64, partial),
+        ] {
+            let (mut client, inbound) = tokio::io::duplex(8192);
+            let (outbound, mut server) = pair().await;
+            let peer = outbound.peer_addr().unwrap();
+            if measured && sibling.is_none() {
+                let mut book = s.learning.lock().unwrap();
+                let now = Instant::now();
+                let ticket = book.begin(&policy, now).unwrap();
+                assert_eq!(ticket.mode.cap(), Some(64));
+                let other = SocketAddr::from(([127, 0, 0, 2], peer.port()));
+                let hint = book.progressing(&policy, ticket, now, other).unwrap();
+                sibling = Some((ticket, other, hint));
+            }
+            let relay = async {
+                if measured {
+                    s.relay_measured_media(inbound, outbound, &policy).await;
+                } else {
+                    s.relay_tls(inbound, outbound, &policy).await;
+                }
+            };
+            timeout(Duration::from_secs(5), async {
+                tokio::join!(relay, async {
+                    client.write_all(&hello).await.unwrap();
+                    client.shutdown().await.unwrap();
+                    let mut wire = Vec::new();
+                    server.read_to_end(&mut wire).await.unwrap();
+                    let expected = records::browser_record(&mut &hello[..], Some((name, cap)))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(&wire[..5], &[22, 3, 1, 0, cap as u8]);
+                    assert_eq!(wire, expected);
+                    let mut received = vec![0; reply.len()];
+                    tokio::try_join!(server.write_all(reply), client.read_exact(&mut received))
+                        .unwrap();
+                    assert_eq!(received, reply);
+                    server.shutdown().await.unwrap();
+                });
+            })
+            .await
+            .unwrap();
+            if measured {
+                let (ticket, other, hint) = sibling.unwrap();
+                let mut book = s.learning.lock().unwrap();
+                let now = Instant::now();
+                assert_eq!(book.begin(&policy, now), Some(ticket));
+                let mut peers = [peer, other];
+                assert_eq!(book.rank(&policy, now, &mut peers), Some(hint));
+                assert_eq!(peers[0], other);
+            }
+        }
+        let stats = s.stats.lock().unwrap();
+        assert_eq!(
+            (stats.opened, stats.local, stats.geph, stats.active),
+            (5, 5, 0, 0)
+        );
+        assert_eq!(
+            (stats.ends.partial_eof, stats.failed, stats.switches),
+            (4, 4, 3)
+        );
+        assert_eq!(stats.received, (large.len() + 4 * partial.len()) as u64);
+    }
+}
+
+#[tokio::test]
+async fn measured_media_rejects_hosts_and_policies_outside_the_two_local_assets() {
+    let s = session();
+    let mut invalid = s.classify("cdn.discordapp.com").unwrap();
+    invalid.strategy_set = StrategySet::Geph;
+    for policy in [
+        s.classify("cdn.discordapp.com.example.org").unwrap(),
+        s.classify("gateway.discord.gg").unwrap(),
+        s.classify("www.youtube.com").unwrap(),
+        s.classify("chatgpt.com").unwrap(),
+        invalid,
+    ] {
+        let (mut client, inbound) = tokio::io::duplex(128);
+        let (outbound, mut server) = pair().await;
+        client
+            .write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0])
+            .await
+            .unwrap();
+        client.shutdown().await.unwrap();
+        timeout(
+            Duration::from_secs(2),
+            s.relay_measured_media(inbound, outbound, &policy),
+        )
+        .await
+        .unwrap();
+        assert_eq!(server.read(&mut [0]).await.unwrap(), 0);
+    }
+    let stats = s.stats.lock().unwrap();
+    assert_eq!((stats.opened, stats.geph, stats.unsupported), (0, 0, 5));
+}
+
+#[tokio::test]
 async fn adapter_handoff_keeps_the_hello_intact_and_does_not_teach_browser_framing() {
     for name in ["cdn.discordapp.com", "media.discordapp.net"] {
         let s = session();
@@ -1491,7 +1607,8 @@ async fn adapter_handoff_keeps_the_hello_intact_and_does_not_teach_browser_frami
         let reply = record.repeat(16);
         let mut received = vec![0; reply.len()];
         timeout(Duration::from_secs(5), async {
-            tokio::join!(s.transfer(inbound, outbound, &policy, true), async {
+            let relay = s.transfer(inbound, outbound, &policy, Framing::SystemHandoff);
+            tokio::join!(relay, async {
                 client.write_all(&hello).await.unwrap();
                 client.shutdown().await.unwrap();
                 let mut wire = Vec::new();
@@ -1530,7 +1647,7 @@ async fn adapter_handoff_still_rejects_non_tls_bytes() {
     client.shutdown().await.unwrap();
     timeout(
         Duration::from_secs(2),
-        s.transfer(inbound, outbound, &policy, true),
+        s.transfer(inbound, outbound, &policy, Framing::SystemHandoff),
     )
     .await
     .unwrap();

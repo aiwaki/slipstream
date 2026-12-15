@@ -1,4 +1,4 @@
-use super::{driver, observe::Observer, owner::Owner, Flow, ProbePurpose};
+use super::{driver, observe::Observer, owner::Owner, Decision, Flow, ProbePurpose};
 use crate::{
     media_check::{self, CheckProgress, Site},
     media_series::{self, Probe, Sample, ENGINE_ORDER},
@@ -377,10 +377,13 @@ pub(crate) async fn select(
     .await?;
     let ordinary_only = strategies.all_relay(endpoints)?;
     for &endpoint in endpoints {
-        let name = match strategies.trial(endpoint) {
-            None => "Relay",
-            Some(super::Trial::Flight) => "Flight",
-            Some(super::Trial::Original) => "Original",
+        let name = match strategies
+            .decision(endpoint)
+            .ok_or(io::ErrorKind::InvalidData)?
+        {
+            Decision::Relay => "Relay",
+            Decision::Engine(super::Trial::Flight) => "Flight",
+            Decision::Engine(super::Trial::Original) => "Original",
         };
         let _ = writeln!(io::stdout(), "Selected public media strategy {name}");
     }
@@ -436,8 +439,13 @@ pub(crate) async fn select(
 }
 
 impl Verified {
-    pub(crate) fn strategy(&self, peer: super::Endpoint) -> Option<super::Trial> {
-        self.strategies.trial(peer)
+    pub(crate) fn decision(
+        &self,
+        peer: super::Endpoint,
+        uplink: &crate::uplink::Uplink,
+    ) -> io::Result<Decision> {
+        self.strategies
+            .admit(peer, self.index, uplink.index(), self.start, Instant::now())
     }
 
     pub(crate) fn deadline(&self, now: Instant) -> io::Result<Instant> {
@@ -451,12 +459,9 @@ impl Verified {
         mut stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
         connected: impl FnOnce(),
     ) -> io::Result<()> {
-        let trial = self
-            .strategy((site, peer))
-            .ok_or_else(|| io::Error::other("Unverified Discord peer"))?;
-        if uplink.index() != self.index || self.start.elapsed() >= super::SELECTION_LIFETIME {
-            return Err(io::Error::other("Expired or mismatched media result"));
-        }
+        let Decision::Engine(trial) = self.decision((site, peer), uplink)? else {
+            return Err(io::Error::other("Ordinary relay selected"));
+        };
         // Never reuse the speculative connection. Only an exclusively
         // bound socket with the measured peer on the same uplink qualifies.
         let (reservation, source) = uplink.reserve_check(peer)?;
