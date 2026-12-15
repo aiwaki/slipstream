@@ -2,22 +2,30 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[Physical 86b](ROUTING_RESEARCH.md#x64-desktop-86) on
-[Windows runtime e3e22b859](https://github.com/aiwaki/slipstream/actions/runs/49647455272)
-passed 27 public transfers and both catalogs. Three preferred original
-discord.com opens had zero resets. Overall failure. Gateway reset
-at 21,683 complete bytes, no READY and no subsequent retry in the
-trial. Wintun removal timed out with only the adapter row present.
-Independent post-exit checks found no leftovers. Five Windows loopback
-checks passed, including recovery after a reset at the same boundary.
+[Windows CI ce23b7067](https://github.com/aiwaki/slipstream/actions/runs/49648369605)
+passed 114 browser, eight session and 170 system tests and both driver
+cleanup checks. The only Rust change since the [tested runtime](https://github.com/aiwaki/slipstream/actions/runs/49647455272)
+is the 21,683-byte loopback regression.
 
-[Physical 85](ROUTING_RESEARCH.md#x64-desktop-ready85) reached READY
-for 80 s until teardown but reported seven errors. The installed
-Slipstream preview lacks this private path. Next isolate adapter
-lifetime on a local fixture and verify the next actual gateway open
-without extending the trial or replaying requests. Preserve ECH
-boundaries and the original errors. The client's terms prompt remains
-untouched. In-client rendering, voice and video are unverified.
+[Physical x64 comparison](ROUTING_RESEARCH.md#x64-desktop-matrix)
+without zapret across ten internal trials on different builds showed
+270 complete public media responses, 20 catalog loads, 12 CONNECTED
+events and one READY. No trial confirmed both READY and zero relay
+errors. The installed Slipstream preview still lacks this path.
+
+[85](ROUTING_RESEARCH.md#x64-desktop-ready85) held READY for 80 s but
+had seven errors. In [86b](ROUTING_RESEARCH.md#x64-desktop-86) the
+preferred discord.com peer had no read resets. The gateway reset at
+21,683 complete bytes. No READY or second attempt during the trial.
+CLOSED preceded profile disconnection by 22 s. Windows recorded
+device deletion but the interface row outlasted the cleanup budget.
+Post-exit verification found no adapter, address, route or trial process.
+
+Next isolate the gateway failure on a fresh client open. Preserve
+the 90 s boundary, original errors, ECH handling and no replay. The
+separate cleanup issue needs a local fixture with timed table snapshots.
+Leave the terms prompt untouched. In-client rendering, voice and
+video remain unverified.
 
 [73–74](ROUTING_RESEARCH.md#x64-discord-catalog) documented READY for
 83 s and two complete Browser Preview catalog responses. The installed UI,

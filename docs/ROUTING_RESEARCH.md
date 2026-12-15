@@ -1,5 +1,47 @@
 # Routing Research Notes
 
+<a id="x64-desktop-matrix"></a>
+## Windows · Which part of Discord worked on the physical PC?
+
+Ten trials reached the public checks. They made 270 verified media
+transfers and 20 catalog requests using the same fixtures on different
+builds. The installed client logged 12 CONNECTED events and one READY.
+No run showed both READY and zero relay errors. The successful public
+transfers do not establish that the desktop client rendered any file.
+
+| Run | EXE SHA-256 prefix | Media | Catalogs | Fresh CDN / mirror | CONNECTED | READY or RESUMED | Relay errors | Disconnect to deletion (ms) | Removal confirmed by deadline |
+|---|---|---|---|---|---|---|---|---|---|
+| 77 | 4a7924d74 | 27 | 2 | 1 / 1 | 1 | 0 | 0 | 37 | yes |
+| 78 | f8560bab3 | 27 | 2 | 1 / 1 | 2 | 0 | 1 | 22 | yes |
+| 79 | 677cec507 | 27 | 2 | 1 / 1 | 1 | 0 | 1 | 30 | yes |
+| 80 | 73da95df6 | 27 | 2 | 1 / 1 | 2 | 0 | 2 | 35 | no |
+| 81 | c361bd766 | 27 | 2 | 1 / 1 | 1 | 0 | 1 | 49 | no |
+| 82 | 563a20a0b | 27 | 2 | 1 / 1 | 1 | 0 | 1 | 46 | yes |
+| 83 | 933f44aa5 | 27 | 2 | 1 / 1 | 1 | 0 | 1 | 36 | yes |
+| 84 | 84ca563a6 | 27 | 2 | 1 / 1 | 1 | 0 | 1 | 46 | yes |
+| 85 | ba4c625bf | 27 | 2 | 1 / 1 | 1 | 1 | 7 | 39 | yes |
+| 86 | b61711ffe | busy | - | - | - | - | - | 30 | yes |
+| 86b | b61711ffe | 27 | 2 | 2 / 1 | 1 | 0 | 1 | 30 | no |
+
+The window for each row is the lifetime of the matching test adapter
+in the Windows Kernel-PnP log on December 16, local time. Count client
+events at second resolution from device start through deletion. No
+requests or chat data were retained. Fresh counts refer to successful
+requalification for the two media names. The [comparison in 84](#x64-gateway-reopen)
+used a different default. [86](#x64-desktop-86) aborted before routing
+was ready. These observations are not a success rate for a single build.
+
+Windows logged device deletion 22–49 ms after profile disconnection.
+For the three removal timeouts the intervals were 35, 49 and 30 ms.
+The deletion event alone does not prove the interface table has
+converged. Keep the table checks and post-exit verification separate.
+In 86b CLOSED preceded profile disconnection by about 22 seconds.
+The later cleanup timeout cannot explain that close.
+
+Local comparison files in `continuity/` are `adapter-events77-86b.txt`,
+`gateway-events77-86b.log` and `summary77-86b.md`. See also the
+[readiness case](#x64-desktop-ready85) and the [reset case](#x64-desktop-86).
+
 <a id="x64-desktop-86"></a>
 ## Windows · Reset after complete records, December 16
 
