@@ -3,11 +3,9 @@
 use super::ADDRESS;
 use std::io;
 use std::net::Ipv4Addr;
+use std::time::Duration;
 #[cfg(not(test))]
-use std::{
-    ptr,
-    time::{Duration, Instant},
-};
+use std::{ptr, time::Instant};
 #[cfg(not(test))]
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND};
 use windows_sys::Win32::NetworkManagement::IpHelper::MIB_IPFORWARD_ROW2;
@@ -129,39 +127,55 @@ fn removal_complete(
     ))
 }
 
+fn poll_removal(
+    remaining: impl Fn() -> Duration,
+    mut snapshot: impl FnMut() -> io::Result<[bool; 3]>,
+    lookup_status: impl Fn() -> u32,
+) -> io::Result<()> {
+    loop {
+        // A table read can straddle the deadline. A pending row in a
+        // pre-deadline snapshot must not become the final observation.
+        let final_read = remaining().is_zero();
+        if removal_complete(snapshot()?, final_read, &lookup_status)? {
+            return Ok(());
+        }
+        let pause = remaining().min(Duration::from_millis(100));
+        if !pause.is_zero() {
+            std::thread::sleep(pause);
+        }
+    }
+}
+
 #[cfg(not(test))]
 pub(super) fn wait_for_removal(luid: NET_LUID_LH) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        // Check the final state independently. A successful delete request is
-        // not proof that pending interface and route changes have settled.
-        let adapter = table_any!(
-            GetIfTable2(),
-            |row: &windows_sys::Win32::NetworkManagement::IpHelper::MIB_IF_ROW2| unsafe {
-                row.InterfaceLuid.Value == luid.Value
-            }
-        );
-        let routes = table_any!(
-            GetIpForwardTable2(AF_INET),
-            |row: &MIB_IPFORWARD_ROW2| unsafe { row.InterfaceLuid.Value == luid.Value }
-        );
-        let address = table_any!(
-            GetUnicastIpAddressTable(AF_INET),
-            |row: &MIB_UNICASTIPADDRESS_ROW| unsafe { row.InterfaceLuid.Value == luid.Value }
-        );
-        if removal_complete(
-            [adapter, routes, address],
-            Instant::now() >= deadline,
-            || {
-                let mut index = 0;
-                // SAFETY: both pointers are valid for this synchronous lookup.
-                unsafe { ConvertInterfaceLuidToIndex(&luid, &mut index) }
-            },
-        )? {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    poll_removal(
+        || deadline.saturating_duration_since(Instant::now()),
+        || {
+            // Check the final state independently. A successful delete request is
+            // not proof that pending interface and route changes have settled.
+            let adapter = table_any!(
+                GetIfTable2(),
+                |row: &windows_sys::Win32::NetworkManagement::IpHelper::MIB_IF_ROW2| unsafe {
+                    row.InterfaceLuid.Value == luid.Value
+                }
+            );
+            let routes = table_any!(
+                GetIpForwardTable2(AF_INET),
+                |row: &MIB_IPFORWARD_ROW2| unsafe { row.InterfaceLuid.Value == luid.Value }
+            );
+            let address = table_any!(
+                GetUnicastIpAddressTable(AF_INET),
+                |row: &MIB_UNICASTIPADDRESS_ROW| unsafe { row.InterfaceLuid.Value == luid.Value }
+            );
+            Ok([adapter, routes, address])
+        },
+        || {
+            let mut index = 0;
+            // SAFETY: both pointers are valid for this synchronous lookup.
+            unsafe { ConvertInterfaceLuidToIndex(&luid, &mut index) }
+        },
+    )
 }
 
 #[cfg(not(test))]
@@ -414,6 +428,33 @@ mod tests {
                     )
                 );
             }
+        }
+    }
+
+    #[test]
+    fn removal_rechecks_a_snapshot_that_crosses_the_deadline() {
+        use std::cell::Cell;
+
+        for still_present in [false, true] {
+            let left = Cell::new(Duration::from_millis(1));
+            let mut reads = 0;
+            let result = poll_removal(
+                || left.get(),
+                || {
+                    reads += 1;
+                    left.set(Duration::ZERO);
+                    Ok([reads == 1 || still_present, false, false])
+                },
+                || {
+                    assert!(still_present);
+                    0
+                },
+            );
+            assert_eq!(reads, 2);
+            assert_eq!(
+                result.err().map(|err| err.kind()),
+                still_present.then_some(io::ErrorKind::TimedOut)
+            );
         }
     }
 

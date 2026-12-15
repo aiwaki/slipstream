@@ -295,6 +295,7 @@ pub(super) async fn desktop(
         login_preferred: Default::default(),
         login_changed: Default::default(),
         login_fallback: Default::default(),
+        gateway_kept: Default::default(),
         gateway_changed: Default::default(),
         gateway_fallback: Default::default(),
         peers: scoped.into_iter().map(|p| (p, Arc::default())).collect(),
@@ -370,6 +371,15 @@ pub(super) async fn desktop(
             "Discord ordinary connections login {login} gateway {gateway}"
         );
         if desktop.link.is_some() {
+            let kept = &desktop.gateway_kept;
+            let _ = writeln!(
+                io::stderr(),
+                "Discord gateway kept preconnected {} hidden {} no-stall {} different-peer {} no-alternative {} scope {} dns-error {} superseded {}",
+                kept.preconnected.load(Relaxed), kept.hidden.load(Relaxed),
+                kept.no_stall.load(Relaxed), kept.different_peer.load(Relaxed),
+                kept.no_alternative.load(Relaxed), kept.scope.load(Relaxed),
+                kept.dns.load(Relaxed), kept.superseded.load(Relaxed)
+            );
             let _ = writeln!(
                 io::stderr(),
                 "Discord gateway recovery changed {} fallback {}",

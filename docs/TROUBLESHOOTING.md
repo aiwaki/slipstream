@@ -208,6 +208,15 @@ client never retries, picks another address itself or lacks a usable
 alternative. A successful new TCP connection does not imply READY.
 The initial timeout must still count as a failure for the overall test.
 
+Read `Discord gateway kept` separately from the media TLS counters.
+Preconnected and hidden opens cannot change peers. No-stall means no
+live eligible gap was recorded. Different-peer means the current
+original is not among the stalled peers. No-alternative means all
+candidates failed. Scope and dns-error indicate a rejected answer or
+lookup failure. Superseded means the decision changed during the lookup.
+The public control counts as an open. These aggregate counts do not
+identify users, requests or individual connections.
+
 If Wintun removal times out, preserve the adapter, route and address
 presence flags. The index lookup is diagnostic. A later empty table
 does not show which record survived the deadline. Never remove other

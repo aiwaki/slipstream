@@ -1552,7 +1552,10 @@ async fn trial_relay_counts_a_partial_record_timeout_without_waiting_for_eof() {
                 let mut received = [0; 6];
                 client.read_exact(&mut received).await.unwrap();
                 assert_eq!(received, reply);
-                assert_eq!(s.gateway_retry(&policy, peers[0], &peers), None);
+                assert_eq!(
+                    s.gateway_retry(&policy, peers[0], &peers),
+                    Err(crate::adaptive::GatewaySkip::NoStall)
+                );
             }
             server.write_all(&[23, 3, 3, 0, 5, 1]).await.unwrap();
             let mut received = Vec::new();
@@ -1570,12 +1573,21 @@ async fn trial_relay_counts_a_partial_record_timeout_without_waiting_for_eof() {
         let [original, other] = peers;
         assert_eq!(
             s.gateway_retry(&policy, original, &peers).map(|c| c.peer),
-            Some(other)
+            Ok(other)
         );
-        assert_eq!(s.gateway_retry(&policy, original, &[original]), None);
-        assert_eq!(s.gateway_retry(&policy, other, &peers), None);
+        assert_eq!(
+            s.gateway_retry(&policy, original, &[original]),
+            Err(crate::adaptive::GatewaySkip::NoAlternative)
+        );
+        assert_eq!(
+            s.gateway_retry(&policy, other, &peers),
+            Err(crate::adaptive::GatewaySkip::DifferentPeer)
+        );
         let login = s.classify("discord.com").unwrap();
-        assert_eq!(s.gateway_retry(&login, original, &peers), None);
+        assert_eq!(
+            s.gateway_retry(&login, original, &peers),
+            Err(crate::adaptive::GatewaySkip::OutOfScope)
+        );
     }
 }
 

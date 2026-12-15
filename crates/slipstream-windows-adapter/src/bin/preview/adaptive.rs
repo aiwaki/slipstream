@@ -77,6 +77,15 @@ pub(crate) struct GatewayChoice {
     hint: Option<u64>,
 }
 
+#[cfg(feature = "media-engine")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum GatewaySkip {
+    OutOfScope,
+    NoStall,
+    DifferentPeer,
+    NoAlternative,
+}
+
 struct Entry {
     attempt: Attempt,
     // One eligible ticket for late progress after a failed transfer or open.
@@ -406,28 +415,29 @@ impl Learning {
         now: Instant,
         original: SocketAddr,
         candidates: &[SocketAddr],
-    ) -> Option<GatewayChoice> {
+    ) -> Result<GatewayChoice, GatewaySkip> {
         if policy.host != "gateway.discord.gg"
             || policy.route_class != RouteClass::LocalBypass
             || policy.service_group != ServiceGroup::Discord
             || !candidates.contains(&original)
         {
-            return None;
+            return Err(GatewaySkip::OutOfScope);
         }
-        let entry = self.entries.get(&policy.host)?;
+        let entry = self.entries.get(&policy.host).ok_or(GatewaySkip::NoStall)?;
         let peers = &entry.peers;
-        if now >= entry.expires
-            || !peers.gateway_stalls.contains(&original)
-            || !peers.failed.contains(&original)
-        {
-            return None;
+        if now >= entry.expires || peers.gateway_stalls.is_empty() {
+            return Err(GatewaySkip::NoStall);
+        }
+        if !peers.gateway_stalls.contains(&original) || !peers.failed.contains(&original) {
+            return Err(GatewaySkip::DifferentPeer);
         }
         let peer = candidates
             .iter()
             .copied()
             .filter(|addr| !peers.failed.contains(addr))
-            .min_by_key(|&addr| Some(addr) != peers.good)?;
-        Some(GatewayChoice {
+            .min_by_key(|&addr| Some(addr) != peers.good)
+            .ok_or(GatewaySkip::NoAlternative)?;
+        Ok(GatewayChoice {
             peer,
             original,
             attempt: entry.attempt,
@@ -1196,22 +1206,39 @@ mod tests {
         };
         assert!(book.finish(&p, first, Outcome::Failure, now, failure));
         let retry = |book: &Learning| book.gateway_retry(&p, now, a, &peers);
-        assert!(retry(&book).is_none());
+        assert_eq!(retry(&book), Err(GatewaySkip::NoStall));
         book.mark_gateway_gap(&p, a);
         let preferred = retry(&book).unwrap();
         assert_eq!(preferred.peer, b);
-        assert!(book.gateway_retry(&p, now + MEMORY, a, &peers).is_none());
-        assert!(book.gateway_retry(&p, now, a, &[b, c]).is_none());
+        // Desktop reconnects roughly one minute after CLOSED 1006. A
+        // different client choice must not be counted as a cold start.
+        let later = now + Duration::from_secs(60);
+        assert_eq!(book.gateway_retry(&p, later, a, &peers), Ok(preferred));
+        assert_eq!(
+            book.gateway_retry(&p, later, b, &peers),
+            Err(GatewaySkip::DifferentPeer)
+        );
+        assert_eq!(
+            book.gateway_retry(&p, now + MEMORY, a, &peers),
+            Err(GatewaySkip::NoStall)
+        );
+        assert_eq!(
+            book.gateway_retry(&p, now, a, &[b, c]),
+            Err(GatewaySkip::OutOfScope)
+        );
         book.gateway_open_failed(preferred, now);
         let next = retry(&book).unwrap();
         assert_eq!(next.peer, c);
-        assert!(book.gateway_retry(&p, now, a, &[a, b]).is_none());
+        assert_eq!(
+            book.gateway_retry(&p, now, a, &[a, b]),
+            Err(GatewaySkip::NoAlternative)
+        );
         let ticket = book.begin(&p, now).unwrap();
         book.progressing(&p, ticket, now, c).unwrap();
         book.gateway_open_failed(next, now);
         assert_eq!(retry(&book).unwrap().peer, c);
         book.progressing(&p, ticket, now, a).unwrap();
-        assert!(retry(&book).is_none());
+        assert_eq!(retry(&book), Err(GatewaySkip::NoStall));
     }
 
     #[test]

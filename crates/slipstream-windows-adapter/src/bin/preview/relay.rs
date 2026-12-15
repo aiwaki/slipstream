@@ -230,7 +230,7 @@ impl Session {
         policy: &RoutePolicyResult,
         original: SocketAddr,
         peers: &[SocketAddr],
-    ) -> Option<crate::adaptive::GatewayChoice> {
+    ) -> Result<crate::adaptive::GatewayChoice, crate::adaptive::GatewaySkip> {
         self.learning
             .lock()
             .unwrap()

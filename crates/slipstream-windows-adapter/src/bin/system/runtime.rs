@@ -69,11 +69,27 @@ struct Desktop {
     login_preferred: AtomicU64,
     login_changed: AtomicU64,
     login_fallback: AtomicU64,
+    gateway_kept: GatewayKept,
     gateway_changed: AtomicU64,
     gateway_fallback: AtomicU64,
     peers: Vec<(crate::media_engine::Endpoint, Arc<AtomicU64>)>,
     hellos: [AtomicU64; 4],
     forwarded: [tls::Forwarded; 4],
+}
+
+// Aggregate decisions for the private session only. Neither the client
+// address nor the name or bytes of a request belong in this report.
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+#[derive(Default)]
+struct GatewayKept {
+    preconnected: AtomicU64,
+    hidden: AtomicU64,
+    no_stall: AtomicU64,
+    different_peer: AtomicU64,
+    no_alternative: AtomicU64,
+    scope: AtomicU64,
+    dns: AtomicU64,
+    superseded: AtomicU64,
 }
 
 #[derive(Clone, Copy)]
@@ -192,17 +208,38 @@ impl Gateway {
     ) -> Option<(SocketAddrV4, Preference)> {
         // Check for an exact, live failure before DNS, then re-evaluate
         // after the await in case a parallel connection has made progress.
-        self.session
-            .gateway_retry(p, original.into(), &desktop.origins.pinned_gateway())?;
-        let fresh = timeout(
+        use crate::adaptive::GatewaySkip;
+        let kept = &desktop.gateway_kept;
+        if let Err(reason) =
+            self.session
+                .gateway_retry(p, original.into(), &desktop.origins.pinned_gateway())
+        {
+            let counter = match reason {
+                GatewaySkip::NoStall => &kept.no_stall,
+                GatewaySkip::DifferentPeer => &kept.different_peer,
+                GatewaySkip::NoAlternative => &kept.no_alternative,
+                GatewaySkip::OutOfScope => &kept.scope,
+            };
+            counter.fetch_add(1, Relaxed);
+            return None;
+        }
+        let Ok(Ok(fresh)) = timeout(
             Duration::from_millis(500),
             wintun_media::addresses("gateway.discord.gg"),
         )
         .await
-        .ok()?
-        .ok()?;
-        let peers = desktop.origins.gateway_candidates(original, &fresh)?;
-        let choice = self.session.gateway_retry(p, original.into(), &peers)?;
+        else {
+            kept.dns.fetch_add(1, Relaxed);
+            return None;
+        };
+        let Some(peers) = desktop.origins.gateway_candidates(original, &fresh) else {
+            kept.scope.fetch_add(1, Relaxed);
+            return None;
+        };
+        let Ok(choice) = self.session.gateway_retry(p, original.into(), &peers) else {
+            kept.superseded.fetch_add(1, Relaxed);
+            return None;
+        };
         let SocketAddr::V4(peer) = choice.peer else {
             return None;
         };
@@ -263,6 +300,15 @@ impl Gateway {
                 } else if eligible && gateway {
                     self.gateway_retry(desktop, original, p).await
                 } else {
+                    if gateway && desktop.link.is_some() {
+                        let kept = &desktop.gateway_kept;
+                        let reason = if preconnected.is_some() {
+                            &kept.preconnected
+                        } else {
+                            &kept.hidden
+                        };
+                        reason.fetch_add(1, Relaxed);
+                    }
                     None
                 };
                 let (dest, hint) =

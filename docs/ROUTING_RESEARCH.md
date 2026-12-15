@@ -23,6 +23,48 @@ removed. Four targeted tests on Windows passed including a timed
 loopback relay. See `continuity/compare-origins79.log`,
 `gateway79.log` and `cleanup-origins79.log`.
 
+**80.** [Windows CI fadb17763](https://github.com/aiwaki/slipstream/actions/runs/49641465073)
+passed. Physical x64 SHA-256
+`73da95df620fb2fa74eea84b682e192a987446634bc67b2bdac865bc559e1b7c`
+delivered all 27 media checks and four origin controls. Both catalogs
+decoded to 136,481 bytes. Login changed two of three peers. Two of
+32 connections stalled mid-record on the gateway, at most 23,651 bytes
+(22,227 complete). Discord logged CONNECTED at 01:37:14 and 01:38:20,
+then CLOSED 1006 six seconds after each. Neither attempt reached READY
+or RESUMED. Three gateway opens include the public control. No peer
+change or fallback by Slipstream. This does not tell whether the
+original address or connection eligibility changed.
+
+Cleanup timed out with the adapter still visible, no routes or trial
+address and a successful index lookup. At 01:39:04 a separate Windows
+check found no matching adapter (including hidden ones), route, address
+or process. Files removed and settings unchanged. Both failures count.
+See continuity/compare-origins80.log, gateway80.log and cleanup-origins80.log.
+
+**81.** The first run with aggregate gateway keep reasons, SHA-256
+`c361bd7666c298213b5e0b72fd1d05ec9f4bdacc3c16a94c7ead1616a6c6e86c`,
+again delivered 27 media files and all four origin controls on x64.
+Two gateway opens, one with an outer ECH extension and one with
+no active matching stall. Neither could change the peer. No pending
+record deadline this time. One upstream read reset after reply bytes.
+The installed client logged CONNECTED at 01:42:28, CLOSED 1006 at
+01:43:05 and no READY or RESUMED. These aggregates cannot identify
+the cause of the reset or retroactively classify 80. Wintun removal
+was again unconfirmed with only the adapter row present. After exit
+no adapter, routes, trial address or process remained. Settings
+matched, files removed. See `continuity/compare-origins81.log`
+and `cleanup-origins81.log`.
+
+One independent timing defect was possible. A table snapshot starting
+within the five-second cleanup window could finish after it and
+incorrectly count as the last read. Check the budget before sampling
+and take the last snapshot at or after expiry if still pending. Keep
+all three absence checks. On the PC both cleanup tests and both
+gateway regressions passed, including a simulated 60 s reconnect,
+a refused alternative and a real loopback record timeout. See
+`continuity/close81.log` and `gateway81.log`. A stale snapshot
+has not been established as the cause of the two cleanup timeouts.
+
 <a id="x64-discord-login-choice"></a>
 ## Windows · Discord catalog by address, December 16
 
