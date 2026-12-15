@@ -362,6 +362,11 @@ pub(super) async fn desktop(
                 "Discord upstream read {label} no-reply {no_reply} after-reply {replied} reset {resets}"
             );
         }
+        let (reset_size, reset_complete) = gateway.session.gateway_reset();
+        let _ = writeln!(
+            io::stderr(),
+            "Discord gateway upstream reset largest {reset_size} complete {reset_complete}"
+        );
         let fixed_counts = gateway.session.fixed_gateway();
         let [login, gateway] = desktop
             .origin_connections

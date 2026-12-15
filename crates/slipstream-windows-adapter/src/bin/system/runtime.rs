@@ -293,17 +293,21 @@ impl Gateway {
                     && preconnected.is_none()
                     && client.visible_origin(&p.host);
                 let gateway = p.host == "gateway.discord.gg";
+                let movable_gateway =
+                    gateway && eligible && desktop.origins.gateway_has_alternative(original);
                 let selected = if eligible && crate::adaptive::discord_origin(p) {
                     self.login_preference(desktop, original, p)
                         .await
                         .map(|(peer, id)| (peer, Preference::Ranked(id)))
-                } else if eligible && gateway {
+                } else if movable_gateway {
                     self.gateway_retry(desktop, original, p).await
                 } else {
                     if gateway && desktop.link.is_some() {
                         let kept = &desktop.gateway_kept;
                         let reason = if preconnected.is_some() {
                             &kept.preconnected
+                        } else if eligible {
+                            &kept.no_alternative
                         } else {
                             &kept.hidden
                         };
@@ -336,7 +340,7 @@ impl Gateway {
                 use crate::relay::TrialGateway;
                 let feedback = if !gateway || desktop.link.is_none() {
                     TrialGateway::Ordinary
-                } else if eligible {
+                } else if movable_gateway {
                     TrialGateway::Eligible
                 } else {
                     TrialGateway::Fixed

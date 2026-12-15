@@ -69,7 +69,8 @@ provides no evidence against that peer.
 
 The one additional attempt with unchanged framing assumes the next
 connection can use another peer. When a gateway socket in the 90 s
-trial is fixed, skip that allowance on a partial-record deadline
+trial is fixed (including a single distinct IPv4 address), skip
+that allowance on a partial-record deadline
 or upstream reset after response data. Keep the existing rules for
 concurrent progress and stale reports. Apply the choice only when
 the client opens a new connection. The address stays fixed. No new

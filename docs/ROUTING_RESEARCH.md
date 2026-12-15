@@ -102,6 +102,26 @@ Overall failure. Adapter and routes restored, settings digest
 unchanged and trial files removed. See `continuity/compare-origins83.log`
 and `cleanup-origins83.log`.
 
+**84, separate comparison.** At [b949c17f3](https://github.com/aiwaki/slipstream/actions/runs/49644632486)
+ordinary Windows CI passed. Its browser feature did not compile the
+session-only recovery cases. Add the six scoped media-engine tests
+to CI. The physical comparison used a separate build, SHA-256
+`84ca563a63b9f722e74ca135a5bc30ab2ee2a3c56a473807198fbc91debe456c`,
+starting only a fixed gateway in the next mode. No startup override
+in the branch. One noninitial write confirmed. CONNECTED at 01:54:50,
+then CLOSED 1006 at 01:55:49 after one upstream reset. No READY. This
+does not qualify session recovery or support changing the default.
+All 27 media and four origin checks passed. Wintun removed, routes
+and settings restored. See `continuity/cold84.diff`,
+`compare-origins84.log` and `cleanup-origins84.log`.
+
+With one distinct gateway IPv4 address there is also no alternative.
+Check the normalized set even for a visible name. The physical PC
+returned five addresses in a separate lookup, so the single-address
+case is a regression test and does not explain these runs. Record the
+largest response size and its complete bytes on a gateway read reset
+independently of the partial-record timer.
+
 <a id="x64-discord-login-choice"></a>
 ## Windows · Discord catalog by address, December 16
 

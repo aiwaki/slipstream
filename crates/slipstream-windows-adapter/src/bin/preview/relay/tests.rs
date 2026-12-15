@@ -1588,6 +1588,10 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         assert_eq!(s.relay_ends().record_timeout, u64::from(!reset));
         assert_eq!(s.relay_ends().upstream_read, u64::from(reset));
         assert_eq!(s.fixed_gateway(), (1, 0));
+        assert_eq!(
+            s.gateway_reset(),
+            if reset { (23651, 16389) } else { (0, 0) }
+        );
         let candidates = [peer, SocketAddr::from(([127, 0, 0, 2], peer.port()))];
         assert_eq!(
             s.gateway_retry(&policy, peer, &candidates),

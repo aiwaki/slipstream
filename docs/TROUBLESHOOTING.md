@@ -211,8 +211,8 @@ The initial timeout must still count as a failure for the overall test.
 Read `Discord gateway kept` separately from the media TLS counters.
 Preconnected and hidden opens cannot change peers. No-stall means no
 live eligible gap was recorded. Different-peer means the current
-original is not among the stalled peers. No-alternative means all
-candidates failed. Scope and dns-error indicate a rejected answer or
+original is not among the stalled peers. No-alternative means only one address was pinned
+or all candidates failed. Scope and dns-error indicate a rejected answer or
 lookup failure. Superseded means the decision changed during the lookup.
 The public control counts as an open. These aggregate counts do not
 identify users, requests or individual connections.
@@ -222,6 +222,10 @@ resets after data and partial record deadlines on a fixed connection.
 A noninitial write requires an actual new client connection that sent
 its first records in a different mode. It does not imply a complete
 reply. With a long client backoff, the session can end before that open.
+For a reset after response data, compare the largest delivered size
+and complete-record bytes in `Discord gateway upstream reset`. The
+pair describes the same connection. A difference indicates an incomplete
+record. Equal sizes do not prove the application received everything.
 
 If Wintun removal times out, preserve the adapter, route and address
 presence flags. The index lookup is diagnostic. A later empty table

@@ -66,6 +66,9 @@ struct Stats {
     fixed_gateway: (u64, u64),
     #[cfg(feature = "media-engine")]
     #[serde(skip)]
+    gateway_reset: (u64, u64),
+    #[cfg(feature = "media-engine")]
+    #[serde(skip)]
     discord_read_errors: [(u64, u64, u64); 3],
 }
 
@@ -103,6 +106,14 @@ impl Stats {
                 _ if discord_asset(policy) => 2,
                 _ => return,
             };
+            if index == 1
+                && error == Some(io::ErrorKind::ConnectionReset)
+                && p.replied
+                && p.downstream.bytes > self.gateway_reset.0
+            {
+                // Keep both sizes from the same reply, never the reply itself.
+                self.gateway_reset = (p.downstream.bytes, p.downstream.progress_bytes());
+            }
             let (no_reply, after_reply, resets) = &mut self.discord_read_errors[index];
             if p.replied {
                 *after_reply += 1;
@@ -232,6 +243,12 @@ impl Session {
     #[allow(dead_code)] // Only read after the internal combined trial.
     pub(crate) fn gateway_gaps(&self) -> (u64, u64, u64) {
         self.stats.lock().unwrap().gateway_gaps
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[allow(dead_code)]
+    pub(crate) fn gateway_reset(&self) -> (u64, u64) {
+        self.stats.lock().unwrap().gateway_reset
     }
 
     #[cfg(feature = "media-engine")]

@@ -2,16 +2,15 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[Windows CI ecf8d9e94](https://github.com/aiwaki/slipstream/actions/runs/49643204981)
+[Windows CI b949c17f3](https://github.com/aiwaki/slipstream/actions/runs/49644632486)
 passed. [Physical 77–83](ROUTING_RESEARCH.md#x64-gateway-reopen) each
-delivered 27 media responses and all four origin controls without
-zapret or Geph. Cleanup confirmed in 82 and 83. Fixed the unchanged
-gateway retry in the private trial. Windows loopback proved the next
-connection on the same port after both faults. On the PC, 83 recorded
-a fixed gateway reset, then teardown before the next client connection.
-No READY or RESUMED. Do not extend the trial or count this as a pass.
-Next check a fresh client open after a fault within the same session.
-The installed preview has not changed.
+delivered 27 media responses and four origin controls without zapret
+or Geph. Windows loopback proved the fixed-peer retry after both faults.
+In 83 teardown preceded the next client open. A separate diagnostic
+starting in the alternative mode (84) also reset without READY.
+Keep the default. Check reset byte counts in 85. Verify the six scoped
+gateway tests on hosted Windows and single-address handling. The
+installed preview has not changed.
 [73–74](ROUTING_RESEARCH.md#x64-discord-catalog) documented READY for
 83 s and two complete Browser Preview catalog responses. The installed UI,
 voice and streams still need verification.

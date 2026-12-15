@@ -44,6 +44,12 @@ impl DiscordOrigins {
         Self::candidates(&self.login, original, fresh)
     }
 
+    // The pinned list is deduplicated by peers(). A one-address
+    // gateway cannot offer a second destination, even on clear TLS.
+    pub(crate) fn gateway_has_alternative(&self, original: SocketAddrV4) -> bool {
+        self.gateway.len() > 1 && self.gateway.binary_search(&original).is_ok()
+    }
+
     #[cfg(not(test))]
     pub(crate) fn pinned_gateway(&self) -> Vec<SocketAddr> {
         self.gateway.iter().copied().map(SocketAddr::V4).collect()
@@ -92,6 +98,17 @@ mod tests {
 
     fn peer(n: u8) -> SocketAddrV4 {
         SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, n), 443)
+    }
+
+    #[test]
+    fn gateway_is_fixed_when_only_one_distinct_address_is_pinned() {
+        let (a, b, c) = (peer(1), peer(2), peer(3));
+        let single = DiscordOrigins::new(vec![a, b], vec![a, a]).unwrap();
+        assert!(!single.gateway_has_alternative(a));
+        assert!(single.gateway_candidates(a, &[a]).is_none());
+        let pair = DiscordOrigins::new(vec![a, b], vec![a, c]).unwrap();
+        assert!(pair.gateway_has_alternative(a));
+        assert!(!pair.gateway_has_alternative(b));
     }
 
     #[test]
