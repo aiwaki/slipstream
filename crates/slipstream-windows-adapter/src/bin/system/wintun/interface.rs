@@ -127,10 +127,13 @@ fn removal_complete(
     ))
 }
 
+const REMOVAL_TIMEOUT: Duration = Duration::from_secs(5);
+
 fn poll_removal(
     remaining: impl Fn() -> Duration,
     mut snapshot: impl FnMut() -> io::Result<[bool; 3]>,
     lookup_status: impl Fn() -> u32,
+    mut sleep: impl FnMut(Duration),
 ) -> io::Result<()> {
     loop {
         // A table read can straddle the deadline. A pending row in a
@@ -141,14 +144,14 @@ fn poll_removal(
         }
         let pause = remaining().min(Duration::from_millis(100));
         if !pause.is_zero() {
-            std::thread::sleep(pause);
+            sleep(pause);
         }
     }
 }
 
 #[cfg(not(test))]
 pub(super) fn wait_for_removal(luid: NET_LUID_LH) -> io::Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + REMOVAL_TIMEOUT;
     poll_removal(
         || deadline.saturating_duration_since(Instant::now()),
         || {
@@ -175,7 +178,21 @@ pub(super) fn wait_for_removal(luid: NET_LUID_LH) -> io::Result<()> {
             // SAFETY: both pointers are valid for this synchronous lookup.
             unsafe { ConvertInterfaceLuidToIndex(&luid, &mut index) }
         },
+        std::thread::sleep,
     )
+}
+
+fn finish_row_removal(
+    routes: io::Result<()>,
+    remove_address: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    // Address cleanup must still run if a route could not be removed.
+    match (routes, remove_address()) {
+        (Err(route), Err(address)) => Err(io::Error::other(format!(
+            "Wintun route removal: {route}. Address removal: {address}"
+        ))),
+        (routes, address) => routes.and(address),
+    }
 }
 
 #[cfg(not(test))]
@@ -336,6 +353,10 @@ impl Interface {
                 result = result.and(Err(e));
             }
         }
+        finish_row_removal(result, || self.remove_address())
+    }
+
+    fn remove_address(&mut self) -> io::Result<()> {
         if let Some(row) = self.address.take() {
             let mut observed = row;
             let code = unsafe { GetUnicastIpAddressEntry(&mut observed) };
@@ -352,7 +373,7 @@ impl Interface {
                 }
             }
         }
-        result
+        Ok(())
     }
 }
 
@@ -408,6 +429,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn removal_attempts_address_cleanup_and_preserves_route_and_address_errors() {
+        for route_failed in [false, true] {
+            for address_failed in [false, true] {
+                let mut attempted = false;
+                let routes = if route_failed {
+                    Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "route failure",
+                    ))
+                } else {
+                    Ok(())
+                };
+                let result = finish_row_removal(routes, || {
+                    attempted = true;
+                    if address_failed {
+                        Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "address failure",
+                        ))
+                    } else {
+                        Ok(())
+                    }
+                });
+                assert!(attempted);
+                match (route_failed, address_failed) {
+                    (false, false) => result.unwrap(),
+                    (true, false) => {
+                        let error = result.unwrap_err();
+                        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+                        assert_eq!(error.to_string(), "route failure");
+                    }
+                    (false, true) => {
+                        let error = result.unwrap_err();
+                        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                        assert_eq!(error.to_string(), "address failure");
+                    }
+                    (true, true) => {
+                        let message = result.unwrap_err().to_string();
+                        assert!(message.contains("route failure"));
+                        assert!(message.contains("address failure"));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn removal_requires_all_three_tables_clear_even_when_luid_lookup_fails() {
         let unexpected = || -> u32 { panic!("unexpected lookup before timeout or after removal") };
         for expired in [false, true] {
@@ -432,6 +500,51 @@ mod tests {
     }
 
     #[test]
+    fn removal_waits_for_adapter_row_through_the_five_second_deadline() {
+        use std::cell::Cell;
+
+        // Routes and address are already gone. Only the IP Helper adapter
+        // row remains, even if the device deletion event arrived earlier.
+        for clears_at_ms in [5000, 5001] {
+            let elapsed = Cell::new(Duration::ZERO);
+            let lookups = Cell::new(0);
+            let mut reads = 0;
+            let result = poll_removal(
+                || REMOVAL_TIMEOUT.saturating_sub(elapsed.get()),
+                || {
+                    reads += 1;
+                    assert!(reads <= 51);
+                    Ok([
+                        elapsed.get() < Duration::from_millis(clears_at_ms),
+                        false,
+                        false,
+                    ])
+                },
+                || {
+                    assert_eq!(elapsed.get(), REMOVAL_TIMEOUT);
+                    lookups.set(lookups.get() + 1);
+                    0
+                },
+                |pause| {
+                    assert_eq!(pause, Duration::from_millis(100));
+                    elapsed.set(elapsed.get() + pause);
+                },
+            );
+            assert_eq!(elapsed.get(), Duration::from_secs(5));
+            assert_eq!(reads, 51);
+            if clears_at_ms == 5000 {
+                result.unwrap();
+                assert_eq!(lookups.get(), 0);
+            } else {
+                let error = result.unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+                assert!(error.to_string().contains("ConvertInterfaceLuidToIndex=0"));
+                assert_eq!(lookups.get(), 1);
+            }
+        }
+    }
+
+    #[test]
     fn removal_rechecks_a_snapshot_that_crosses_the_deadline() {
         use std::cell::Cell;
 
@@ -449,6 +562,7 @@ mod tests {
                     assert!(still_present);
                     0
                 },
+                |_| panic!("no pause after the deadline"),
             );
             assert_eq!(reads, 2);
             assert_eq!(

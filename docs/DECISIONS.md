@@ -79,6 +79,20 @@ first failure and count subsequent noninitial writes separately.
 The [recording](ROUTING_RESEARCH.md#x64-gateway-reopen) distinguishes
 the loopback regression from the desktop client result.
 
+### 2026-12-16 — Concurrent replies on the trial gateway
+
+In the [90 s session](#windows-discord-session), two short, complete
+responses with clean server EOF must leave the gateway ticket valid.
+A concurrent reset may still need to report against it. Retain the
+normal stale-ticket and concurrent-progress guards.
+
+A reset after reply data does not authorize address selection, even
+when the original gateway name has several eligible answers. Skip the
+same-mode retry in this case as well. Only a partial-record deadline
+on an eligible connection can mark a new gateway stall. Preserve the
+error in the result, the fixed-socket counters and the idle connection
+between complete records. See [regression tests](ROUTING_RESEARCH.md#x64-gateway-concurrent).
+
 <a id="windows-discord-application-trial"></a>
 ### 2026-12-16 — Concurrent Windows Discord discovery, gateway and media check
 

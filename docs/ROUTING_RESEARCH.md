@@ -1,5 +1,53 @@
 # Routing Research Notes
 
+<a id="x64-gateway-concurrent"></a>
+## Windows · Overlapping gateway replies and reset recovery, December 16
+
+Two regressions reproduced before the change. An eligible gateway
+with several DNS answers repeated the same mode after a reset at
+21,683 bytes, although the reset cannot trigger a peer change. Two
+clean 5,000-byte replies retired the active ticket, so a concurrent
+failure could be discarded as stale. Neither explains the first
+fixed-socket reset in [86b](#x64-desktop-86).
+
+Three relay tests passed on the physical x64 PC. They cover clean
+EOFs, an eligible partial timeout, and fresh client connections after
+resets between or within records on both types of gateway socket.
+The reset never authorized a new peer. Each subsequent test connection
+used the next mode on the same listening port and the failure remained
+counted. The replies came from a loopback fixture.
+
+Three Wintun tests also passed on that PC. Virtual table snapshots
+include a row disappearing at exactly 5,000 ms and one still present
+at the final read, disappearing at 5,001 ms. Only the first passes.
+Address cleanup still runs after a route error and the report retains
+both errors if both fail. The cleanup deadline remains five seconds.
+This tests classification and reporting, not the cause of a late row.
+
+Local evidence under `continuity/` includes `red87.log`, `tests87.log`,
+`wirepc87.log` and `removalpc87.log`.
+
+**87, physical x64, no zapret.** SHA-256
+`4cc275178c23026cfcc263b2aaf609f9c846b24e3245c406ed56f1a8df153e13`.
+Timed the bounded trial to include the installed client's next normal
+retry. Both client attempts used the adapter. CONNECTED 02:21:24,
+CLOSED 02:21:30, CONNECTED 02:22:30, CLOSED 02:22:36. No READY.
+Two fixed gateway failures, one noninitial write, no address changes.
+This is the first physical observation of the changed mode in use on
+a reconnect. **Both attempts failed.** The larger partial reply stopped
+at 22,787 bytes with 21,363 complete. As in 80, the difference is 1,424
+bytes. These counters alone cannot identify which endpoint stopped sending.
+
+The 27 public media responses and four origin checks passed. Both
+catalogs decoded to 136,481 bytes. Of 33 local connections two hit
+gateway record deadlines. No Geph flows. Cleanup again reported a
+pending adapter row only, index lookup 0. Independent checks found
+no trial adapter, address, routes, driver stage, process or folder.
+The settings digest matched. See `continuity/compare-origins87.log`,
+`gateway87.log`, `presence87{,-2}.log`, `cleanup-origins87.log` and
+`post87.log`. A local negative test also confirms that a reset by
+the client leaves the ticket and upstream error counters unchanged.
+
 <a id="x64-desktop-matrix"></a>
 ## Windows · Which part of Discord worked on the physical PC?
 

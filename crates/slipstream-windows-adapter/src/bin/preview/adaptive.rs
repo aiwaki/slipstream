@@ -583,7 +583,7 @@ impl Learning {
         outcome: Outcome,
         now: Instant,
         transport: Transport,
-        fixed_gateway_failure: bool,
+        keep_peer_failure: bool,
     ) -> Change {
         let Some(entry) = self.entries.get_mut(&policy.host) else {
             return Change::None;
@@ -667,8 +667,8 @@ impl Learning {
         let mut peers = std::mem::take(&mut entry.peers);
         let media_asset = discord_asset(policy);
         // Keeping this mode for one retry assumes a fresh connection
-        // can go to another peer. The fixed gateway path cannot do so.
-        let allow_retry = !fixed_gateway_failure
+        // can go to another peer. Some gateway failures never permit it.
+        let allow_retry = !keep_peer_failure
             && peers.failed.is_empty()
             && !(media_asset && entry.media.retry_used);
         if let Some(peer) = transport.peer {

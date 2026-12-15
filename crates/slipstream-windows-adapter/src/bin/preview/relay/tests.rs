@@ -1626,13 +1626,115 @@ async fn trial_relay_counts_failed_responses_even_after_large_successful_transfe
 
 #[cfg(feature = "media-engine")]
 #[tokio::test]
+async fn gateway_clean_short_replies_do_not_retire_a_parallel_connection_ticket() {
+    for path in [TrialPath::EligibleGateway, TrialPath::FixedGateway] {
+        let s = session();
+        let policy = s.classify("gateway.discord.gg").unwrap();
+        let failures = AtomicU64::new(0);
+        let ticket = || {
+            s.learning
+                .lock()
+                .unwrap()
+                .begin(&policy, Instant::now())
+                .unwrap()
+        };
+        let active = ticket();
+        // Two complete small replies with clean upstream FINs. Both
+        // finish while another connection still holds the original ticket.
+        for _ in 0..2 {
+            let (mut client, inbound) = tokio::io::duplex(8192);
+            let (outbound, mut server) = pair().await;
+            let mut reply = vec![23, 3, 3, 0x13, 0x83];
+            reply.resize(5000, 0);
+            timeout(Duration::from_secs(3), async {
+                tokio::join!(
+                    s.relay_trial(inbound, outbound, &policy, &failures, path),
+                    async {
+                        client
+                            .write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0])
+                            .await
+                            .unwrap();
+                        server.read_exact(&mut [0; 9]).await.unwrap();
+                        server.write_all(&reply).await.unwrap();
+                        server.shutdown().await.unwrap();
+                        let mut bytes = Vec::new();
+                        client.read_to_end(&mut bytes).await.unwrap();
+                        client.shutdown().await.unwrap();
+                        assert_eq!(bytes, reply);
+                    }
+                );
+            })
+            .await
+            .unwrap();
+        }
+        assert_eq!(failures.load(Ordering::Relaxed), 0);
+        assert_eq!(ticket(), active);
+    }
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn gateway_client_reset_after_reply_is_not_an_upstream_reset() {
+    for path in [TrialPath::EligibleGateway, TrialPath::FixedGateway] {
+        let s = session();
+        let policy = s.classify("gateway.discord.gg").unwrap();
+        let failures = AtomicU64::new(0);
+        let ticket = || {
+            s.learning
+                .lock()
+                .unwrap()
+                .begin(&policy, Instant::now())
+                .unwrap()
+        };
+        let initial = ticket();
+        let (mut client, inbound) = tokio::io::duplex(8192);
+        let (reader, writer) = tokio::io::split(inbound);
+        let inbound = tokio::io::join(
+            reader.chain(ReadFault(io::ErrorKind::ConnectionReset)),
+            writer,
+        );
+        let (outbound, mut server) = pair().await;
+        timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                s.relay_trial(inbound, outbound, &policy, &failures, path),
+                async {
+                    client
+                        .write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0])
+                        .await
+                        .unwrap();
+                    server.read_exact(&mut [0; 9]).await.unwrap();
+                    let reply = [23, 3, 3, 0, 1, 7];
+                    server.write_all(&reply).await.unwrap();
+                    let mut bytes = [0; 6];
+                    client.read_exact(&mut bytes).await.unwrap();
+                    assert_eq!(bytes, reply);
+                    // The chained reader now reports a client RST. The
+                    // server stays open until the relay returns.
+                    client.shutdown().await.unwrap();
+                }
+            );
+        })
+        .await
+        .unwrap();
+        assert_eq!(ticket(), initial);
+        assert_eq!(s.gateway_reset(), (0, 0));
+        assert_eq!(s.fixed_gateway(), (0, 0));
+        assert_eq!(failures.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
 async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_peer_and_mode() {
     // A read reset at a complete boundary (physical 86b) is still an
     // error. Reproduce the total with dummy records, never client bytes.
-    for (reset, bytes, boundary) in [
-        (true, 21_683usize, true),
-        (true, 23_651, false),
-        (false, 23_651, false),
+    use TrialPath::{EligibleGateway, FixedGateway};
+    for (path, reset, bytes, boundary) in [
+        (EligibleGateway, true, 21_683usize, true),
+        (EligibleGateway, true, 23_651, false),
+        (FixedGateway, true, 21_683, true),
+        (FixedGateway, true, 23_651, false),
+        (FixedGateway, false, 23_651, false),
     ] {
         let s = session();
         let policy = s.classify("gateway.discord.gg").unwrap();
@@ -1664,13 +1766,7 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         reply.extend([23, 3, 3]);
         reply.extend(last.to_be_bytes());
         reply.resize(bytes, 0);
-        let relay = s.relay_trial(
-            inbound,
-            outbound,
-            &policy,
-            &failures,
-            TrialPath::FixedGateway,
-        );
+        let relay = s.relay_trial(inbound, outbound, &policy, &failures, path);
         timeout(DISCORD_PROGRESS_GAP + Duration::from_secs(3), async {
             tokio::join!(relay, async {
                 client
@@ -1699,7 +1795,8 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         assert_eq!(failures.load(Ordering::Relaxed), 1);
         assert_eq!(s.relay_ends().record_timeout, u64::from(!reset));
         assert_eq!(s.relay_ends().upstream_read, u64::from(reset));
-        assert_eq!(s.fixed_gateway(), (1, 0));
+        let fixed = u64::from(path == FixedGateway);
+        assert_eq!(s.fixed_gateway(), (fixed, 0));
         assert_eq!(
             s.gateway_reset(),
             if reset {
@@ -1726,13 +1823,7 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         let response = [23, 3, 3, 0, 1, 7];
         timeout(Duration::from_secs(3), async {
             tokio::join!(
-                s.relay_trial(
-                    inbound,
-                    outbound,
-                    &policy,
-                    &failures,
-                    TrialPath::FixedGateway
-                ),
+                s.relay_trial(inbound, outbound, &policy, &failures, path),
                 async {
                     client.write_all(&hello).await.unwrap();
                     client.shutdown().await.unwrap();
@@ -1752,7 +1843,7 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         })
         .await
         .unwrap();
-        assert_eq!(s.fixed_gateway(), (1, 1));
+        assert_eq!(s.fixed_gateway(), (fixed, fixed));
         assert_eq!(failures.load(Ordering::Relaxed), 1);
     }
 }

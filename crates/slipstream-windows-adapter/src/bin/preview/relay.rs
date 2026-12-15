@@ -867,26 +867,37 @@ impl Session {
             drop(stats);
             let timed_out = error == Some(io::ErrorKind::TimedOut);
             let outcome = p.outcome(timed_out);
-            // An outer name cannot authorize a new address. On a confirmed
-            // record timeout or upstream reset, avoid repeating both the
-            // peer and the mode. Client errors never trigger this exception.
-            let fixed_gateway_failure = matches!(trial, Some((_, TrialPath::FixedGateway)))
-                && policy.host == "gateway.discord.gg"
+            let gateway = matches!(
+                trial,
+                Some((_, TrialPath::FixedGateway | TrialPath::EligibleGateway))
+            ) && policy.host == "gateway.discord.gg"
                 && policy.service_group == ServiceGroup::Discord
-                && policy.route_class == RouteClass::LocalBypass
+                && policy.route_class == RouteClass::LocalBypass;
+            // A complete short response may be a normal HTTP reply. Two
+            // such EOFs must not retire a concurrent gateway's ticket.
+            let feedback = if gateway && outcome == Outcome::ShortClose {
+                Outcome::Ignore
+            } else {
+                outcome
+            };
+            // Only a partial-record deadline on an eligible socket can
+            // authorize another address. A reset cannot, even with several
+            // DNS answers. Skip the same-mode retry on the original peer.
+            let fixed = matches!(trial, Some((_, TrialPath::FixedGateway)));
+            let keep_peer_failure = gateway
                 && outcome == Outcome::Failure
                 && p.server_failed
                 && p.replied
-                && ((timed_out && p.read_gap_expired && p.downstream.truncated())
+                && ((fixed && timed_out && p.read_gap_expired && p.downstream.truncated())
                     || error == Some(io::ErrorKind::ConnectionReset));
             #[cfg(feature = "media-engine")]
-            if fixed_gateway_failure {
+            if fixed && keep_peer_failure {
                 self.stats.lock().unwrap().fixed_gateway.0 += 1;
             }
             #[cfg(test)]
             if let Some(id) = label {
                 eprintln!(
-                    "discord peer={id} end bytes={} partial_record={} elapsed_ms={} feedback={outcome:?}",
+                    "discord peer={id} end bytes={} partial_record={} elapsed_ms={} feedback={feedback:?}",
                     p.downstream.bytes,
                     p.downstream.truncated(),
                     started.elapsed().as_millis()
@@ -897,7 +908,7 @@ impl Session {
                 let change = book.record_outcome(
                     policy,
                     attempt,
-                    outcome,
+                    feedback,
                     Instant::now(),
                     Transport {
                         received: p.downstream.bytes,
@@ -905,7 +916,7 @@ impl Session {
                         peer,
                         hint_id: p.hint_id,
                     },
-                    fixed_gateway_failure,
+                    keep_peer_failure,
                 );
                 #[cfg(feature = "media-engine")]
                 if gateway_gap && matches!(change, Change::Advanced) {
