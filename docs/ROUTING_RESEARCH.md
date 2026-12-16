@@ -594,7 +594,14 @@ first client read sends no data to the remote peer and counts no
 upstream failure. Eight focused tests passed locally and on the
 physical x64 PC. Routing and the [private ZIP](#x64-kit-152) are
 unchanged. The older `upload` event cannot be attributed retroactively.
-See `continuity/red153.log`, `green153.log` and `gateway153test.log`.
+[CI for 1c1515f42](https://github.com/aiwaki/slipstream/actions/runs/49707938766)
+passed 119 browser (16 ignored), 28 session and 201 system tests and
+both driver cleanup scenarios. The local x64 build in `continuity/app153`
+has system SHA-256 `69bc916db89cb12aae9d40c915bf99fc9b513400b385d28c8fb08f30d6b9e43c`
+and browser SHA-256 `7ec688c401e038179dd85bd48e381d7e13c36d1152a89c6bf3b493160f161c42`.
+It has not replaced the tested ZIP or run a live desktop trial.
+See `continuity/red153.log`, `green153.log`, `gateway153test.log`,
+`checked153.log` and `ci153.log`.
 
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16

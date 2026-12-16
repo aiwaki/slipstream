@@ -17,10 +17,16 @@ that Edge caused prior failures. The successful open used the initial
 mode.
 
 [153, login diagnostics](ROUTING_RESEARCH.md#x64-login-errors-153).
-Eight focused tests passed locally and on the PC. New reports split
-`upload` into input, write and shutdown errors. The ZIP has the older
-aggregate only. Next, verify media inside Discord when the desktop is
-available, then calls and streams. Check adapter removal separately.
+[CI for 1c1515f42](https://github.com/aiwaki/slipstream/actions/runs/49707938766)
+passed 119 browser, 28 session and 201 system tests, plus both driver
+cleanup checks. Eight focused tests passed locally and on the PC.
+New reports split `upload` into input, write and shutdown errors. The
+ZIP has the older aggregate only. Local x64 `continuity/app153` is
+ready for the next desktop check. Windows showed a sign-in prompt,
+no visible Discord, no trial adapter or owner. Next, verify media in
+Discord on the first and repeat channel open, then calls and streams.
+Check adapter removal separately. Do not repeat the public galleries
+as a substitute for the missing in-chat result.
 
 [150, gateway write reset](ROUTING_RESEARCH.md#x64-write-reset-150).
 Reproduced an unchanged mode after a confirmed write reset. Fixed
