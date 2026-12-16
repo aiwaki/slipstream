@@ -2,14 +2,24 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[159, private Discord launcher](ROUTING_RESEARCH.md#x64-desktop-159).
+[CI for 1d38a2fc4](https://github.com/aiwaki/slipstream/actions/runs/49713163347)
+passed 119 browser, 29 session and 203 system tests plus driver cleanup.
+ZIP verified in Windows Downloads. No installer change. The background
+client connected for 22 s. One 139-byte write stalled, no READY, login
+or media. Routes removed. Wintun row still present at deadline, clear
+after exit. Settings matched. No further timed background retries.
+Next, quit Discord from the tray and run `Discord-90s.cmd` as admin
+on an unlocked desktop. Start Discord at `Open Discord now`. Verify
+images and animation on first and repeat open, cleanup, then calls and
+streams. The earlier public gallery ZIP serves a different purpose.
+
 [157–158, launcher](ROUTING_RESEARCH.md#x64-activation-157).
 [CI for b30efd814](https://github.com/aiwaki/slipstream/actions/runs/49711850927)
 passed 119 browser, 29 session and 201 system tests plus driver cleanup.
 157 stopped before routes after 41 busy samples. Cleanup verified.
 158 separates busy expiry and overlaps the final DNS checks under the
 same cutoff. Six focused tests passed locally and on the physical PC.
-Check the private build with Discord initially closed, then verify
-images and moving stickers inside the client after the start prompt.
 
 [154–156, desktop only](ROUTING_RESEARCH.md#x64-late-upload-154).
 The background Discord client still failed to reach READY without
@@ -39,12 +49,8 @@ mode.
 passed 119 browser, 28 session and 201 system tests, plus both driver
 cleanup checks. Eight focused tests passed locally and on the PC.
 New reports split `upload` into input, write and shutdown errors. The
-ZIP has the older aggregate only. Local x64 `continuity/app153` is
-ready for the next desktop check. Windows showed a sign-in prompt,
-no visible Discord, no trial adapter or owner. Next, verify media in
-Discord on the first and repeat channel open, then calls and streams.
-Check adapter removal separately. Do not repeat the public galleries
-as a substitute for the missing in-chat result.
+earlier public gallery ZIP has the older aggregate only. Do not repeat
+public galleries as a substitute for the missing in-chat result.
 
 [150, gateway write reset](ROUTING_RESEARCH.md#x64-write-reset-150).
 Reproduced an unchanged mode after a confirmed write reset. Fixed

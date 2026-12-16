@@ -666,6 +666,42 @@ on the Mac and physical x64 PC, including a two-party rendezvous,
 stalled lookup and changed answers. See `idle158-red.log`, `idle158.log`,
 `system158test.log` and `bundle158.log`. These tests did not open a chat.
 
+<a id="x64-desktop-159"></a>
+**159, December 16, Discord-only x64 startup.** The physical PC ran
+the private launcher from `1d38a2fc4` with the installed client already
+running in the background, no gallery client, zapret or Geph route.
+The test directory contained the same eight runtime files as the ZIP
+plus an independent removal observer. The first combined idle check
+succeeded in 3 ms at a proof age of 4,724 ms. The fresh address checks
+passed. All 20 routes activated. The launcher announced 86 s remaining.
+The first observed Discord TCP connection on the trial interface and
+the renderer CONNECTED both occurred at 08:53:26. CLOSED followed at
+08:53:48. No READY. One gateway connection, no login or media flows.
+One confirmed outstanding write (139 bytes outstanding, a further 139
+retransmitted). The client did not open a second gateway connection
+within the trial. No media transfer failed or succeeded inside the app.
+This does not identify who dropped data or establish how a cold start
+with the desktop open would behave.
+
+Exit 1. No active trial IP by 08:54:44. The owner still observed the
+same down adapter at its removal deadline, without routes, an address
+or a counter change. This fails cleanup independently of the relay.
+A fresh process at 08:57:16 found no adapter. All staged hashes matched,
+the settings digest was unchanged and the independent post-check found
+no trial processes, routes, staging or test directory. See `continuity/`
+files `phase159.log`, `compare-origins159.log`, `gateway159.log`,
+`presence159.log`, `fresh-at-end159.log`, `cleanup-origins159.log` and
+`post159.log`.
+
+**Private delivery.** `Slipstream-x64-Discord-90s-1d38a2fc4-private.zip`,
+3,007,145 bytes, SHA-256
+`2b82591da97263a529dd9d122183b94c37115fb14a7a710a019331797f290d5c`.
+System `c6007c53974c2c0019a2f89317217d622705940a0999834cba3fb964d2eebf9e`.
+Checked archive entries, CRC, runtime file identity and destination hash
+in Windows Downloads. See `archive158.log`, `delivery158.log` and
+`ci158-status.json`. This launcher includes no browser, observer or
+installed update. The [cold desktop check](TROUBLESHOOTING.md) remains open.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 
