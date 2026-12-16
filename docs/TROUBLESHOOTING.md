@@ -44,6 +44,31 @@ It rejects a session change during measurement. Check the HTTPS and UDP
 results alongside the decoded images. A successful public fixture does
 not verify delivery inside an authenticated Discord window.
 
+For the Discord tray action, use the hashes of all three executables
+from the **same trusted package**. Once both helpers have been up for
+more than five minutes, run the following check. Omit `-RequireOver300s`
+for a startup sample. The age check returns immediately.
+
+```powershell
+./scripts/windows-preview/system-smoke.ps1 -Directory $folder -RunningDesktop -DiscordPair `
+    -ExpectedSha256 $exeHash -ExpectedTraySha256 $trayHash -ExpectedPreviewSha256 $previewHash `
+    -RequireOver300s -DiscordEdge -DiscordMedia
+```
+
+The paired check verifies the tray, system helper and preview helper,
+including their shared launch ID and adapter index at both ends of the
+sample. It needs permission to read the two helpers' command lines.
+It leaves other clients alone. A running `geph5-client.exe` prevents
+a standalone verdict even if the process is idle. No other client is
+needed for Discord. Process age alone cannot prove continuous delivery.
+
+The same public 471,047-byte sticker must pass separately on
+`cdn.discordapp.com` and `media.discordapp.net`. Edge verifies the file,
+the displayed dimensions and the alpha data from all 25 decoded frames
+for each host. Avatars and Wave use the CDN only. The separate download
+check also verifies the source address. If the hosts disagree, record
+which one failed before restarting anything.
+
 <a id="windows-desktop-geph-setup"></a>
 ### Optional Geph in the private Windows tray
 

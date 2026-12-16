@@ -1,6 +1,16 @@
 # Current Project State
 
-## Windows — System Preview 0.1.8 candidate, December 16
+## Windows — System Preview 0.1.8 candidate, December 17
+
+**235, paired desktop check.** The previous Edge check used only the CDN.
+On the physical PC, Edge decoded both local copies of the public sticker
+and rejected a copy cut to 24,474 bytes while the other still passed.
+This exercised the browser and the verdict without network requests for
+the fixtures. See `engine-native/continuity/desktop235/qualification/`
+(`offline-pc.log`, `edge-verdict.log`, `ps-tests.log`). The installer is
+unchanged. At 00:03 the interactive install was still pending. A separate
+Geph client was observed earlier (`baseline-owner.log`). Its route is
+unknown. Leave it untouched and recheck isolation before live tests.
 
 **235, private Desktop x64.** [Windows CI](https://github.com/aiwaki/slipstream/actions/runs/49876273256)
 passed at `8f44c686b`. The hosted runner built its own installer and
@@ -30,8 +40,8 @@ have different profiles.
 
 Next verify interactive setup, the Discord tray action and Windows approval.
 Run [existing-session checks](TROUBLESHOOTING.md#private-windows-x64-desktop)
-for both media hosts, Edge decoding, public sites, operation beyond 300 s
-and cleanup. Keep execution policy intact. Two-way audio and viewer
+with `-DiscordPair` for both media hosts, Edge decoding, public sites,
+operation beyond 300 s and cleanup. Keep execution policy intact. Two-way audio and viewer
 playback are deferred until a second participant is available.
 Separately verify [Geph setup](TROUBLESHOOTING.md#windows-desktop-geph-setup)
 and a reviewed page with a real account.

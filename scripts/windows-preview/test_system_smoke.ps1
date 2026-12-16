@@ -66,18 +66,24 @@ foreach ($case in 'complete','partial','comparison','timeout') {
 'Offline Edge thumbnail comparisons passed.'
 
 function Invoke-SlipstreamEdgeFixture([string]$Html, [switch]$DisableHttp2) {
-    if ($DisableHttp2 -or !$Html.Contains($packSticker)) { throw 'Unexpected Edge fixture.' }
+    if ($DisableHttp2) { throw 'Unexpected Edge options.' }
+    foreach ($server in 'cdn.discordapp.com','media.discordapp.net') {
+        if (!$Html.Contains("https://$server/$packSticker")) { throw "Missing $server in Edge fixture." }
+    }
     return $edgeDom
 }
 $waveHash = 'de893a35a69a958d7b16e0fcd253001bcfab8f9e81bcf8559181b63be1a909d8'
 $fileHash = '3e8aec79eb0b30189b134dda40c227b64eb18cc0663e70dd9057c11885eebf4c'
 $frameHash = '0248073b647fc6c9e44fb7aba5d7832e228118e553a9e11a434fe8a57ab90811'
-$images = '<img alt="256x256">' * 3 + '<img id="pack" src="blob:test" alt="320x320">'
-$complete = '<body data-wave="{0}" data-apng="{1}" data-frames="{2}">' -f $waveHash,$fileHash,$frameHash
-foreach ($case in 'complete','poster','corrupt','frames','pending','wave','dimensions','avatar') {
-    $edgeDom = $complete + $images
+$avatars = '<img alt="256x256">' * 3
+$complete = '<body data-wave="{0}">' -f $waveHash
+$cdn = '<img id="cdn" data-apng="{0}" data-frames="{1}" src="blob:test" alt="320x320">' -f $fileHash,$frameHash
+$media = $cdn.Replace('id="cdn"', 'id="media"')
+foreach ($case in 'complete','poster','corrupt','frames','pending','wave','dimensions','avatar',
+                  'cdnOnly','mediaOnly','duplicate','mediaCorrupt','mediaPoster','mediaPending','splitProof') {
+    $edgeDom = $complete + $avatars + $cdn + $media
     switch ($case) {
-        'poster' { $edgeDom = '<body id="wave-173015">' + $images }
+        'poster' { $edgeDom = $complete + $avatars + '<img id="cdn" alt="320x320">' + $media }
         # Flipping one bit halfway through the APNG can leave all 25 alpha planes intact.
         'corrupt' { $edgeDom = $edgeDom.Replace($fileHash, '7cb2b89fab2a72bb46f3b5f3b979caf7dc825e0494b364c716c1020b16bd41f7') }
         'frames' { $edgeDom = $edgeDom.Replace($frameHash, $fileHash) }
@@ -85,12 +91,45 @@ foreach ($case in 'complete','poster','corrupt','frames','pending','wave','dimen
         'wave' { $edgeDom = $edgeDom.Replace($waveHash, $fileHash) }
         'dimensions' { $edgeDom = $edgeDom.Replace('320x320', '320x319') }
         'avatar' { $edgeDom = $edgeDom.Replace('256x256', 'pending') }
+        'cdnOnly' { $edgeDom = $complete + $avatars + $cdn }
+        'mediaOnly' { $edgeDom = $complete + $avatars + $media }
+        'duplicate' { $edgeDom = $complete + $avatars + $cdn + $cdn }
+        'mediaCorrupt' { $edgeDom = $complete + $avatars + $cdn + $media.Replace($fileHash, $frameHash) }
+        'mediaPoster' { $edgeDom = $complete + $avatars + $cdn + $media.Replace($frameHash, 'pending') }
+        'mediaPending' { $edgeDom = $complete + $avatars + $cdn + $media.Replace('320x320', 'pending') }
+        'splitProof' { $edgeDom = $complete + $avatars + $cdn.Replace($fileHash, 'pending') + $media.Replace($frameHash, 'pending') }
     }
     $failed = $false
     try { $null = Test-SlipstreamDiscordEdge } catch { $failed = $true }
     if ($failed -ne ($case -ne 'complete')) { throw "Incorrect Discord Edge verdict for $case." }
 }
-'Offline Edge file and frame checks passed.'
+'Offline Edge file and frame checks passed for both Discord hosts.'
+
+# A failed first origin must not suppress the second request or its result.
+function Test-MediaOrigins {
+    $definition = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -eq 'Test-SlipstreamDiscordMedia'
+    }, $false)
+    $urls = [Collections.Generic.List[string]]::new()
+    $LASTEXITCODE = 18
+    function curl.exe {
+        $urls.Add($args[-1])
+        '200 192.0.2.1 image/png'
+    }
+    $errorText = ''
+    try { $null = & $definition.Body.GetScriptBlock() }
+    catch { $errorText = $_.Exception.Message }
+    foreach ($server in 'cdn.discordapp.com','media.discordapp.net') {
+        if (@($urls | Where-Object { $_ -eq "https://$server/$packSticker" }).Count -ne 1 -or
+            !$errorText.Contains("$server - Incomplete download via preview")) {
+            throw "Missing independent sticker download failure for $server."
+        }
+    }
+}
+Test-MediaOrigins
+'Offline partial download checks passed for both Discord hosts.'
 
 $reference = $ast.Find({
     param($node)
@@ -218,30 +257,74 @@ function Test-DesktopIdentity {
 
     $dir = Join-Path $PSScriptRoot 'desktop fixture'
     $systemPath = Join-Path $dir 'slipstream-windows-system.exe'
+    $trayPath = Join-Path $dir 'slipstream-windows-desktop.exe'
+    $previewPath = Join-Path $dir 'slipstream-windows-preview.exe'
     $digest = 'a' * 64
-    $start = [datetime]::new(2026, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+    $ExpectedTraySha256 = 'c' * 64
+    $ExpectedPreviewSha256 = 'd' * 64
+    $start = [datetime]::UtcNow.AddSeconds(-600)
     function Get-Process($Name, $ErrorAction) {
         switch ($Name) {
             'slipstream-windows-desktop' { $mockTray }
             'slipstream-windows-system' { $mockSystem }
+            'slipstream-windows-preview' { $mockPreview }
             default { throw 'Unexpected desktop process query.' }
         }
     }
     function Get-FileHash($LiteralPath, $Algorithm) {
-        if ($Algorithm -ne 'SHA256' -or ($LiteralPath -ne $systemPath -and $case -ne 'systemPath')) { throw 'Unexpected desktop hash query.' }
-        [pscustomobject]@{ Hash = $actualHash }
+        if ($Algorithm -ne 'SHA256') { throw 'Unexpected desktop hash query.' }
+        if ($LiteralPath -eq $systemPath) { return [pscustomobject]@{ Hash = $actualHash } }
+        if ($DiscordPair -and $LiteralPath -eq $trayPath) { return [pscustomobject]@{ Hash = $trayHash } }
+        if ($DiscordPair -and $LiteralPath -eq $previewPath) { return [pscustomobject]@{ Hash = $previewHash } }
+        throw 'Unexpected desktop hash path.'
+    }
+    function Get-CimInstance($ClassName, $Filter, $Property, $ErrorAction) {
+        if ($DiscordPair -and $ClassName -eq 'Win32_Process' -and $Property -eq 'Name' -and
+            $Filter -eq "Name='geph5-client.exe'") {
+            if ($case -eq 'pairGeph') { [pscustomobject]@{ Name = 'geph5-client.exe' } }
+            return
+        }
+        if (!$DiscordPair -or $ClassName -ne 'Win32_Process' -or $Property -ne 'CommandLine') {
+            throw 'Unexpected helper query.'
+        }
+        $role = if ($Filter -ceq ('ProcessId=456 AND SessionId=2 AND ExecutablePath="{0}"' -f $systemPath.Replace('\','\\'))) {
+            'system'
+        } elseif ($Filter -ceq ('ProcessId=789 AND SessionId=2 AND ExecutablePath="{0}"' -f $previewPath.Replace('\','\\'))) {
+            'client'
+        } else { throw 'Unscoped helper query.' }
+        $lease = '123-' + ('a' * 32)
+        if ($case -eq 'pairOther' -and $role -eq 'client') { $lease = '123-' + ('b' * 32) }
+        if ($case -eq 'pairParent') { $lease = '999-' + ('a' * 32) }
+        if ($case -eq 'pairZero') { $lease = '123-' + ('0' * 32) }
+        $flag = "--desktop-discord-$role"
+        if ($case -eq 'pairMode' -and $role -eq 'system') { $flag = '--desktop-system' }
+        if ($case -eq 'pairDenied') { throw 'private path and lease' }
+        [pscustomobject]@{ CommandLine = '"desktop fixture.exe" {0} {1}' -f $flag, $lease }
     }
     foreach ($case in 'first','same','trayPath','systemPath','hash','session','background','twoTrays','twoSystems',
-                      'missing','exited','newPid','reusedPid') {
+                      'missing','exited','newPid','reusedPid','pair','pairNoAge','pairMissing','pairTwo','pairSession',
+                      'pairPath','pairTrayHash','pairPreviewHash','pairExit','pairChanged','pairYoung','pairSystemYoung',
+                      'pairMode','pairParent','pairOther','pairZero','pairDenied','pairGeph') {
+        $DiscordPair = $case.StartsWith('pair')
+        $RequireOver300s = $DiscordPair -and $case -ne 'pairNoAge'
+        $valid = $case -in 'first','same','pair','pairNoAge'
         $mockTray = [pscustomobject]@{
             Id = 123; SessionId = 2; StartTime = $start; HasExited = $false
-            Path = Join-Path $dir 'slipstream-windows-desktop.exe'
+            Path = $trayPath
         }
         $mockSystem = [pscustomobject]@{
             Id = 456; SessionId = 2; StartTime = $start.AddSeconds(1); HasExited = $false; Path = $systemPath
         }
         $actualHash = $digest
+        $trayHash = $ExpectedTraySha256
+        $previewHash = $ExpectedPreviewSha256
+        $mockPreview = [pscustomobject]@{
+            Id = 789; SessionId = 2; StartTime = $start.AddSeconds(2); HasExited = $false; Path = $previewPath
+        }
+        if ($case -in 'pairNoAge','pairYoung') { $mockPreview.StartTime = [datetime]::UtcNow }
+        if ($case -eq 'pairSystemYoung') { $mockSystem.StartTime = [datetime]::UtcNow }
         $key = "123:$($mockTray.StartTime.Ticks)/456:$($mockSystem.StartTime.Ticks)"
+        if ($DiscordPair) { $key += "/789:$($mockPreview.StartTime.Ticks)" }
         $previousKey = if ($case -eq 'first') { '' } else { $key }
         switch ($case) {
             'trayPath' { $mockTray.Path = Join-Path $PSScriptRoot 'slipstream-windows-desktop.exe' }
@@ -255,14 +338,22 @@ function Test-DesktopIdentity {
             'exited' { $mockTray.HasExited = $true }
             'newPid' { $mockTray.Id++ }
             'reusedPid' { $mockSystem.StartTime = $mockSystem.StartTime.AddSeconds(1) }
+            'pairMissing' { $mockPreview = $null }
+            'pairTwo' { $mockPreview = @($mockPreview, $mockPreview) }
+            'pairSession' { $mockPreview.SessionId++ }
+            'pairPath' { $mockPreview.Path = $systemPath }
+            'pairTrayHash' { $trayHash = $digest }
+            'pairPreviewHash' { $previewHash = $digest }
+            'pairExit' { $mockPreview.HasExited = $true }
+            'pairChanged' { $mockPreview.StartTime = $mockPreview.StartTime.AddSeconds(1) }
         }
         $failed = $false
         try { $identity = Assert-SlipstreamDesktop -Folder $dir -ExpectedSha256 $digest -Previous $previousKey }
         catch {
-            if ($case -in 'first','same') { throw }
+            if ($valid -or $_.Exception.Message -like '*private path*') { throw }
             $failed = $true
         }
-        if ($case -in 'first','same') {
+        if ($valid) {
             if ($identity -isnot [string] -or $identity -ne $key) { throw "Invalid desktop identity for $case." }
         } elseif (!$failed) { throw "Accepted unexpected desktop identity for $case." }
     }
@@ -297,7 +388,9 @@ function Test-RunningDesktop {
         return 'original'
     }
     function Get-NetIPAddress {
-        if ($case -ne 'noLink') { [pscustomobject]@{ InterfaceAlias = 'Slipstream-fixture' } }
+        if ($case -eq 'noLink' -or ($case -eq 'lostLink' -and $calls.Contains('final'))) { return }
+        $index = if ($case -eq 'otherLink' -and $calls.Contains('final')) { 8 } else { 7 }
+        [pscustomobject]@{ InterfaceAlias = 'Slipstream-fixture'; InterfaceIndex = $index }
     }
     function Test-SlipstreamUdp { $calls.Add('udp'); if ($case -eq 'udp') { throw 'Simulated timeout.' } }
     function curl.exe {
@@ -307,7 +400,7 @@ function Test-RunningDesktop {
     }
     function Test-SlipstreamDiscordEdge { $calls.Add('edge') }
     function Test-SlipstreamDiscordMedia { $calls.Add('media'); if ($case -eq 'media') { throw 'Truncated.' } }
-    foreach ($case in 'complete','noLink','changed','reference','direct','udp','media') {
+    foreach ($case in 'complete','noLink','lostLink','otherLink','changed','reference','direct','udp','media') {
         $calls = [Collections.Generic.List[string]]::new()
         $failed = $false
         try { $null = Test-SlipstreamRunningDesktop } catch {

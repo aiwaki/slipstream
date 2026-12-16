@@ -6,6 +6,10 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedSha256,
     [switch]$Trial,
     [switch]$RunningDesktop,
+    [switch]$DiscordPair,
+    [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ExpectedTraySha256,
+    [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ExpectedPreviewSha256,
+    [switch]$RequireOver300s,
     [switch]$DiscordMedia,
     [switch]$DiscordEdge,
     [switch]$DiscordThumbnails,
@@ -17,6 +21,12 @@ $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Requires Windows.' }
 if ($RunningDesktop -and ($Trial -or $DiscordComparison -or $DiscordStandalone)) {
     throw 'Check a running desktop session separately from trials and comparisons.'
+}
+if ($DiscordPair -and (!$RunningDesktop -or !$ExpectedTraySha256 -or !$ExpectedPreviewSha256)) {
+    throw '-DiscordPair requires -RunningDesktop, -ExpectedTraySha256 and -ExpectedPreviewSha256.'
+}
+if (!$DiscordPair -and ($ExpectedTraySha256 -or $ExpectedPreviewSha256 -or $RequireOver300s)) {
+    throw 'The additional hashes and age check require -DiscordPair.'
 }
 if ($DiscordStandalone -and ($Trial -or $DiscordComparison)) {
     throw 'Run -DiscordStandalone by itself, outside any routing trial.'
@@ -142,8 +152,10 @@ function Test-SlipstreamDiscordMedia {
     $stickerPath = 'stickers/749054660769218631.json'
     $failures = @()
     $stickerHash = $null
-    foreach ($case in 'embed/avatars/0.png','embed/avatars/1.png','compressed','identity',$packSticker) {
-        $asset = if ($case.EndsWith('.png')) { $case } else { $stickerPath }
+    foreach ($case in 'embed/avatars/0.png','embed/avatars/1.png','compressed','identity','cdn.discordapp.com','media.discordapp.net') {
+        $pack = $case -in 'cdn.discordapp.com','media.discordapp.net'
+        $server = if ($pack) { $case } else { 'cdn.discordapp.com' }
+        $asset = if ($pack) { $packSticker } elseif ($case.EndsWith('.png')) { $case } else { $stickerPath }
         # Exercise ordinary content negotiation AND the larger plain response.
         # Parsing the full animation is required in either case.
         # A scalar string splatted in Windows PowerShell becomes individual characters.
@@ -152,7 +164,7 @@ function Test-SlipstreamDiscordMedia {
         $file = [IO.Path]::GetTempFileName()
         $headers = "$file.headers"
         try {
-            $meta = & curl.exe -q -4 -sS --noproxy '*' @encoding --max-time 10 --max-filesize 1048576 -D $headers -o $file --write-out '%{http_code} %{local_ip} %{content_type}' "https://cdn.discordapp.com/$asset"
+            $meta = & curl.exe -q -4 -sS --noproxy '*' @encoding --max-time 10 --max-filesize 1048576 -D $headers -o $file --write-out '%{http_code} %{local_ip} %{content_type}' "https://$server/$asset"
             if ($LASTEXITCODE -ne 0 -or $meta -notmatch '^200 192\.0\.2\.1 ') {
                 $length = (Get-Item -LiteralPath $file).Length
                 throw "Incomplete download via preview (curl exit $LASTEXITCODE, $length bytes)."
@@ -177,7 +189,7 @@ function Test-SlipstreamDiscordMedia {
                 try {
                     if ($bitmap.Width -ne $expectedSide -or $bitmap.Height -ne $expectedSide) { throw 'Invalid dimensions.' }
                     $null = $bitmap.GetPixel($bitmap.Width - 1, $bitmap.Height - 1)
-                    "Decoded $asset via preview ($($bitmap.Width)x$($bitmap.Height))"
+                    "Decoded $server/$asset via preview ($($bitmap.Width)x$($bitmap.Height))"
                 } finally { $bitmap.Dispose() }
             } else {
                 $compressed = [bool](Select-String -LiteralPath $headers -Pattern '^Content-Encoding:\s*(gzip|deflate|br|zstd)\s*$' -Quiet)
@@ -251,11 +263,15 @@ function Invoke-SlipstreamEdgeFixture {
 }
 
 function Test-SlipstreamDiscordEdge {
-    $html = '<body data-wave="pending" data-apng="pending" data-frames="pending">'
+    $html = '<body data-wave="pending">'
     foreach ($n in 0,1,2) {
         $html += "<img src='https://cdn.discordapp.com/embed/avatars/$n.png' onload='this.alt=this.naturalWidth+&quot;x&quot;+this.naturalHeight'>"
     }
-    $html += "<img id='pack' data-src='https://cdn.discordapp.com/$packSticker' onload='this.alt=this.naturalWidth+&quot;x&quot;+this.naturalHeight'>"
+    # Keep one set of results per origin. Media does not serve the avatar fixtures.
+    $origins = [ordered]@{ cdn = 'cdn.discordapp.com'; media = 'media.discordapp.net' }
+    foreach ($key in $origins.Keys) {
+        $html += "<img id='$key' data-src='https://$($origins[$key])/$packSticker' onload='this.alt=this.naturalWidth+&quot;x&quot;+this.naturalHeight'>"
+    }
     $html += @'
 <script>
 const proof = document.body.dataset;
@@ -275,12 +291,12 @@ async function wave() {
     const animation = JSON.parse(new TextDecoder().decode(bytes));
     if (animation.layers.length && animation.op > animation.ip) proof.wave = await digest(bytes);
 }
-async function sticker() {
-    const pack = document.getElementById("pack");
+async function sticker(id) {
+    const pack = document.getElementById(id);
     const bytes = await asset(pack.dataset.src, 471047);
     // The displayed image, file hash and decoded frames share one response.
     pack.src = URL.createObjectURL(new Blob([bytes], {type:"image/png"}));
-    proof.apng = await digest(bytes);
+    pack.dataset.apng = await digest(bytes);
     const decoder = new ImageDecoder({type:"image/png", data:bytes, preferAnimation:true});
     try {
         await decoder.tracks.ready;
@@ -302,7 +318,7 @@ async function sticker() {
             const rgba = ctx.getImageData(0, 0, 320, 320).data;
             for (let i = 3; i < rgba.length; i += 4) alpha[cursor++] = rgba[i];
         }
-        proof.frames = await digest(alpha);
+        pack.dataset.frames = await digest(alpha);
     } finally { decoder.close(); }
 }
 // Keep --dump-dom waiting for asynchronous decodes without another HTTP request.
@@ -316,20 +332,23 @@ function tick() {
 }
 barrier.onload = tick;
 tick();
-Promise.allSettled([wave(), sticker()]).then(() => { pending = false; });
+Promise.allSettled([wave(), sticker("cdn"), sticker("media")]).then(() => { pending = false; });
 </script>
 '@
     $dom = Invoke-SlipstreamEdgeFixture -Html $html
     $images = [regex]::Matches($dom, 'alt="256x256"').Count
-    $proof = [regex]::Match($dom, '<body data-wave="([^"]*)" data-apng="([^"]*)" data-frames="([^"]*)"')
-    $wave = $proof.Groups[1].Value -ceq 'de893a35a69a958d7b16e0fcd253001bcfab8f9e81bcf8559181b63be1a909d8'
-    $apng = $proof.Groups[2].Value -ceq '3e8aec79eb0b30189b134dda40c227b64eb18cc0663e70dd9057c11885eebf4c'
-    $frames = $proof.Groups[3].Value -ceq '0248073b647fc6c9e44fb7aba5d7832e228118e553a9e11a434fe8a57ab90811'
-    $rendered = $dom -cmatch '<img id="pack"[^>]* alt="320x320"'
-    if ($images -ne 3 -or !$rendered -or !$apng -or !$frames -or !$wave) {
-        throw "Edge decoded $images/3 avatars, rendered=$rendered, APNG=$apng, frames=$frames, Wave=$wave."
+    $wave = $dom.Contains('<body data-wave="de893a35a69a958d7b16e0fcd253001bcfab8f9e81bcf8559181b63be1a909d8"')
+    $ok = $images -eq 3 -and $wave
+    $details = foreach ($key in $origins.Keys) {
+        $tag = [regex]::Match($dom, ('<img id="' + $key + '"[^>]*>')).Value
+        $apng = $tag.Contains(' data-apng="3e8aec79eb0b30189b134dda40c227b64eb18cc0663e70dd9057c11885eebf4c"')
+        $frames = $tag.Contains(' data-frames="0248073b647fc6c9e44fb7aba5d7832e228118e553a9e11a434fe8a57ab90811"')
+        $rendered = $tag.Contains(' alt="320x320"')
+        $ok = $ok -and $rendered -and $apng -and $frames
+        "$($origins[$key]) rendered=$rendered APNG=$apng frames=$frames"
     }
-    'Edge decoded 3/3 avatars. Verified APNG (320x320, 25 frames) and Wave (173015 bytes) by SHA-256.'
+    if (!$ok) { throw "Edge decoded $images/3 avatars, Wave=$wave. $($details -join ', ')." }
+    'Edge decoded 3/3 avatars. Verified APNG (320x320, 25 frames) on both hosts and Wave (173015 bytes) by SHA-256.'
 }
 
 function Test-SlipstreamDiscordThumbnails {
@@ -424,6 +443,43 @@ function Assert-SlipstreamDesktop {
         throw 'Cannot confirm the installed desktop and system helper in the same interactive session.'
     }
     $stamp = '{0}:{1}/{2}:{3}' -f $tray.Id, $tray.StartTime.Ticks, $owner.Id, $owner.StartTime.Ticks
+    if ($DiscordPair) {
+        # A client process alone cannot establish the route. Keep the
+        # standalone verdict separate from a check with another client up.
+        if (Get-CimInstance -ClassName Win32_Process -Filter "Name='geph5-client.exe'" -Property Name -ErrorAction Stop) {
+            throw 'Cannot isolate the Discord check while a Geph client is running.'
+        }
+        $preview = @(Get-Process -Name 'slipstream-windows-preview' -ErrorAction SilentlyContinue)
+        if ($preview.Count -ne 1 -or $preview[0].SessionId -ne $tray.SessionId -or
+            $preview[0].Path -ne (Join-Path $Folder 'slipstream-windows-preview.exe')) {
+            throw 'Expected one installed Discord helper in the desktop session.'
+        }
+        $preview = $preview[0]
+        if ($RequireOver300s -and ($owner.StartTime.ToUniversalTime() -ge [datetime]::UtcNow.AddSeconds(-300) -or
+            $preview.StartTime.ToUniversalTime() -ge [datetime]::UtcNow.AddSeconds(-300))) {
+            throw 'Both Discord helpers must already have been running for over 300 seconds.'
+        }
+        try {
+            if ((Get-FileHash -LiteralPath $tray.Path -Algorithm SHA256).Hash -ne $ExpectedTraySha256 -or
+                (Get-FileHash -LiteralPath $preview.Path -Algorithm SHA256).Hash -ne $ExpectedPreviewSha256) {
+                throw 'Unexpected desktop build.'
+            }
+            # Query only the verified helper images. Keep the shared lease in memory only.
+            $lease = $null
+            foreach ($role in 'system','client') {
+                $helper = if ($role -eq 'system') { $owner } else { $preview }
+                $filter = 'ProcessId={0} AND SessionId={1} AND ExecutablePath="{2}"' -f
+                    $helper.Id, $tray.SessionId, $helper.Path.Replace('\', '\\')
+                $row = @(Get-CimInstance -ClassName Win32_Process -Filter $filter -Property CommandLine -ErrorAction Stop)
+                $pattern = '\A(?:"[^"]+"|\S+)\s+--desktop-discord-' + $role + '\s+(' + $tray.Id + '-(?!0{32}\z)[0-9a-f]{32})\z'
+                if ($row.Count -ne 1 -or $row[0].CommandLine -cnotmatch $pattern -or
+                    ($lease -and $Matches[1] -cne $lease)) { throw 'Unexpected Discord session.' }
+                $lease = $Matches[1]
+            }
+        } catch { throw 'Cannot verify the desktop build and paired Discord helpers.' }
+        if ($preview.HasExited) { throw 'Discord helper exited during the check.' }
+        $stamp += '/{0}:{1}' -f $preview.Id, $preview.StartTime.Ticks
+    }
     if ($tray.HasExited -or $owner.HasExited -or ($Previous -and $stamp -cne $Previous)) {
         throw 'The desktop session ended or changed during the check.'
     }
@@ -455,12 +511,17 @@ function Test-SlipstreamTraffic {
 function Test-SlipstreamRunningDesktop {
     $initial = Assert-SlipstreamDesktop $folder $ExpectedSha256
     $baseline = Get-SlipstreamMediaBaseline
-    $links = @(Get-NetIPAddress -AddressFamily IPv4 -IPAddress '192.0.2.1' -ErrorAction SilentlyContinue)
-    if ($links.Count -ne 1 -or $links[0].InterfaceAlias -notlike 'Slipstream-*') {
-        throw 'The installed desktop has no active Slipstream IPv4 adapter.'
+    $readIndex = {
+        $links = @(Get-NetIPAddress -AddressFamily IPv4 -IPAddress '192.0.2.1' -ErrorAction SilentlyContinue)
+        if ($links.Count -ne 1 -or $links[0].InterfaceAlias -notlike 'Slipstream-*' -or $links[0].InterfaceIndex -le 0) {
+            throw 'The installed desktop has no active Slipstream IPv4 adapter.'
+        }
+        $links[0].InterfaceIndex
     }
+    $index = & $readIndex
     try { Test-SlipstreamTraffic } finally {
         $null = Assert-SlipstreamDesktop $folder $ExpectedSha256 $initial
+        if ($index -ne (& $readIndex)) { throw 'Slipstream IPv4 adapter changed during the check.' }
         if ($baseline -cne (Get-SlipstreamMediaBaseline)) { throw 'Reference service state changed.' }
     }
     'Traffic checks passed with the same desktop session still running.'
