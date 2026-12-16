@@ -21,9 +21,12 @@ client logged CONNECTED at 04:44:13 and CLOSED at 04:44:19. The adapter
 still had a down row with no IPv4 address or routes after 150 samples.
 SSH reset on fresh connections. An independent observer already running
 on the PC recorded zero active trial connections, address, interface and
-owner at 04:46:13. This is separate from the driver's cleanup verdict.
-See `continuity/compare-origins118.log`, `presence118.log` and
-`gateway118-interim.log`.
+owner at 04:46:13. At 04:56:25 SSH recovered. The settings digest
+and eight files matched, staging was removed and the separate check
+found no adapter, route, IP, driver staging, process or test profile.
+This does not change the failed in-process cleanup. See
+`continuity/compare-origins118.log`, `presence118.log`,
+`gateway118-interim.log`, `late-cleanup118.log` and `post118.log`.
 
 **Offline control.** Two different names at the same IP reached a barrier
 concurrently. Repeating the same endpoint issued one measurement. Failure
@@ -31,7 +34,63 @@ of one lane still drained the other. Joining two stop signals initially
 produced a wrapped error even after clean shutdown (`stop119red.log`).
 Preserving the bare interruption only when all errors are bare stops
 passed the regression and still reported a failed observer close. See
-`tests120.log` and [the worker contract](DECISIONS.md#windows-discord-session).
+`tests120.log`, `interrupted120.log` and [the worker contract](DECISIONS.md#windows-discord-session).
+The native Windows [CI run](https://github.com/aiwaki/slipstream/actions/runs/49677813063)
+also passed the tests for cancellation with a waiting driver and for
+three kinds of queue priority. The normal and terminated child cleanup
+checks cover the driver. They do not check removal of a live Wintun
+link after a real Discord session.
+
+**120, x64 on the same PC.** System SHA-256
+`4c1d97242baef1227c3793aecc1e932085670f0556d04ebc06920c5ad581a854`.
+Same browser, 90 s session, no pins, zapret or Geph. The PC accepted
+the test after preflight waited 31,176 ms. No active connection was
+closed to obtain the window. Ten exact proofs arrived in six groups
+(2, 2, 2, 1, 2, 1). The group durations totalled 8,388 ms, including
+the final scope check of each group. The earlier individual timings
+in 118 exclude that check. Different connections and network timing
+also rule out a controlled speedup estimate.
+
+| Physical run | First gallery | At +40 s | Native downloads | Partial gateway timeouts |
+|---|---:|---:|---|---:|
+| 116 | 29/29 | 22/29 | Stopped after gallery failure | 1 |
+| 117 | 29/29 | 29/29 | 27 and both catalogs | 1 |
+| 118 | 29/29 | 28/29 | Stopped after gallery failure | 2 |
+| 120 | 29/29 | 29/29 | 27 and both catalogs | 1 |
+| 121 | 29/29 | 29/29 | 27 and both catalogs | 1 |
+
+Four APNG checks in Browser Preview verified all 471,047 bytes and 25
+frames each. Both profiles reported 14 local media connections. Across
+the entire session 59 TCP connections used the local route. No upstream
+media read error. The installed client connected at 04:58:26 and closed
+at 04:58:32 without READY. One partial gateway timeout at 21,717 bytes,
+18,869 complete. The down row persisted for 151 samples with no IPv4
+address, routes or counter change. Mark the run failed. Original
+settings matched and all staging and trial state were independently
+verified absent. See `compare-origins120.log`, `presence120.log`,
+`gateway120.log`, `cleanup-origins120.log` and `post120.log`.
+
+**121, lifetime experiment only.** System SHA-256
+`aa7042594781366c3e3e05eb2f8a721ce3c59855a2b9131aa95817f79c5db964`,
+same browser and controller. Six renewal groups took 9,038 ms in total.
+The same four animation hashes and frame counts passed. All 59 TCP
+connections stayed local. The client connected at 05:01:03 and closed
+at 05:01:09 without READY. The gateway stopped at 21,382 bytes,
+18,534 complete. Stopping Tokio at five seconds into the same 15 s
+grace took less than a millisecond. The down row remained for all
+151 samples. Stopping the runtime early was insufficient. Reverted
+the experiment. Independent cleanup and settings checks passed.
+See `continuity/release121.diff`, `compare-origins121.log`,
+`presence121.log`, `gateway121.log`, `cleanup-origins121.log` and
+`post121.log`. The full trial failed despite successful public media.
+
+For each run with paired counters, subtract the complete byte count
+from the largest timed-out gateway response. The counters refer to
+the same response in `Stats::observe_end`. The remainder was 1,424
+bytes in 71, 78, 79, 80, 87, 97 and 115, 5,696 in 116, 4,272 in
+117 and 118, and 2,848 in 120 and 121. Multiple gaps in one run
+contribute only one sample. This pattern alone cannot tell whether
+more data reached Windows or where the transfer stopped.
 
 <a id="x64-client-session"></a>
 ## Windows · Client gallery before and after selection expiry

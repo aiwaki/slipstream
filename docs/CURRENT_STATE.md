@@ -2,21 +2,22 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[CI bd095b66d](https://github.com/aiwaki/slipstream/actions/runs/49676482013)
-passed 118 browser, 15 session and 189 system tests plus normal and
-forced driver cleanup. On the physical x64 PC without zapret or Geph,
-[117](ROUTING_RESEARCH.md#x64-client-session) passed both galleries,
-27 native media checks and both catalog encodings. The client reached
-READY only after reconnect. [118](ROUTING_RESEARCH.md#x64-renewal-burst)
-passed 29/29 early and 28/29 late. The mirror animation timed out.
-Two gateway record gaps and a Wintun row down at 15 s still fail 118.
-The final passive sample showed no owner, address or interface. SSH
-reset before the independent settings and directory check.
+[CI 8a08135af](https://github.com/aiwaki/slipstream/actions/runs/49677813063)
+passed 118 browser, 15 session and 194 system tests plus normal and
+forced driver cleanup. 71 local media tests passed. After the late
+mirror timeout in 118, independent renewals can overlap in pairs.
+Driver access stays exclusive. [Physical 120 and 121](ROUTING_RESEARCH.md#x64-renewal-burst)
+each passed 29/29 early and 29/29 late through Browser Preview,
+27 native downloads and both catalogs on the same x64 PC without
+zapret or Geph. The 121 runtime experiment was reverted.
 
-Candidate 120 overlaps the ordinary part of two queued checks. Driver
-ownership stays exclusive. 71 media tests passed locally. Verify 118
-cleanup before another physical trial. Keep the internal owner out
-of public builds. No installed chat, voice or stream verdict.
+Both sessions still failed. The installed Discord client logged
+CONNECTED then CLOSED six seconds later without READY. Each gateway
+gap left 2,848 bytes in a partial record. The Wintun row remained
+down after 15 s with no IPv4 or routes. Independent post-checks
+confirmed cleanup and unchanged settings. Separate upstream receipt
+from client delivery at the gateway and verify adapter lifetime.
+Private builds only. Installed chat, calls and streams remain open.
 
 [Physical 113](ROUTING_RESEARCH.md#x64-client-session) passed 58/58,
 four APNGs, 27 native checks and both catalogs. All 60 connections

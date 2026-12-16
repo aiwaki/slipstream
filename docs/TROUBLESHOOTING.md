@@ -173,6 +173,14 @@ An XHR load alone does not verify the digest or frames. Missing counts
 mean no usable report. Compare [the two late galleries](ROUTING_RESEARCH.md#x64-client-session)
 with the gateway counters before attributing a reset to an image.
 
+For a late timeout, compare the host that timed out with
+`Discord session renewed N in M ms`. Each line measures a group of
+one or two checks. Count the group once, even when both names resolved
+to the same IP. The individual selection times can overlap, so adding
+them overstates the time spent waiting. The total across groups still
+does not tell how long one image waited. Check the [measured
+example](ROUTING_RESEARCH.md#x64-renewal-burst).
+
 Read a 90-second session in four parts.
 
 | Check | What it establishes |
