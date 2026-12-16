@@ -100,7 +100,11 @@ function Get-PreviewGalleryProof {
         ![uint64]::TryParse($Matches[1], [ref]$connections) -or $connections -lt 2) {
         throw 'Missing or invalid preview gallery summary.'
     }
-    return [pscustomobject]@{ Connections = $connections; Summary = $Output.TrimEnd() }
+    $dials = ''
+    if ($Diagnostics -cmatch '\Agallery_dials requests=[0-9]{1,20} candidates=[0-9]{1,20}(?:\r?\n)?\z') {
+        $dials = $Diagnostics.TrimEnd()
+    }
+    return [pscustomobject]@{ Connections = $connections; Summary = $Output.TrimEnd(); Dials = $dials }
 }
 
 function New-PreviewGalleryStart {
@@ -153,6 +157,7 @@ function Invoke-PreviewGallerySeries {
         $total += $proof.Connections
         $label = if ($Count -gt 1) { " $round/$Count" } else { '' }
         Write-Host "Desktop browser gallery$label rc=$($run.ExitCode) $($proof.Summary)"
+        if ($proof.Dials) { Write-Host "Desktop browser gallery$label $($proof.Dials)" }
     }
     return $total
 }

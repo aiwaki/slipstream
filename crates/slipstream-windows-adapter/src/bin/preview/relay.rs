@@ -103,6 +103,10 @@ struct Stats {
     system_media: u64,
     #[serde(skip)]
     media_hosts: [bool; 2],
+    #[serde(skip)]
+    media_requests: u64,
+    #[serde(skip)]
+    media_candidates: u64,
     switches: u64,
     #[serde(skip)]
     media_revocations: u64,
@@ -394,6 +398,16 @@ enum Framing<'a> {
 }
 
 impl Session {
+    // A race can schedule more than one TCP open for a single CONNECT.
+    // Count decisions without attributing an empty flow to a particular peer.
+    pub(super) fn media_candidate(&self, first: bool) {
+        if self.media_only {
+            let mut stats = self.stats.lock().unwrap();
+            stats.media_requests += u64::from(first);
+            stats.media_candidates += 1;
+        }
+    }
+
     pub(super) fn report_gallery(
         &self,
         decoded: bool,
@@ -406,9 +420,17 @@ impl Session {
             .map_err(|_| std::io::Error::other("No gallery counters"))?;
         let (system, local, geph) = (stats.system_media, stats.local, stats.geph);
         let decoded = decoded && (!self.media_only || stats.media_hosts == [true, true]);
+        let (requests, candidates) = (stats.media_requests, stats.media_candidates);
         drop(stats);
         writeln!(output, "paired_gallery={decoded} system_media={system} local={local} geph={geph} exit_ok={exited}")?;
         if decoded && exited && system >= 2 && system == local && geph == 0 {
+            if self.media_only {
+                use std::io::Write;
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "gallery_dials requests={requests} candidates={candidates}"
+                );
+            }
             Ok(())
         } else {
             Err(std::io::Error::other("Incomplete system media gallery"))

@@ -254,6 +254,13 @@ foreach ($ending in '', "`n", "`r`n") {
 if ((Get-PreviewGalleryProof 0 $summary.Replace('14','2')).Connections -ne 2) {
     throw 'Rejected the minimum number of connections.'
 }
+$dials = 'gallery_dials requests=14 candidates=28'
+if ((Get-PreviewGalleryProof 0 $summary $dials).Dials -cne $dials) {
+    throw 'Missing dial counts.'
+}
+foreach ($bad in "$dials extra", "$dials`n$dials", $dials.Replace('14', '-1')) {
+    if ((Get-PreviewGalleryProof 0 $summary $bad).Dials) { throw 'Unexpected dial output.' }
+}
 $failurePrefix = 'Preview gallery exited with code 1.'
 $negative = 'paired_gallery=false system_media=14 local=13 geph=1 exit_ok=false'
 $state = 'gallery_state cdn=15/16 pack=timeout mirror=13/13 pack=load'

@@ -2,20 +2,21 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[187–192, Discord on physical x64](ROUTING_RESEARCH.md#x64-desktop-189).
-Standard launch missed Scream and pack icons. Two private client launches
-showed them, an attachment and moving stickers. Reopened the channel,
-then watched all 12 Hammy Ham placeholders fill. No zapret or Geph path.
-Neither session met the two-host traffic and relay checks. The down
-adapter persisted at 150 s even in the closed-client control (0 packets).
-Fresh checks clear. Routes and settings matched. EndSession experiment
-reverted. No installer change.
+[187–194, real Windows x64](ROUTING_RESEARCH.md#x64-desktop-189).
+Standard Discord launch missed Scream and pack icons. Two private
+launches showed both, an attachment and moving stickers. Reopened
+the channel and watched all 12 Hammy Ham placeholders fill. No zapret
+or Geph path. Neither met the per-host traffic and relay checks.
+The down link persisted at 150 s even with Discord closed (0 packets).
+Fresh checks clear. Routes and settings matched. EndSession reverted.
+[CI a2ffde2f1](https://github.com/aiwaki/slipstream/actions/runs/49762555859) passed.
 
-192 after launcher diagnostics: 22 focused Windows tests and 9 packaging
-tests passed. Both fresh Edge profiles decoded their galleries. The
-owner saw 70 TCP connections, including 28 empty ones, against 42 local
-handoffs. Strict comparison failed. Adapter removed, routes verified.
-Keep that failure and identify the extra opens before promotion.
+192 decoded both galleries but failed strict TCP equality. 193 added
+candidate counters. Two fresh scoped Edge runs on the PC passed with
+14 requests, candidates and system connections each. 0 relay errors.
+Adapter removed. Loopback reproduced two empty sockets from one delayed
+race. Keep the 192 failure. No retroactive attribution. 13 focused
+client tests and 17 gallery fixtures passed. No installer change.
 
 [183–186, physical x64](ROUTING_RESEARCH.md#x64-desktop-185).
 After [182](ROUTING_RESEARCH.md#x64-desktop-182) the user accepted

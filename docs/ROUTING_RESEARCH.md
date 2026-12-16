@@ -1085,9 +1085,24 @@ process ID as a single entry. Only actual TLS counts are used here.
   despite successful rendering. Adapter removal and original routes
   verified. The source of the extra connections is not yet established.
 
+* 193. Count scheduled dial candidates separately from CONNECT requests
+  in scoped galleries. No address or application data in the counters.
+  Both fresh profiles reported 14 requests, 14 candidates, 14 system
+  connections and successful rendering. System TCP 28, local Discord
+  28, 0 Geph, 0 errors. Adapter removed and routes verified. The
+  PowerShell helper passed all 17 fixtures on Windows.
+* 194. A loopback test on the PC held two completed dials until the
+  third candidate connected. One request yielded three connections
+  carrying 0, 0 and 1 byte. Only the winner received application data.
+  This reproduces a way to get empty connections. It cannot identify
+  the 28 empty connections in 192. Scheduled dials may be cancelled
+  before the first SYN. Do not subtract them from the owner's counts
+  or use a diagnostic to relax the strict equality check.
+
 Private receipts in `continuity/compare187.log`, `cold188.log`,
 `cold189.log`, `cold190.log`, `cold191.log`, matching presence, gateway
-and fresh check logs, `compare192.log` and `*192test.log`.
+and fresh check logs, `compare192.log`, `compare193.log`, `*192test.log`
+and `client194test.log`.
 
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16

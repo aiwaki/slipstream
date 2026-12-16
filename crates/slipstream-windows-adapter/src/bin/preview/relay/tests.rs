@@ -55,6 +55,70 @@ fn scoped_gallery_accepts_only_the_two_media_authorities() {
 }
 
 #[test]
+fn scoped_gallery_counts_extra_dials_separately_from_delivery() {
+    for scoped in [false, true] {
+        let s = if scoped {
+            Session::media_only("127.0.0.1:41411".parse().unwrap(), "test")
+        } else {
+            session()
+        };
+        for first in [true, false, false, true] {
+            s.media_candidate(first);
+        }
+        let stats = s.stats.lock().unwrap();
+        let counts = (stats.media_requests, stats.media_candidates);
+        assert_eq!(counts, if scoped { (2, 4) } else { (0, 0) });
+        assert_eq!((stats.system_media, stats.local), (0, 0));
+        assert_eq!(stats.media_hosts, [false; 2]);
+    }
+}
+
+#[tokio::test]
+async fn scoped_gallery_observes_two_empty_race_losers_on_loopback() {
+    let s = Session::media_only("127.0.0.1:41411".parse().unwrap(), "test");
+    let policy = s.classify("cdn.discordapp.com").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = listener.local_addr().unwrap();
+    let mut peers = [1, 2, 3].map(|n| SocketAddr::from(([127, 0, 0, n], target.port())));
+    let winner = peers[2];
+    let connected = std::sync::Arc::new(tokio::sync::Barrier::new(3));
+    let mut stream = crate::connect::connect_ranked(&policy, &s, &mut peers, |peer| {
+        let connected = connected.clone();
+        async move {
+            let socket = TcpStream::connect(target).await?;
+            // Hold the first two completions until the final candidate is
+            // connected. No upstream bytes have been written on any socket.
+            connected.wait().await;
+            if peer != winner {
+                std::future::pending::<()>().await;
+            }
+            Ok(socket)
+        }
+    })
+    .await
+    .unwrap();
+    stream.write_all(b"x").await.unwrap();
+    stream.shutdown().await.unwrap();
+    let mut sizes = Vec::new();
+    for _ in 0..3 {
+        let mut bytes = Vec::new();
+        let size = timeout(Duration::from_secs(2), async {
+            let (mut socket, _) = listener.accept().await?;
+            socket.read_to_end(&mut bytes).await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        sizes.push(size);
+    }
+    sizes.sort_unstable();
+    assert_eq!(sizes, [0, 0, 1]);
+    let stats = s.stats.lock().unwrap();
+    assert_eq!((stats.media_requests, stats.media_candidates), (1, 3));
+    assert_eq!(stats.system_media, 0);
+}
+
+#[test]
 fn scoped_gallery_requires_system_handoffs_for_both_hosts() {
     let s = Session::media_only("127.0.0.1:41411".parse().unwrap(), "test");
     for hosts in [[false, false], [true, false], [false, true], [true, true]] {

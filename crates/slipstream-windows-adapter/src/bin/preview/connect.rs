@@ -89,7 +89,12 @@ where
     Dial: Future<Output = io::Result<TcpStream>> + Send + 'static,
 {
     let hint = session.peer_order(policy, endpoints, &dial).await;
-    race(endpoints, CONNECT_DEADLINE_MS, dial, |peer| {
+    let mut first = true;
+    let counted_dial = |peer| {
+        session.media_candidate(std::mem::take(&mut first));
+        dial(peer)
+    };
+    race(endpoints, CONNECT_DEADLINE_MS, counted_dial, |peer| {
         if let Some(id) = hint.filter(|_| Some(&peer) == endpoints.first()) {
             session.preferred_open_failed(policy, peer, id);
         }
