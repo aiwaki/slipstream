@@ -130,6 +130,23 @@ Wintun в комплекте 206 → фильтр адресов → очере�
 содержит локальную привязку. Для решения нужны согласованные наблюдения
 о владельце и потоке.
 
+<a id="x64-voice-220"></a>
+## Windows · Wintun retry identity, December 16
+
+**220.** Using the request shape seen in 219, the original relay opened
+one socket instead of two on a silent, byte-identical client retry
+(`red220.log`). The shared parser now treats the request port as part of
+the key. Changing either that field or the SSRC invalidates eligibility.
+The port never selects a destination. The server reply can report a
+different mapped port.
+
+`unit220.log` and `voice220test.log` include real loopback UDP.
+The peer receives four unmodified client datagrams, each once. Only the
+eligible case changes its source port once. A queued answer, mixed
+payload or changed key preserves the socket. Tests do not establish
+voice connectivity. The private desktop mode uses a different route
+scope from the existing 90-second system trial.
+
 <a id="x64-voice-219"></a>
 ## Windows · Separate startup activity and voice discovery, December 16
 
@@ -147,6 +164,18 @@ Use that distinction in the passive parser only. Count nonempty ports,
 zero identifiers, header-only candidates and other 74-byte frames separately.
 Do not infer any of those variants from the old unknown counter.
 Portable `unit219.log`, x64 `voice219test.log` and `lint219.log` passed.
+
+On physical Windows x64 kit `59ab80c86` (archive SHA-256
+`3fb18b6b016dbe29433241f89fb1780d3dc5190b39b3dc14fee3eeacefbb702d`,
+17 files verified), the user saw the same stall. `trial219.log` at
+19:04:11, 19:04:22 and 19:04:38 showed two Discovery requests per
+slot per window, all twelve with a nonzero port and nonzero SSRC.
+No matched replies, unknown candidates or STUN requests in these samples.
+A background bind coexisted with the first two measured pairs.
+`events219.txt` recorded four timeouts and a fifth attempt ending at
+disconnect. The mirror had insufficient media traffic for the independent
+media verdict (exit 1). Adapter removal, original routes, settings and a
+fresh idle check passed. The passive observations do not locate the loss.
 
 <a id="x64-voice-218"></a>
 ## Windows · Classify UDP setup on the physical interface, December 16

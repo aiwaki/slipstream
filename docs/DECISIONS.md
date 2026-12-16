@@ -1,5 +1,16 @@
 # Decisions
 
+### 2026-12-16 — Compare the complete Discord Discovery request on retry
+
+[Physical evidence](ROUTING_RESEARCH.md#x64-voice-219) supersedes the
+zero-port assumption in the [original rule](#windows-preview-udp-discovery).
+For the existing one-shot Wintun rebind, require an empty 64-byte address
+and identical nonzero SSRC and identical two-byte port field across requests.
+Either port byte may be nonzero. Retain the port field only alongside the
+in-memory SSRC until expiry. Never log it, use it for routing or compare
+it to the server's mapped port. Keep the original silence, timing, queue,
+destination, rollback and no-replay conditions. No new routes or packets.
+
 ### 2026-12-16 — Distinguish Discord startup sockets and request shapes
 
 For the [private foreground observer](ROUTING_RESEARCH.md#x64-voice-219),

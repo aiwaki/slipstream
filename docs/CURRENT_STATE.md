@@ -2,13 +2,13 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[219, Windows x64 Discord voice](ROUTING_RESEARCH.md#x64-voice-219).
-On the physical PC build 218 saw one unclassified outbound packet on
-each port in a partial window. All 11 real attempts timed out. Original
-routes and settings restored. Build 219 separates the login burst, old
-bindings and Discovery variants. Passed 230 portable and 39 targeted
-physical x64 tests. Next check both ports on the same live channel.
-Voice recovery and audio remain unconfirmed.
+[220, Windows x64 Discord voice](ROUTING_RESEARCH.md#x64-voice-220).
+On the physical PC the [219 observer](ROUTING_RESEARCH.md#x64-voice-219)
+identified 12 Discovery requests with a nonzero port, no reply. A regression
+test reproduced a missed retry in the ordinary Wintun relay. Fixed, 230
+portable and 43 targeted physical x64 tests passed. Next check the existing
+90 s system trial with the local launcher. Verify cleanup afterwards.
+The foreground media scope does not route these calls. Audio is unverified.
 
 [215–217, simultaneous Discord UDP counts](ROUTING_RESEARCH.md#x64-voice-217).
 Physical x64, [206 kit](ROUTING_RESEARCH.md#x64-voice-206) active without

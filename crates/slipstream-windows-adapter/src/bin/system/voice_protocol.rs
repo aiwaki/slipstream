@@ -6,17 +6,32 @@ use std::time::{Duration, Instant};
 
 const DISCOVERY_WINDOW: Duration = Duration::from_secs(30);
 
-// The relay counts all requests with a valid header. Initial discovery has
-// stricter requirements before it can qualify for a change of source port.
-pub(super) fn discovery_request(data: &[u8]) -> Option<[u8; 4]> {
+// The request's port field can be nonzero. It is an opaque part of
+// the retry identity only, never a forwarding destination.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct DiscoveryKey {
+    ssrc: [u8; 4],
+    port_field: [u8; 2],
+}
+
+pub(super) fn discovery_request(data: &[u8]) -> Option<DiscoveryKey> {
     if data.len() != 74 || data[..4] != [0, 1, 0, 70] {
         return None;
     }
-    data[4..8].try_into().ok()
+    Some(DiscoveryKey {
+        ssrc: data[4..8].try_into().ok()?,
+        port_field: data[72..].try_into().ok()?,
+    })
 }
 
-pub(super) fn initial_request(data: &[u8]) -> Option<[u8; 4]> {
-    discovery_request(data).filter(|id| *id != [0; 4] && data[8..].iter().all(|&b| b == 0))
+// The address field occupies exactly 64 bytes. This is the request
+// shape recognized by zapret2 v1.0.9 IsDiscordIpDiscoveryRequest.
+fn empty_address_request(data: &[u8]) -> Option<DiscoveryKey> {
+    discovery_request(data).filter(|_| data[8..72].iter().all(|&b| b == 0))
+}
+
+pub(super) fn initial_request(data: &[u8]) -> Option<DiscoveryKey> {
+    empty_address_request(data).filter(|key| key.ssrc != [0; 4])
 }
 
 fn discovery_reply(data: &[u8]) -> Option<[u8; 4]> {
@@ -48,11 +63,7 @@ pub(super) enum Handshake {
 #[cfg(any(test, all(feature = "media-engine", target_arch = "x86_64")))]
 pub(super) fn classify_handshake(data: &[u8]) -> Handshake {
     use Handshake::*;
-    // Match the request layout used by zapret2 v1.0.9's
-    // IsDiscordIpDiscoveryRequest. The address field is empty. The
-    // final two bytes are the port, not padding. Keep initial_request
-    // separate: a passive classification must never authorize a rebind.
-    if discovery_request(data).is_some() && data[8..72].iter().all(|&b| b == 0) {
+    if empty_address_request(data).is_some() {
         return DiscoveryRequest;
     }
     if discovery_reply(data).is_some_and(|id| id != [0; 4]) {
@@ -112,19 +123,19 @@ pub(super) fn classify_handshake(data: &[u8]) -> Handshake {
 }
 
 /// One connected socket and peer. Start fresh on replacement, even if a
-/// port is reused. Keep only the last sent SSRC and time, never an address.
+/// port is reused. Retain the last request key and time, never an address.
 #[derive(Default)]
 pub(super) struct Exchange {
-    pending: Option<([u8; 4], Instant)>,
+    pending: Option<(DiscoveryKey, Instant)>,
 }
 
 impl Exchange {
-    pub(super) fn pending(&self) -> Option<([u8; 4], Instant)> {
+    pub(super) fn pending(&self) -> Option<(DiscoveryKey, Instant)> {
         self.pending
     }
 
-    pub(super) fn sent(&mut self, ssrc: [u8; 4], now: Instant) {
-        self.pending = Some((ssrc, now));
+    pub(super) fn sent(&mut self, key: DiscoveryKey, now: Instant) {
+        self.pending = Some((key, now));
     }
 
     /// Check on idle ticks as well as on incoming packets.
@@ -139,7 +150,7 @@ impl Exchange {
             return false;
         }
         self.pending
-            .take_if(|(ssrc, sent)| now >= *sent && discovery_reply(data) == Some(*ssrc))
+            .take_if(|(key, sent)| now >= *sent && discovery_reply(data) == Some(key.ssrc))
             .is_some()
     }
 }
@@ -187,7 +198,7 @@ mod tests {
         let mut with_port = request(1);
         with_port[72..].copy_from_slice(&51234u16.to_be_bytes());
         assert_eq!(classify_handshake(&with_port), DiscoveryRequest);
-        assert!(initial_request(&with_port).is_none());
+        assert!(initial_request(&with_port).is_some());
         for len in 0..74 {
             assert_eq!(classify_handshake(&with_port[..len]), Unknown);
         }
@@ -252,16 +263,22 @@ mod tests {
     }
 
     #[test]
-    fn initial_requests_need_a_full_frame_nonzero_id_and_empty_address_and_port() {
+    fn initial_requests_need_a_full_frame_nonzero_id_and_empty_address() {
         let mut data = request(1);
-        assert_eq!(initial_request(&data), Some([0, 0, 0, 1]));
+        assert_eq!(initial_request(&data).unwrap().ssrc, [0, 0, 0, 1]);
         for len in 0..data.len() {
             assert!(initial_request(&data[..len]).is_none());
         }
         assert!(initial_request(&[data.as_slice(), &[0]].concat()).is_none());
         assert!(initial_request(&reply(1)).is_none());
         assert!(initial_request(&request(0)).is_none());
-        for i in [8, 71, 72, 73] {
+        for i in [72, 73] {
+            let original = initial_request(&data).unwrap();
+            data[i] = 1;
+            assert!(initial_request(&data).unwrap() != original);
+            data[i] = 0;
+        }
+        for i in [8, 71] {
             data[i] = 1;
             assert!(initial_request(&data).is_none());
             assert!(discovery_request(&data).is_some());

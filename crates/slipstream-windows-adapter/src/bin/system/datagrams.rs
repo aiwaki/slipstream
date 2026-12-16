@@ -55,14 +55,14 @@ impl Flow {
         let Some(data) = self.pending.front() else {
             return false;
         };
-        let Some(ssrc) = initial_request(data) else {
+        let Some(key) = initial_request(data) else {
             self.may_rebind = false;
             return false;
         };
         let Some((previous, sent)) = self.discovery.pending() else {
             return false;
         };
-        if previous != ssrc {
+        if previous != key {
             self.may_rebind = false;
             return false;
         }
@@ -179,8 +179,8 @@ impl Datagrams {
                     Ok(n) if n == data.len() => {
                         flow.last = now;
                         self.sent = self.sent.saturating_add(1);
-                        if let Some(ssrc) = discovery_request(data) {
-                            flow.discovery.sent(ssrc, now);
+                        if let Some(key) = discovery_request(data) {
+                            flow.discovery.sent(key, now);
                             self.discovery.sent = self.discovery.sent.saturating_add(1);
                         }
                     }

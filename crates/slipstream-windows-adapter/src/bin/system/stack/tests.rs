@@ -1847,7 +1847,20 @@ fn only_client_retransmission_of_unanswered_discovery_gets_one_new_mapping() {
     different[7] ^= 1;
     let mut nonempty = request;
     nonempty[8] = 1;
+    let mut with_port = request;
+    with_port[72..].copy_from_slice(&53031u16.to_be_bytes());
+    let mut other_port = with_port;
+    other_port[73] ^= 1;
+    let mut zero_id = with_port;
+    zero_id[4..8].fill(0);
     for (first, retry, respond, fail, expect_open) in [
+        (with_port, with_port, false, false, true),
+        (with_port, with_port, false, true, true),
+        (with_port, with_port, true, false, false),
+        (with_port, other_port, false, false, false),
+        (request, with_port, false, false, false),
+        (with_port, request, false, false, false),
+        (zero_id, zero_id, false, false, false),
         (request, request, false, false, true),
         (request, request, false, true, true),
         (request, request, true, false, false),
