@@ -227,6 +227,70 @@ this result. All nine staged files matched before removal and both
 settings digests matched. See `continuity/compare-origins125.log`,
 `gateway125.log`, `cleanup-origins125.log` and `post125.log`.
 
+<a id="x64-link-126"></a>
+### 126 · Windows kept a disabled interface for another 82.6 seconds
+
+Same physical x64 and four host sets, no zapret, Geph or address pins.
+System SHA-256
+`f4a5ef60431f73f6debccae8b24c8e3fdac5d294844033e63223785a3d6e7fac`.
+The experimental change to timing of the outer handshake failed.
+58/58 images, 27 native transfers and both catalogs succeeded. Discord
+logged CONNECTED at 05:29:34 and CLOSED at 05:29:40. An incomplete
+gateway response stopped at 24,083 bytes, 22,659 in complete records,
+zero queued. The experimental change was discarded.
+
+| Time since process launch | Same interface by LUID | IPv4 routes | Addresses |
+|---|---|---:|---:|
+| 7,260 ms | Up | 23 | 1 |
+| 97,329 ms | Down | 0 | 0 |
+| 112,401 ms | Down after process exit | 0 | 0 |
+| 179,945 ms | Absent | 0 | 0 |
+
+The independent observer saw the first absent sample 82,616 ms after
+the first down sample. It confirmed absence for three more seconds.
+The earlier 15 s check correctly failed while the link was present.
+Nine staged files matched before removal. Settings matched and the
+independent post-check found no residue. See `continuity/compare-origins126.log`,
+`gateway126.log`, `cleanup-origins126.log` and `post126.log`.
+
+The old executable failed the delayed-removal regression at 15,000 ms.
+All six removal tests passed on the PC after the change, including
+disappearance at 82,616 ms, expiry, cancellation, traffic and changed
+interface, route or address. The observation period begins after the
+adapter handle closes. The 90 s traffic window is unchanged.
+See `removalpc128red.log` and `removalpc128green.log`.
+
+**128.** Private system SHA-256
+`2199f2fcd767ad55d41d3a1cac07585e51b0b891e2b2a0f4ac849337395d9269`,
+same browser as 117. Two complete galleries (58/58), 27 native downloads
+and both catalogs succeeded. No address pins, zapret or Geph. Three relay
+errors in 61 local connections, including two partial gateway timeouts.
+Discord connected at 05:35:17 and 05:36:23 and closed five seconds after
+each. The status observer now filters by time within the observation
+window instead of retaining only the last seven matches. No READY observed.
+
+For the largest timeout, Windows counted 23,732 bytes in, the relay read
+23,732 and passed 23,732 to the internal pipe, 16,612 in complete records.
+Zero queued bytes. This measures a delay on the next read. It cannot
+establish what Discord consumed or identify who caused the interruption.
+
+The independent observer saw routes and address gone at +97,396 ms,
+the same down link at +187,426 ms after process exit, then no link at
++228,946 ms. Stable absence for three further seconds. The 90 s removal
+check correctly failed. Original settings and all nine hashes matched.
+Staging removed and post-check clean. See `compare-origins128.log`,
+`gateway128.log`, `presence128.log` and `post128.log`. The longer
+131,550 ms interval failed the 90 s simulated test. Six removal tests
+passed on x64 with 150 s total passive observation and the same active
+limits. See `removalpc130red.log` and `removalpc130green.log`.
+
+The alternate outer start introduced after 117 did not reproduce READY
+in the recorded attempts in 118, 120–122, 125 and 128. These samples
+cannot rank two modes under identical conditions. Remove the speculative
+override and its extra lock. Two tests failed before the change and ten
+passed after it, including an independent new connection on the same
+peer and expiry. See `red129.log` and `green129.log`.
+
 <a id="x64-client-session"></a>
 ## Windows · Client gallery before and after selection expiry
 

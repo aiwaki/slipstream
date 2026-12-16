@@ -947,7 +947,9 @@ try {
             if ($pending.Result) { Write-Host $pending.Result }
         }
         if ($null -eq $tail) { $tail = $client.StandardOutput.ReadToEndAsync() }
-        $exitTimeout = if ($DiscordSession) { 115000 } else { 60000 }
+        # Only the private session can spend up to 150 s after shutdown
+        # observing a disabled link with no address, routes or traffic.
+        $exitTimeout = if ($DiscordSession) { 250000 } else { 60000 }
         if (!$client.WaitForExit($exitTimeout)) { throw 'Adaptive desktop did not exit. Check adapter cleanup.' }
         if (!$tail.Wait(5000) -or !$errors.Wait(5000)) { throw 'Adaptive desktop output did not close.' }
         if ($tail.Result) { Write-Host $tail.Result.TrimEnd() }

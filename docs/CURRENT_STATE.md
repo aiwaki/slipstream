@@ -2,17 +2,17 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[CI ed70d9258](https://github.com/aiwaki/slipstream/actions/runs/49682742948)
-passed 118 browser, 16 session and 195 system tests plus driver cleanup.
-[Physical 125](ROUTING_RESEARCH.md#x64-physical-125) reached readiness
-on the new deferred drain path with all final checks. Two galleries
-58/58, 27 native transfers and both catalogs passed without zapret or
-Geph. The installed client closed after four seconds. A local read
-counter now distinguishes socket reads from delivery and TCP counters.
-The same down link persisted over 50 s with no IPv4 address or routes,
-including 35 s after owner exit. Settings unchanged. Observe that
-exact interface to disappearance. Do not waive removal.
-The temporary handshake change in 124 failed and was discarded.
+[CI 00c989be7](https://github.com/aiwaki/slipstream/actions/runs/49684000442)
+passed 118 browser, 17 session and 195 system tests plus driver cleanup.
+[Physical 126 and 128](ROUTING_RESEARCH.md#x64-link-126) measured
+82.6 s and 131.55 s from loss of IPv4 state to link disappearance.
+Six removal tests passed on x64 with up to 150 s of passive verification
+only after clean shutdown. The 90 s routing window is unchanged.
+128 passed 58/58 images, 27 native downloads and both catalogs, with
+zero Geph or zapret. Discord lost both connections after five seconds.
+On the larger gap Windows, the reader and the internal pipe agreed
+on 23,732 bytes. No buffered tail. Removed the unsupported alternate
+outer start, keeping independent histories. Verify both changes on x64.
 
 After the late mirror timeout in 118,
 independent renewals overlap in pairs with exclusive driver access.

@@ -130,9 +130,10 @@ fn removal_complete(
 }
 
 const REMOVAL_TIMEOUT: Duration = Duration::from_secs(5);
-// Includes the first five seconds. The same disabled link has taken
-// up to 11.4 s to disappear after its IPv4 state was already gone.
-const DOWN_LINK_LIMIT: Duration = Duration::from_secs(15);
+// Total observation time, including REMOVAL_TIMEOUT. On a physical PC
+// the disabled link lingered up to 131.55 s after IPv4 state vanished.
+const DOWN_LINK_LIMIT: Duration = Duration::from_secs(150);
+const FAST_POLL_WINDOW: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 struct AdapterSamples {
@@ -222,7 +223,13 @@ fn poll_removal(
         {
             return Ok(());
         }
-        let pause = remaining(limit).min(Duration::from_millis(100));
+        let left = remaining(limit);
+        let interval = if limit.saturating_sub(left) >= FAST_POLL_WINDOW {
+            Duration::from_millis(200)
+        } else {
+            Duration::from_millis(100)
+        };
+        let pause = left.min(interval);
         if !pause.is_zero() {
             sleep(pause);
         }
@@ -686,7 +693,21 @@ mod tests {
         for (change, at, clears, last, ok) in [
             ("stable", 0, 11_400, 11_400, true),
             ("stable", 0, 15_000, 15_000, true),
-            ("stable", 0, 15_001, 15_000, false),
+            ("stable", 0, 50_200, 50_200, true),
+            ("stable", 0, 82_616, 82_800, true),
+            ("stable", 0, 90_000, 90_000, true),
+            ("stable", 0, 131_550, 131_600, true),
+            ("stable", 0, 150_000, 150_000, true),
+            ("stable", 0, 150_001, 150_000, false),
+            ("up", 132_000, 133_000, 132_000, false),
+            ("media", 133_000, 134_000, 133_000, false),
+            ("route", 141_000, 142_000, 141_000, false),
+            ("cancel", 25_000, 26_000, 25_000, false),
+            ("traffic", 35_000, 37_000, 35_000, false),
+            ("index", 36_000, 37_000, 36_000, false),
+            ("address", 50_000, 52_000, 50_000, false),
+            ("route", 52_000, 55_000, 52_000, false),
+            ("read error", 55_000, 56_000, 55_000, false),
             ("ordinary", 0, 5100, 5000, false),
             ("unknown index", 0, 5100, 5000, false),
             ("index", 2200, 5100, 5000, false),

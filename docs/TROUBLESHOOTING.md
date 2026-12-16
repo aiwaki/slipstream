@@ -197,7 +197,7 @@ Read a 90-second session in four parts.
 | Two `paired_gallery=true` results with local media counts | Both clean browser profiles verified both animations, including after proof renewal. Check the native results separately. |
 | `Discord gateway partial record deadlines` or `upstream reset` | A failed gateway transfer still fails the run even when every image arrived. `gateway cancelled` counts relays dropped at shutdown without a terminal result. Their byte totals alone cannot prove a stall. |
 | Discord Desktop `CONNECTED` then `READY` or `RESUMED` before `CLOSED` | Check the timestamps against the active adapter interval and the client's local trial connection. Readiness alone says nothing about visible stickers, audio or video. |
-| `Adapter removed. Original IPv4 routes verified.` | Windows no longer reports the adapter, address or routes. The IP may disappear before the link. A stable down link can take [more than five seconds](ROUTING_RESEARCH.md#x64-removal-observation) to disappear after a clean worker shutdown. A later clean snapshot alone does not turn a failed check into a pass. |
+| `Adapter removed. Original IPv4 routes verified.` | Windows no longer reports the adapter, address or routes. The IP may disappear before the link. The private Discord session can [observe a disabled link for up to 150 seconds](ROUTING_RESEARCH.md#x64-link-126) after the workers finish. This keeps the instance reserved without forwarding traffic. Other runs still wait at most five seconds. A later clean snapshot alone does not turn a failed check into a pass. |
 
 For animation transfers use `-BothSites -WindowsCurl` alone. Check Wave
 with compression and identity encoding. Both must decode to 173,015 bytes

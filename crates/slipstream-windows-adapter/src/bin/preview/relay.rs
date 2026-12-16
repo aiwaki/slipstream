@@ -435,7 +435,8 @@ impl Session {
             }),
             learning: Mutex::default(),
             #[cfg(feature = "media-engine")]
-            outer_origins: Mutex::new(Learning::for_outer_origins()),
+            // Same starting policy, independent feedback and expiry.
+            outer_origins: Mutex::new(Learning::default()),
             #[cfg(all(windows, feature = "system-preview"))]
             media_trace: None,
             discord_checked: tokio::sync::Mutex::new(false),
@@ -917,7 +918,7 @@ impl Session {
                 if matches!(
                     trial,
                     Some((_, TrialPath::FixedGateway | TrialPath::OuterGateway))
-                ) && attempt.map(|a| a.mode) != learning.lock().unwrap().starting_mode(policy)
+                ) && attempt.map(|a| a.mode) != Learning::initial_mode(policy)
                 {
                     self.stats.lock().unwrap().fixed_gateway.1 += 1;
                 }

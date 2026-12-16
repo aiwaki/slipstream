@@ -2020,7 +2020,7 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
             .begin(&policy, later)
             .unwrap();
         if path == OuterGateway {
-            assert_eq!(outer.mode.cap(), Some(16));
+            assert_eq!(outer.mode.cap(), Some(64));
             assert_eq!(
                 first.mode, visible.mode,
                 "outer reset changed the visible gateway"
@@ -2028,7 +2028,7 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
             assert_ne!(first.mode, outer.mode);
         } else {
             assert_ne!(first.mode, visible.mode);
-            assert_eq!(outer.mode.cap(), Some(64));
+            assert_eq!(outer.mode, first.mode);
         }
         assert_eq!(s.fixed_gateway(), (fixed, 0));
         // A new client open goes to the same listening port. Confirm the
@@ -2052,9 +2052,8 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
                 async {
                     let mut bytes = Vec::new();
                     server.read_to_end(&mut bytes).await.unwrap();
-                    let cap = if path == OuterGateway { 16 } else { 64 };
                     assert_eq!(bytes.len(), hello.len() + 10);
-                    assert_eq!(&bytes[..5], &[22, 3, 1, 0, cap]);
+                    assert_eq!(&bytes[..5], &[22, 3, 1, 0, 64]);
                     server.write_all(&response).await.unwrap();
                     server.shutdown().await.unwrap();
                 }

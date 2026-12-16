@@ -24,7 +24,10 @@ the existing 26-second trial, a 36-second proof or a driver lease.
 Keep ordinary `--start` and the packaged previews unchanged.
 
 After a clean pump shutdown, worker join and verified driver cleanup, allow
-up to 15 seconds total to **observe** Wintun removal. The ordinary
+up to 150 seconds total to **observe** Wintun removal in this session.
+Poll every 100 ms for 15 seconds, then every 200 ms within that bound.
+See [the 82.6 s and 131.55 s traces](ROUTING_RESEARCH.md#x64-link-126).
+The ordinary
 five-second limit still applies unless every sample shows only the
 original down link, with a known matching index, unknown media state,
 unchanged byte counters, no IPv4 address and no routes. Stop waiting
@@ -159,11 +162,11 @@ gateway cannot affect the outer gateway and vice versa. The separate
 in-memory table is keyed by host. No additional open or request.
 See the [reset regression](ROUTING_RESEARCH.md#x64-client-session).
 
-In the private session only, start the local outer gateway history
-with the next candidate in the existing cycle. A changed mode preceded
-READY in 117. Test this as a hypothesis. Keep the normal initial mode
-for visible gateway, login and both media names. Count noninitial
-writes relative to the start of each history. Never interpret an outer
+Start both histories from the normal local policy. A changed mode
+preceded READY in 117. [Subsequent starts](ROUTING_RESEARCH.md#x64-link-126)
+did not reproduce the improvement when starting with the second
+candidate. Advance only the affected history after a qualifying failure.
+Count noninitial writes relative to policy. Never interpret an outer
 name as proof of an inner name or substitute another address.
 
 ### 2026-12-16 — Gateway reconnect after a partial record
