@@ -81,7 +81,7 @@ Flowseal, скрипты службы и тестов. Это статическ
 | Состояние потока | [Учёт потоков](https://github.com/bol-van/zapret/blob/v72.9/nfq/conntrack.c) в обоих направлениях, сборка начала диалога, уточнение протокола по мере поступления данных. | **Частично.** [Стек](../crates/slipstream-windows-adapter/src/bin/system/stack.rs) и [очереди UDP](../crates/slipstream-windows-adapter/src/bin/system/datagrams.rs) ведут соединения внутри туннеля. Для голоса вне него нет привязки к попытке. | Один ограниченный сроком контекст на попытку. Разделить голос и видео. |
 | Голосовой канал управления | Готовые профили обычно отделяют TCP для `discord.media`. | **Есть в частной сборке.** [Правило запуска](../crates/slipstream-windows-adapter/src/bin/preview/browser.rs) и [проверка в прокси](../crates/slipstream-windows-adapter/src/bin/preview/relay.rs). В [206](#x64-voice-206) пять отдельных проверок получили Hello. В [207](#x64-voice-207) и [209](#x64-voice-209) сам клиент дошёл до Ready. | Оставить как контроль при изменении UDP. |
 | Начало звонка | Отдельные признаки [Discord и STUN в v1](https://github.com/bol-van/zapret/blob/v72.9/nfq/protocol.c#L1011-L1029) и [v2](https://github.com/bol-van/zapret2/blob/v1.0.9/nfq2/desync.c#L1738-L1748). В профилях предусмотрена отдельная обработка до начала медиапотока. | **Частично.** [Запрос и ответ Discord](../crates/slipstream-windows-adapter/src/bin/system/datagrams.rs) распознаются внутри Wintun. Общего обработчика STUN и выбора стратегии на реальном пути звонка нет. | Сначала доказать охват и отличить форматы. Затем испытывать действия раздельно. |
-| Действия над UDP | Есть дополнительные пакеты, изменение длины и другие раздельные действия для отдельных протоколов. | **Нет эквивалента.** Один новый исходящий сокет при подходящем повторе клиента. [Правило Windows](DECISIONS.md#windows-preview-udp-discovery) запрещает генерировать датаграммы и повторять данные приложения. | Отдельное решение по допустимым действиям до разработки. Запрещённое действие не включать в подбор. |
+| Действия над UDP | Есть дополнительные пакеты, изменение длины и другие раздельные действия для отдельных протоколов. | **Частично.** [Проверка 225](#x64-voice-225) добавляет служебные пакеты только перед первым запросом проверенной пары Discord. В обычном режиме остаётся [правило Windows](DECISIONS.md#windows-preview-udp-discovery). | Проверить ответ, подключение и звук отдельно. Не включать в общий подбор без подтверждения. |
 | HTTP и TCP/TLS | [tpws](https://github.com/bol-van/zapret/blob/v72.9/tpws/tamper.c) работает с потоком TCP. [Пакетный движок](https://github.com/bol-van/zapret/blob/v72.9/nfq/desync.h) также управляет разбиением, порядком, параметрами пакетов и первым обменом. | **Частично.** [Записи TLS](../crates/slipstream-windows-adapter/src/bin/preview/records.rs), [отдельный первый обмен x64](../crates/slipstream-windows-adapter/src/bin/system/media_engine/flight.rs) и [отбор по результату](../crates/slipstream-windows-adapter/src/bin/system/media_engine.rs) уже есть. Для обычного HTTP отдельной адаптации в [системном пути](../crates/slipstream-windows-adapter/src/bin/system/runtime.rs) нет. | Сохранить работающий TLS. Добавлять только проверяемые семейства действий с отдельной оценкой результата. |
 | QUIC и HTTP/3 | Понимают начало QUIC, собирают части рукопожатия и используют доступное имя. | **Нет аналога в системном пути Windows.** Обычная передача UDP не доказывает классификацию QUIC. | Отдельно проверять загрузку и продолжение видео в браузере. Оставить UDP/443 доступным. |
 | Другие протоколы | [Семь классов v1](https://github.com/bol-van/zapret/blob/v72.9/nfq/protocol.h#L10-L20) включают также WireGuard и DHT. [v2](https://github.com/bol-van/zapret2/blob/v1.0.9/nfq2/protocol.h#L8-L27) добавляет DTLS, XMPP, DNS, MTProto, BitTorrent и µTP. | **Нет общего аналога.** Разрешение имён в приложении и распознавание чужого DNS-трафика решают разные задачи. | DTLS рассмотреть при подтверждении в звонке. Другие протоколы отложить до конкретного случая. |
@@ -129,6 +129,26 @@ Flowseal, скрипты службы и тестов. Это статическ
 [Таблица UDP Windows](https://learn.microsoft.com/en-us/windows/win32/api/udpmib/ns-udpmib-mib_udprow_owner_module)
 содержит локальную привязку. Для решения нужны согласованные наблюдения
 о владельце и потоке.
+
+<a id="x64-voice-225"></a>
+## Windows · Trial of the Discord startup profile, December 16
+
+**225.** The [Flowseal 1.9.6 voice block](https://github.com/Flowseal/zapret-discord-youtube/blob/1.9.6/general%20%28ALT11%29.bat)
+uses a separate action on setup packets. The [v72.9 defaults](https://github.com/bol-van/zapret/blob/v72.9/nfq/params.c#L272-L281)
+specify a zero-filled 64-byte payload. The last observed peer from 223
+fell within the profile's UDP port ranges. This does not identify the
+profile formerly active on the PC. Slipstream implements the sequence
+using its own connected UDP sockets only for approved initial Discord
+Discovery pairs. It does not import profiles or act on generic STUN.
+See the [trial scope](DECISIONS.md) and
+[implementation](../crates/slipstream-windows-adapter/src/bin/system/media_engine/voice_start.rs).
+
+Portable and physical x64 focused suites each passed 27 tests
+(`discovery225.log`, `voice225test.log`). Loopback checked both sockets,
+unchanged application bytes, no repeated prelude, expired, missing or
+changed ownership and the scheduler wrap. Both feature sets passed x64
+Clippy. The ordinary parser rejects the new switch. The x64 private
+release built. A real Discord call is a separate check.
 
 <a id="x64-voice-224"></a>
 ## Windows · Why a silent socket can keep its port, December 16

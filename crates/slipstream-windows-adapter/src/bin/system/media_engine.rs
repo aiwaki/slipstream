@@ -10,6 +10,7 @@ mod origins;
 pub(crate) use origins::DiscordOrigins;
 mod schedule;
 mod voice;
+pub(crate) mod voice_start;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Trial {
     Original,

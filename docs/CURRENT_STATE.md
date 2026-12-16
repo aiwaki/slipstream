@@ -2,6 +2,12 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[225, private Discord voice startup](ROUTING_RESEARCH.md#x64-voice-225).
+27 focused tests passed on each of macOS and physical Windows x64.
+Private release built. Next run `--trial-discord-voice-start` before
+the paired launcher. Check the user-initiated same-channel call, both
+socket counters, filtered client events and cleanup. No live verdict yet.
+
 [224, retry reasons](ROUTING_RESEARCH.md#x64-voice-224). Recreated
 the two-socket cadence on loopback. Identical repeats changed all 18
 mappings once. Changing a request field yielded zero replacements with
@@ -17,9 +23,6 @@ sampled windows. The last window spanned the timeout. No rebind, so the
 [late reply fix](ROUTING_RESEARCH.md#x64-voice-222) was only exercised on
 loopback (234 portable and 37 physical x64 tests passed). Routes, settings,
 idle check and monitor cleanup verified. No call or stream acceptance.
-Next evaluate an independent recovery path for the original client
-traffic within the [UDP policy](DECISIONS.md#windows-preview-udp-discovery).
-Keep the same region and use 224 counters on the next distinct trial.
 
 [220, physical Windows x64 Discord call](ROUTING_RESEARCH.md#x64-voice-220)
 failed before audio. The 90 s system trial sent 24 Discovery datagrams,

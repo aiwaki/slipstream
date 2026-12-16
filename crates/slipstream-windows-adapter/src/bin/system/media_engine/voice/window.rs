@@ -49,6 +49,15 @@ impl Window {
         self.0.map(|r| r.port)
     }
 
+    // Match each observed bind against the first packet on that port.
+    // A replacement created while the ownership check was pending is stale.
+    pub(in crate::media_engine) fn existed_by(self, times: [u64; 2]) -> bool {
+        self.0
+            .iter()
+            .zip(times)
+            .all(|(binding, t)| binding.created <= t)
+    }
+
     // Two pairs can be created during login, before any voice
     // connection. Do not spend the bounded observations on that burst.
     pub(in crate::media_engine) fn after_login(self, launch: u64) -> bool {
@@ -104,6 +113,16 @@ impl Budget {
         self.last = Some(w);
         true
     }
+}
+
+#[cfg(test)]
+pub(in crate::media_engine) fn fixture(ports: [u16; 2], created: u64) -> Window {
+    Window(ports.map(|port| Binding {
+        local: Ipv4Addr::UNSPECIFIED,
+        port,
+        pid: 7,
+        created,
+    }))
 }
 
 #[cfg(test)]

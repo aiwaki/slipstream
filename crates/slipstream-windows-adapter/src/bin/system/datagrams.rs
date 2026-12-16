@@ -176,6 +176,11 @@ pub(super) struct Datagrams {
     pub(super) dropped: u64,
     pub(super) discovery: Discovery,
     pub(super) retry_skips: RetrySkips,
+    #[cfg(all(
+        feature = "media-engine",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    pub(super) voice_start: Option<crate::media_engine::voice_start::Gate>,
 }
 
 impl Datagrams {
@@ -223,6 +228,13 @@ impl Datagrams {
                         self.dropped = self.dropped.saturating_add(1);
                         continue;
                     };
+                    #[cfg(all(
+                        feature = "media-engine",
+                        any(test, all(windows, target_arch = "x86_64"))
+                    ))]
+                    if let Some(start) = &mut self.voice_start {
+                        start.note(client, peer, &data, now);
+                    }
                     self.rotation.order.push_back(pair);
                     e.insert(Flow {
                         previous: None,
@@ -262,13 +274,65 @@ impl Datagrams {
             }
         }
 
+        // The two mappings must still contain only their original
+        // Discovery datagrams. A mixed queue disqualifies both sockets.
+        #[cfg(all(
+            feature = "media-engine",
+            any(test, all(windows, target_arch = "x86_64"))
+        ))]
+        let approved = self
+            .voice_start
+            .as_mut()
+            .and_then(|start| start.poll(now))
+            .filter(|pairs| {
+                pairs.iter().all(|pair| {
+                    self.flows.get(pair).is_some_and(|f| {
+                        f.may_rebind
+                            && f.discovery.pending().is_none()
+                            && f.pending.len() == 1
+                            && initial_request(&f.pending[0]).is_some()
+                            && f.receive_queue_empty()
+                    })
+                })
+            });
+
+        #[cfg(all(
+            feature = "media-engine",
+            any(test, all(windows, target_arch = "x86_64"))
+        ))]
+        if let Some(pairs) = approved {
+            self.rotation.prioritize(pairs);
+        }
+
         let mut buf = [0; UDP_PAYLOAD + 1];
         self.rotation.visit(|pair, budget| {
             let flow = self
                 .flows
                 .get_mut(&pair)
                 .ok_or_else(|| io::Error::other("missing UDP flow"))?;
-            for _ in 0..BURST {
+            let sends = BURST;
+            #[cfg(all(
+                feature = "media-engine",
+                any(test, all(windows, target_arch = "x86_64"))
+            ))]
+            let sends = if let Some(start) = &mut self.voice_start {
+                if start.waiting(pair.0, pair.1) {
+                    return Ok(());
+                }
+                if approved.is_some_and(|pairs| pairs.contains(&pair)) {
+                    // Once per fresh socket. Keep the mapping stable even
+                    // on a short write. The original always gets its turn.
+                    flow.may_rebind = false;
+                    let used = start.warm_up(&flow.socket);
+                    *budget -= used;
+                    sends - used
+                } else {
+                    sends
+                }
+            } else {
+                sends
+            };
+            for _ in 0..sends {
                 if flow.retry_discovery(now, || open(pair.1), &mut self.retry_skips) {
                     self.discovery.rebound = self.discovery.rebound.saturating_add(1);
                 }
@@ -366,6 +430,21 @@ struct Rotation {
 }
 
 impl Rotation {
+    // A waiting flow may already be in the visited half of a lap. Put
+    // both mappings in this tick's budget or a one-tick grant could be
+    // consumed by only one of them. Preserve every other flow's order.
+    #[cfg(all(
+        feature = "media-engine",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    fn prioritize(&mut self, pairs: [Pair; 2]) {
+        self.order.retain(|p| !pairs.contains(p));
+        self.visited.retain(|p| !pairs.contains(p));
+        for pair in pairs.into_iter().rev() {
+            self.order.push_front(pair);
+        }
+    }
+
     fn retain(&mut self, live: impl Fn(&Pair) -> bool) {
         self.order.retain(&live);
         self.visited.retain(live);
@@ -412,6 +491,31 @@ mod tests {
             client,
             SocketAddrV4::new([192, 0, 2, 2].into(), 50000 + port),
         )
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[test]
+    fn voice_start_keeps_both_ports_together_across_a_busy_lap() -> io::Result<()> {
+        let mut r = Rotation::default();
+        r.order.extend((0..100).map(pair));
+        r.visit(|_, budget| {
+            *budget -= 2 * BURST;
+            Ok(())
+        })?;
+        let slots = [pair(1), pair(99)];
+        assert!(r.visited.contains(&slots[0]) && r.order.contains(&slots[1]));
+        r.prioritize(slots);
+        let mut observed = Vec::new();
+        r.visit(|p, budget| {
+            observed.push(p);
+            *budget -= 2 * BURST;
+            Ok(())
+        })?;
+        assert_eq!(&observed[..2], &slots);
+        let remaining: std::collections::HashSet<_> = r.order.iter().chain(&r.visited).collect();
+        assert_eq!(remaining.len(), 100);
+        assert_eq!(r.order.len() + r.visited.len(), 100);
+        Ok(())
     }
 
     #[test]

@@ -76,12 +76,7 @@ mod monitor {
             }
         }
 
-        pub(crate) fn running(
-            &mut self,
-            now: Instant,
-            source: Ipv4Addr,
-            link: &crate::media_engine::SessionLink,
-        ) -> io::Result<bool> {
+        fn poll_launch(&mut self, now: Instant) -> io::Result<bool> {
             let waiting = matches!(self.client, Client::Waiting(_));
             if !self.client.running(
                 now,
@@ -99,13 +94,41 @@ mod monitor {
             )? {
                 return Ok(false);
             }
+            if waiting && matches!(self.client, Client::Attached(_)) {
+                let _ = writeln!(
+                    io::stdout(),
+                    "Discord attached. Quit Discord from the tray to stop system mode."
+                );
+            }
+            Ok(true)
+        }
+
+        pub(crate) fn voice_launch(
+            &mut self,
+            now: Instant,
+            start: &mut Option<crate::media_engine::voice_start::Gate>,
+        ) -> io::Result<bool> {
+            if !self.poll_launch(now)? {
+                return Ok(false);
+            }
             if let Client::Attached(pair) = &self.client {
-                if waiting {
-                    let _ = writeln!(
-                        io::stdout(),
-                        "Discord attached. Quit Discord from the tray to stop system mode."
-                    );
-                }
+                start.get_or_insert_with(|| {
+                    crate::media_engine::voice_start::Gate::new(Arc::clone(pair))
+                });
+            }
+            Ok(true)
+        }
+
+        pub(crate) fn running(
+            &mut self,
+            now: Instant,
+            source: Ipv4Addr,
+            link: &crate::media_engine::SessionLink,
+        ) -> io::Result<bool> {
+            if !self.poll_launch(now)? {
+                return Ok(false);
+            }
+            if let Client::Attached(pair) = &self.client {
                 if let Some(result) = self.sockets.try_join_next() {
                     // Unknown is not a zero count. A failed sample grants
                     // no authority and does not tear down working media.

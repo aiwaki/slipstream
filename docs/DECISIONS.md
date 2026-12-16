@@ -1,5 +1,29 @@
 # Decisions
 
+### 2026-12-16 — Separate private x64 Discord voice startup trial
+
+Following [223](ROUTING_RESEARCH.md#x64-voice-223) and the request to
+adapt the local Discord voice profile, only the private media build's
+explicit `--trial-discord-voice-start` permits the [225 prelude](ROUTING_RESEARCH.md#x64-voice-225).
+Keep the existing no-extra-datagrams rule for the ordinary relay, port
+retry, passive observer, `--trial-system-voice` and distributed products.
+No second driver, external engine, global UDP rule, DNS change or Geph.
+
+Use one fresh paired launch within 90 seconds of the prompt. Stop on
+client exit or the fixed 300-second deadline. Limit this exception to
+three pairs of new connected mappings on the original uplink. Both must
+carry initial Discovery requests for the same public voice endpoint.
+Require two recent unique wildcard binds in the same live verified
+Discord child, both created before the corresponding observation.
+A single candidate may wait up to 125 ms for its sibling and proof.
+Unrelated traffic continues. Never reuse expired proof. Keep both
+mappings in one scheduling turn. Each socket may send a single group
+of up to six fixed 64-byte zero-filled datagrams before its first
+request. Never copy or replay client data or change the destination.
+No warmup retry. A failed warmup must still let the client send.
+Count preparation separately from Discovery requests and matched replies.
+No claims about bidirectional audio from packet counts.
+
 ### 2026-12-16 — Give the private system voice check time to reconnect
 
 The explicit `--trial-system-voice` switch in the private x64 media

@@ -115,6 +115,8 @@ struct Gateway {
     verified: Option<crate::media_engine::Verified>,
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     desktop: Option<Desktop>,
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    voice_start: bool,
 }
 impl Gateway {
     async fn order_uplink(&self, p: &RoutePolicyResult, peers: &mut [SocketAddr]) -> Option<u64> {
@@ -668,7 +670,22 @@ async fn pump_packets(
     let mut udp = Datagrams::default();
     let mut reported = udp.discovery;
     let mut reported_skips = udp.retry_skips;
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let mut previous_start = crate::media_engine::voice_start::Counts::default();
     let mut report_discovery = |udp: &Datagrams| {
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        if let Some(start) = &udp.voice_start {
+            let counts = start.counts;
+            if counts != previous_start {
+                let _ =
+                    writeln!(
+                    io::stdout(),
+                    "Discord voice start | checked {} sockets {} expired {} warmup {} errors {}",
+                    counts.checked, counts.admitted, counts.expired, counts.sent, counts.failed
+                );
+                previous_start = counts;
+            }
+        }
         let d = udp.discovery;
         if d != reported {
             let _ = writeln!(
@@ -710,6 +727,14 @@ async fn pump_packets(
     use crate::media_engine::foreground::Monitor;
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let mut paired: Option<Monitor> = None;
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    if gateway.voice_start {
+        if stop.is_none() || gateway.geph || gateway.desktop.is_some() {
+            return Err(io::Error::other("Unexpected voice trial scope"));
+        }
+        writeln!(io::stdout(), "Open Discord now. Use Open-Discord.cmd in this folder within 90 s. Voice trial ends after 300 s or on exit.")?;
+        paired = Some(Monitor::waiting(Instant::now()));
+    }
     let mut print = check;
     let (mut packets, mut flow_drops) = (0u64, 0u64);
     let (mut ring_waits, mut ring_drops) = (0u64, 0u64);
@@ -718,7 +743,15 @@ async fn pump_packets(
         if now >= check {
             base.unchanged(Some(tun.index()))?;
             #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-            if let Some(link) = gateway.desktop.as_ref().and_then(|d| d.link.as_ref()) {
+            if gateway.voice_start {
+                if !paired
+                    .as_mut()
+                    .ok_or_else(|| io::Error::other("Missing voice owner"))?
+                    .voice_launch(now, &mut udp.voice_start)?
+                {
+                    break;
+                }
+            } else if let Some(link) = gateway.desktop.as_ref().and_then(|d| d.link.as_ref()) {
                 link.check()?;
                 if let Some(client) = &mut paired {
                     if !client.running(now, base.uplink.source(), link)? {
@@ -1083,7 +1116,8 @@ async fn timeout_media(gateway: &Gateway, image: &crate::media_save::Image) -> i
 pub(super) fn run(opts: Options) -> io::Result<()> {
     let native = crate::wintun::check_architecture(&opts.mode)?;
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    if opts.mode.origin_trial() == crate::OriginTrial::Foreground
+    if (opts.mode.origin_trial() == crate::OriginTrial::Foreground
+        || opts.mode == Mode::TrialDiscordVoiceStart)
         && !crate::owner::discord_stopped()?
     {
         return Err(io::Error::other(
@@ -1151,6 +1185,8 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         verified: None,
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
         desktop: None,
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        voice_start: opts.mode == Mode::TrialDiscordVoiceStart,
         geph: geph.is_some(),
         uplink: base.uplink,
         count: Count::default(),

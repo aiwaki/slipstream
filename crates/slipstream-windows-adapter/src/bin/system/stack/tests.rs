@@ -2386,3 +2386,80 @@ async fn lost_last_segment_is_retransmitted_after_client_fin() {
         received.len()
     );
 }
+
+#[cfg(feature = "media-engine")]
+#[test]
+fn voice_start_is_once_per_matching_socket_and_preserves_client_bytes() -> io::Result<()> {
+    use crate::{datagrams::Datagrams, media_engine::voice_start::Gate};
+    use std::net::UdpSocket;
+    let sink = UdpSocket::bind("127.0.0.1:0")?;
+    sink.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let start = Instant::now();
+    for admitted in [false, true] {
+        let mut stack = Stack::new(SOURCE);
+        let mut relay = Datagrams::default();
+        let ports = [47001, 47002];
+        relay.voice_start = Some(Gate::fixture(if admitted { ports } else { [47002, 47003] }));
+        let (request, reply) = discovery_packets();
+        let open = |dest| {
+            assert_eq!(dest, peer);
+            let socket = UdpSocket::bind("127.0.0.1:0")?;
+            socket.connect(sink.local_addr()?)?;
+            socket.set_nonblocking(true)?;
+            Ok(socket)
+        };
+        let mut counts = std::collections::HashMap::new();
+        for (i, port) in ports.into_iter().enumerate() {
+            stack
+                .datagrams
+                .push((SocketAddrV4::new(SOURCE, port), peer, request.to_vec()));
+            relay.pump(&mut stack, start + Duration::from_millis(i as u64), open)?;
+            if i == 0 {
+                assert_eq!(relay.sent, 0);
+            }
+        }
+        let repeats = if admitted { 6 } else { 0 };
+        for _ in 0..(2 * (repeats + 1)) {
+            let mut buf = [0xff; 128];
+            let (n, from) = sink.recv_from(&mut buf)?;
+            let index = counts.entry(from).or_insert(0);
+            if *index < repeats {
+                assert_eq!(&buf[..n], &[0; 64]);
+            } else {
+                assert_eq!(&buf[..n], &request);
+            }
+            *index += 1;
+        }
+        assert_eq!(counts.len(), 2);
+        assert!(counts.values().all(|n| *n == repeats + 1));
+        assert_eq!((relay.sent, relay.dropped, relay.discovery.sent), (2, 0, 2));
+        let stats = relay.voice_start.as_ref().unwrap().counts;
+        assert_eq!(stats.sent, 2 * repeats);
+        assert_eq!(stats.admitted, if admitted { 2 } else { 0 });
+        for sender in counts.keys() {
+            sink.send_to(&reply, sender)?;
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while relay.discovery.replies < 2 {
+            assert!(Instant::now() < deadline);
+            relay.pump(&mut stack, start + Duration::from_millis(10), open)?;
+        }
+        for port in ports {
+            stack
+                .datagrams
+                .push((SocketAddrV4::new(SOURCE, port), peer, request.to_vec()));
+        }
+        relay.pump(&mut stack, start + Duration::from_secs(1), |_| {
+            panic!("new socket")
+        })?;
+        for _ in 0..2 {
+            let mut buf = [0; 128];
+            let (n, from) = sink.recv_from(&mut buf)?;
+            assert_eq!(&buf[..n], &request);
+            assert!(counts.remove(&from).is_some());
+        }
+        assert!(relay.voice_start.as_ref().unwrap().counts == stats);
+    }
+    Ok(())
+}

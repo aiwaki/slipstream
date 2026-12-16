@@ -159,6 +159,11 @@ enum Mode {
         any(test, all(windows, target_arch = "x86_64"))
     ))]
     TrialSystemVoice,
+    #[cfg(all(
+        feature = "media-engine",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    TrialDiscordVoiceStart,
     Trial,
     Start,
 }
@@ -174,7 +179,7 @@ impl Mode {
                 feature = "media-engine",
                 any(test, all(windows, target_arch = "x86_64"))
             ))]
-            Self::TrialSystemVoice => Some(300),
+            Self::TrialSystemVoice | Self::TrialDiscordVoiceStart => Some(300),
             _ => None,
         }
     }
@@ -366,6 +371,11 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
             any(test, all(windows, target_arch = "x86_64"))
         ))]
         Some(Some("--trial-system-voice")) => Mode::TrialSystemVoice,
+        #[cfg(all(
+            feature = "media-engine",
+            any(test, all(windows, target_arch = "x86_64"))
+        ))]
+        Some(Some("--trial-discord-voice-start")) => Mode::TrialDiscordVoiceStart,
         Some(Some("--start")) => Mode::Start,
         _ => return Err(usage()),
     };
@@ -481,10 +491,21 @@ fn no_implicit_activation_or_unbounded_trial() {
         assert!(voice.mode.desktop_sites().is_none());
         assert!(!voice.mode.discord_session());
         assert!(voice.geph.is_none());
+        let start = parse("--trial-discord-voice-start").unwrap();
+        assert_eq!(start.mode, Mode::TrialDiscordVoiceStart);
+        assert_ne!(voice.mode, start.mode);
+        assert_eq!(start.mode.system_trial_seconds(), Some(300));
+        assert!(start.mode.desktop_sites().is_none() && start.geph.is_none());
+    }
+    #[cfg(not(feature = "media-engine"))]
+    {
+        assert!(parse("--trial-discord-voice-start").is_err());
     }
     #[cfg(not(feature = "media-engine"))]
     assert!(parse("--trial-system-voice").is_err());
     assert!(parse("--trial-system-voice 600").is_err());
+    assert!(parse("--trial-discord-voice-start 600").is_err());
+    assert!(parse("--trial-discord-voice-start --geph-exe /local --geph-socks-port 8080").is_err());
     assert!(parse("--trial-system-voice --geph-exe /local --geph-socks-port 8080").is_err());
     assert!(trial.geph.is_none());
     for flag in [
