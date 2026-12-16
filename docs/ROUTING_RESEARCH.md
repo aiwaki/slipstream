@@ -157,6 +157,34 @@ session. The real timeout in [122](#x64-gateway-gap-queue) had no FIN.
 Local receipts in `continuity/` include `eof123red.log`,
 `eof123wire-red.log`, `eof123green.log` and `clippy123.log`.
 
+<a id="x64-setup-drain"></a>
+### 123 · Selection expiry before desktop routing
+
+[Windows CI for 2ed76456b](https://github.com/aiwaki/slipstream/actions/runs/49681733832)
+passed 118 browser, 16 session and 194 system tests, including the
+partial FIN regression. On the physical x64 PC the initial 14,081 ms
+wait ended before measurement. All ten media checks passed in 8,469 ms.
+A separate media idle wait then took 1,047 ms. The owner reached
+the combined idle check with a live adapter but expired before the
+first capture route. The original log did not separate time in Windows
+setup from time waiting for a busy origin.
+
+The independent observer first saw the link with three local rows
+at +23,297 ms, then the down link with no IPv4 address or route at
++24,740 ms. All rows were absent by +24,841 ms and stayed absent
+for 3 s after owner exit. The nine staged files matched before removal.
+Settings were unchanged and the independent post-check was clean.
+No browser or Discord verdict. See `continuity/compare-origins123.log`
+and `post123.log`.
+
+In a controlled timing test, a 1,100 ms drain followed by 1,450 ms
+of adapter setup at proof age 7,500 ms missed the 10 s cutoff. Letting
+them overlap leaves a full 26 s window. The session now defers only
+a confirmed busy TCP result and measures proof age on entry to the
+combined check, busy snapshots and elapsed wait even on failure.
+Other modes still drain before opening the adapter. See `red125.log`,
+`green125.log` and `clippy125.log`.
+
 <a id="x64-client-session"></a>
 ## Windows · Client gallery before and after selection expiry
 

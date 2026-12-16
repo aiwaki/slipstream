@@ -85,8 +85,11 @@ minimum. Neither this control nor discovery uses account data.
 ### 2026-12-16 — Late Discord connections and the Windows preview client
 
 A client can reconnect during the media checks after a clean preflight.
-For the 90 s session only, repeat the combined idle check before the
-final address and route checks. Wait only on a busy TCP snapshot, while
+For the 90 s session only, take a media idle snapshot after measurement.
+If TCP is still busy, let sockets drain while Windows prepares the
+unrouted adapter. Keep the original proof times and reject unreadable
+state, cancellation or a changed route. Always repeat the combined
+idle check before the final address and route checks. Wait only on a busy TCP snapshot, while
 no capture routes are installed. Recheck the uplink, cancellation and
 the original selection deadline. Do not renew a proof or a lease. Once
 installation starts, fail on newly busy remaining addresses as before.

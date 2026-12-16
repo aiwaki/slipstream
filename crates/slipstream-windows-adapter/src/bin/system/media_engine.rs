@@ -767,6 +767,29 @@ async fn wait_idle(
     .await
 }
 
+// Only the session checks all four sets again after opening the link.
+// A busy probe socket may drain during setup, before any capture route.
+// Return true only when that final check must also cover the busy peer.
+async fn prepare_adapter(
+    session: bool,
+    mut check: impl FnMut() -> io::Result<()>,
+    first: Instant,
+    now: impl Fn() -> Instant,
+) -> io::Result<bool> {
+    if !session {
+        wait_idle(check, first, now).await?;
+        return Ok(false);
+    }
+    remaining_setup(first, now())?;
+    let deferred = match check() {
+        Ok(()) => false,
+        Err(e) if e.kind() == io::ErrorKind::AddrInUse => true,
+        Err(e) => return Err(e),
+    };
+    remaining_setup(first, now())?;
+    Ok(deferred)
+}
+
 // The application can reconnect during the media-only measurements.
 // Check the full activation scope while there are still zero trial routes.
 // A route validation error, even AddrInUse, is never evidence of a busy TCP peer.
@@ -890,6 +913,81 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn session_adapter_setup_overlaps_only_a_confirmed_busy_peer() {
+        let first = Instant::now();
+        let before = first + Duration::from_millis(7500);
+        let after = before + Duration::from_millis(1450);
+        let busy = || Err(io::ErrorKind::AddrInUse.into());
+        let mut calls = 0;
+        let deferred = prepare_adapter(
+            true,
+            || {
+                calls += 1;
+                if calls == 1 {
+                    busy()
+                } else {
+                    Ok(())
+                }
+            },
+            first,
+            || before,
+        )
+        .await
+        .unwrap();
+        assert_eq!((deferred, calls), (true, 1));
+        // A 1.1 s FIN drain finishes during the 1.45 s adapter setup.
+        // Doing them serially cannot leave a full window under this proof.
+        assert!(window_deadline(first, after + Duration::from_millis(1100)).is_err());
+        let checks = session_idle(first, || Ok(()), || Ok(()), || after)
+            .await
+            .unwrap();
+        assert_eq!(checks, 1);
+        assert_eq!(window_deadline(first, after).unwrap(), after + TRIAL_WINDOW);
+        assert!(!prepare_adapter(true, || Ok(()), first, || before)
+            .await
+            .unwrap());
+        let error = prepare_adapter(
+            true,
+            || Err(io::ErrorKind::InvalidData.into()),
+            first,
+            || before,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let clock = std::cell::Cell::new(before);
+        let expired = prepare_adapter(
+            true,
+            || {
+                clock.set(first + SELECTION_LIFETIME - TRIAL_WINDOW);
+                busy()
+            },
+            first,
+            || clock.get(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(expired.kind(), io::ErrorKind::TimedOut);
+        let mut attempts = 0;
+        assert!(!prepare_adapter(
+            false,
+            || {
+                attempts += 1;
+                if attempts == 1 {
+                    busy()
+                } else {
+                    Ok(())
+                }
+            },
+            first,
+            || before
+        )
+        .await
+        .unwrap());
+        assert_eq!(attempts, 2);
     }
 
     #[test]

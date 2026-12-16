@@ -407,16 +407,17 @@ pub(crate) async fn select(
         selection_start.elapsed().as_millis()
     );
     let idle_start = Instant::now();
-    interruptible(
+    let deferred = interruptible(
         cancel,
-        super::wait_idle(|| base.check_stickers_idle(), start, Instant::now),
+        super::prepare_adapter(session, || base.check_stickers_idle(), start, Instant::now),
     )
     .await?;
     check()?;
     let _ = writeln!(
         io::stderr(),
-        "Public sticker idle after {} ms",
-        idle_start.elapsed().as_millis()
+        "Public sticker idle check {} ms deferred={deferred} proof_age_ms={}",
+        idle_start.elapsed().as_millis(),
+        start.elapsed().as_millis()
     );
     super::window_deadline(start, Instant::now())?;
     if endpoints.first().map(|e| e.0) != endpoints.last().map(|e| e.0) {
@@ -477,16 +478,30 @@ impl Verified {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let since = Instant::now();
-        let checks = interruptible(
+        let mut busy = 0u32;
+        let result = interruptible(
             cancel,
             super::session_idle(
                 self.start,
                 || base.before_routes(tun),
-                || base.check_stickers_idle(),
+                || {
+                    let snapshot = base.check_stickers_idle();
+                    if matches!(&snapshot, Err(e) if e.kind() == io::ErrorKind::AddrInUse) {
+                        busy += 1;
+                    }
+                    snapshot
+                },
                 Instant::now,
             ),
         )
-        .await?;
+        .await;
+        let _ = writeln!(
+            io::stderr(),
+            "Discord session before routes proof_age_ms={} busy={busy} wait_ms={}",
+            since.saturating_duration_since(self.start).as_millis(),
+            since.elapsed().as_millis()
+        );
+        let checks = result?;
         writeln!(
             io::stdout(),
             "Discord session idle checks {checks} elapsed {} ms",
