@@ -139,6 +139,24 @@ Receipts in `continuity/` include `compare-origins122.log`,
 `gateway122.log`, `presence122.log`, `cleanup-origins122.log` and
 `post122.log`. These trials do not certify chat rendering or voice.
 
+### A truncated gateway response followed by FIN
+
+On loopback the server closed its write side during a TLS record.
+The client saw the exact bytes and EOF but left its upload open.
+The relay kept its upstream socket and active slot past the two
+second test deadline. In a second control with 22,779 bytes and
+both write sides closed, the next connection would have retried
+the same mode on the same peer. Only a confirmed gap, not a FIN,
+can authorize switching a gateway peer.
+
+The private session now counts the failed EOF once before releasing
+the socket. An independent connection on the original port used the
+next mode. The controls cover all three gateway paths, an empty reply,
+a valid half-close with a final upload and an ordinary relay outside the
+session. The real timeout in [122](#x64-gateway-gap-queue) had no FIN.
+Local receipts in `continuity/` include `eof123red.log`,
+`eof123wire-red.log`, `eof123green.log` and `clippy123.log`.
+
 <a id="x64-client-session"></a>
 ## Windows · Client gallery before and after selection expiry
 

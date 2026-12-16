@@ -194,6 +194,17 @@ first failure and count subsequent noninitial writes separately.
 The [recording](ROUTING_RESEARCH.md#x64-gateway-reopen) distinguishes
 the loopback regression from the desktop client result.
 
+### 2026-12-16 — Release a broken gateway connection on confirmed EOF
+
+In the private session, when the server has sent FIN inside a TLS
+record, finish forwarding the bytes already read and release the
+connection even if the client keeps writing. Advance the mode on
+the next independent open under the same guards as a reset after
+data. The failed EOF cannot authorize a new peer. A FIN before any
+reply after a request also releases the socket. Keep half-close
+semantics for complete records, unused connections and ordinary
+relays. Preserve one failure event without waiting for another read.
+
 ### 2026-12-16 — Concurrent replies on the trial gateway
 
 In the [90 s session](#windows-discord-session), two short, complete

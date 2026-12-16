@@ -2,6 +2,12 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+Gateway FIN after a partial record used to hold the upstream socket
+and repeat the failed mode. Both failures reproduced on loopback.
+The private session now releases a broken upload and advances on the
+next independent open. Seven focused tests and x64 Clippy passed.
+This does not explain the silent read gap below.
+
 [CI 0641a5cb3](https://github.com/aiwaki/slipstream/actions/runs/49680423835)
 passed 118 browser, 15 session and 194 system tests plus normal and
 forced driver cleanup. After the late mirror timeout in 118,

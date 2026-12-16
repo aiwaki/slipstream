@@ -1889,15 +1889,26 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
     // A read reset at a complete boundary (physical 86b) is still an
     // error. Reproduce the total with dummy records, never client bytes.
     use TrialPath::{EligibleGateway, FixedGateway, OuterGateway};
-    for (path, reset, bytes, boundary) in [
-        (OuterGateway, true, 22_706, true),
-        (OuterGateway, false, 22_761, false),
-        (EligibleGateway, true, 21_683usize, true),
-        (EligibleGateway, true, 23_651, false),
-        (FixedGateway, true, 21_683, true),
-        (FixedGateway, true, 23_651, false),
-        (FixedGateway, false, 23_651, false),
+    enum End {
+        Reset,
+        Gap,
+        Fin,
+    }
+    for (path, end, bytes, boundary) in [
+        (OuterGateway, End::Fin, 22_779, false),
+        (FixedGateway, End::Fin, 22_779, false),
+        (EligibleGateway, End::Fin, 22_779, false),
+        (OuterGateway, End::Reset, 22_706, true),
+        (OuterGateway, End::Gap, 22_761, false),
+        (EligibleGateway, End::Reset, 21_683usize, true),
+        (EligibleGateway, End::Reset, 23_651, false),
+        (FixedGateway, End::Reset, 21_683, true),
+        (FixedGateway, End::Reset, 23_651, false),
+        (FixedGateway, End::Gap, 23_651, false),
     ] {
+        let reset = matches!(end, End::Reset);
+        let gap = matches!(end, End::Gap);
+        let fin = matches!(end, End::Fin);
         let s = session();
         let policy = s.classify("gateway.discord.gg").unwrap();
         let failures = AtomicU64::new(0);
@@ -1922,7 +1933,7 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         reply.resize(16389, 0);
         // The desktop client in 115 stopped 1,424 bytes into another
         // record. Reproduce only the lengths with synthetic payloads.
-        if path == OuterGateway && !reset {
+        if path == OuterGateway && gap {
             let size = (21_337 - reply.len() - 5) as u16;
             reply.extend([23, 3, 3]);
             reply.extend(size.to_be_bytes());
@@ -1945,6 +1956,10 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
                     .unwrap();
                 server.read_exact(&mut [0; 9]).await.unwrap();
                 server.write_all(&reply).await.unwrap();
+                if fin {
+                    server.shutdown().await.unwrap();
+                    client.shutdown().await.unwrap();
+                }
                 if reset {
                     let mut delivered = vec![0; reply.len()];
                     client.read_exact(&mut delivered).await.unwrap();
@@ -1963,25 +1978,25 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         .await
         .unwrap();
         assert_eq!(failures.load(Ordering::Relaxed), 1);
-        if path == OuterGateway && !reset {
+        if path == OuterGateway && gap {
             assert_eq!(s.gateway_gaps(), (1, 22_761, 21_337));
         }
         #[cfg(windows)]
         match s.gateway_socket() {
             Some(line) => {
-                assert!(!reset);
+                assert!(gap);
                 assert!(line.starts_with(&format!("Discord gateway delivered {bytes} TCP at_gap ")));
                 assert!(line.contains(" queued=0 "));
                 assert!(!line.contains("127.0.0.1"));
                 assert!(!line.contains("peek"));
             }
-            None => assert!(reset),
+            None => assert!(!gap),
         }
         assert_eq!(s.gateway_cancelled(), (0, 0, 0));
-        assert_eq!(s.relay_ends().record_timeout, u64::from(!reset));
+        assert_eq!(s.relay_ends().record_timeout, u64::from(gap));
+        assert_eq!(s.relay_ends().partial_eof, u64::from(fin));
         assert_eq!(s.relay_ends().upstream_read, u64::from(reset));
         let fixed = u64::from(path != EligibleGateway);
-        assert_eq!(s.fixed_gateway(), (fixed, 0));
         assert_eq!(
             s.gateway_reset(),
             if reset {
@@ -2014,6 +2029,7 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
             assert_ne!(first.mode, visible.mode);
             assert_eq!(outer.mode.cap(), Some(64));
         }
+        assert_eq!(s.fixed_gateway(), (fixed, 0));
         // A new client open goes to the same listening port. Confirm the
         // new mode on the wire and finish a complete response on it.
         let (outbound, mut server) = open().await;
@@ -2047,6 +2063,58 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         .unwrap();
         assert_eq!(s.fixed_gateway(), (fixed, fixed));
         assert_eq!(failures.load(Ordering::Relaxed), 1);
+    }
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn gateway_diagnostics_only_release_broken_half_closed_connections() {
+    use TrialPath::{EligibleGateway, FixedGateway, OuterGateway};
+    for path in [OuterGateway, FixedGateway, EligibleGateway] {
+        for (response, partial, empty) in [
+            (&[23, 3, 3, 0, 5, 1][..], 1, 0),
+            (&[][..], 0, 1),
+            (&[23, 3, 3, 0, 1, 1][..], 0, 0),
+        ] {
+            let s = session();
+            let policy = s.classify("gateway.discord.gg").unwrap();
+            let failures = AtomicU64::new(0);
+            let (mut client, inbound) = tokio::io::duplex(128);
+            let (outbound, mut server) = pair().await;
+            let relay = s.relay_trial(inbound, outbound, &policy, &failures, path);
+            let exchange = async {
+                client
+                    .write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0])
+                    .await
+                    .unwrap();
+                server.read_exact(&mut [0; 19]).await.unwrap();
+                server.write_all(response).await.unwrap();
+                server.shutdown().await.unwrap();
+                let mut received = Vec::new();
+                client.read_to_end(&mut received).await.unwrap();
+                assert_eq!(received, response);
+                if partial + empty == 0 {
+                    // A complete record permits the client to finish uploading.
+                    client.write_all(b"tail").await.unwrap();
+                    let mut tail = [0; 4];
+                    server.read_exact(&mut tail).await.unwrap();
+                    assert_eq!(&tail, b"tail");
+                    client.shutdown().await.unwrap();
+                }
+                // Otherwise the relay must close even if the client never sends FIN.
+                assert_eq!(server.read(&mut [0]).await.unwrap(), 0);
+            };
+            timeout(Duration::from_secs(2), async {
+                tokio::join!(relay, exchange)
+            })
+            .await
+            .expect("gateway kept the upstream open after a failed EOF");
+            let ends = s.relay_ends();
+            assert_eq!((ends.partial_eof, ends.empty_eof), (partial, empty));
+            assert_eq!(failures.load(Ordering::Relaxed), partial + empty);
+            assert_eq!(s.stats.lock().unwrap().active, 0);
+            assert_eq!(s.gateway_gaps(), (0, 0, 0));
+        }
     }
 }
 

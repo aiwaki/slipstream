@@ -968,18 +968,23 @@ impl Session {
                 outcome
             };
             // Only a partial-record deadline on an eligible socket can
-            // authorize another address. A reset cannot, even with several
-            // DNS answers. Skip the same-mode retry on the original peer.
+            // authorize another address. A reset or truncated EOF cannot,
+            // even with several DNS answers. Skip the same-mode retry on
+            // the original peer in both cases.
             let fixed = matches!(
                 trial,
                 Some((_, TrialPath::FixedGateway | TrialPath::OuterGateway))
             );
             let keep_peer_failure = gateway
                 && outcome == Outcome::Failure
-                && p.server_failed
                 && p.replied
-                && ((fixed && timed_out && p.read_gap_expired && p.downstream.truncated())
-                    || error == Some(io::ErrorKind::ConnectionReset));
+                && (p.failed_eof()
+                    || (p.server_failed
+                        && ((fixed
+                            && timed_out
+                            && p.read_gap_expired
+                            && p.downstream.truncated())
+                            || error == Some(io::ErrorKind::ConnectionReset))));
             #[cfg(feature = "media-engine")]
             if fixed && keep_peer_failure {
                 self.stats.lock().unwrap().fixed_gateway.0 += 1;
@@ -1119,7 +1124,7 @@ impl Session {
                 // A failed final drain must not hide the upstream write
                 // error that triggered it.
                 p.download_failed = !p.upload_failed;
-            } else if discord_asset(policy) && progress.lock().unwrap().failed_eof() {
+            } else if (discord_asset(policy) || gateway) && progress.lock().unwrap().failed_eof() {
                 // pump has flushed every reply byte and shut down the client
                 // writer. A missing reply or an incomplete TLS record can no
                 // longer recover. Release the other half even if the client
