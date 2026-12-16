@@ -226,6 +226,14 @@ even if cached images were visible. Conversely, counters cannot verify
 a rendered sticker. Record the visible result separately and always
 check cleanup. The launcher preserves the system process exit code.
 
+If Discord stays at “Update failed — retrying”, compare the client's
+manifest timestamps with `Discord updater opens` and `delivery` in the
+private session. The updater can share all login addresses. An IP
+alone cannot identify a request. A reply can advance startup while
+the gateway still fails before READY. Check the desktop session that
+owns Discord when using SSH. A lock screen in another session does
+not establish whether the Discord desktop is locked.
+
 In the private Windows session, `Discord gateway ack stalls` counts
 locally ended startup connections with two matching measurements of
 an outstanding upload. The two following numbers describe the last

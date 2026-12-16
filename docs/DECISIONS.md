@@ -1,5 +1,15 @@
 # Decisions
 
+### 2026-12-16 — Discord updater on an existing Windows login route
+
+During the private 90 s session only, admit `updates.discord.com` to
+the ordinary Discord local relay when its clear name and original peer
+match both its own DNS answer and the pinned login addresses. Recheck
+the full answer before activation. Do not add routes, move the peer,
+or treat an ECH outer name as proof of the updater. Keep its opening
+and delivery counters separate from login, gateway and media. Other
+traffic retains its existing path. See [163](ROUTING_RESEARCH.md#x64-updater-163).
+
 ### 2026-12-16 — A gateway reset during an upstream write
 
 In the private 90 s Windows session the next independent connection

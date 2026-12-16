@@ -1,4 +1,4 @@
-//! DNS scope for the two application origins in the combined desktop trial.
+//! DNS scope for application origins in the combined desktop trial.
 //! Only the route table may merge addresses shared by different names.
 use super::{Endpoint, Site};
 use std::{
@@ -10,6 +10,8 @@ use std::{
 pub(crate) struct DiscordOrigins {
     login: Vec<SocketAddrV4>,
     gateway: Vec<SocketAddrV4>,
+    // Optional independent evidence. Never add an updater address to routes().
+    updater: Vec<SocketAddrV4>,
 }
 
 impl DiscordOrigins {
@@ -17,7 +19,18 @@ impl DiscordOrigins {
         Ok(Self {
             login: super::peers(login)?,
             gateway: super::peers(gateway)?,
+            updater: Vec::new(),
         })
+    }
+
+    pub(crate) const UPDATER: &'static str = "updates.discord.com";
+
+    pub(crate) fn with_updater(mut self, addresses: Vec<SocketAddrV4>) -> io::Result<Self> {
+        if !self.enabled() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.updater = super::peers(addresses)?;
+        Ok(self)
     }
 
     pub(crate) fn enabled(&self) -> bool {
@@ -29,6 +42,9 @@ impl DiscordOrigins {
         let answer = match host {
             "discord.com" => &self.login,
             "gateway.discord.gg" => &self.gateway,
+            // A cold client needs its manifest before it can reach the gateway.
+            // The separate updater answer can only narrow existing login routes.
+            Self::UPDATER if self.login.binary_search(&peer).is_ok() => &self.updater,
             _ => return false,
         };
         answer.binary_search(&peer).is_ok()
@@ -154,6 +170,33 @@ mod tests {
             assert_eq!(origins.routes(&[(site, peer(1))]).unwrap(), vec![peer(1)]);
         }
         assert!(origins.routes(&[]).is_err());
+    }
+
+    #[test]
+    fn updater_requires_independent_dns_without_expanding_any_route() {
+        let (a, b, c, d) = (peer(1), peer(2), peer(3), peer(4));
+        let base = DiscordOrigins::new(vec![a, b], vec![c]).unwrap();
+        let media = [(Site::Cdn, peer(5)), (Site::Mirror, peer(6))];
+        let host = DiscordOrigins::UPDATER;
+        assert!(!base.contains(host, a));
+        assert!(DiscordOrigins::default().with_updater(vec![a]).is_err());
+        for invalid in [
+            vec![],
+            vec![a, SocketAddrV4::new(*a.ip(), 80)],
+            (1..=9).map(peer).collect(),
+        ] {
+            assert!(base.clone().with_updater(invalid).is_err());
+        }
+        let pinned = base.clone().with_updater(vec![d, c, a, a]).unwrap();
+        assert_eq!(base.routes(&media).unwrap(), pinned.routes(&media).unwrap());
+        assert!(pinned.contains(host, a));
+        for other in [b, c, d] {
+            assert!(!pinned.contains(host, other));
+        }
+        assert!(!pinned.contains("discord.com", d));
+        assert!(!pinned.contains("updates.discord.com.invalid", a));
+        assert_ne!(pinned, base.clone().with_updater(vec![a]).unwrap());
+        assert_eq!(pinned, base.with_updater(vec![a, c, d]).unwrap());
     }
 
     #[test]

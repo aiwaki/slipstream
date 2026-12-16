@@ -835,7 +835,8 @@ impl Session {
     ) {
         let framing = if policy.route_class == RouteClass::LocalBypass
             && policy.service_group == ServiceGroup::Discord
-            && matches!(policy.host.as_str(), "discord.com" | "gateway.discord.gg")
+            && (matches!(policy.host.as_str(), "discord.com" | "gateway.discord.gg")
+                || (path == TrialPath::Ordinary && policy.host == "updates.discord.com"))
         {
             Framing::Adaptive
         } else {

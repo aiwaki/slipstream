@@ -37,6 +37,33 @@ async fn discord_origins_cannot_borrow_media_delivery_or_another_names_dns() {
     }
 }
 
+#[tokio::test]
+async fn updater_accepts_only_visible_exact_name_and_pinned_original_peer() {
+    use crate::media_engine::DiscordOrigins;
+    let a = SocketAddrV4::new([1, 1, 1, 1].into(), 443);
+    let b = SocketAddrV4::new([8, 8, 8, 8].into(), 443);
+    let base = DiscordOrigins::new(vec![a, b], vec![b]).unwrap();
+    let origins = base.clone().with_updater(vec![a]).unwrap();
+    let host = DiscordOrigins::UPDATER;
+    let clear = sni(host.as_bytes());
+    let ech = outer_hello(host);
+    for (ext, ok) in [(clear, true), (ech, false), (sni(b"updates.discord.com.invalid"), false), (sni(b"discord.com"), false)] {
+        let wire = record(&ext);
+        let (mut client, stream) = duplex(512);
+        client.write_all(&wire).await.unwrap();
+        client.shutdown().await.unwrap();
+        let (_, mut replay) = inspect_now(stream).await.unwrap();
+        assert_eq!(replay.discord_origin(&origins, a, host), ok);
+        assert!(!replay.discord_origin(&base, a, host));
+        assert!(!replay.discord_origin(&origins, b, host));
+        assert!(!replay.visible_origin(host));
+        assert!(replay.desktop_admit(a, &[((Site::Cdn, a), Arc::default())], Some(host)).1.is_none());
+        let mut actual = Vec::new();
+        replay.read_to_end(&mut actual).await.unwrap();
+        assert_eq!(actual, wire);
+    }
+}
+
 fn cdn_only(replay: &mut Replay) -> DesktopHello {
     let peer = SocketAddrV4::new([127, 0, 0, 1].into(), 443);
     replay
@@ -195,12 +222,19 @@ async fn desktop_same_ip_late_unrelated_hello_preserves_request_and_reply_after_
     }
 }
 
-#[tokio::test]
-async fn desktop_outer_extension_keeps_the_exact_name_and_every_byte() {
+fn outer_hello(name: &str) -> Vec<u8> {
     // Shape of an outer ECH extension. The contents are opaque to the relay.
     let mut outer = vec![0, 0, 1, 0, 1, 42];
     outer.extend(framed(&[7; 32]));
     outer.extend(framed(&[9; 144]));
+    let mut ext = sni(name.as_bytes());
+    ext.extend([0xfe, 0x0d]);
+    ext.extend(framed(&outer));
+    ext
+}
+
+#[tokio::test]
+async fn desktop_outer_extension_keeps_the_exact_name_and_every_byte() {
     for (name, eligible) in [
         ("cdn.discordapp.com", true),
         ("other.example", false),
@@ -208,10 +242,7 @@ async fn desktop_outer_extension_keeps_the_exact_name_and_every_byte() {
         ("gateway.discord.gg", false),
         ("media.discordapp.net", false),
     ] {
-        let mut ext = sni(name.as_bytes());
-        ext.extend([0xfe, 0x0d]);
-        ext.extend(framed(&outer));
-        let wire = record(&ext);
+        let wire = record(&outer_hello(name));
         let (mut client, stream) = duplex(512);
         client.write_all(&wire).await.unwrap();
         client.shutdown().await.unwrap();

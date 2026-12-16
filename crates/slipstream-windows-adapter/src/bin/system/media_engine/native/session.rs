@@ -287,7 +287,7 @@ impl Active {
         let (current, origins) = interruptible(&self.cancel, async {
             tokio::try_join!(
                 wintun_media::endpoints(&[Site::Cdn, Site::Mirror]),
-                wintun_media::origins()
+                wintun_media::origins(true)
             )
         })
         .await?;

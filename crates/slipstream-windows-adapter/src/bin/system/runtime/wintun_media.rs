@@ -189,12 +189,13 @@ pub(super) async fn preflight(
     base: &Baseline,
     media: &[crate::media_engine::Endpoint],
     sites: &[Site],
+    session: bool,
     start: Instant,
 ) -> io::Result<(crate::media_engine::DiscordOrigins, Baseline)> {
     use crate::media_engine::{application_idle, APPLICATION_PREFLIGHT};
     let deadline = start + APPLICATION_PREFLIGHT;
     let mut checks = 0u32;
-    let application = origins().await?;
+    let application = origins(session).await?;
     let combined = application_idle(
         || {
             checks += 1;
@@ -208,7 +209,7 @@ pub(super) async fn preflight(
     if checks > 1 {
         // Existing sockets may have outlived the original DNS answers.
         let (fresh_media, fresh_origins) = tokio::time::timeout_at(deadline.into(), async {
-            tokio::try_join!(endpoints(sites), origins())
+            tokio::try_join!(endpoints(sites), origins(session))
         })
         .await??;
         if fresh_media != media || fresh_origins != application {
@@ -230,12 +231,24 @@ pub(super) async fn preflight(
 }
 
 #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-pub(crate) async fn origins() -> io::Result<crate::media_engine::DiscordOrigins> {
-    let (login, gateway) = tokio::try_join!(
+pub(crate) async fn origins(session: bool) -> io::Result<crate::media_engine::DiscordOrigins> {
+    use crate::media_engine::DiscordOrigins;
+    let (login, gateway, updater) = tokio::try_join!(
         addresses(crate::adaptive::DISCORD_ORIGIN),
-        addresses("gateway.discord.gg")
+        addresses("gateway.discord.gg"),
+        async {
+            if session {
+                addresses(DiscordOrigins::UPDATER).await.map(Some)
+            } else {
+                Ok(None)
+            }
+        }
     )?;
-    crate::media_engine::DiscordOrigins::new(login, gateway)
+    let pinned = DiscordOrigins::new(login, gateway)?;
+    match updater {
+        Some(peers) => pinned.with_updater(peers),
+        None => Ok(pinned),
+    }
 }
 
 #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
@@ -288,7 +301,7 @@ pub(super) async fn desktop(
         if !application.enabled() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        // Recheck all four DNS sets below after waiting. Once installation
+        // Recheck the pinned DNS sets below after waiting. Once installation
         // begins even one newly occupied peer still aborts the transaction.
         let first = verified
             .wait_session_idle(base, tun.index(), &CANCEL)
@@ -298,14 +311,14 @@ pub(super) async fn desktop(
             &scoped,
             &application,
             endpoints(sites),
-            origins(),
+            origins(true),
         );
         crate::media_engine::confirm_session_routes(&CANCEL, answers, || {
             base.before_routes(tun.index())
         })
         .await?;
     } else if endpoints(sites).await? != scoped
-        || (application.enabled() && origins().await? != application)
+        || (application.enabled() && origins(false).await? != application)
     {
         return Err(io::Error::other(
             "Desktop media endpoints changed or expired",
@@ -318,6 +331,8 @@ pub(super) async fn desktop(
         routes: peers,
         origins: application,
         origin_connections: Default::default(),
+        updater_opens: Default::default(),
+        updater_bytes: Default::default(),
         login_checked: Default::default(),
         login_preferred: Default::default(),
         login_changed: Default::default(),
@@ -450,6 +465,12 @@ pub(super) async fn desktop(
             "Discord ordinary connections login {login} gateway {gateway}"
         );
         if desktop.link.is_some() {
+            let _ = writeln!(
+                io::stderr(),
+                "Discord updater opens {} delivery {}",
+                desktop.updater_opens.load(Relaxed),
+                desktop.updater_bytes.load(Relaxed)
+            );
             let (failures, alternate) = fixed_counts;
             let _ = writeln!(
                 io::stderr(),

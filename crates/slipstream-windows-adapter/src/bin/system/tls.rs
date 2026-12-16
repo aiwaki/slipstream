@@ -231,9 +231,10 @@ impl Replay {
         approved_host: &str,
     ) -> bool {
         origins.contains(approved_host, original)
-            && self
-                .desktop_identity()
-                .is_some_and(|(name, _)| name == approved_host)
+            && self.desktop_identity().is_some_and(|(name, ech)| {
+                name == approved_host
+                    && (!ech || name != crate::media_engine::DiscordOrigins::UPDATER)
+            })
     }
 
     // One /32 may serve both trial sites and other applications. An

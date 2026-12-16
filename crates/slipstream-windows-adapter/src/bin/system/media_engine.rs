@@ -1161,6 +1161,10 @@ mod tests {
             (vec![(Site::Cdn, address(4))], origins.clone()),
             (
                 media.clone(),
+                origins.clone().with_updater(vec![address(2)]).unwrap(),
+            ),
+            (
+                media.clone(),
                 DiscordOrigins::new(vec![address(3)], vec![address(2)]).unwrap(),
             ),
         ] {

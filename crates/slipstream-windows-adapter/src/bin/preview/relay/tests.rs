@@ -1813,6 +1813,7 @@ async fn trial_relay_counts_failed_responses_even_after_large_successful_transfe
     let complete = record.repeat(29);
     let partial = &record[..17];
     for (name, reply, expected) in [
+        ("updates.discord.com", complete.as_slice(), 0),
         ("cdn.discordapp.com", complete.as_slice(), 0),
         ("media.discordapp.net", complete.as_slice(), 0),
         ("cdn.discordapp.com", partial, 1),

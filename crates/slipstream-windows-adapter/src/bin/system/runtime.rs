@@ -65,6 +65,8 @@ struct Desktop {
     routes: Vec<SocketAddrV4>,
     origins: crate::media_engine::DiscordOrigins,
     origin_connections: [AtomicU64; 2],
+    updater_opens: AtomicU64,
+    updater_bytes: Arc<AtomicU64>,
     login_checked: AtomicU64,
     login_preferred: AtomicU64,
     login_changed: AtomicU64,
@@ -281,9 +283,8 @@ impl Gateway {
         let policy = name.as_deref().and_then(|host| self.session.classify(host));
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
         let site = if let Some(desktop) = &self.desktop {
-            // In the combined trial only the two fixed application
-            // origins may use ordinary local delivery on these addresses.
-            // They never enter media selection or change its evidence.
+            // Application traffic never enters media selection. Only the
+            // private session pins the updater on existing login routes.
             if let Some(p) = policy.as_ref().filter(|p| {
                 p.route_class == RouteClass::LocalBypass
                     && p.service_group == ServiceGroup::Discord
@@ -291,7 +292,8 @@ impl Gateway {
             }) {
                 let already_open = preconnected.is_some();
                 let visible = client.visible_origin(&p.host);
-                let eligible = desktop.link.is_some() && !already_open && visible;
+                let updater = p.host == crate::media_engine::DiscordOrigins::UPDATER;
+                let eligible = !updater && desktop.link.is_some() && !already_open && visible;
                 let gateway = p.host == "gateway.discord.gg";
                 let movable_gateway =
                     gateway && eligible && desktop.origins.gateway_has_alternative(original);
@@ -336,9 +338,14 @@ impl Gateway {
                 self.count.connected.fetch_add(1, Relaxed);
                 self.count.local.fetch_add(1, Relaxed);
                 self.count.discord.fetch_add(1, Relaxed);
-                desktop.origin_connections[usize::from(gateway)].fetch_add(1, Relaxed);
+                if updater {
+                    desktop.updater_opens.fetch_add(1, Relaxed);
+                    client.count_delivery(desktop.updater_bytes.clone());
+                } else {
+                    desktop.origin_connections[usize::from(gateway)].fetch_add(1, Relaxed);
+                }
                 use crate::relay::{LoginPath, TrialPath};
-                let feedback = if desktop.link.is_none() {
+                let feedback = if updater || desktop.link.is_none() {
                     TrialPath::Ordinary
                 } else if !gateway {
                     // A preconnected socket can also carry an outer name.
@@ -1176,6 +1183,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
             &base,
             &desktop_endpoints,
             sites,
+            opts.mode == Mode::TrialDiscordSession,
             preflight_start,
         ))?;
         (origins, Some(combined))

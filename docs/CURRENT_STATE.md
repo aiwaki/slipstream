@@ -2,26 +2,21 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[160, pre-route shutdown](ROUTING_RESEARCH.md#x64-pre-route-cancel-160).
-Use `Downloads\Slipstream-Discord\Discord-90s.cmd` on the physical PC.
-All 13 files matched `9fe2926dd`'s private kit. [CI](https://github.com/aiwaki/slipstream/actions/runs/49715573554)
-passed 119 browser, 29 session and 205 system tests plus driver cleanup.
-Fixed cancellation during final DNS and rechecked the full route table
-after DNS. Eight focused tests passed on the physical x64 PC and Mac.
-No changes to active gateway delivery, session length or the 159 ZIP.
-Windows still locked. The new launcher has not run against a live chat.
+[161–163, updater](ROUTING_RESEARCH.md#x64-updater-163).
+Private x64 trial only. The desktop started after four failed manifest
+checks with the previous kit. The new local relay delivered 6,422
+updater bytes. Three gateway connections, no READY or desktop media.
+Exit 1. No routes or address left, Wintun row still visible at the
+deadline, clear after exit. Settings matched. Temporary kit removed.
+Next, test the two-sample gateway check across 30 s. Verify chat media
+on first and repeat open, then calls and streams. No installer change.
 
-[159, private Discord launcher](ROUTING_RESEARCH.md#x64-desktop-159).
-[CI for 1d38a2fc4](https://github.com/aiwaki/slipstream/actions/runs/49713163347)
-passed 119 browser, 29 session and 203 system tests plus driver cleanup.
-ZIP verified in Windows Downloads. No installer change. The background
-client connected for 22 s. One 139-byte write stalled, no READY, login
-or media. Routes removed. Wintun row still present at deadline, clear
-after exit. Settings matched. No further timed background retries.
-Next, quit Discord from the tray and run `Discord-90s.cmd` as admin
-on an unlocked desktop. Start Discord at `Open Discord now`. Verify
-images and animation on first and repeat open, cleanup, then calls and
-streams. The earlier public gallery ZIP serves a different purpose.
+[160, pre-route shutdown](ROUTING_RESEARCH.md#x64-pre-route-cancel-160).
+`Downloads\Slipstream-Discord` still contains 13 files from `9fe2926dd`
+without the updater change. [CI](https://github.com/aiwaki/slipstream/actions/runs/49715573554)
+passed 119 browser, 29 session and 205 system tests plus driver cleanup.
+The [159 launcher](ROUTING_RESEARCH.md#x64-desktop-159) and public
+gallery ZIP are separate earlier checks.
 
 [157–158, launcher](ROUTING_RESEARCH.md#x64-activation-157).
 [CI for b30efd814](https://github.com/aiwaki/slipstream/actions/runs/49711850927)

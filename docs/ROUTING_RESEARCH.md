@@ -734,6 +734,40 @@ All 13 extracted files matched before and after moving into
 removed. See `archive160.log`, `desktop160.log` and `ci160-status.json`.
 No client launch or installation as part of delivery.
 
+<a id="x64-updater-163"></a>
+## Windows · Discord startup on physical x64, December 16
+
+161 started Discord from the tray-closed state after the 90 s launcher
+was ready. Four manifest attempts failed, no gateway opened. All five
+updater addresses were also login peers. The previous launcher pinned
+login but passed the updater through. Three other-name connections reset
+before a reply and one was unfinished. Counts alone cannot pair them
+with updater attempts. See `continuity/cold161.log` and `updater161.log`.
+
+The relay initially rejected even a separately verified updater as
+measured media. Regressions cover actual socket delivery, original peer,
+name, well-formed ECH, DNS changes and route scope. Fourteen system
+and two relay tests passed on macOS and Windows x64. See `updater-red161.log`,
+`updater162relay-red.log`, `system163test.log` and `preview163test.log`.
+
+163 used system SHA-256
+`3a10c0a533a3a71ef94bad31e0b58bc7c5672c738fe99a783cef115e883d70f6`
+without zapret or Geph. The existing client retried the manifest at
+09:37:10 and advanced at 09:37:11. One updater connection delivered
+6,422 bytes. The first gateway connected at 09:37:14. The client never
+reached READY during the session. One reset followed 23,123 complete
+bytes, the next connection timed out with 20,888 complete of 22,312,
+and the last was cancelled with 12,458 complete. No desktop media.
+The first reset showed a 139-byte upload outstanding in one sample,
+3.006 s after a write 25.233 s after the reply (44.452 minus 19.219).
+One snapshot cannot prove persistent loss.
+
+Exit 1. Routes and address cleared. The down Wintun row persisted at
+the 150 s deadline (823 samples). Independent observation found it
+absent after exit, settings matched and the temporary kit was removed.
+See `cold163.log`, `updater163c.log`, `gateway163.log`, `presence163.log`
+and `clean163.log`. This run does not qualify chat, audio or streaming.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 
