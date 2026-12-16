@@ -1224,6 +1224,42 @@ routes and settings digest matched, separate snapshot clear at
 test in 200 also had an active client, so timing alone cannot isolate
 the difference between runs.
 
+<a id="x64-media-203"></a>
+### 202–203 · Installed Discord and a fresh gallery after idle
+
+Private x64 archive from `5645b4246`, SHA-256
+`bd012c0badb5ef0c1c91cfb6f3b9e183f7b207309d5d9e88f3100c2d8bba5c38`.
+In 202, the 17 hashes matched but the 90 s pairing window expired.
+Moving three replacements between profiles left them with different
+access rules. Recreating just those files in the destination directory
+preserved all bytes and matched the other files' inherited permissions.
+No policy changes. The adapter was removed after the timeout.
+
+In 203 the system binary ran over SSH. The regular user launched
+`Open-Discord.cmd` from Explorer at the prompt. Discord attached at
+15:48:59 and reported READY two seconds later. A channel attachment
+loaded. After the original 90 s trial boundary the sticker picker
+showed Scream, a server sticker and pack icons. All 12 Cheerful Choco
+placeholders filled and the animation advanced. No messages sent.
+The desktop cache contribution is unknown.
+
+At +100 s with Discord still open, a fresh Edge profile decoded 29/29
+in 9 s within the original 12 s budget. The system refreshed two
+addresses in 2,928 and 777 ms. All 28 gallery requests and 28 dial
+candidates stayed local. Gallery exit 0. No zapret or Geph route.
+
+The combined run delivered 1,785,518 CDN and 6,335,688 mirror bytes.
+These totals include Edge. There were no media upstream read errors.
+Of 54 TCP connections, 43 took the local Discord path. Of the 11
+outer-ECH passthrough connections, ten reset before a reply and one
+was unfinished. The counters cannot identify the inner hosts or
+individual files. Keep system exit 1. Tray exit stopped system mode
+at 15:52:35. Adapter removed, original IPv4 routes restored and settings
+digest unchanged. At 15:53:15 the idle check passed and all 17 hashes
+matched. See `continuity/cold202.log`, `repair203.log`, `cold203.log`,
+`gateway203.log`, `after-window203-verified.log`, `pilot203.out`
+and `fresh203.log`.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 

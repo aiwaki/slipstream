@@ -2,12 +2,22 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[202–203, desktop after idle](ROUTING_RESEARCH.md#x64-media-203).
+[5645b4246 CI](https://github.com/aiwaki/slipstream/actions/runs/49777707669)
+passed. Private kit in `Downloads\Slipstream-Discord-Desktop`, 17/17
+hashes verified on the physical PC. The installed client displayed
+an attachment and all 12 Cheerful Choco stickers with animation.
+Fresh Edge at +100 s passed 29/29 in 9 s. No zapret or Geph route.
+Tray exit restored routes, settings matched, fresh snapshot clear.
+System exit 1 persists. Ten resets before reply on outer-ECH connections.
+Next isolate those resets from the gallery traffic while preserving
+the strict check. Live voice and screen share still need a participant.
+
 [201, after idle](ROUTING_RESEARCH.md#x64-media-201). Two clean
 profiles passed 29/29 at +33 and +69 s on the physical PC. Two peer
 refreshes per burst, 56 local connections, no relay errors. No Discord
 launch, so login and gateway were missing (exit 1). Settings and
 teardown verified. 152 native tests and 43 selected on Windows passed.
-Next check the updated private client with installed Discord.
 
 [199–200, installed Discord](ROUTING_RESEARCH.md#x64-media-200).
 [22428306c CI](https://github.com/aiwaki/slipstream/actions/runs/49771743194)

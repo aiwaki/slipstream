@@ -10,6 +10,12 @@ double-click `Open-Discord.cmd` from the same directory as a regular
 user within 90 seconds. Wait for `Discord attached`. Keep both windows
 open. Quit Discord from the tray and wait for cleanup when finished.
 
+If the pairing window expires without a client window, wait for
+cleanup. Extract the complete kit into a fresh folder in the desktop
+user's Downloads. Files moved from another account may keep permissions
+that prevent the desktop user from launching them, even when all
+[hashes match](ROUTING_RESEARCH.md#x64-media-203).
+
 `Discord-90s.cmd` is a separate diagnostic. It stops system routing
 after 90 seconds, even if Discord is still running. In an older kit
 with only this check, new stickers may fail after the timer expires.
