@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_millis(125);
 // The passive observer has a separate three-generation lifetime budget.
-const BURST: usize = 3;
+const BURST: u32 = 3;
 const PERIOD: Duration = Duration::from_secs(5);
 const HISTORY: usize = 3;
 const PRELUDE: usize = 6;
@@ -64,20 +64,31 @@ impl Counts {
 
 #[derive(Default)]
 struct Admission {
-    checks: [Option<Instant>; BURST],
-    // At most 180 pairs in a five-minute trial. Keep these across refills
+    last_charge: Option<Instant>,
+    debt: Duration,
+    // At most 183 checks including both endpoints of a five-minute trial.
+    // Keep admitted bindings across refills
     // so even a nonconsecutive A -> B -> A cannot repeat preparation.
     used: Vec<Window>,
 }
 
 impl Admission {
+    // One check costs PERIOD and the bucket refills at BURST times real
+    // time. This keeps fractional credit without rounding a third of 5 s.
+    fn debt_at(&self, now: Instant) -> Duration {
+        let elapsed = self
+            .last_charge
+            .map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
+        self.debt.saturating_sub(elapsed.saturating_mul(BURST))
+    }
+
     fn limited(&self, now: Instant) -> bool {
-        self.checks[0].is_some_and(|t| now.saturating_duration_since(t) < PERIOD)
+        self.debt_at(now) > PERIOD * (BURST - 1)
     }
 
     fn charge(&mut self, now: Instant) {
-        self.checks.rotate_left(1);
-        self.checks[BURST - 1] = Some(now);
+        self.debt = self.debt_at(now) + PERIOD;
+        self.last_charge = Some(now);
     }
 
     fn admit(&mut self, window: Window, clock: u64) -> bool {
@@ -195,7 +206,7 @@ impl Gate {
             p.observed.swap(0, 1);
         }
         // Charge before attribution, including failed checks. One shared
-        // monotonic window per launch, independent of destination or port.
+        // monotonic bucket per launch, independent of destination or port.
         self.budget.charge(now);
         if usize::from(self.counts.checked) >= HISTORY {
             self.counts.decisions.rotate_left(1);
@@ -424,24 +435,20 @@ mod tests {
     }
 
     #[test]
-    fn rolling_checks_charge_rejections_and_recover_one_slot_at_a_time() {
+    fn checks_charge_rejections_and_recover_one_slot_at_a_time() {
         let start = Instant::now();
         let mut gate = Gate::fixture([47001, 47002]);
-        for (i, outcome) in [
+        for outcome in [
             Decision::NoUniquePair,
             Decision::Stale,
             Decision::OwnerUnavailable,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let t = start + Duration::from_secs(i as u64);
-            pair(&mut gate, t);
+        ] {
+            pair(&mut gate, start);
             gate.proof = Err(outcome);
-            assert!(gate.poll(t).is_none());
+            assert!(gate.poll(start).is_none());
         }
-        let edge = start + PERIOD;
-        pair(&mut gate, edge - Duration::from_millis(1));
+        let edge = start + Duration::from_nanos(1_666_666_667);
+        pair(&mut gate, edge - Duration::from_nanos(1));
         assert!(gate.pending.is_none());
         assert_eq!(gate.counts.limited_sockets, 2);
         gate.prove([47001, 47002]);
@@ -460,7 +467,7 @@ mod tests {
         pair(&mut gate, edge);
         assert!(gate.pending.is_none());
         assert_eq!(gate.counts.limited_sockets, 4);
-        let t = edge + Duration::from_secs(1);
+        let t = start + Duration::from_nanos(3_333_333_334);
         pair(&mut gate, t);
         assert!(gate.poll(t).is_none());
         assert_eq!(gate.counts.decisions[2], Decision::GenerationRejected);
@@ -482,7 +489,29 @@ mod tests {
     }
 
     #[test]
-    fn generation_and_rolling_bounds_prevent_replay() {
+    fn refill_preserves_fractional_credit_and_caps_idle_bursts() {
+        let start = Instant::now();
+        let mut budget = Admission::default();
+        let mut checked = 0;
+        for ms in 0..=300_000 {
+            let t = start + Duration::from_millis(ms);
+            while !budget.limited(t) {
+                budget.charge(t);
+                checked += 1;
+                assert!(checked <= 183);
+            }
+            assert_eq!(checked, 3 + ms * 3 / 5000);
+        }
+        let idle = start + Duration::from_secs(600);
+        for _ in 0..3 {
+            assert!(!budget.limited(idle));
+            budget.charge(idle);
+        }
+        assert!(budget.limited(idle));
+    }
+
+    #[test]
+    fn generation_and_burst_bounds_prevent_replay() {
         let now = Instant::now();
         let mut gate = Gate::fixture([47001, 47002]);
         pair(&mut gate, now);

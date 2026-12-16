@@ -203,7 +203,7 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(positions, sorted(positions))
         guide = (self.out / "Discord-RU.txt").read_text(encoding="utf-8-sig")
         self.assertNotIn("Discord-Voice.cmd", guide)
-        for text in ("Open-Discord.cmd", "Discord attached", "5 минут", "через трей", "за любые 5 секунд"):
+        for text in ("Open-Discord.cmd", "Discord attached", "5 минут", "через трей", "по три проверки за 5 секунд"):
             self.assertIn(text, guide)
 
     def test_discord_client_requires_the_desktop_check_and_pinned_supported_preview(self):

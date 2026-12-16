@@ -130,6 +130,96 @@ Flowseal, скрипты службы и тестов. Это статическ
 содержит локальную привязку. Для решения нужны согласованные наблюдения
 о владельце и потоке.
 
+<a id="x64-voice-229"></a>
+## Windows · Rapid Discord rejoins, December 16
+
+**229.** Replayed the 15 native attempt offsets from [228](#x64-voice-228)
+in the [loopback test](../crates/slipstream-windows-adapter/src/bin/system/stack/tests.rs).
+Before the fix, attempt 11 at +19.546 s left 20 sockets admitted instead
+of 22. Attempts 8 through 11 span 4.762 s. A rigid rolling limit skipped
+the last pair despite idle capacity earlier. Native timestamps approximate
+when the adapter saw each pair. The reproduction identifies a sufficient
+cause, without assigning a particular Windows packet to the marker.
+
+[Admission](../crates/slipstream-windows-adapter/src/bin/system/media_engine/voice_start.rs)
+now refills continuously with the same sustained allowance and a burst of
+three checks. The simulated client received the expected replies on all
+30 sockets. The older 23-attempt test also passed. Both tests use synthetic
+ownership and a local echo peer. The five-minute pressure test bounds the
+number of checks at 183 including both endpoints. No change to the client
+launcher, Gateway selection, destination, packets per socket or lifetime.
+
+Local receipts in `engine-native/continuity` include `red229.log`,
+`unit229.log` (30 passed, one ignored), `voice229test.log` (33 passed on
+physical x64), `lint229-*.log`, `release229.log` and `preflight229.log`.
+Eleven packaging tests passed. The system SHA-256 is
+`2609583e59131a643c5d9f66a6dc465a3aa842d3ef4c7b014d1d059aec578a76`.
+The private ZIP SHA-256 is
+`89dfb6e9e8b6456c20491273cbaf39088328fd744cbc82b9b13b073e79eebe58`.
+All 14 staged files matched.
+
+**Physical x64, fresh Explorer launch of 229.** Both running components
+matched the verified kit. The system owner started at 21:55:48.476,
+the launcher at 21:55:49.033. The first update check passed at 21:55:50.
+
+| PC time | Result |
+|---|---|
+| 21:55:54–21:57:29 | Four Gateway connections closed with code 1006 before READY, after approximately 28, 5, 5 and 46 seconds. No voice attempts yet. |
+| 21:57:42 | Gateway CONNECTED and READY in the same second. |
+| 21:57:52–21:58:30 | 19 native attempts, 19 resolved, 19 echoes, 19 successes, 18 changes of endpoint, no timeouts or failed sockets. User confirmed every join. |
+| 21:58:07.777–21:58:11.705 | Four consecutive successes within 3.928 seconds. The preparation marker was present by 21:58:04. No limit marker observed through 22:00:41. |
+| 22:00:48–50 | Gateway CLOSED at the five-minute deadline. Owner exit observed. Independent idle check passed. Settings matched. Discord and its client proxy remained open at that snapshot. |
+
+The kit used no Geph. No winws process was observed. Socket success
+does not establish audio in either direction, recovery after silence or
+a moving stream. The pre-READY failures precede the voice checks.
+Code 1006 alone cannot identify the cause. On recurrence, correlate the
+Gateway close with the system relay's Gateway partial-record deadlines
+and upstream read error counters. Separate these from a scheduled stop.
+
+See `evidence229.log`, `gateway229.log`, `firstfour229.log`,
+`progress229.log`, `summary229trial.json`, `precise229trial.txt`,
+`epochs229trial.txt`, `live229.log`, `end229.log` and `idle229.log`
+in the same local receipt directory. The voice cutoff was 22:00:47.
+
+<a id="x64-voice-228"></a>
+## Windows · Repeated Discord joins in the same process, December 16
+
+**228, physical Windows x64, `34703c750`.** The fixed three-check budget
+in [227](#x64-voice-227) affected only startup preparation. Its fourth
+attempt stopped at six prepared sockets instead of eight in the fixture.
+With three checks per rolling five seconds the client received all 46
+replies for the 23 rounded offsets. Retain every admitted binding until
+the trial exits, even across a refill or a nonconsecutive repeat. Reject
+a pair sharing even one old binding. The passive observer is unchanged.
+
+All 14 staged files matched. Owner start 21:49:53.598, native updater
+current 21:49:55, Gateway READY 21:49:58. No winws. The kit had Geph
+disabled. A separate Geph process predated the trial and was left alone.
+
+| PC time | Observed on the physical PC |
+|---|---|
+| 21:50:10–28 | Ten socket successes, one echo each. By 21:50:19 the advisory markers confirmed four checks and four preparations. |
+| 21:50:30.322 | Attempt 11 sent three echoes. No socket result before the next endpoint. The limited-socket marker was present by 21:50:38. |
+| 21:50:36–43 | The next four attempts succeeded. The user also reported one delayed join followed by recovery. |
+| 21:54:53–55 | Gateway closed at the trial deadline. Owner exit observed. A fresh idle check found no trial link or address. Settings matched. Discord and the client proxy were still open at that check. |
+
+Across the measurement through 21:54:52 there were 15 native attempts,
+14 endpoint changes, 14 successes and zero reported timeouts. Neither
+the cumulative marker nor the native log identifies an exact association
+between a skipped socket and an attempt. Audio and stream quality require
+separate confirmation.
+
+Local receipts in `engine-native/continuity` include `red228.log`,
+`unit228.log` (28 passed, one ignored), `voice228test.log` (31 passed on
+physical x64), `preflight228.log`, `evidence228.log`, `firstfour228.log`,
+`firstlimit228.log`, `helperstate228.log`, `summary228trial.json`,
+`precise228trial.txt`, `epochs228trial.txt`, `live228.log`, `end228.log`
+and `idle228.log`. The system SHA-256 is
+`4b692995b163f5941cf6e966a8abf8df5f88e228b041c5ed10aa623be36a1b83`.
+The private ZIP SHA-256 is
+`78724b0a30082acd8d84c30f4a317f31d2827acd587b81574fbc8a11ee120414`.
+
 <a id="x64-voice-227"></a>
 ## Windows · First join after the updater, December 16
 
@@ -179,8 +269,8 @@ this interval. First-join socket success is confirmed. Reliable repeated
 connections, audio and streams remain open.
 
 [Gate::note](../crates/slipstream-windows-adapter/src/bin/system/media_engine/voice_start.rs)
-counts candidate pairs **before** attribution. After three checks the
-relay forwards new mappings without startup preparation. The gate
+counts candidate pairs **before** attribution. In 227, after three checks
+the relay forwarded new mappings without startup preparation. The gate
 persists across endpoint changes until this trial exits. The first
 failure also coincided with a new endpoint. The native log cannot
 identify the gate decisions. Correlate the three decisions and the

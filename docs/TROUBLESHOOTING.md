@@ -12,8 +12,8 @@ Wait for “Discord attached” and the channel list before joining. If an
 update replaces the client process, let cleanup finish, exit Discord
 from the tray and use the launcher again.
 
-The trial changes system IPv4 routes for at most five minutes and tests
-up to three socket pairs. Quit Discord from the tray to end the proxy,
+The trial changes system IPv4 routes for at most five minutes.
+Quit Discord from the tray to end the proxy,
 even if the trial timed out. Check for “Adapter removed. Original IPv4
 routes verified.” before another run. No SSH controller is required.
 Build with `prepare_media_engine.py --discord-voice-launcher --discord-client`
@@ -51,13 +51,18 @@ also expire without ever forming a pair. Totals cannot assign a timeout
 to the first or second connection.
 
 From 227, read `Discord voice pairs` in order. Each position represents
-a candidate pair. `expired singles` counts unpaired requests separately.
+a candidate pair. From 228, the list keeps only the last three checks.
+`prepared` counts complete preparations over the launch. `expired singles`
+counts unpaired requests separately. `limited sockets` counts individual
+eligible sockets forwarded normally while the check budget was exhausted.
+Do not convert that count to pairs or user actions.
 
 | Pair result | Interpretation |
 |---|---|
 | `Prepared` | All twelve preparation datagrams were sent. Check the reply counters separately. |
 | `Waiting` or `Unused` | Verification is in progress or this slot has not been used. |
 | `Deadline` | Verification ran out of time. |
+| `WorkerBusy` | A previous Windows lookup is still finishing. Its result cannot verify a new pair. |
 | `OwnerUnavailable` | The process check failed or the client exited. |
 | `NoUniquePair` | The socket and login checks did not yield one eligible pair. |
 | `Stale` or `BindingChanged` | The result was too old or did not match both original bindings. |
@@ -70,6 +75,15 @@ launch has used all three checks, even if some were rejected. A new
 channel or server does not reset them. The system relay can still be
 active while additional connections use ordinary UDP. Three native
 `SOCKET_SUCCEEDED` events alone do not prove three preparations.
+
+In [228](ROUTING_RESEARCH.md#x64-voice-228), four pairs within five
+seconds could skip preparation on the fourth. In [229](ROUTING_RESEARCH.md#x64-voice-229)
+the allowance refills gradually, with room for three immediate checks.
+A `Limited` marker observed during the trial means at least one candidate
+socket was skipped. `CheckedFour` and `PreparedFour` indicate at least four
+checks and four complete preparations respectively. The markers refresh
+on console reports and disappear at owner exit. Missing markers cannot
+rule out a late event.
 
 Compare counters from the **same attempt**. `Discord UDP setup` covers
 short observation windows on the physical interface in the private

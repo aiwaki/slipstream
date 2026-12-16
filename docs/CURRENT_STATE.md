@@ -2,15 +2,19 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[227, private Windows x64 voice trial](ROUTING_RESEARCH.md#x64-voice-227).
-Physical PC, verified kit from `33320debc`. First update check and
-Gateway READY passed. Three consecutive native voice socket successes.
-18 timeouts after the third success, two attempts without a terminal
-event by the cutoff. Gateway closed when the owner exited after 300 s.
-Settings and independent idle check passed. The three-check limit is
-per launch. Verify which pairs used the budget
-before inferring causality. Two-way speech, resume after silence and
-streams remain unconfirmed. No installer or public release.
+[229, private Windows x64 voice trial](ROUTING_RESEARCH.md#x64-voice-229).
+Physical PC, verified 14-file kit. **19/19 voice socket successes** with
+one echo each, including four in 3.928 seconds. User confirmed all joins.
+Two-way audio, silence recovery and stream playback remain unverified.
+The updater passed on first check. Gateway closed four times (1006)
+before READY at +114 s. Diagnose that earlier stage separately. Owner
+exited on schedule, settings and idle check passed. No public release.
+
+[228](ROUTING_RESEARCH.md#x64-voice-228) renewed the three-check budget
+from [227](ROUTING_RESEARCH.md#x64-voice-227). Native results improved
+from 3 successes and 18 timeouts in 23 attempts to 14 successes in 15.
+Replayed the skipped 11th attempt and fixed refill timing in 229.
+Both series passed on loopback in the 33-test physical x64 run.
 
 [226](ROUTING_RESEARCH.md#x64-voice-226) passed the first update check
 and reached READY in four seconds. First join timed out, retry worked

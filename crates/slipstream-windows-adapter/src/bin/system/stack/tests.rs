@@ -2446,14 +2446,36 @@ fn voice_start_expired_single_cannot_take_a_port_from_a_fresh_pair() -> io::Resu
 #[cfg(feature = "media-engine")]
 #[test]
 fn voice_start_repeated_fresh_pairs_follow_227_cadence_on_loopback() -> io::Result<()> {
+    exercise_voice_joins(
+        [
+            0, 12, 13, 16, 25, 34, 38, 46, 58, 74, 90, 107, 123, 139, 156, 172, 188, 205, 222, 239,
+            255, 272, 288,
+        ]
+        .map(Duration::from_secs),
+    )
+}
+
+#[cfg(feature = "media-engine")]
+#[test]
+fn voice_start_rapid_rejoins_follow_228_cadence_on_loopback() -> io::Result<()> {
+    // Native attempt timestamps relative to the first join. Joins 8–11
+    // span 4.762 s, despite the slower average over the entire trial.
+    exercise_voice_joins(
+        [
+            0, 2545, 4463, 6418, 8033, 9667, 11458, 14784, 15945, 17571, 19546, 25615, 27923,
+            31094, 32810,
+        ]
+        .map(Duration::from_millis),
+    )
+}
+
+#[cfg(feature = "media-engine")]
+fn exercise_voice_joins<const N: usize>(offsets: [Duration; N]) -> io::Result<()> {
     use crate::{datagrams::Datagrams, media_engine::voice_start::Gate};
     use std::net::UdpSocket;
-    // Whole-second offsets only. Simulated ownership, new client ports and a
-    // fixed synthetic peer. No real voice endpoint or client bytes are used.
-    let offsets = [
-        0, 12, 13, 16, 25, 34, 38, 46, 58, 74, 90, 107, 123, 139, 156, 172, 188, 205, 222, 239,
-        255, 272, 288,
-    ];
+    // Simulated ownership, new client ports and a fixed synthetic peer.
+    // No real voice endpoint or client bytes are used.
+    let total = 2 * N as u64;
     let start = Instant::now();
     let mut stack = Stack::new(SOURCE);
     let mut client = Client::new();
@@ -2464,7 +2486,7 @@ fn voice_start_repeated_fresh_pairs_follow_227_cadence_on_loopback() -> io::Resu
     let peer = SocketAddrV4::new(HOST, 50001);
     let (request, reply) = discovery_packets();
     for (i, offset) in offsets.into_iter().enumerate() {
-        let t = start + Duration::from_secs(offset);
+        let t = start + offset;
         let port = 47000 + i as u16 * 2;
         let ports = [port, port + 1];
         relay.voice_start.as_mut().unwrap().prove(ports);
@@ -2489,7 +2511,7 @@ fn voice_start_repeated_fresh_pairs_follow_227_cadence_on_loopback() -> io::Resu
         assert_eq!(
             usize::from(stats.admitted),
             2 * n,
-            "attempt {n} at +{offset}s"
+            "attempt {n} at +{offset:?}"
         );
         assert_eq!(usize::from(stats.sent), 12 * n);
         assert_eq!(usize::from(stats.prepared), n);
@@ -2530,7 +2552,7 @@ fn voice_start_repeated_fresh_pairs_follow_227_cadence_on_loopback() -> io::Resu
     }
     assert_eq!(
         (relay.sent, relay.dropped, relay.discovery.replies),
-        (46, 0, 46)
+        (total, 0, total)
     );
     Ok(())
 }

@@ -1,5 +1,22 @@
 # Decisions
 
+### 2026-12-16 — Renew the private voice check budget across joins
+
+Keep the five-minute lifetime, the signed child and fresh socket proof,
+the original peer, and one preparation per binding. In [228](ROUTING_RESEARCH.md#x64-voice-228)
+the active trial replaced its three checks per launch with three in any
+five seconds. In [229](ROUTING_RESEARCH.md#x64-voice-229) it starts with
+three credits and recovers three per five seconds continuously, up to three.
+This permits brief bursts across joins. Charge each candidate pair before
+ownership verification, including rejections. Never postpone excess
+requests, retry old preparation or reset the budget on a peer change.
+
+Retain admitted bindings for the full trial, even after a refill. A new
+pair cannot reuse either binding. Keep at most one outstanding Windows
+lookup and ignore expired results. Advisory progress markers carry no
+authority. The passive observer keeps its original three-generation
+budget. The ordinary system relay and installer remain unchanged.
+
 ### 2026-12-16 — Separate early login activity from a private voice pair
 
 For the [private active trial](ROUTING_RESEARCH.md#x64-voice-227), expire
@@ -31,8 +48,9 @@ retry, passive observer, `--trial-system-voice` and distributed products.
 No second driver, external engine, global UDP rule, DNS change or Geph.
 
 Use one fresh paired launch within 90 seconds of the prompt. Stop on
-client exit or the fixed 300-second deadline. Limit this exception to
-three pairs of new connected mappings on the original uplink. Both must
+client exit or the fixed 300-second deadline. Builds 225–227 allowed
+three pairs per launch. Later private trials use the renewable budget above.
+Require new connected mappings on the original uplink. Both must
 carry initial Discovery requests for the same public voice endpoint.
 Require two recent unique wildcard binds in the same live verified
 Discord child, both created before the corresponding observation.
