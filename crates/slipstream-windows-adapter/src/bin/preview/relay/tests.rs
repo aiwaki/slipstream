@@ -3534,3 +3534,56 @@ async fn gateway_partial_record_can_resume_at_20183_but_a_permanent_stall_expire
     assert_eq!(output, wire);
     assert_eq!(record_gap(&policy, &data), None);
 }
+
+// The first two lengths are the complete and delivered counters in
+// physical run 125. The pause and all content are synthetic.
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn gateway_diagnostics_only_wait_for_a_late_tail_in_the_desktop_session() {
+    async fn receive(path: TrialPath, deliver_tail: bool) -> (usize, u64) {
+        let s = session();
+        let policy = s.classify("gateway.discord.gg").unwrap();
+        let failures = AtomicU64::new(0);
+        let (mut client, inbound) = tokio::io::duplex(32768);
+        let (outbound, mut server) = pair().await;
+        let mut response = vec![23, 3, 3];
+        response.extend_from_slice(&(10_447u16 - 5).to_be_bytes());
+        response.resize(10_447, 7);
+        response.extend_from_slice(&[23, 3, 3, 0x40, 0]);
+        response.resize(10_447 + 16_389, 9);
+        let relay = s.relay_trial(inbound, outbound, &policy, &failures, path);
+        let (_, data) = tokio::join!(relay, async {
+            client
+                .write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0])
+                .await
+                .unwrap();
+            server.read_exact(&mut [0; 9]).await.unwrap();
+            server.write_all(&response[..20_415]).await.unwrap();
+            let mut data = vec![0; 20_415];
+            client.read_exact(&mut data).await.unwrap();
+            if deliver_tail {
+                tokio::time::sleep(Duration::from_millis(3500)).await;
+                let _ = server.write_all(&response[20_415..]).await;
+                drop(server);
+                let _ = client.shutdown().await;
+            }
+            client.read_to_end(&mut data).await.unwrap();
+            assert_eq!(data, response[..data.len()]);
+            data
+        });
+        (data.len(), s.relay_ends().record_timeout)
+    }
+    let (session, control, stalled) =
+        timeout(DISCORD_PROGRESS_GAP + Duration::from_secs(3), async {
+            tokio::join!(
+                receive(TrialPath::OuterGateway, true),
+                receive(TrialPath::Ordinary, true),
+                receive(TrialPath::FixedGateway, false)
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(control, (20_415, 1));
+    assert_eq!(session, (26_836, 0));
+    assert_eq!(stalled, (20_415, 1));
+}

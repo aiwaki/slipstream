@@ -1,5 +1,54 @@
 # Routing Research Notes
 
+<a id="windows-udp-rounds"></a>
+## Windows · Discord control connection and concurrent UDP, December 16
+
+**130, physical x64.** System SHA-256
+`a7dacb506dab2fb3f9415d680b04379ce263d90747f0b79344b9bd408b03b376`,
+policy-based cold start and the same browser as 117. Fresh addresses,
+no zapret, Geph or pins. Both 29-image profiles passed, together with
+27 native downloads and both sticker catalogs. One relay error among
+60 local connections. No partial gateway timeout. The upstream reset
+after 21,685 bytes, all in complete records. Discord logged CONNECTED
+at 05:40:30 and CLOSED at 05:41:06, with no READY observed.
+
+The independent IP Helper trace reached zero routes and addresses at
++95,468 ms. The same disabled row was present after exit at +245,444 ms
+and remained through the observer deadline at +282,023 ms. TIME_WAIT
+counts on the test address reached zero at 05:42:56. No evidence
+that waiting for these TCP entries to expire guarantees link removal.
+Keep the check failed. Further timeout increases are not justified.
+The separate PowerShell check reported no adapter, address, route,
+process, test profile or staging directory. All nine file hashes and
+settings matched before removing staging. New SSH sessions reset before
+a later IP Helper check could run. See `continuity/compare-origins130.log`,
+`gateway130.log`, `presence130.log`, `cleanup-origins130.log` and `post130.log`.
+
+**131, synthetic late tail.** With 10,447 bytes in complete records
+and 20,415 delivered as in [125](#x64-physical-125), a synthetic
+3.5 s pause before the last 6,421 bytes broke the connection after
+3 s. The private desktop gateway now gives that response the existing
+5 s read allowance. The complete 26,836 bytes passed on loopback,
+the ordinary control timed out at 20,415 and a permanent stall still
+expired. Only the lengths came from 125. There is no evidence that the
+real server resumed after the observed pause. This cannot recover the
+reset in 130. See `red131.log`, `green131.log` and `guard131.log`.
+
+**132, UDP fairness.** In two groups of 63 flows, the first nine
+receivers in each group share 64 output slots. Eight full bursts fill
+the port. Another 54 receivers on independent ports and one blocked
+attempt bring the cost to 497 operations. The remaining 15 cannot
+cover a send and receive burst. Previously every tick ended early
+and the order repeated every second tick. One receiver per group
+could stay behind a full queue indefinitely.
+
+Both a simulated queue and a loopback test with 126 real UDP sockets
+reproduced starvation of receiver 8. With the new rotation every client
+received a correctly addressed reply over four ticks. The loopback
+check inspects packets emitted by the stack. No user traffic, Discord
+call or public server was used. All 19 focused UDP and discovery tests
+passed locally. See `udp132red.log` and `udp132patched.log`.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 

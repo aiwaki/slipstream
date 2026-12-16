@@ -1060,6 +1060,61 @@ fn udp_shared_port_rotates_first_receiver_under_continuous_load() -> io::Result<
     Ok(())
 }
 
+// Exercise real UDP sockets, per-port backpressure and emitted IPv4 packets.
+// Two groups each consume 497 operations. The ninth shared receiver in
+// each group must still make progress on the next pass.
+#[test]
+fn udp_shared_ports_reach_every_client_across_multiple_ticks() -> io::Result<()> {
+    use super::super::datagrams::Datagrams;
+    use std::net::UdpSocket;
+
+    let mut stack = Stack::new(SOURCE);
+    let mut relay = Datagrams::default();
+    let now = stack.last_tick;
+    let remote = UdpSocket::bind("127.0.0.1:0")?;
+    // The first pump opens all mappings and advances the leader once.
+    for id in std::iter::once(125u16).chain(0..125) {
+        let client = SocketAddrV4::new(SOURCE, 33000 + id);
+        let port = if id % 63 < 9 { id / 63 } else { id };
+        let peer = SocketAddrV4::new(HOST, 50000 + port);
+        assert!(stack.bind(peer.port(), now));
+        stack.pairs.insert((client, peer), now);
+        stack.datagrams.push((client, peer, vec![id as u8]));
+    }
+    let mut sockets = Vec::new();
+    relay.pump(&mut stack, now, |_| {
+        let socket = UdpSocket::bind("127.0.0.1:0")?;
+        socket.connect(remote.local_addr()?)?;
+        socket.set_nonblocking(true)?;
+        sockets.push(socket.try_clone()?);
+        Ok(socket)
+    })?;
+    assert_eq!(sockets.len(), 126);
+    for (id, socket) in std::iter::once(125u8).chain(0..125).zip(sockets) {
+        for _ in 0..16 {
+            remote.send_to(&[id], socket.local_addr()?)?;
+        }
+        wait_for_udp_reply(&socket)?;
+    }
+
+    let mut counts = [0; 126];
+    for _ in 0..4 {
+        relay.pump(&mut stack, now, |_| panic!("unexpected new mapping"))?;
+        for frame in stack.tick(now) {
+            let packet = Ipv4Packet::new_checked(&frame[..]).unwrap();
+            let udp = UdpPacket::new_checked(packet.payload()).unwrap();
+            let id = usize::from(udp.dst_port() - 33000);
+            assert_eq!(udp.payload(), &[id as u8]);
+            counts[id] += 1;
+        }
+    }
+    assert_eq!(relay.dropped, 0);
+    for (id, count) in counts.into_iter().enumerate() {
+        assert!(count > 0, "no UDP reply delivered to client {id}");
+    }
+    Ok(())
+}
+
 fn backpressured_discovery(fillers: usize, bytes: usize) -> io::Result<()> {
     use super::super::datagrams::Datagrams;
     use std::net::UdpSocket;

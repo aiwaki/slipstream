@@ -117,7 +117,7 @@ impl Flow {
 #[derive(Default)]
 pub(super) struct Datagrams {
     flows: HashMap<Pair, Flow>,
-    rotation: VecDeque<Pair>,
+    rotation: Rotation,
     pub(super) sent: u64,
     pub(super) received: u64,
     pub(super) dropped: u64,
@@ -167,7 +167,7 @@ impl Datagrams {
                         self.dropped = self.dropped.saturating_add(1);
                         continue;
                     };
-                    self.rotation.push_back(pair);
+                    self.rotation.order.push_back(pair);
                     e.insert(Flow {
                         socket,
                         last: now,
@@ -190,20 +190,8 @@ impl Datagrams {
             }
         }
 
-        let mut budget = IO_BUDGET;
         let mut buf = [0; UDP_PAYLOAD + 1];
-        for _ in 0..self.rotation.len() {
-            // Reserve a full send and receive turn. An always-busy sender
-            // must not repeatedly consume the last receiver's budget.
-            if budget < BURST * 2 {
-                // The first unvisited pair already leads the next turn.
-                return Ok(());
-            }
-            let pair = self
-                .rotation
-                .pop_front()
-                .ok_or_else(|| io::Error::other("missing UDP rotation entry"))?;
-            self.rotation.push_back(pair);
+        self.rotation.visit(|pair, budget| {
             let flow = self
                 .flows
                 .get_mut(&pair)
@@ -215,7 +203,7 @@ impl Datagrams {
                 let Some(data) = flow.pending.front() else {
                     break;
                 };
-                budget -= 1;
+                *budget -= 1;
                 match flow.socket.send(data) {
                     Ok(n) if n == data.len() => {
                         flow.last = now;
@@ -235,7 +223,7 @@ impl Datagrams {
                 flow.pending.pop_front();
             }
             for _ in 0..BURST {
-                budget -= 1;
+                *budget -= 1;
                 // Leave the datagram on its native socket until this shared
                 // port can enqueue a complete reply. Other ports still run.
                 if stack.udp_reply_backpressured(pair.0, pair.1) {
@@ -281,12 +269,120 @@ impl Datagrams {
                     }
                 }
             }
+            Ok(())
+        })
+    }
+}
+
+#[derive(Default)]
+struct Rotation {
+    order: VecDeque<Pair>,
+    // A busy lap can span multiple ticks. Keep visited pairs out of the
+    // current lap until every remaining receiver has had its turn.
+    visited: VecDeque<Pair>,
+}
+
+impl Rotation {
+    fn retain(&mut self, live: impl Fn(&Pair) -> bool) {
+        self.order.retain(&live);
+        self.visited.retain(live);
+        // The unvisited tail may have expired between ticks.
+        self.advance_if_complete();
+    }
+
+    fn advance_if_complete(&mut self) {
+        if self.order.is_empty() && !self.visited.is_empty() {
+            std::mem::swap(&mut self.order, &mut self.visited);
+            // Shifting only on ticks covering every pair can permanently
+            // strand the same receiver behind a full shared port.
+            self.order.rotate_left(1);
         }
-        // A complete lap restores the original order. Change the leader so
-        // the same busy pairs cannot monopolize a shared port every tick.
-        if self.rotation.len() > 1 {
-            self.rotation.rotate_left(1);
+    }
+
+    fn visit(
+        &mut self,
+        mut turn: impl FnMut(Pair, &mut usize) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut budget = IO_BUDGET;
+        // Reserve a full send and receive burst. On exhaustion the
+        // first unvisited pair stays at the front for the next tick.
+        while budget >= BURST * 2 {
+            let Some(pair) = self.order.pop_front() else {
+                break;
+            };
+            self.visited.push_back(pair);
+            turn(pair, &mut budget)?;
         }
+        self.advance_if_complete();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair(id: u16) -> Pair {
+        let client = SocketAddrV4::new([192, 0, 2, 1].into(), 10000 + id);
+        let port = if id % 63 < 9 { id / 63 } else { id };
+        (
+            client,
+            SocketAddrV4::new([192, 0, 2, 2].into(), 50000 + port),
+        )
+    }
+
+    #[test]
+    fn udp_rotation_shares_ports_even_when_a_lap_spans_multiple_budgets() -> io::Result<()> {
+        let mut rotation = Rotation::default();
+        rotation.order.extend((0..126).map(pair));
+        let mut delivered = [0; 126];
+        // Each half contains nine receivers sharing 64 slots, followed by
+        // 54 independent receivers. 62 full bursts plus one blocked read
+        // leave 15 operations, too few to start a new turn.
+        for _ in 0..4 {
+            let mut slots = HashMap::new();
+            let mut seen = [false; 126];
+            rotation.visit(|(client, peer), budget| {
+                let i = usize::from(client.port() - 10000);
+                assert!(!seen[i]);
+                seen[i] = true;
+                assert!(*budget >= BURST * 2);
+                let left = slots.entry(peer.port()).or_insert(64);
+                let n = BURST.min(*left);
+                *budget -= n.max(1);
+                *left -= n;
+                delivered[i] += n;
+                Ok(())
+            })?;
+        }
+        for (i, count) in delivered.into_iter().enumerate() {
+            assert!(count > 0, "shared-port receiver {i} starved");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn udp_rotation_expires_both_halves_of_an_interrupted_lap() -> io::Result<()> {
+        let mut rotation = Rotation::default();
+        rotation.order.extend((0..34).map(pair));
+        let mut seen = Vec::new();
+        rotation.visit(|p, budget| {
+            seen.push(p);
+            *budget -= BURST * 2;
+            Ok(())
+        })?;
+        assert_eq!(seen, (0..32).map(pair).collect::<Vec<_>>());
+        // Expire a visited pair and the entire unvisited tail. A new
+        // mapping with the same tuple must get exactly one turn.
+        rotation.retain(|p| p.0.port() < 10032 && *p != pair(1));
+        rotation.order.push_back(pair(1));
+        seen.clear();
+        rotation.visit(|p, _| {
+            seen.push(p);
+            Ok(())
+        })?;
+        let expected = (2..32).chain([0, 1]).map(pair).collect::<Vec<_>>();
+        assert_eq!(seen, expected);
         Ok(())
     }
 }

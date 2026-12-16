@@ -2,8 +2,20 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[CI 00c989be7](https://github.com/aiwaki/slipstream/actions/runs/49684000442)
+[CI c8be29989](https://github.com/aiwaki/slipstream/actions/runs/49685643929)
 passed 118 browser, 17 session and 195 system tests plus driver cleanup.
+[Physical 130](ROUTING_RESEARCH.md#windows-udp-rounds) passed 58/58
+images, 27 native transfers and both catalogs without zapret or Geph.
+Still failed. Gateway reset at 21,685 complete bytes, no READY.
+IPv4 state cleared. A down link remained in IP Helper after exit
+and at the end of the independent trace. PowerShell post-check clean.
+Do not extend the timer again. Recheck IP Helper when SSH recovers.
+
+Local regressions now cover delayed gateway data after partial progress
+and UDP starvation at 126 flows. All 19 UDP and discovery checks passed.
+Verify on Windows. The four-origin test does not cover voice servers.
+Installed UI, calls and streams remain open. Preserve user account state.
+
 [Physical 126 and 128](ROUTING_RESEARCH.md#x64-link-126) measured
 82.6 s and 131.55 s from loss of IPv4 state to link disappearance.
 Six removal tests passed on x64 with up to 150 s of passive verification
@@ -12,7 +24,7 @@ only after clean shutdown. The 90 s routing window is unchanged.
 zero Geph or zapret. Discord lost both connections after five seconds.
 On the larger gap Windows, the reader and the internal pipe agreed
 on 23,732 bytes. No buffered tail. Removed the unsupported alternate
-outer start, keeping independent histories. Verify both changes on x64.
+outer start, keeping independent histories. Tested in 130.
 
 After the late mirror timeout in 118,
 independent renewals overlap in pairs with exclusive driver access.

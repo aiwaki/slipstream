@@ -1,5 +1,23 @@
 # Decisions
 
+### 2026-12-16 — Windows UDP fairness across ticks
+
+Keep the existing 512-operation budget and eight-datagram bursts.
+Continue an unfinished round at the first unvisited pair. Advance the
+leader after each full round even when it spans several ticks. Remove
+expired mappings from both queues before admitting new ones. Preserve
+whole datagrams and the existing discovery and socket replacement rules.
+See [the shared-port reproduction](ROUTING_RESEARCH.md#windows-udp-rounds).
+
+### 2026-12-16 — Late tail during a private gateway connection
+
+In the 90 s session only, allow the existing five-second gap inside
+a local gateway record after 16 KiB delivered with at least 8 KiB of
+complete records. This only replaces the early three-second deadline.
+Keep the ordinary browser, complete-record idle policy, learning and
+all other limits unchanged. A partial record cannot prove progress.
+See [the delayed-tail control](ROUTING_RESEARCH.md#windows-udp-rounds).
+
 ### 2026-12-16 — Check the Windows receive queue at a gateway gap
 
 In the private x64 session only, sample the upstream socket once

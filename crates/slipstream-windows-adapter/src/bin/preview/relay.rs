@@ -1104,7 +1104,20 @@ impl Session {
                         }
                     }
                 }
-                record_gap(policy, &p.downstream)
+                let gap = record_gap(policy, &p.downstream);
+                // Desktop gateway responses can span the 16 KiB threshold
+                // inside a second record. Keep the cold timer for a first
+                // partial record or a short handshake. Only timing changes:
+                // a partial record still contributes no learned progress.
+                if gateway
+                    && gap == Some(DISCORD_START_RECORD_GAP)
+                    && p.downstream.bytes >= 16 * 1024
+                    && p.downstream.progress_bytes() >= 8 * 1024
+                {
+                    Some(DISCORD_PROGRESS_GAP)
+                } else {
+                    gap
+                }
             },
             |failed| {
                 let mut p = progress.lock().unwrap();
