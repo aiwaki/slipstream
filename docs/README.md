@@ -14,6 +14,7 @@ support notes here.
 | Private vulnerability reporting and security scope | [../SECURITY.md](../SECURITY.md) |
 | Current evidence checkpoint and next verified action | [CURRENT_STATE.md](CURRENT_STATE.md) |
 | Current implementation order | [ROADMAP.md](ROADMAP.md) |
+| Windows x64, Discord voice and zapret | [Capability comparison](ROUTING_RESEARCH.md#windows-zapret-map) · [Implementation plan](ROADMAP.md#windows-voice-plan) |
 | Active routing invariants and decisions | [DECISIONS.md](DECISIONS.md) |
 | Operational checks and repeated user symptoms | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) |
 | Resilience model and known limits | [RESILIENCE.md](RESILIENCE.md) |

@@ -62,9 +62,11 @@ For one chronological log, add `-Summary` to `select_discord_voice.ps1`.
 destination and port pairs. With fewer than two `UDP_ADDRESS_RESOLVED`
 events there is no comparison. Rejoining a channel can change local
 ports while keeping the same server, as in [209](ROUTING_RESEARCH.md#x64-voice-209).
-For a different-server control, use the [Discord region setting](https://support.discord.com/hc/en-us/articles/115001310031-Voice-Connection-Errors)
-only in your own private call or test channel. Include both attempts
-in one window. A change of endpoint does not establish a change of region.
+Keep the voice region unchanged. Record whether the server stayed the
+same across attempts. Compare control, UDP replies and two-way audio
+separately. A change of endpoint does not establish a change of region.
+See the [Windows comparison](ROUTING_RESEARCH.md#windows-zapret-map)
+and [acceptance plan](ROADMAP.md#windows-voice-plan).
 
 ### Windows opens Discord but fails to load stickers
 

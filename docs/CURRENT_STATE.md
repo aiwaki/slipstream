@@ -8,9 +8,12 @@ on physical x64. [Diagnostic CI](https://github.com/aiwaki/slipstream/actions/ru
 passed. Voice Ready worked. 21 attempts at one UDP destination, 21 timeouts.
 Fresh local ports between attempts. No inbound packet in either sampled
 port check. Independent STUN response on Wi-Fi. Monitor stopped and filters
-removed. Next compare a genuinely different voice destination in the client
-using the [summary](TROUBLESHOOTING.md#discord-shows-chats-and-images-but-stays-on-connecting).
-Do not repeat the same endpoint test or infer a port fix. Two-way audio and
+removed. [Windows comparison](ROUTING_RESEARCH.md#windows-zapret-map)
+covers 19 + 24 profiles. The 19 on the PC share one voice rule. The
+second Discord PID still needs a verified ancestry check. Reuse the
+[existing components](ROADMAP.md#windows-reuse) first. Next follow
+[steps 1–3](ROADMAP.md#windows-voice-plan) on the same connection and
+voice region. No new binary installed. UDP recovery, two-way audio and
 moving video remain open.
 
 [204, desktop alone](ROUTING_RESEARCH.md#x64-media-204).

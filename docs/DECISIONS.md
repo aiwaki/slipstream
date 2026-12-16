@@ -1024,6 +1024,7 @@ close at a record boundary for these two hosts. A real failure still
 demotes the address. Keep the initial framing for one address change
 even on zero received bytes, then allow the next mode.
 
+<a id="windows-preview-udp-discovery"></a>
 In System Preview, observe [IP discovery](https://docs.discord.com/developers/topics/voice-connections#ip-discovery)
 on each connected UDP socket. Count requests, sends, matching replies,
 replies accepted by the stack and successful socket replacements. Keep
