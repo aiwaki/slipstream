@@ -2,24 +2,27 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[147, stricter gallery](ROUTING_RESEARCH.md#x64-gallery-147), private
-x64 on the physical PC. Browser `b8d625ea4`, system `a783f8cd8`.
-Two cold profiles passed 58/58 with distinct sources and four verified
-animations. 28 local connections, no Geph or zapret, clean adapter
-and restored routes. No evidence of in-chat rendering.
+[150, gateway write reset](ROUTING_RESEARCH.md#x64-write-reset-150).
+Reproduced an unchanged mode after a confirmed write reset. Fixed
+within the existing independent reconnect path. 21 focused checks
+passed on the physical x64 PC. This does not cover a missing ACK.
 
-[146, gateway](ROUTING_RESEARCH.md#x64-discord-146) recorded 139 bytes
-outstanding after retransmission. Shutdown interrupted a second open.
-Early library release failed to improve adapter removal. Reverted.
-[145](ROUTING_RESEARCH.md#x64-discord-145) had two partial reads,
-not enough to identify the failing mode. Keep the selected framing cap
-with the largest socket sample. See [144](ROUTING_RESEARCH.md#x64-gateway-144)
-for the prior reconnect test and CI.
+[147, public gallery](ROUTING_RESEARCH.md#x64-gallery-147) on the physical
+PC, private system `a783f8cd8` and browser `b8d625ea4`. Two cold profiles,
+58/58 images and four animations with verified sources. No zapret.
+28 local connections, zero Geph routes or relay errors. Clean removal.
+[CI b1d2015a5](https://github.com/aiwaki/slipstream/actions/runs/49700663324)
+passed 119 browser, 25 session and 201 system tests and driver cleanup.
 
-148 uses the stricter browser, private system `f91fe6604` and no
-extra link watcher. Two client opens, no READY. Await cleanup.
+[148](ROUTING_RESEARCH.md#x64-discord-148) and
+[149](ROUTING_RESEARCH.md#x64-discord-149) both passed the repeated
+gallery, native media and catalogs while the installed client failed
+to reach READY. Each had a confirmed 139-byte acknowledgment stall.
+The original down link was still listed after 150 s. Fresh checks
+after exit clear. Removed timing and idle-runtime experiments. See
+[146](ROUTING_RESEARCH.md#x64-discord-146) for early library release.
 Keep the installed client, prompts and accounts unchanged. No ordinary
-activation, voice or stream qualification from the private test.
+activation, in-chat rendering, voice or stream qualification yet.
 
 [Physical 126 and 128](ROUTING_RESEARCH.md#x64-link-126) measured
 82.6 s and 131.55 s from loss of IPv4 state to link disappearance.

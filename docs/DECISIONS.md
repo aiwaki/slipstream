@@ -1,5 +1,15 @@
 # Decisions
 
+### 2026-12-16 — A gateway reset during an upstream write
+
+In the private 90 s Windows session the next independent connection
+can advance the existing mode on the same gateway peer after a reset
+on write, just as on read. Require a failed upstream write, an open
+client input and reply bytes actually delivered. Exclude a shutdown
+after client FIN, a client error and a reply still entirely queued.
+Do not mark an address stall. Keep concurrent progress, stale attempt
+and separate outer-name guards. See [test 150](ROUTING_RESEARCH.md#x64-write-reset-150).
+
 ### 2026-12-16 — Bound an outstanding Windows gateway write during startup
 
 [Session 138](ROUTING_RESEARCH.md#x64-outstanding-138) reproduced a

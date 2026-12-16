@@ -453,6 +453,78 @@ See `continuity/red147.log`, `green147.log`, `url147.log`,
 `compare-origins147.log`, `fresh-before147.log`, `fresh-at-end147.log`,
 `cleanup-origins147.log` and `post147.log`.
 
+<a id="x64-discord-148"></a>
+**148, December 16, 90 s session without the continuous alias observer.**
+Physical x64, system `f91fe6604`, browser `b8d625ea4`. Same private
+test conditions, no zapret or Geph. Used the repository session
+script without the additional IP Helper watcher. Preflight started
+40 s after the last CLOSED. Both independent profiles passed 29/29
+including both 25-frame animations. All 27 native downloads, two
+catalogs and five fresh proofs per site succeeded. 60 local connections,
+one error. No change to the installed app.
+
+Discord reported CONNECTED 07:18:09, CLOSED 07:18:21, CONNECTED
+07:19:22 and CLOSED 07:19:32. No READY. The relay detected one
+139-byte acknowledgment stall with 139 additional bytes retransmitted.
+One noninitial write. At session shutdown a cancelled connection had
+22,312 bytes in complete records, last progress 9,453 ms earlier.
+Cancellation in the trial can itself close the client. No evidence
+for keeping the new header timing. Reverted. Keep the separate
+two-record delay fix for pre-fragmented handshakes. That input cannot
+reach the single-record desktop classifier and does not explain 148.
+
+The owner still saw a stable down link on all 823 polls after removal
+of the address and routes, even without the persistent external watcher.
+The last observed TIME_WAIT on the test address was at 07:20:54.
+The owner exited by 07:22:03. A new IP Helper process found no matching
+alias at 07:22:04. This close failed its deadline. The final checks
+found the original settings and no adapter, trial process, temporary
+profile or files. See `continuity/phase148.log`, `compare-origins148.log`,
+`gateway148.log`, `presence148.log`, `fresh-at-end148.log` and `post148.log`.
+
+<a id="x64-discord-149"></a>
+**149, December 16, early shutdown of the idle runtime.** Private x64
+system `611c0f944`, browser `b8d625ea4`, same 90 s trial. Both profiles
+passed 29/29. The 27 native downloads, both catalogs and ten renewals
+passed. No zapret. Of 60 local connections the owner attributed zero
+to Geph. An independent Geph process was present in the background
+with no active Geph adapter. The same distinction applies to 147
+and 148. Preflight required Wi-Fi and the settings digest stayed the same.
+
+The installed client logged CONNECTED at 07:25:03, CLOSED at 07:25:30
+and no READY. One acknowledgment timeout with 139 bytes outstanding
+and 139 additional bytes retransmitted. No other relay errors. Releasing
+the idle runtime immediately after the short removal deadline still
+left the original down link in all 823 samples. No routes, IPv4 address
+or byte changes. Removed the experiment. At 07:28:59 the independent
+post-exit lookup found no alias. All nine temporary files matched before
+removal. No trial address, route, adapter, staged driver, process or
+profile remained. The owner failed its deadline. No extension.
+
+Local evidence in `continuity/` includes `compare-origins149.log`,
+`gateway149.log`, `presence149.log`, `fresh-at-end149.log`, `post149.log`
+and `cleanup-origins149.log`. [CI for b1d2015a5](https://github.com/aiwaki/slipstream/actions/runs/49700663324)
+passed 119 browser, 25 session and 201 system tests with both driver
+lifecycle checks. 16 browser tests ignored. The runtime experiment
+was local only.
+
+<a id="x64-write-reset-150"></a>
+**150, write reset after a complete reply.** A synthetic 5,000-byte
+record and an upstream `ConnectionReset` on the next write retained
+`Split5` for the same peer. The read side already skipped that retry.
+The new regression checks the next mode and the absence of authorization
+to switch addresses for both fixed and eligible peers. It excludes
+a reply read but not yet delivered, a different error and a failed
+shutdown after client FIN. The relay still keeps a client reset separate.
+
+21 focused checks passed locally. On the physical x64 PC a separate
+set of 21 checks, including Windows socket diagnostics and the new
+regression, passed without zapret. The test directory was removed.
+The Rust tests ran on synthetic inputs and loopback. No production
+gateway connection or account access. See `continuity/red150.log`,
+`green150.log` and `gateway150test.log`. A write reset and a stalled
+acknowledgment are different outcomes. This does not explain 149.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 

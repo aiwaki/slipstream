@@ -1070,15 +1070,7 @@ impl Session {
             );
             let keep_peer_failure = gateway
                 && outcome == Outcome::Failure
-                && p.replied
-                && (p.failed_eof()
-                    || (p.server_failed
-                        && (ack_timeout
-                            || (fixed
-                                && timed_out
-                                && p.read_gap_expired
-                                && p.downstream.truncated())
-                            || error == Some(io::ErrorKind::ConnectionReset))));
+                && p.skip_same_gateway_mode(fixed, error, ack_timeout);
             #[cfg(feature = "media-engine")]
             if fixed && keep_peer_failure {
                 self.stats.lock().unwrap().fixed_gateway.0 += 1;
@@ -1355,6 +1347,35 @@ impl Default for Progress {
     }
 }
 impl Progress {
+    fn skip_same_gateway_mode(
+        &self,
+        fixed: bool,
+        error: Option<io::ErrorKind>,
+        ack_timeout: bool,
+    ) -> bool {
+        if !self.replied {
+            return false;
+        }
+        // Windows can report the upstream reset on a subsequent write.
+        // Do not count a client read error, shutdown after FIN, or a reply
+        // still queued for delivery as a failed established exchange.
+        if error == Some(io::ErrorKind::ConnectionReset)
+            && self.upload_failed
+            && !self.client_done
+            && self.downstream.bytes > 0
+        {
+            return true;
+        }
+        self.failed_eof()
+            || (self.server_failed
+                && (ack_timeout
+                    || error == Some(io::ErrorKind::ConnectionReset)
+                    || (fixed
+                        && error == Some(io::ErrorKind::TimedOut)
+                        && self.read_gap_expired
+                        && self.downstream.truncated())))
+    }
+
     fn failed_eof(&self) -> bool {
         self.server_eof
             && (self.downstream.truncated() || (!self.replied && self.waiting.is_some()))

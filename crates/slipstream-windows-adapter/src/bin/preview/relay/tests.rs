@@ -2148,6 +2148,58 @@ async fn gateway_diagnostics_only_discard_old_samples_and_skip_incomplete_record
 }
 
 #[cfg(feature = "media-engine")]
+#[test]
+fn fixed_gateway_does_not_repeat_a_mode_after_upstream_write_reset() {
+    use io::ErrorKind::{BrokenPipe, ConnectionReset};
+    for fixed in [true, false] {
+        let s = session();
+        let policy = s.classify("gateway.discord.gg").unwrap();
+        let peer = SocketAddr::from(([127, 0, 0, 1], 443));
+        let now = Instant::now();
+        let mut book = s.learning.lock().unwrap();
+        let first = book.begin(&policy, now).unwrap();
+        let mut p = Progress::default();
+        p.record(true);
+        p.upload_failed = true;
+        let skip = |p: &Progress, kind| p.skip_same_gateway_mode(fixed, Some(kind), false);
+        // Read from the server, but no bytes delivered yet.
+        assert!(!skip(&p, ConnectionReset));
+        let mut reply = vec![23, 3, 3, 0x13, 0x83];
+        reply.resize(5000, 0);
+        p.downstream.record(&reply);
+        assert!(!p.downstream.truncated());
+        assert!(!skip(&p, BrokenPipe));
+        p.client_done = true;
+        assert!(!skip(&p, ConnectionReset), "shutdown after client FIN");
+        p.client_done = false;
+        assert_eq!(p.outcome(false), Outcome::Failure);
+        book.record_outcome(
+            &policy,
+            first,
+            p.outcome(false),
+            now,
+            Transport {
+                received: p.downstream.bytes,
+                elapsed: Duration::from_secs(1),
+                peer: Some(peer),
+                hint_id: None,
+            },
+            skip(&p, ConnectionReset),
+        );
+        assert_ne!(book.begin(&policy, now).unwrap().mode, first.mode);
+        drop(book);
+        assert_eq!(
+            s.gateway_retry(
+                &policy,
+                peer,
+                &[peer, SocketAddr::from(([127, 0, 0, 2], 443))]
+            ),
+            Err(crate::adaptive::GatewaySkip::NoStall)
+        );
+    }
+}
+
+#[cfg(feature = "media-engine")]
 #[tokio::test]
 async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_peer_and_mode() {
     // A read reset at a complete boundary (physical 86b) is still an
