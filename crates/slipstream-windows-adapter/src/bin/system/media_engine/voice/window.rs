@@ -83,6 +83,12 @@ impl Window {
         self.0.map(|r| r.port)
     }
 
+    // A changed peer or a different partner does not make an old bind new.
+    // Binding identity includes the process, endpoint and Windows birth time.
+    pub(in crate::media_engine) fn shares_binding(self, other: Self) -> bool {
+        self.0.iter().any(|binding| other.0.contains(binding))
+    }
+
     // Match each observed bind against the first packet on that port.
     // A replacement created while the ownership check was pending is stale.
     pub(in crate::media_engine) fn existed_by(self, times: [u64; 2]) -> bool {

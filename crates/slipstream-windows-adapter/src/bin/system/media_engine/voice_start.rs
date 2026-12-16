@@ -2,13 +2,16 @@
 //! The fixed, zero-filled UDP prelude follows zapret v72.9 dp_fake_defaults
 //! and the Flowseal 1.9.6 Discord profile. See zapret-LICENSE.txt.
 //! No raw sockets, profiles, server arguments or application data copies.
-use super::voice::window::{Budget, Window};
+use super::voice::window::Window;
 use crate::voice_protocol::initial_request;
 use std::net::SocketAddrV4;
 use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_millis(125);
-const MAX_CHECKS: u8 = 3;
+// The passive observer has a separate three-generation lifetime budget.
+const BURST: usize = 3;
+const PERIOD: Duration = Duration::from_secs(5);
+const HISTORY: usize = 3;
 const PRELUDE: usize = 6;
 
 #[derive(Clone, Copy)]
@@ -29,6 +32,8 @@ pub(crate) enum Decision {
     Waiting,
     Deadline,
     OwnerUnavailable,
+    #[cfg(not(test))]
+    WorkerBusy,
     NoUniquePair,
     Stale,
     BindingChanged,
@@ -40,18 +45,53 @@ pub(crate) enum Decision {
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Counts {
-    pub(crate) decisions: [Decision; MAX_CHECKS as usize],
-    pub(crate) expired_single: u8,
-    pub(crate) checked: u8,
-    pub(crate) admitted: u8,
-    pub(crate) expired: u8,
-    pub(crate) sent: u8,
-    pub(crate) failed: u8,
+    pub(crate) decisions: [Decision; HISTORY],
+    pub(crate) expired_single: u32,
+    pub(crate) limited_sockets: u32,
+    pub(crate) checked: u16,
+    pub(crate) admitted: u16,
+    pub(crate) prepared: u16,
+    pub(crate) expired: u32,
+    pub(crate) sent: u16,
+    pub(crate) failed: u16,
+}
+
+impl Counts {
+    fn slot(&self) -> usize {
+        usize::from(self.checked).min(HISTORY) - 1
+    }
+}
+
+#[derive(Default)]
+struct Admission {
+    checks: [Option<Instant>; BURST],
+    // At most 180 pairs in a five-minute trial. Keep these across refills
+    // so even a nonconsecutive A -> B -> A cannot repeat preparation.
+    used: Vec<Window>,
+}
+
+impl Admission {
+    fn limited(&self, now: Instant) -> bool {
+        self.checks[0].is_some_and(|t| now.saturating_duration_since(t) < PERIOD)
+    }
+
+    fn charge(&mut self, now: Instant) {
+        self.checks.rotate_left(1);
+        self.checks[BURST - 1] = Some(now);
+    }
+
+    fn admit(&mut self, window: Window, clock: u64) -> bool {
+        if !window.can_start(clock) || self.used.iter().any(|w| w.shares_binding(window)) {
+            return false;
+        }
+        self.used.push(window);
+        true
+    }
 }
 
 pub(crate) struct Gate {
     pending: Option<Pending>,
-    budget: Budget,
+    budget: Admission,
     pub(crate) counts: Counts,
     #[cfg(not(test))]
     pair: std::sync::Arc<super::paired::Pair>,
@@ -66,7 +106,7 @@ impl Gate {
     pub(super) fn new(pair: std::sync::Arc<super::paired::Pair>) -> Self {
         Self {
             pending: None,
-            budget: Budget::default(),
+            budget: Admission::default(),
             counts: Counts::default(),
             pair,
             query: tokio::task::JoinSet::new(),
@@ -74,7 +114,7 @@ impl Gate {
     }
 
     fn record(&mut self, decision: Decision) {
-        self.counts.decisions[usize::from(self.counts.checked - 1)] = decision;
+        self.counts.decisions[self.counts.slot()] = decision;
     }
 
     pub(crate) fn reject_queue(&mut self) {
@@ -94,8 +134,9 @@ impl Gate {
             self.counts.sent += 1;
         }
         if self.counts.admitted % 2 == 0
-            && self.counts.decisions[usize::from(self.counts.checked - 1)] != Decision::SendFailed
+            && self.counts.decisions[self.counts.slot()] != Decision::SendFailed
         {
+            self.counts.prepared += 1;
             self.record(Decision::Prepared);
         }
         PRELUDE
@@ -113,12 +154,17 @@ impl Gate {
         // The relay drains a new batch before poll(). Discard any old
         // waiter first so it cannot consume a port from a fresh pair.
         self.expire(now);
-        if self.counts.checked >= MAX_CHECKS
-            || local.port() < 1024
+        if local.port() < 1024
             || !crate::public_ip(*peer.ip())
             || !matches!(peer.port(), 19294..=19344 | 50000..=50100)
             || initial_request(data).is_none()
         {
+            return;
+        }
+        // Excess sockets keep the ordinary relay immediately. They are
+        // neither queued for later preparation nor counted as proven pairs.
+        if self.budget.limited(now) {
+            self.counts.limited_sockets = self.counts.limited_sockets.saturating_add(1);
             return;
         }
         #[cfg(not(test))]
@@ -148,10 +194,23 @@ impl Gate {
             p.ports.swap(0, 1);
             p.observed.swap(0, 1);
         }
+        // Charge before attribution, including failed checks. One shared
+        // monotonic window per launch, independent of destination or port.
+        self.budget.charge(now);
+        if usize::from(self.counts.checked) >= HISTORY {
+            self.counts.decisions.rotate_left(1);
+        }
         self.counts.checked += 1;
         self.record(Decision::Waiting);
         #[cfg(not(test))]
         {
+            // A blocking Windows lookup may outlive its deadline. Never
+            // detach a backlog of workers or reuse an expired result.
+            if !self.query.is_empty() && self.query.try_join_next().is_none() {
+                self.pending = None;
+                self.record(Decision::WorkerBusy);
+                return;
+            }
             let pair = self.pair.clone();
             let address = *local.ip();
             self.query.spawn_blocking(move || {
@@ -184,10 +243,6 @@ impl Gate {
                 self.counts.expired_single = self.counts.expired_single.saturating_add(1);
             } else {
                 self.record(Decision::Deadline);
-            }
-            #[cfg(not(test))]
-            {
-                self.query = tokio::task::JoinSet::new();
             }
         }
     }
@@ -244,10 +299,14 @@ impl Gate {
 
 #[cfg(test)]
 impl Gate {
+    pub(crate) fn prove(&mut self, ports: [u16; 2]) {
+        self.proof = Ok((super::voice::window::fixture(ports, 100), 110));
+    }
+
     pub(crate) fn fixture(ports: [u16; 2]) -> Self {
         Self {
             pending: None,
-            budget: Budget::default(),
+            budget: Admission::default(),
             counts: Counts::default(),
             proof: Ok((super::voice::window::fixture(ports, 100), 110)),
         }
@@ -365,7 +424,65 @@ mod tests {
     }
 
     #[test]
-    fn generation_and_session_bounds_prevent_replay() {
+    fn rolling_checks_charge_rejections_and_recover_one_slot_at_a_time() {
+        let start = Instant::now();
+        let mut gate = Gate::fixture([47001, 47002]);
+        for (i, outcome) in [
+            Decision::NoUniquePair,
+            Decision::Stale,
+            Decision::OwnerUnavailable,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let t = start + Duration::from_secs(i as u64);
+            pair(&mut gate, t);
+            gate.proof = Err(outcome);
+            assert!(gate.poll(t).is_none());
+        }
+        let edge = start + PERIOD;
+        pair(&mut gate, edge - Duration::from_millis(1));
+        assert!(gate.pending.is_none());
+        assert_eq!(gate.counts.limited_sockets, 2);
+        gate.prove([47001, 47002]);
+        pair(&mut gate, edge);
+        assert!(gate.poll(edge).is_some());
+        gate.reject_queue();
+        assert_eq!(gate.counts.checked, 4);
+        assert_eq!(
+            gate.counts.decisions,
+            [
+                Decision::Stale,
+                Decision::OwnerUnavailable,
+                Decision::QueueChanged
+            ]
+        );
+        pair(&mut gate, edge);
+        assert!(gate.pending.is_none());
+        assert_eq!(gate.counts.limited_sockets, 4);
+        let t = edge + Duration::from_secs(1);
+        pair(&mut gate, t);
+        assert!(gate.poll(t).is_none());
+        assert_eq!(gate.counts.decisions[2], Decision::GenerationRejected);
+        assert_eq!(gate.counts.checked, 5);
+    }
+
+    #[test]
+    fn new_pair_must_not_reuse_either_bind_even_after_another_generation() {
+        use super::super::voice::window::fixture;
+        let mut budget = Admission::default();
+        for ports in [[47001, 47002], [47003, 47004]] {
+            assert!(budget.admit(fixture(ports, 100), 110));
+        }
+        for ports in [[47001, 47002], [47002, 47005], [47000, 47004]] {
+            assert!(!budget.admit(fixture(ports, 100), 110));
+        }
+        assert!(budget.admit(fixture([47001, 47002], 111), 120));
+        assert!(!budget.admit(fixture([47006, 47007], 100), 30_000_000));
+    }
+
+    #[test]
+    fn generation_and_rolling_bounds_prevent_replay() {
         let now = Instant::now();
         let mut gate = Gate::fixture([47001, 47002]);
         pair(&mut gate, now);

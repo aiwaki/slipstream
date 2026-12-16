@@ -2445,6 +2445,98 @@ fn voice_start_expired_single_cannot_take_a_port_from_a_fresh_pair() -> io::Resu
 
 #[cfg(feature = "media-engine")]
 #[test]
+fn voice_start_repeated_fresh_pairs_follow_227_cadence_on_loopback() -> io::Result<()> {
+    use crate::{datagrams::Datagrams, media_engine::voice_start::Gate};
+    use std::net::UdpSocket;
+    // Whole-second offsets only. Simulated ownership, new client ports and a
+    // fixed synthetic peer. No real voice endpoint or client bytes are used.
+    let offsets = [
+        0, 12, 13, 16, 25, 34, 38, 46, 58, 74, 90, 107, 123, 139, 156, 172, 188, 205, 222, 239,
+        255, 272, 288,
+    ];
+    let start = Instant::now();
+    let mut stack = Stack::new(SOURCE);
+    let mut client = Client::new();
+    let mut relay = Datagrams::default();
+    relay.voice_start = Some(Gate::fixture([47000, 47001]));
+    let sink = UdpSocket::bind("127.0.0.1:0")?;
+    sink.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let (request, reply) = discovery_packets();
+    for (i, offset) in offsets.into_iter().enumerate() {
+        let t = start + Duration::from_secs(offset);
+        let port = 47000 + i as u16 * 2;
+        let ports = [port, port + 1];
+        relay.voice_start.as_mut().unwrap().prove(ports);
+        let handles = ports.map(|port| client.udp(port));
+        for handle in handles {
+            client
+                .sockets
+                .get_mut::<udp::Socket>(handle)
+                .send_slice(&request, peer)
+                .unwrap();
+        }
+        client.step(&mut stack);
+        relay.pump(&mut stack, t, |dst| {
+            assert_eq!(dst, peer);
+            let socket = UdpSocket::bind("127.0.0.1:0")?;
+            socket.connect(sink.local_addr()?)?;
+            socket.set_nonblocking(true)?;
+            Ok(socket)
+        })?;
+        let n = i + 1;
+        let stats = relay.voice_start.as_ref().unwrap().counts;
+        assert_eq!(
+            usize::from(stats.admitted),
+            2 * n,
+            "attempt {n} at +{offset}s"
+        );
+        assert_eq!(usize::from(stats.sent), 12 * n);
+        assert_eq!(usize::from(stats.prepared), n);
+        assert_eq!(stats.limited_sockets, 0);
+        let mut counts = std::collections::HashMap::new();
+        for _ in 0..14 {
+            let mut buf = [0xff; 128];
+            let (len, from) = sink.recv_from(&mut buf)?;
+            let index = counts.entry(from).or_insert(0);
+            if *index < 6 {
+                assert_eq!(&buf[..len], &[0; 64]);
+            } else {
+                assert_eq!(&buf[..len], &request);
+                sink.send_to(&reply, from)?;
+            }
+            *index += 1;
+        }
+        assert_eq!(counts.len(), 2);
+        assert!(counts.values().all(|count| *count == 7));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while relay.discovery.replies < 2 * n as u64 {
+            assert!(Instant::now() < deadline);
+            relay.pump(&mut stack, t + Duration::from_millis(10), |_| {
+                panic!("new socket")
+            })?;
+        }
+        client.step(&mut stack);
+        client.step(&mut stack);
+        for handle in handles {
+            let (got, info) = client
+                .sockets
+                .get_mut::<udp::Socket>(handle)
+                .recv()
+                .unwrap();
+            assert_eq!(info.endpoint, peer.into());
+            assert_eq!(got, reply);
+        }
+    }
+    assert_eq!(
+        (relay.sent, relay.dropped, relay.discovery.replies),
+        (46, 0, 46)
+    );
+    Ok(())
+}
+
+#[cfg(feature = "media-engine")]
+#[test]
 fn voice_start_is_once_per_matching_socket_and_preserves_client_bytes() -> io::Result<()> {
     use crate::{datagrams::Datagrams, media_engine::voice_start::Gate};
     use std::net::UdpSocket;

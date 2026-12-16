@@ -171,6 +171,34 @@ pub(super) fn voice_ready() -> io::Result<OwnedHandle> {
     ))
 }
 
+// The private trial's elevated console is not visible from a separate
+// SSH session. Publish only three sticky, best-effort progress indicators.
+// These never authorize traffic or control the owner. No addresses, file
+// writes or inbound commands. Name collisions cannot stop the data plane.
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+#[derive(Default)]
+pub(super) struct VoiceProgress([Option<OwnedHandle>; 3]);
+
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+impl VoiceProgress {
+    pub(super) fn observe(&mut self, counts: crate::media_engine::voice_start::Counts) {
+        let flags = [
+            ("CheckedFour", counts.checked >= 4),
+            ("PreparedFour", counts.prepared >= 4),
+            ("Limited", counts.limited_sockets > 0),
+        ];
+        for (marker, (label, reached)) in self.0.iter_mut().zip(flags) {
+            if reached && marker.is_none() {
+                let name = format!(
+                    r"Global\Slipstream-VoiceProgress-{}-{label}",
+                    std::process::id()
+                );
+                *marker = acquire(&name).ok();
+            }
+        }
+    }
+}
+
 #[cfg(not(test))]
 pub(super) struct Tun {
     api: Api,
@@ -540,6 +568,39 @@ mod tests {
             io::ErrorKind::AlreadyExists
         );
         drop(marker);
+        drop(acquire(&name).unwrap());
+    }
+
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    #[test]
+    fn voice_progress_is_optional_and_expires_with_owner() {
+        use crate::media_engine::voice_start::Counts;
+        let mut flags = VoiceProgress::default();
+        let name = format!(
+            r"Global\Slipstream-VoiceProgress-{}-CheckedFour",
+            std::process::id()
+        );
+        let mut counts = Counts {
+            checked: 3,
+            prepared: 3,
+            ..Default::default()
+        };
+        flags.observe(counts);
+        assert!(flags.0.iter().all(Option::is_none));
+        let occupied = acquire(&name).unwrap();
+        counts.checked = 4;
+        counts.limited_sockets = 1;
+        flags.observe(counts);
+        assert!(flags.0[0].is_none() && flags.0[1].is_none() && flags.0[2].is_some());
+        drop(occupied);
+        counts.prepared = 4;
+        flags.observe(counts);
+        assert!(flags.0.iter().all(Option::is_some));
+        assert_eq!(
+            acquire(&name).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        drop(flags);
         drop(acquire(&name).unwrap());
     }
 

@@ -672,11 +672,14 @@ async fn pump_packets(
     let mut reported_skips = udp.retry_skips;
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let mut previous_start = crate::media_engine::voice_start::Counts::default();
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let mut voice_progress = crate::wintun::VoiceProgress::default();
     let mut report_discovery = |udp: &Datagrams| {
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
         if let Some(start) = &udp.voice_start {
             let counts = start.counts;
             if counts != previous_start {
+                voice_progress.observe(counts);
                 let _ =
                     writeln!(
                     io::stdout(),
@@ -685,8 +688,10 @@ async fn pump_packets(
                 );
                 let _ = writeln!(
                     io::stdout(),
-                    "Discord voice pairs | {:?} | expired singles {}",
+                    "Discord voice pairs | last {:?} | prepared {} limited sockets {} expired singles {}",
                     counts.decisions,
+                    counts.prepared,
+                    counts.limited_sockets,
                     counts.expired_single
                 );
                 previous_start = counts;
