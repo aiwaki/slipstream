@@ -1,16 +1,26 @@
 # Decisions
 
 <a id="windows-desktop-session"></a>
-### 2026-12-16 — Own one Discord session from the private x64 tray
+### 2026-12-16 — Run either a system session or a paired Discord session from the private x64 tray
 
 Keep the 300 s voice trials unchanged. Add a separate, opt-in desktop
 session for the private Windows installer. Installation and login only
 provide a tray entry. Starting a session requires the user's command.
 The tray checks the adjacent binaries against SHA-256 values embedded at
 build time, holds the files and requests Windows elevation only for the
-system helper. Wait up to 60 s for its readiness before launching the
-regular-user proxy and signed Discord child. Preserve the 90 s limit
-to observe the paired client. A connected client has no wall-clock limit.
+system helper. Wait up to 60 s for its readiness.
+
+* **System** uses the ordinary public IPv4 routes and a process-scoped
+  `SystemReady` marker. It starts no Discord client and never arms voice.
+  IPv6 and more specific Windows routes stay outside this session.
+* **Discord** waits for `VoiceReady` before launching the regular-user
+  proxy and signed Discord child. Preserve the 90 s limit to observe the
+  paired client. Only this mode requires Discord to be closed first.
+
+Neither active session has a wall-clock limit. The markers prove route
+readiness only. Site delivery, audio and remote playback require direct
+checks. The installer requires the second revision of both the tray and
+system helper so an older helper cannot silently miss the new command.
 
 The [controller](../crates/slipstream-windows-adapter/src/bin/desktop/control.rs)
 creates a fresh stop event for every run. Each helper holds that event

@@ -799,7 +799,9 @@ async fn pump_packets(
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let mut paired: Option<Monitor> = None;
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    let mut voice_ready = None;
+    let mut routing_ready = None;
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let mut next_controller_check = check;
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let mut discord_attached = None;
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
@@ -819,6 +821,15 @@ async fn pump_packets(
     let (mut ring_waits, mut ring_drops) = (0u64, 0u64);
     while !done(stop) {
         let now = Instant::now();
+        // Stop either tray session promptly without doing a full route
+        // table read on every controller poll.
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        if gateway.controller.is_some() && now >= next_controller_check {
+            if !gateway.controller_active()? {
+                break;
+            }
+            next_controller_check = now + Duration::from_millis(100);
+        }
         if now >= check {
             base.unchanged(Some(tun.index()))?;
             #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
@@ -833,20 +844,30 @@ async fn pump_packets(
                 }
                 // Don't release the waiting launcher before the first
                 // route and monitor checks or while shutting down.
-                if voice_ready.is_none() {
+                if routing_ready.is_none() {
                     if gateway.controller.is_none() {
                         writeln!(io::stdout(), "Voice routing ready. Waiting up to 90 s for Discord. Voice trial ends after 300 s or on exit.")?;
                     }
                     if done(stop) || !gateway.controller_active()? {
                         break;
                     }
-                    voice_ready = Some(crate::wintun::voice_ready()?);
+                    routing_ready = Some(crate::wintun::voice_ready()?);
                 }
                 if gateway.controller.is_some()
                     && udp.voice_start.is_some()
                     && discord_attached.is_none()
                 {
                     discord_attached = Some(crate::wintun::discord_attached()?);
+                }
+            } else if gateway.controller.is_some() {
+                // The ordinary system route has no client to wait for.
+                // Keep readiness local to this pump, after all prefixes
+                // have been verified and only until teardown begins.
+                if done(stop) || !gateway.controller_active()? {
+                    break;
+                }
+                if routing_ready.is_none() {
+                    routing_ready = Some(crate::wintun::system_ready()?);
                 }
             } else if let Some(link) = gateway.desktop.as_ref().and_then(|d| d.link.as_ref()) {
                 link.check()?;
@@ -1226,7 +1247,11 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         if !owner.active()? {
             return Ok(());
         }
-        let _ = writeln!(io::stdout(), "SLIPSTREAM_DESKTOP_SYSTEM_V1");
+        if opts.mode.voice_start() {
+            let _ = writeln!(io::stdout(), "SLIPSTREAM_DESKTOP_SYSTEM_V1");
+        } else {
+            let _ = writeln!(io::stdout(), "SLIPSTREAM_DESKTOP_SYSTEM_V2");
+        }
     }
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     if (opts.mode.origin_trial() == crate::OriginTrial::Foreground || opts.mode.voice_start())
@@ -1477,7 +1502,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     let trial_seconds = opts.mode.system_trial_seconds();
     let general = opts.mode == Mode::Start || trial_seconds.is_some();
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    let general = general || (gateway.voice_start && gateway.controller.is_some());
+    let general = general || (opts.mode.desktop_key().is_some() && gateway.controller.is_some());
     if trial_peer.is_none() && !general {
         return Err(io::Error::other("Unscoped system diagnostic"));
     }

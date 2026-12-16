@@ -20,10 +20,11 @@ use windows_sys::{
 const CALLBACK: u32 = WM_APP + 1;
 const ICON: u32 = 1;
 const TIMER: usize = 1;
-const START: usize = 1;
+const START_DISCORD: usize = 1;
 const STOP: usize = 2;
 const LOGIN: usize = 3;
 const QUIT: usize = 4;
+const START_SYSTEM: usize = 5;
 const KEY_SELECT: u32 = NIN_SELECT | NINF_KEY;
 
 thread_local! {
@@ -205,25 +206,39 @@ impl Menu {
         Ok(())
     }
 
-    fn new(app: &App, login: Option<bool>) -> io::Result<Self> {
+    fn empty() -> io::Result<Self> {
         // SAFETY: no parameters; the handle is scoped to one menu.
         let raw = unsafe { CreatePopupMenu() };
         if raw.is_null() {
             return Err(io::Error::last_os_error());
         }
-        let menu = Self(raw);
+        Ok(Self(raw))
+    }
+
+    fn session(&self, can_start: bool, can_stop: bool, has_discord: bool) -> io::Result<()> {
         let enabled = |yes| if yes { MF_STRING } else { MF_GRAYED };
+        self.add(
+            START_SYSTEM,
+            enabled(can_start),
+            "Включить &системный режим (IPv4 на всём ПК)",
+        )?;
+        self.add(
+            START_DISCORD,
+            enabled(can_start),
+            "&Запустить Discord и включить системный режим",
+        )?;
+        self.add(STOP, enabled(can_stop), "&Остановить Slipstream")?;
+        if has_discord {
+            self.add(0, MF_GRAYED, "После остановки перезапусти Discord")?;
+        }
+        Ok(())
+    }
+
+    fn new(app: &App, login: Option<bool>) -> io::Result<Self> {
+        let menu = Self::empty()?;
         menu.add(0, MF_GRAYED, &format!("Slipstream — {}", app.status()))?;
         menu.add(0, MF_SEPARATOR, "")?;
-        menu.add(
-            START,
-            enabled(app.can_start()),
-            "&Запустить Discord со Slipstream",
-        )?;
-        menu.add(STOP, enabled(app.can_stop()), "&Остановить Slipstream")?;
-        if !app.idle() {
-            menu.add(0, MF_GRAYED, "После остановки перезапусти Discord")?;
-        }
+        menu.session(app.can_start(), app.can_stop(), app.has_discord())?;
         menu.add(0, MF_SEPARATOR, "")?;
         let flags = match login {
             Some(true) => MF_CHECKED,
@@ -345,7 +360,8 @@ pub(super) fn run(mut app: App) -> io::Result<()> {
                     // SAFETY: restore keyboard focus after menu cancellation.
                     unsafe { Shell_NotifyIconW(NIM_SETFOCUS, &tray.0) };
                 }
-                START if app.can_start() => error = app.start().err(),
+                START_SYSTEM if app.can_start() => error = app.start_system().err(),
+                START_DISCORD if app.can_start() => error = app.start().err(),
                 STOP if app.can_stop() => app.stop(),
                 LOGIN => {
                     if let Some(old) = login {
@@ -380,9 +396,20 @@ mod tests {
             // changing startup settings or launching any processes.
             unsafe {
                 let menu = popup.0;
-                assert_eq!(GetMenuItemCount(menu), 7);
+                assert_eq!(GetMenuItemCount(menu), 8);
+                assert_eq!(GetMenuItemID(menu, 2), START_SYSTEM as u32);
+                assert_eq!(GetMenuItemID(menu, 3), START_DISCORD as u32);
                 for (id, label, enabled) in [
-                    (START, "&Запустить Discord со Slipstream", true),
+                    (
+                        START_SYSTEM,
+                        "Включить &системный режим (IPv4 на всём ПК)",
+                        true,
+                    ),
+                    (
+                        START_DISCORD,
+                        "&Запустить Discord и включить системный режим",
+                        true,
+                    ),
                     (STOP, "&Остановить Slipstream", false),
                     (
                         LOGIN,
@@ -406,10 +433,47 @@ mod tests {
                     assert_eq!(state & disabled == 0, enabled);
                     assert_eq!(state & MF_CHECKED != 0, id == LOGIN && login == Some(true));
                 }
-                for index in [1, 4] {
+                for index in [1, 5] {
                     assert_ne!(GetMenuState(menu, index, MF_BYPOSITION) & MF_SEPARATOR, 0);
                 }
                 assert_ne!(GetMenuState(menu, 0, MF_BYPOSITION) & disabled, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_active_session_disables_both_starts_and_only_hints_for_discord() {
+        for discord in [false, true] {
+            for can_stop in [true, false] {
+                let menu = Menu::empty().unwrap();
+                menu.session(false, can_stop, discord).unwrap();
+                // SAFETY: inspect the native popup before it is destroyed on this thread.
+                unsafe {
+                    for id in [START_SYSTEM, START_DISCORD, STOP] {
+                        let state = GetMenuState(menu.0, id as u32, MF_BYCOMMAND);
+                        assert_ne!(state, u32::MAX);
+                        assert_eq!(
+                            state & (MF_DISABLED | MF_GRAYED) == 0,
+                            id == STOP && can_stop
+                        );
+                    }
+                    assert_eq!(GetMenuItemCount(menu.0), if discord { 4 } else { 3 });
+                    if discord {
+                        let mut buf = [0; 128];
+                        let n = GetMenuStringW(
+                            menu.0,
+                            3,
+                            buf.as_mut_ptr(),
+                            buf.len() as i32,
+                            MF_BYPOSITION,
+                        );
+                        assert!(n > 0);
+                        assert_eq!(
+                            String::from_utf16_lossy(&buf[..n as usize]),
+                            "После остановки перезапусти Discord"
+                        );
+                    }
+                }
             }
         }
     }

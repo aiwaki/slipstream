@@ -160,6 +160,15 @@ fn acquire(name: &str) -> io::Result<OwnedHandle> {
     Ok(handle)
 }
 
+// The general desktop route never releases a waiting Discord launcher.
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+pub(super) fn system_ready() -> io::Result<OwnedHandle> {
+    acquire(&format!(
+        r"Local\Slipstream-SystemReady-{}",
+        std::process::id()
+    ))
+}
+
 // A short-lived readiness notification only. Neither this object nor its
 // name grants permission to use a socket. The foreground monitor still
 // verifies the paired launcher, signed Discord image and process lifetime.
@@ -576,6 +585,19 @@ mod tests {
         // Make sure this target can also query the actual OS.
         check_architecture(&Mode::CheckDiscordMedia).unwrap();
     }
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    #[test]
+    fn desktop_system_ready_is_scoped_to_the_owner_and_its_lifetime() {
+        let name = format!(r"Local\Slipstream-SystemReady-{}", std::process::id());
+        let ready = system_ready().unwrap();
+        assert_eq!(
+            acquire(&name).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        drop(ready);
+        drop(acquire(&name).unwrap());
+    }
+
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     #[test]
     fn voice_ready_is_per_process_and_released_on_exit() {

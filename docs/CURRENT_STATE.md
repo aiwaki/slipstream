@@ -2,15 +2,18 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-**231, private Desktop x64.** [Installer and paired session](DECISIONS.md#windows-desktop-session).
-Built the native tray and per-user setup locally. On the physical PC the
-seven native tests, read-only package check and missing-helper rejection
-passed over SSH. No interactive tray or routing change in that check.
-Local receipts in `engine-native/continuity/desktop231` include
-`native-tray.log`, `package.log` and `packaging-test.log`. Next verify the
-hosted installation cycle, then the actual installed tray in the user's
-session, UAC, startup, operation beyond 300 s and cleanup. The SSH
-profile differs from the interactive profile. No public release.
+**232, private Desktop x64.** [Two tray modes](DECISIONS.md#windows-desktop-session).
+Public IPv4 can now run independently of the paired Discord launcher.
+On the physical PC, nine native tray tests and five system tests passed,
+including marker lifetimes, cancellation, package checks and refusal with a
+missing helper. No interactive tray or routing change in those tests.
+Receipts in `engine-native/continuity/desktop232` include `native-tray.log`,
+`native-system.log` and `package.log`. Six local packaging tests passed.
+[Hosted 231](https://github.com/aiwaki/slipstream/actions/runs/49863649644)
+passed install, busy refusal, reinstall and cleanup on a disposable runner.
+Next check the 232 workflow and actual installed tray in the user's session,
+UAC, public sites, operation beyond 300 s, cleanup and Discord cold starts.
+The SSH profile differs from the interactive profile. No public release.
 
 [Discord screen share on the physical PC](ROUTING_RESEARCH.md#x64-share-dec16)
 reached RTC_CONNECTED for about 20 s between the measured 229 and 230

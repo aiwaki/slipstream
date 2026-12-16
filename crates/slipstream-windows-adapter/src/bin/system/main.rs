@@ -168,6 +168,8 @@ enum Mode {
     ))]
     TrialDiscordVoiceStart,
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    DesktopSystem(lease::Key),
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     DesktopDiscordSystem(lease::Key),
     Trial,
     Start,
@@ -210,14 +212,17 @@ impl Mode {
     #[cfg(target_arch = "x86_64")]
     fn desktop_key(&self) -> Option<lease::Key> {
         match self {
-            Self::DesktopDiscordSystem(key) => Some(*key),
+            Self::DesktopSystem(key) | Self::DesktopDiscordSystem(key) => Some(*key),
             _ => None,
         }
     }
 
     #[cfg(target_arch = "x86_64")]
     fn voice_start(&self) -> bool {
-        *self == Self::TrialDiscordVoiceStart || self.desktop_key().is_some()
+        matches!(
+            self,
+            Self::TrialDiscordVoiceStart | Self::DesktopDiscordSystem(_)
+        )
     }
 
     pub(crate) fn discord_session(&self) -> bool {
@@ -395,12 +400,18 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
         ))]
         Some(Some("--trial-discord-voice-start")) => Mode::TrialDiscordVoiceStart,
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-        Some(Some("--desktop-discord-system")) => Mode::DesktopDiscordSystem(
-            args.next()
+        Some(Some(flag @ ("--desktop-system" | "--desktop-discord-system"))) => {
+            let key = args
+                .next()
                 .as_deref()
                 .and_then(lease::Key::parse)
-                .ok_or_else(usage)?,
-        ),
+                .ok_or_else(usage)?;
+            if flag == "--desktop-system" {
+                Mode::DesktopSystem(key)
+            } else {
+                Mode::DesktopDiscordSystem(key)
+            }
+        }
         Some(Some("--start")) => Mode::Start,
         _ => return Err(usage()),
     };
@@ -453,38 +464,59 @@ fn preflight_distinguishes_native_x64_from_emulation() {
 }
 
 #[cfg(test)]
-#[test]
-fn desktop_discord_requires_a_single_controller_lease_and_no_other_options() {
+fn check_desktop_launch(flag: &str) {
     let parse = |s: &str| options(s.split_whitespace().map(Into::into));
-    let launch = "--desktop-discord-system 1234-0123456789abcdef0123456789abcdef";
+    let launch = format!("{flag} 1234-0123456789abcdef0123456789abcdef");
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     {
-        let desktop = parse(launch).unwrap();
+        let desktop = parse(&launch).unwrap();
+        let key = desktop.mode.desktop_key().unwrap();
         assert!(desktop.geph.is_none());
-        assert!(desktop.mode.desktop_key().is_some());
-        assert!(desktop.mode.voice_start());
-        assert!(desktop.mode.system_trial_seconds().is_none());
         assert!(!desktop.mode.discord_session());
         assert!(desktop.mode.desktop_sites().is_none());
-        assert!(Mode::TrialDiscordVoiceStart.voice_start());
-        assert!(Mode::TrialDiscordVoiceStart.desktop_key().is_none());
-        assert!(!Mode::Start.voice_start());
-        assert!(!Mode::TrialSystemVoice.voice_start());
+        assert!(desktop.mode.system_trial_seconds().is_none());
+        assert_eq!(desktop.mode.origin_trial(), Mode::Start.origin_trial());
+        if flag == "--desktop-system" {
+            assert_eq!(desktop.mode, Mode::DesktopSystem(key));
+            assert!(!desktop.mode.voice_start());
+        } else {
+            assert_eq!(desktop.mode, Mode::DesktopDiscordSystem(key));
+            assert!(desktop.mode.voice_start());
+        }
     }
     #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
-    assert!(parse(launch).is_err());
-    assert!(parse("--desktop-discord-system").is_err());
-    assert!(parse("--desktop-discord-system 1234").is_err());
-    assert!(parse("--desktop-discord-system --start").is_err());
+    assert!(parse(&launch).is_err());
+    assert!(parse(flag).is_err());
+    assert!(parse(&format!("{flag} 1234")).is_err());
+    assert!(parse(&format!("{flag} --start")).is_err());
     for extra in [
         "--start",
         "--trial 90",
         "--trial-discord-voice-start",
         "--geph-exe C:\\test.exe --geph-socks-port 8080",
-        launch,
+        "--desktop-system 1234-0123456789abcdef0123456789abcdef",
+        "--desktop-discord-system 1234-0123456789abcdef0123456789abcdef",
     ] {
         assert!(parse(&format!("{launch} {extra}")).is_err());
         assert!(parse(&format!("{extra} {launch}")).is_err());
+    }
+}
+
+#[test]
+fn desktop_system_requires_a_lease_and_never_arms_discord() {
+    check_desktop_launch("--desktop-system");
+}
+
+#[test]
+fn desktop_discord_requires_a_single_controller_lease_and_no_other_options() {
+    check_desktop_launch("--desktop-discord-system");
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    {
+        assert!(Mode::TrialDiscordVoiceStart.voice_start());
+        assert!(Mode::TrialDiscordVoiceStart.desktop_key().is_none());
+        assert!(!Mode::Start.voice_start());
+        assert!(Mode::Start.desktop_key().is_none());
+        assert!(!Mode::TrialSystemVoice.voice_start());
     }
 }
 

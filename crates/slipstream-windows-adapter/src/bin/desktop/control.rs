@@ -3,7 +3,7 @@
 //! or executable path from another process.
 use super::{
     directories, lease, processes,
-    session::{Phase, Step},
+    session::{Mode, Phase, Step},
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -185,7 +185,7 @@ pub(super) fn check() -> io::Result<()> {
     stop.signal();
     if first.active()? || second.active()? || lease::Monitor::open(id)?.active()? {
         return Err(io::Error::other(
-            "SLIPSTREAM_DESKTOP_X64_V1 stop check failed",
+            "SLIPSTREAM_DESKTOP_X64_V2 stop check failed",
         ));
     }
     Ok(())
@@ -197,9 +197,9 @@ struct Owner {
 }
 
 impl Owner {
-    fn launch(dir: &Path, key: &str) -> io::Result<Self> {
+    fn launch(dir: &Path, key: &str, mode: Mode) -> io::Result<Self> {
         let path = wide(dir.join(SYSTEM).as_os_str());
-        let params = wide(OsStr::new(&format!("--desktop-discord-system {key}")));
+        let params = wide(OsStr::new(&format!("{} {key}", mode.argument())));
         let folder = wide(dir.as_os_str());
         let mut request = SHELLEXECUTEINFOW {
             cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -226,7 +226,7 @@ impl Owner {
         }
         if success == 0 {
             return Err(if error.raw_os_error() == Some(ERROR_CANCELLED as i32) {
-                io::Error::other("Windows отменила запуск. Discord не запущен.")
+                io::Error::other("Windows отменила запуск системного режима.")
             } else {
                 error
             });
@@ -281,20 +281,21 @@ impl Owner {
 }
 
 fn supervise(
+    mode: Mode,
     bundle: &Bundle,
     owner: &Owner,
     client: &mut Option<Child>,
     stop: &Stop,
     tx: &Sender<&'static str>,
 ) -> io::Result<()> {
-    let mut phase = Phase::WaitingForRoutes;
+    let mut phase = Phase::WaitingForRoutes(mode);
     let mut since = Instant::now();
     loop {
-        let routes = owner.marker("VoiceReady")?;
+        let routes = owner.marker(mode.ready_marker())?;
         let marker = match phase {
-            Phase::WaitingForRoutes => routes,
+            Phase::WaitingForRoutes(_) => routes,
             Phase::WaitingForDiscord => owner.marker("DiscordAttached")?,
-            Phase::Attached => false,
+            Phase::Attached(_) => false,
         };
         let client_alive = match client {
             None => false,
@@ -303,7 +304,7 @@ fn supervise(
         match phase.step(
             since.elapsed(),
             stop.cancelled(),
-            !owner.ended()? && (phase == Phase::WaitingForRoutes || routes),
+            !owner.ended()? && (matches!(phase, Phase::WaitingForRoutes(_)) || routes),
             client_alive,
             marker,
         ) {
@@ -322,8 +323,11 @@ fn supervise(
                 let _ = tx.send("Запускается Discord");
             }
             Step::Attached => {
-                phase = Phase::Attached;
-                let _ = tx.send("Discord запущен, системный режим включён");
+                phase = Phase::Attached(mode);
+                let _ = tx.send(match mode {
+                    Mode::System => "Системный режим включён (IPv4)",
+                    Mode::Discord => "Discord запущен, системный режим включён",
+                });
             }
             Step::Wait => {}
             Step::Stop => return Ok(()),
@@ -333,7 +337,7 @@ fn supervise(
     }
 }
 
-fn worker(stop: Arc<Stop>, tx: Sender<&'static str>) -> io::Result<()> {
+fn worker(mode: Mode, stop: Arc<Stop>, tx: Sender<&'static str>) -> io::Result<()> {
     struct CancelOnDrop(Arc<Stop>);
     impl Drop for CancelOnDrop {
         fn drop(&mut self) {
@@ -348,7 +352,7 @@ fn worker(stop: Arc<Stop>, tx: Sender<&'static str>) -> io::Result<()> {
         other |= processes::named(p, CLIENT) || processes::named(p, SYSTEM);
     })
     .ok_or_else(|| io::Error::other("Не удалось проверить запущенные приложения."))?;
-    if discord {
+    if mode == Mode::Discord && discord {
         return Err(io::Error::other(
             "Выйди из Discord через значок в трее и запусти его из меню Slipstream.",
         ));
@@ -362,9 +366,9 @@ fn worker(stop: Arc<Stop>, tx: Sender<&'static str>) -> io::Result<()> {
     if stop.cancelled() {
         return Ok(());
     }
-    let owner = Owner::launch(&bundle.dir, &stop.key)?;
+    let owner = Owner::launch(&bundle.dir, &stop.key, mode)?;
     let mut client = None;
-    let outcome = supervise(&bundle, &owner, &mut client, &stop, &tx);
+    let outcome = supervise(mode, &bundle, &owner, &mut client, &stop, &tx);
     let _ = tx.send(STOPPING);
     stop.signal();
     let cleanup = owner.finish();
@@ -379,6 +383,7 @@ fn worker(stop: Arc<Stop>, tx: Sender<&'static str>) -> io::Result<()> {
 }
 
 struct Running {
+    mode: Mode,
     stop: Arc<Stop>,
     job: JoinHandle<io::Result<()>>,
     changes: Receiver<&'static str>,
@@ -399,6 +404,17 @@ pub(super) struct App {
 
 impl App {
     pub(super) fn start(&mut self) -> io::Result<()> {
+        self.start_mode(Mode::Discord)
+    }
+    pub(super) fn start_system(&mut self) -> io::Result<()> {
+        self.start_mode(Mode::System)
+    }
+    pub(super) fn has_discord(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|r| r.mode == Mode::Discord)
+    }
+    fn start_mode(&mut self, mode: Mode) -> io::Result<()> {
         if !self.idle() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
@@ -408,8 +424,9 @@ impl App {
         let cancel = Arc::clone(&stop);
         let job = thread::Builder::new()
             .name("desktop-session".into())
-            .spawn(move || worker(cancel, tx))?;
+            .spawn(move || worker(mode, cancel, tx))?;
         self.running = Some(Running {
+            mode,
             stop,
             job,
             changes,

@@ -65,6 +65,26 @@ class DesktopTests(unittest.TestCase):
                     self.assertFalse(any(self.out.iterdir()))
             path.write_bytes(self.files[name])
 
+    def test_rejects_discord_only_components_even_with_matching_pins(self):
+        # The preview still launches Discord. Only the system owner and tray
+        # gained the independent IPv4 mode.
+        self.assertIn(b"SLIPSTREAM_DESKTOP_CLIENT_V1", self.files[desktop.PREVIEW])
+        for name, marker in ((desktop.SYSTEM, b"SLIPSTREAM_DESKTOP_SYSTEM_V2"),
+                             (desktop.TRAY, b"SLIPSTREAM_DESKTOP_X64_V2")):
+            with self.subTest(name=name):
+                current = self.files[name]
+                self.assertIn(marker, current)
+                stale = current.replace(marker, marker[:-1] + b"1")
+                (self.source / name).write_bytes(stale)
+                if name == desktop.SYSTEM:
+                    pinned = self.files[desktop.TRAY].replace(
+                        system_tests.sha(current).encode("ascii"), system_tests.sha(stale).encode("ascii"))
+                    (self.source / desktop.TRAY).write_bytes(pinned)
+                with self.assertRaisesRegex(ValueError, "private x64 desktop build"):
+                    desktop.stage_files(self.source, self.archive, self.stage)
+                (self.source / name).write_bytes(current)
+                (self.source / desktop.TRAY).write_bytes(self.files[desktop.TRAY])
+
     def test_both_sha256_pins_must_match(self):
         for name in (desktop.SYSTEM, desktop.PREVIEW):
             with self.subTest(name=name):
