@@ -1,5 +1,16 @@
 # Decisions
 
+### 2026-12-16 — Retain an outstanding reply across one Windows UDP port change
+
+[222](ROUTING_RESEARCH.md#x64-voice-222) keeps the original connected
+socket receive-only for up to two seconds after the existing eligible
+retry. The active socket has priority. Only a valid delayed reply to
+the outstanding request from the original peer may restore the old mapping.
+Use that socket for subsequent traffic because the returned address refers
+to it. Retire the candidate on inbound traffic on the active socket,
+outbound traffic other than the same initial request, expiry or teardown.
+One candidate per flow, no extra sends, replay, destination or route change.
+
 ### 2026-12-16 — Compare the complete Discord Discovery request on retry
 
 [Physical evidence](ROUTING_RESEARCH.md#x64-voice-219) supersedes the

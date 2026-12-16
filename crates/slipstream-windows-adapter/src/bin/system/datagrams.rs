@@ -19,6 +19,8 @@ const BURST: usize = 8;
 const PENDING: usize = 16;
 
 const RETRY_AFTER: Duration = Duration::from_millis(750);
+// One grace period per silent flow, never extended by another retry.
+const LATE_REPLY_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Discovery {
@@ -27,11 +29,19 @@ pub(super) struct Discovery {
     pub(super) replies: u64,
     pub(super) queued: u64,
     pub(super) rebound: u64,
+    pub(super) restored: u64,
     // Complete inbound datagrams on a socket still waiting for a match.
     pub(super) unmatched: u64,
 }
 
+struct Previous {
+    socket: UdpSocket,
+    discovery: Exchange,
+    replaced: Instant,
+}
+
 struct Flow {
+    previous: Option<Previous>,
     socket: UdpSocket,
     last: Instant,
     pending: VecDeque<Vec<u8>>,
@@ -85,9 +95,48 @@ impl Flow {
         if !self.receive_queue_empty() {
             return false;
         }
-        self.socket = next;
-        self.discovery = Exchange::default();
+        self.previous = Some(Previous {
+            socket: std::mem::replace(&mut self.socket, next),
+            discovery: std::mem::take(&mut self.discovery),
+            replaced: now,
+        });
         true
+    }
+
+    // The reply advertises the mapping of the socket it arrived on.
+    // Prefer the active socket. Restore the original only for a matching
+    // delayed reply to the same outstanding exchange, never for media.
+    fn receive(
+        &mut self,
+        buf: &mut [u8],
+        now: Instant,
+        budget: &mut usize,
+        counters: &mut Discovery,
+    ) -> io::Result<usize> {
+        match self.socket.recv(buf) {
+            Err(e) if e.kind() == ErrorKind::WouldBlock && *budget > 0 => {
+                let Some(old) = &mut self.previous else {
+                    return Err(e);
+                };
+                *budget -= 1;
+                let n = old.socket.recv(buf)?;
+                if !old.discovery.matches(&buf[..n], now) {
+                    counters.unmatched = counters.unmatched.saturating_add(1);
+                    return Err(e);
+                }
+                std::mem::swap(&mut self.socket, &mut old.socket);
+                std::mem::swap(&mut self.discovery, &mut old.discovery);
+                self.previous = None;
+                counters.restored = counters.restored.saturating_add(1);
+                Ok(n)
+            }
+            result => {
+                if result.is_ok() {
+                    self.previous = None;
+                }
+                result
+            }
+        }
     }
 }
 
@@ -112,6 +161,12 @@ impl Datagrams {
         mut open: impl FnMut(SocketAddrV4) -> io::Result<UdpSocket>,
     ) -> io::Result<()> {
         self.flows.retain(|_, flow| {
+            if flow.previous.as_mut().is_some_and(|old| {
+                now.saturating_duration_since(old.replaced) >= LATE_REPLY_GRACE
+                    || old.discovery.expire(now)
+            }) {
+                flow.previous = None;
+            }
             if flow.discovery.expire(now) {
                 flow.may_rebind = false;
             }
@@ -142,6 +197,7 @@ impl Datagrams {
                     };
                     self.rotation.order.push_back(pair);
                     e.insert(Flow {
+                        previous: None,
                         socket,
                         last: now,
                         pending: VecDeque::new(),
@@ -150,6 +206,12 @@ impl Datagrams {
                     })
                 }
             };
+            // Even a mixed packet discarded by the queue ends the grace period.
+            if flow.previous.as_ref().is_some_and(|old| {
+                old.discovery.pending().map(|(key, _)| key) != initial_request(&data)
+            }) {
+                flow.previous = None;
+            }
             // A valid retry is byte-identical to the initial request. A
             // different packet behind it rules out a silent mapping, even
             // if this packet won't fit. Check before sending the first one.
@@ -195,14 +257,17 @@ impl Datagrams {
                 }
                 flow.pending.pop_front();
             }
-            for _ in 0..BURST {
+            // Each visit has at least BURST operations left. A check of
+            // the previous socket also consumes one of those operations.
+            let stop_at = *budget - BURST;
+            while *budget > stop_at {
                 *budget -= 1;
                 // Leave the datagram on its native socket until this shared
                 // port can enqueue a complete reply. Other ports still run.
                 if stack.udp_reply_backpressured(pair.0, pair.1) {
                     break;
                 }
-                match flow.socket.recv(&mut buf) {
+                match flow.receive(&mut buf, now, budget, &mut self.discovery) {
                     Ok(n) if n <= UDP_PAYLOAD => {
                         flow.may_rebind = false;
                         let data = &buf[..n];
@@ -236,6 +301,7 @@ impl Datagrams {
                         // As with Ok(_) above, this mapping has received traffic.
                         #[cfg(windows)]
                         if e.raw_os_error() == Some(WSAEMSGSIZE) {
+                            flow.previous = None;
                             flow.may_rebind = false;
                         }
                         self.dropped = self.dropped.saturating_add(1);

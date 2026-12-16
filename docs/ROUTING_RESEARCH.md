@@ -128,6 +128,24 @@ Flowseal, скрипты службы и тестов. Это статическ
 содержит локальную привязку. Для решения нужны согласованные наблюдения
 о владельце и потоке.
 
+<a id="x64-voice-222"></a>
+## Windows · Late reply after a client retry, December 16
+
+**222.** The two queue checks in 220 cover arrivals during socket creation.
+They cannot cover a reply to the first port after the retry has reached
+the peer. `red222-late.log` reproduced loss in that interval on loopback.
+The relay now keeps the old connected socket for a short [grace
+period](DECISIONS.md). `restored` counts valid delayed responses that
+selected the original mapping. `unmatched` also includes rejected late
+datagrams on that socket. They cannot select a mapping.
+
+`unit222.log` passed 234 portable tests. `voice222test.log` passed 37 on
+the physical PC. The peer sent the reply only to the first port after
+receiving the retry from the second. The client received it once and
+continued on the original port. An ID mismatch and an arrival at the
+deadline both left the second mapping intact. Both x64 configurations
+passed Clippy. These tests do not establish that the real server replied.
+
 <a id="x64-voice-221"></a>
 ## Windows · Distinguish an unmatched datagram from silence, December 16
 

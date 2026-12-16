@@ -146,13 +146,20 @@ impl Exchange {
             .is_some()
     }
 
+    pub(super) fn matches(&self, data: &[u8], now: Instant) -> bool {
+        self.pending.is_some_and(|(key, sent)| {
+            now >= sent
+                && now.duration_since(sent) < DISCOVERY_WINDOW
+                && discovery_reply(data) == Some(key.ssrc)
+        })
+    }
+
     pub(super) fn reply(&mut self, data: &[u8], now: Instant) -> bool {
-        if self.expire(now) {
+        if self.expire(now) || !self.matches(data, now) {
             return false;
         }
-        self.pending
-            .take_if(|(key, sent)| now >= *sent && discovery_reply(data) == Some(key.ssrc))
-            .is_some()
+        self.pending = None;
+        true
     }
 }
 

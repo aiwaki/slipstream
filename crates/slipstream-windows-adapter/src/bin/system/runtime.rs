@@ -672,13 +672,14 @@ async fn pump_packets(
         if d != reported {
             let _ = writeln!(
                 io::stdout(),
-                "Discord IP discovery | requests {} sent {} replies {} queued {} rebound {} unmatched {}",
+                "Discord IP discovery | requests {} sent {} replies {} queued {} rebound {} unmatched {} restored {}",
                 d.requests,
                 d.sent,
                 d.replies,
                 d.queued,
                 d.rebound,
-                d.unmatched
+                d.unmatched,
+                d.restored
             );
             reported = d;
         }

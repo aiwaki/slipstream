@@ -28,6 +28,7 @@ system relay. A zero in one mode says nothing about the other.
 | System relay counter | Interpretation |
 |---|---|
 | `sent` and `rebound` | The local socket accepted a send or the relay changed source port. Neither confirms a response. |
+| `restored` (from kit 222) | A delayed matching reply selected the original port. Verify `queued` and the client result separately. |
 | `unmatched` (after kit 220) | A complete datagram arrived on a socket awaiting Discovery, but did not match. Check the reply format and timing. |
 | `replies` and `queued` | A reply matched the pending request, then the local stack accepted it. If the second count is lower, investigate delivery inside the relay. |
 

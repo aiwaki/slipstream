@@ -2,21 +2,18 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[222, late Discovery reply](ROUTING_RESEARCH.md#x64-voice-222).
+Reproduced a dropped reply to the previous port and fixed it on loopback.
+234 portable and 37 physical x64 tests passed. Next compare the physical
+Wi-Fi and Wintun counters during the same user-initiated retry, including
+the old and new ports. Confirm cleanup. No live result for 222 yet.
+
 [220, physical Windows x64 Discord call](ROUTING_RESEARCH.md#x64-voice-220)
-failed before audio. The [219 observer](ROUTING_RESEARCH.md#x64-voice-219)
-found a nonzero request port. Fixed the missed retry in `a567c32dd`.
-In the 90 s **system** trial the relay sent 24 Discovery datagrams,
+failed before audio. The 90 s system trial sent 24 Discovery datagrams,
 rebound four times and matched zero replies. Discord reported four
 timeouts across one destination change. Original IPv4 routes and settings
-verified. After tray exit both kit processes and Discord were gone.
-The foreground media scope alone leaves voice on its existing route.
-
-[221, receive accounting](ROUTING_RESEARCH.md#x64-voice-221) adds `unmatched`
-and rejects a zero-ID match. 232 portable and 33 targeted physical x64
-tests passed. Only test binaries ran after 220. No new live call.
-Next distinguish packets arriving at the uplink from those received by
-the relay on the same attempt. Do not retry 220 unchanged or promote
-port replacement as a fix. Audio and streams remain unverified.
+verified. [221](ROUTING_RESEARCH.md#x64-voice-221) added `unmatched`.
+Port replacement alone did not establish audio or a stream.
 
 [215–217, simultaneous Discord UDP counts](ROUTING_RESEARCH.md#x64-voice-217).
 Physical x64, [206 kit](ROUTING_RESEARCH.md#x64-voice-206) active without

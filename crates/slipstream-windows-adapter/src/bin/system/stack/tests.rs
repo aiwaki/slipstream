@@ -1423,7 +1423,8 @@ fn voice_retry_on_shared_peer_preserves_receive_only_stream() -> io::Result<()> 
             replies: 1,
             queued: 1,
             rebound: 1,
-            unmatched: 0
+            unmatched: 0,
+            restored: 0
         }
     );
     Ok(())
@@ -1513,7 +1514,8 @@ fn discord_discovery_same_ssrc_rebinds_only_the_silent_socket() -> io::Result<()
             replies: 2,
             queued: 2,
             rebound: 1,
-            unmatched: 0
+            unmatched: 0,
+            restored: 0
         }
     );
     Ok(())
@@ -1685,7 +1687,8 @@ fn discord_discovery_distinguishes_open_failure_expiry_and_failed_queue() {
             replies: 1,
             queued: 0,
             rebound: 0,
-            unmatched: 0
+            unmatched: 0,
+            restored: 0
         }
     );
     assert_eq!(relay.dropped, 3);
@@ -1772,9 +1775,106 @@ fn discord_discovery_reply_arriving_during_rebind_returns_once_to_client() -> io
             replies: 1,
             queued: 1,
             rebound: 0,
-            unmatched: 0
+            unmatched: 0,
+            restored: 0
         }
     );
+    assert_eq!((relay.sent, relay.received, relay.dropped), (3, 1, 0));
+    Ok(())
+}
+
+#[test]
+fn discord_discovery_late_reply_after_rebind_restores_the_answering_port() -> io::Result<()> {
+    check_late_discovery(10, false, 0)
+}
+
+#[test]
+fn discord_discovery_expired_or_mismatched_old_reply_cannot_reclaim_the_port() -> io::Result<()> {
+    check_late_discovery(2000, false, 1)?;
+    check_late_discovery(10, true, 1)
+}
+
+fn check_late_discovery(delay: u64, wrong_id: bool, winner: usize) -> io::Result<()> {
+    use super::super::datagrams::Datagrams;
+    use std::net::UdpSocket;
+
+    let mut stack = Stack::new(SOURCE);
+    let mut client = Client::new();
+    let mut relay = Datagrams::default();
+    let sender = client.udp(33008);
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let (mut request, reply) = discovery_packets();
+    request[72..].copy_from_slice(&53031u16.to_be_bytes());
+    let remote = UdpSocket::bind("127.0.0.1:0")?;
+    remote.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut endpoints = Vec::new();
+    let mut buf = [0; 75];
+    for at in [0, 1000] {
+        client.time = at;
+        client
+            .sockets
+            .get_mut::<udp::Socket>(sender)
+            .send_slice(&request, peer)
+            .unwrap();
+        client.step(&mut stack);
+        let now = stack.last_tick;
+        relay.pump(&mut stack, now, |destination| {
+            assert_eq!(destination, peer);
+            let socket = UdpSocket::bind("127.0.0.1:0")?;
+            socket.connect(remote.local_addr()?)?;
+            socket.set_nonblocking(true)?;
+            Ok(socket)
+        })?;
+        let (size, from) = remote.recv_from(&mut buf)?;
+        assert_eq!(&buf[..size], request);
+        endpoints.push(from);
+    }
+    assert_ne!(endpoints[0], endpoints[1]);
+    assert_eq!(relay.discovery.rebound, 1);
+
+    // A reply after the retry has already reached the remote host.
+    let mut late = reply;
+    late[7] ^= u8::from(wrong_id);
+    remote.send_to(&late, endpoints[0])?;
+    let now = stack.last_tick + Duration::from_millis(delay);
+    if winner == 1 {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            relay.pump(&mut stack, now, |_| panic!("unexpected new mapping"))?;
+            assert_eq!(relay.received, 0);
+            if !wrong_id || relay.discovery.unmatched != 0 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "wrong ID was not observed");
+            std::thread::yield_now();
+        }
+        remote.send_to(&reply, endpoints[1])?;
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while relay.received == 0 {
+        assert!(Instant::now() < deadline, "lost late Discovery reply");
+        relay.pump(&mut stack, now, |_| panic!("unexpected new mapping"))?;
+        std::thread::yield_now();
+    }
+    client.time = 1000 + delay;
+    client.step(&mut stack);
+    client.step(&mut stack);
+    let socket = client.sockets.get_mut::<udp::Socket>(sender);
+    let (payload, metadata) = socket.recv().unwrap();
+    assert_eq!(payload, reply);
+    assert_eq!(metadata.endpoint, peer.into());
+    assert!(!socket.can_recv());
+    assert_eq!((relay.discovery.replies, relay.discovery.queued), (1, 1));
+
+    assert_eq!(relay.discovery.restored, u64::from(winner == 0));
+    // Keep using the socket whose mapping was delivered.
+    socket.send_slice(b"media", peer).unwrap();
+    client.step(&mut stack);
+    let now = stack.last_tick;
+    relay.pump(&mut stack, now, |_| panic!("unexpected new mapping"))?;
+    let (size, from) = remote.recv_from(&mut buf)?;
+    assert_eq!(&buf[..size], b"media");
+    assert_eq!(from, endpoints[winner]);
     assert_eq!((relay.sent, relay.received, relay.dropped), (3, 1, 0));
     Ok(())
 }
@@ -1846,7 +1946,8 @@ fn oversized_udp_reply_keeps_the_discovery_port_without_forwarding_a_prefix() ->
             replies: 1,
             queued: 1,
             rebound: 0,
-            unmatched: 0
+            unmatched: 0,
+            restored: 0
         }
     );
     Ok(())
