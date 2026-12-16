@@ -2,32 +2,33 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[Physical 143](ROUTING_RESEARCH.md#x64-discord-143), system `a783f8cd8`,
-x64 without zapret or Geph. Two fresh Edge profiles passed 29/29 each,
-27 native media downloads and both catalogs verified. Private build only.
-Discord CONNECTED at 06:43:52, CLOSED ten seconds later without READY.
-One gateway write stalled with 139 bytes outstanding and 139 additional
-bytes retransmitted. No partial record, reset or peer change. No proof
-of recovery. Only 117 logged READY in 18 selected two-gallery sessions.
-Use the [dated event filter](ROUTING_RESEARCH.md#x64-gateway-dates)
-without sorting events sharing a timestamp.
+[Physical 145](ROUTING_RESEARCH.md#x64-discord-145), private x64
+system `a783f8cd8`, no zapret or Geph. Timed preflight to fit two
+natural Discord opens inside 90 s. CONNECTED twice for six seconds
+each. One noninitial gateway write, two partial-record deadlines,
+no READY. On the larger timeout, 22,774 bytes arrived and all were
+delivered, 1,424 into the next record, queue empty. No evidence of
+unread data. Both cold profiles passed 29/29 each. Verified 27 native
+media downloads and both catalogs. Same media results in [143](ROUTING_RESEARCH.md#x64-discord-143),
+which instead hit a confirmed 139-byte upload stall.
 
-Failed exit verification. Both IP bindings, routes and addresses gone
-by +95.763 s. Link down but still listed after owner exit. Observer
-expired at +283.390 s. Fresh IP Helper check clear at 06:47:56.
-No residual files, adapter or network settings changes in final checks.
-[CI 4ab25f9d6](https://github.com/aiwaki/slipstream/actions/runs/49695038506)
-passed 118 browser, 25 relay, 200 system tests, date filter and both
-driver exit paths. [140](ROUTING_RESEARCH.md#x64-discord-140) did
-not exercise the acknowledgment timeout. 143 did, with no cancellation.
+Exit verification failed. Bindings, routes and addresses gone by
++95.844 s. Link still down and listed after owner exit, confirmed in
+another process at +256 s. Observer timed out at +283.492 s. Fresh
+IP Helper check clear at 07:03:05. No test residue or settings changes.
+The installed build still lacks the private media path.
 
 [144, physical loopback](ROUTING_RESEARCH.md#x64-gateway-144).
-Two x64 tests passed. Synthetic TCP samples reproduced a single
-139-byte stall, then a new connection used the next mode and received
-a reply on the same listener. Separate histories intact. No proof of
-a real desktop retry. Keep the installed app and deadlines unchanged.
-Next, check how many real windows contained a second client open
-after a failure. Chat rendering, calls and streams remain unverified.
+Two x64 tests passed including a fresh connection after a simulated
+acknowledgment timeout. [CI 6d824dce6](https://github.com/aiwaki/slipstream/actions/runs/49696775508)
+passed 343 tests, date checks and both driver exits.
+In the [18 prior sessions](ROUTING_RESEARCH.md#x64-desktop-reopens)
+only two contained CONNECTED after CLOSED. 145 verified a live mode
+change without recovering the client. Do not repeat the unchanged
+trial or extend timeouts. Next isolate the gateway transfer independently
+of the working media delivery and verify adapter release within bounds.
+In-chat rendering, calls and streams remain unverified. Leave account
+prompts to the user.
 
 [Physical 126 and 128](ROUTING_RESEARCH.md#x64-link-126) measured
 82.6 s and 131.55 s from loss of IPv4 state to link disappearance.

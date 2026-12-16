@@ -335,6 +335,74 @@ loopback. Removed the temporary executable and directory. No driver or
 live routing. The other ten reopen cases also passed on macOS. See
 `continuity/gateway144test.log`, `loop144.log` and `clippy144.log`.
 
+[CI for 6d824dce6](https://github.com/aiwaki/slipstream/actions/runs/49696775508)
+passed 118 browser tests, 25 session tests including the extended
+reopen case, and 200 system tests. The date filter and normal and forced
+driver removal also passed. Local log in `continuity/ci144.log`.
+
+<a id="x64-desktop-reopens"></a>
+**Opportunity for a second client connection.** Matched the 18
+two-gallery runs through [143](#x64-discord-143) with local desktop
+events bounded by first and last positive adapter samples. Each run
+verified one public gateway control. Transitions use renderer order.
+The two sources do not associate individual sockets with log events.
+
+| Total gateway opens including the control | Runs | Noninitial fixed writes per run | Runs with CONNECTED after CLOSED | Runs with READY or RESUMED |
+|---|---|---|---|---|
+| 2 | 15 | 0 | 0 | 0 |
+| 3 | 1 | 1 | 0 | 0 |
+| 4 | 2 | 2 | 2 | 1 |
+
+In 117 and 128 the first CLOSED occurred 5 s and 16 s after the first
+positive adapter sample. The next events were CONNECTED 65 s and
+61 s later. In 14 other intervals with a CLOSED, 20–50 s remained
+until the last positive adapter sample. The next recorded event was
+another CLOSED after 90–91 s, outside those intervals. A CLOSED event
+does not give the start time of a failed connection. The other two
+intervals contained no CLOSED. These selected runs cannot establish a
+fixed client schedule. Restarting the private owner discards the
+previous session's learning. See `continuity/reopens144.csv` and
+`interval144.csv`.
+
+<a id="x64-discord-145"></a>
+**145, December 16, two natural Discord opens in one physical x64 session.**
+Same private system and Browser Preview binaries as [143](#x64-discord-143).
+No zapret or Geph. Following [the interval comparison](#x64-desktop-reopens),
+waited for a series of CLOSED events 90 s apart, then started preflight
+30 s after the last one, at 06:58:02. No Discord restart, generated
+retry, longer routing window or change to client settings. No active
+TCP connections to the four address sets on the initial check.
+
+| Observation | Outcome |
+|---|---|
+| Installed Discord | CONNECTED 06:58:34, CLOSED 06:58:40, CONNECTED 06:59:41, CLOSED 06:59:47. No READY or RESUMED. Three samples of Discord TLS via the adapter in each interval |
+| Gateway | Three connections including one public control. Two outer opens, two fixed failures and one noninitial write. Two partial-record deadlines. No read resets, confirmed upload stalls, cancellations or address changes |
+| Largest expired relay | 22,774 bytes received by Windows, read by the relay and delivered. 21,350 bytes in complete records. At the deadline the receive queue was empty with 0 unacknowledged and 0 retransmitted bytes |
+| Two cold profiles | 29/29 decoded at each check, starting at +7.831 and +40.008 s. Each used 14 local system connections |
+| Native checks | 27 media transfers verified including the 471,047-byte Wave APNG from both origins. Two catalogs decoded to 136,481 bytes each. Five fresh proofs per origin |
+| Overall | Failed. 60 local connections, 0 Geph and 2 relay errors. The changed mode did not restore desktop readiness |
+
+The largest failure stopped 1,424 bytes into the next record. The
+relay had no buffered tail to forward. The counters cannot locate
+a loss beyond the socket or map the larger reply to one of the two
+client events. The separate CLOSED at 07:01:17 was outside routing.
+No chat, terms interaction, call or stream. The prior 18-run comparison
+excludes this deliberately timed observation.
+
+Both bindings, all addresses and routes gone at +95.844 s. The original
+down row was visible after owner exit at +245.968 s. A fresh IP Helper
+process at 07:02:35, 256 s into observation, confirmed a matching alias
+while the original observer was still alive. Observer timed out at
++283.492 s (code 14). Fresh check at 07:03:05 found no matching alias.
+Do not infer a deletion time or count this as a clean exit within bounds.
+All nine files matched before removal. Final checks found no trial
+profiles, adapter, address, route, driver staging, process or folder.
+The route, DNS and proxy digest matched the initial value.
+
+Local receipts in `continuity/` include `phase145.log`, `compare-origins145.log`,
+`presence145.log`, `gateway145.log`, `concurrent-after-owner145.log`,
+`fresh-at-end145.log`, `cleanup-origins145.log` and `post145.log`.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 
