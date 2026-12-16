@@ -2,11 +2,20 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[182, delivered kit on physical x64](ROUTING_RESEARCH.md#x64-desktop-182).
+No gallery clients. Discord READY at 12:25:56. Real UI showed icons,
+avatars and the mandatory terms update again. No consent or chat action.
+CDN 51,888 bytes, Mirror 0. Two unclassified outer ECH resets. Exit 1.
+Original routes verified. First post-exit snapshot still saw the down
+link. No conflict at 12:29:51. All 13 hashes and network settings
+matched. Wait for the user's decision on the notice before the next
+desktop trial. Do not retry on the same screen.
+
 [180–181, private kit](ROUTING_RESEARCH.md#x64-desktop-180).
 Physical x64 `Downloads\Slipstream-Discord\Discord-90s.cmd` uses
 `79b870b9f`. [CI](https://github.com/aiwaki/slipstream/actions/runs/49742423772)
 passed. All 13 hashes matched. Idle check clean and staging removed.
-No installer change. No repeat of the unchanged network trial.
+No installer change.
 
 SetupAPI recorded 13 successful device removals in 17–36 ms, including
 cases with a down interface at 150 s. Relay, Wintun and route checks
@@ -21,7 +30,7 @@ passed. [Ordinary Edge on 174](ROUTING_RESEARCH.md#x64-desktop-174)
 passed Mirror 13/13, CDN 0/16. Do not retry unchanged sessions.
 
 Next verify first and repeat in-chat image and sticker rendering once
-the user has addressed the legal notice seen in 172. Then verify calls
+the user has addressed the legal notice seen in 172 and 182. Then verify calls
 and streams. The two-flow UDP test in 177 covers simulated timing only.
 
 [161–163, updater](ROUTING_RESEARCH.md#x64-updater-163).

@@ -984,6 +984,37 @@ Verified all 13 files and the idle check, unchanged settings and
 removal of staging. Trial duration and route selection are unchanged. No additional network session or update to the installed
 app. See `continuity/{archive181,delivery181}.log`.
 
+<a id="x64-desktop-182"></a>
+**182, December 16, installed Discord and the delivered launcher.**
+The existing desktop client was on its loading screen. Ran the verified
+`Discord-90s.cmd` from 181 once on physical x64 via SSH with no zapret,
+Geph routing, browser, catalog or other gallery client. The application
+reconnected itself. No manual restart or reload. The only change to
+launcher interaction was redirecting stdin to NUL for the final pause.
+
+- At 12:25:54 Discord logged CONNECTED, then READY at 12:25:56.
+  Windows App showed the friends view with avatars and server icons.
+  The mandatory terms and policies update covered the client. No action
+  on the notice. This did not establish the source of cached images.
+- The owner saw one login and one gateway handoff, with 214,772 and
+  36,470 bytes respectively. No recorded upstream failure on those
+  handoffs. Six of eight TCP flows were classified as Discord. The
+  other two carried different outer names with ECH and reset before
+  replies. No hidden name attribution.
+- CDN 51,888 bytes, Mirror 0. Neither met the 471,047-byte traffic
+  threshold. No in-channel image or sticker check, voice or video.
+  The last sample with Discord TLS through the trial was 12:27:07.
+- The summary independently reported failed relay checks, unconfirmed
+  Wintun cleanup and verified original IPv4 routes. A down link with
+  unchanged byte counters was still visible at 150 seconds. No trial
+  address or route remained. The command preserved exit 1. Its fresh
+  process still saw a link. The separate read-only check at 12:29:51
+  found no link, trial address or driver conflict, 14 seconds after
+  the launcher exited by the PC clock. No exact removal time inferred.
+  Settings and all 13 files matched. No further session on this screen.
+
+See `continuity/{cold182,gateway182,presence182,fresh182}.log`.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 
