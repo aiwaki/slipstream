@@ -1,5 +1,14 @@
 # Decisions
 
+### 2026-12-16 — Give the private system voice check time to reconnect
+
+The explicit `--trial-system-voice` switch in the private x64 media
+build uses the ordinary system IPv4 trial with a fixed 300-second
+deadline. The user must initiate the check. No Geph, new routes beyond
+the normal trial scope, extra packets, timer extensions or automatic
+restart. The regular `--trial 90`, `--start` and the public build are
+unchanged. An expired test is not evidence that the peer was silent.
+
 ### 2026-12-16 — Retain an outstanding reply across one Windows UDP port change
 
 [222](ROUTING_RESEARCH.md#x64-voice-222) keeps the original connected

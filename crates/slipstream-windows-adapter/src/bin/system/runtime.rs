@@ -1308,7 +1308,8 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         (base, None)
     };
     // A diagnostic must never fall through into normal system routing.
-    if trial_peer.is_none() && !matches!(opts.mode, Mode::Start | Mode::Trial) {
+    let trial_seconds = opts.mode.system_trial_seconds();
+    if trial_peer.is_none() && opts.mode != Mode::Start && trial_seconds.is_none() {
         return Err(io::Error::other("Unscoped system diagnostic"));
     }
     // SAFETY: static handler, installed once for this foreground process.
@@ -1384,7 +1385,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     let mut measurements = None;
     let (result, cleanup) = match open {
         Ok(mut tun) => {
-            let stop = (opts.mode == Mode::Trial).then(|| Instant::now() + Duration::from_secs(90));
+            let stop = trial_seconds.map(|seconds| Instant::now() + Duration::from_secs(seconds));
             let run = async {
                 base.before_routes(tun.index())?;
                 if let Some(peer) = trial_peer {

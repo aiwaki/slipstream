@@ -154,8 +154,30 @@ enum Mode {
     ))]
     TrialDiscordSession(OriginTrial),
     TrialDiscordMedia,
+    #[cfg(all(
+        feature = "media-engine",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    TrialSystemVoice,
     Trial,
     Start,
+}
+
+#[cfg(any(windows, test))]
+impl Mode {
+    // Only explicit system trials can install the bounded general IPv4 routes.
+    // Time for the client to reconnect must not consume the whole call test.
+    fn system_trial_seconds(&self) -> Option<u64> {
+        match self {
+            Self::Trial => Some(90),
+            #[cfg(all(
+                feature = "media-engine",
+                any(test, all(windows, target_arch = "x86_64"))
+            ))]
+            Self::TrialSystemVoice => Some(300),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(all(
@@ -339,6 +361,11 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
         Some(Some("--trial")) if args.next().as_deref() == Some(std::ffi::OsStr::new("90")) => {
             Mode::Trial
         }
+        #[cfg(all(
+            feature = "media-engine",
+            any(test, all(windows, target_arch = "x86_64"))
+        ))]
+        Some(Some("--trial-system-voice")) => Mode::TrialSystemVoice,
         Some(Some("--start")) => Mode::Start,
         _ => return Err(usage()),
     };
@@ -444,6 +471,21 @@ fn no_implicit_activation_or_unbounded_trial() {
     }
     let trial = parse("--trial 90").unwrap();
     assert_eq!(trial.mode, Mode::Trial);
+    assert_eq!(trial.mode.system_trial_seconds(), Some(90));
+    assert_eq!(Mode::Start.system_trial_seconds(), None);
+    assert_eq!(Mode::TrialDiscordMedia.system_trial_seconds(), None);
+    #[cfg(feature = "media-engine")]
+    {
+        let voice = parse("--trial-system-voice").unwrap();
+        assert_eq!(voice.mode.system_trial_seconds(), Some(300));
+        assert!(voice.mode.desktop_sites().is_none());
+        assert!(!voice.mode.discord_session());
+        assert!(voice.geph.is_none());
+    }
+    #[cfg(not(feature = "media-engine"))]
+    assert!(parse("--trial-system-voice").is_err());
+    assert!(parse("--trial-system-voice 600").is_err());
+    assert!(parse("--trial-system-voice --geph-exe /local --geph-socks-port 8080").is_err());
     assert!(trial.geph.is_none());
     for flag in [
         "--compare-discord-engine",

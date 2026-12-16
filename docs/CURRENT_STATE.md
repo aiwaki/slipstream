@@ -4,9 +4,13 @@
 
 [222, late Discovery reply](ROUTING_RESEARCH.md#x64-voice-222).
 Reproduced a dropped reply to the previous port and fixed it on loopback.
-234 portable and 37 physical x64 tests passed. Next compare the physical
-Wi-Fi and Wintun counters during the same user-initiated retry, including
-the old and new ports. Confirm cleanup. No live result for 222 yet.
+234 portable and 37 physical x64 tests passed. Private `519b2b433`
+matched 17 files. The first six Discovery sends in `trial222.log` came
+after the monitor timed out. The next attempts occurred outside the
+90-second system trial. No physical receive verdict. All three adapter
+and route teardowns verified, settings matched. [223](DECISIONS.md)
+gives the explicit private system check five minutes. Next check both
+interfaces during the same voice attempt, then verify cleanup.
 
 [220, physical Windows x64 Discord call](ROUTING_RESEARCH.md#x64-voice-220)
 failed before audio. The 90 s system trial sent 24 Discovery datagrams,
