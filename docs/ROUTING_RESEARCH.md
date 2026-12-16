@@ -937,6 +937,18 @@ check on the success path. Removed the fixtures. Network settings and
 all 13 existing kit hashes matched before and after.
 See `continuity/{system177test,system178test,snapshot178}.log`.
 
+**179, private kit on the physical PC.** [Windows CI](https://github.com/aiwaki/slipstream/actions/runs/49739458283)
+passed for `f09f9a2a3`. Archive SHA-256
+`429a36de03759bacabbb6e1fb80425c18a6719cfb7698a30926b4f707ab2bb07`,
+system executable SHA-256
+`22ff2b57dab8822ef8a145455abb8e8544d55fb192ab741e401600e182452a6e`.
+Replaced the 175 kit in `Downloads\Slipstream-Discord` after checking
+the previous files. All 13 files matched after delivery. Kept the
+prior archive locally and removed staging. Ran the delivered idle
+check without activating the adapter. No conflicts detected. The
+settings digest was unchanged. No new desktop trial or installer change.
+See `continuity/{archive179,delivery179}.log`.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 

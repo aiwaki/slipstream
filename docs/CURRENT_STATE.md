@@ -2,32 +2,24 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[177–178](ROUTING_RESEARCH.md#x64-desktop-178). Physical x64 loopback
-passed with concurrent voice retry and receive-only traffic. Private
-launcher preserves failure on a clean post-exit snapshot. Both branches
-tested with simulated trial results. [CI for 00ebbc884](https://github.com/aiwaki/slipstream/actions/runs/49737933704)
-passed.
+[179, private kit](ROUTING_RESEARCH.md#x64-desktop-178).
+Physical x64 `Downloads\Slipstream-Discord\Discord-90s.cmd` uses
+`f09f9a2a3`. [CI](https://github.com/aiwaki/slipstream/actions/runs/49739458283)
+passed. All 13 hashes matched, staging removed. The read-only post-exit
+check passed on the delivered kit. It preserves the original verdict.
+No installer change. No new live session on 179.
 
-[176, private comparison](ROUTING_RESEARCH.md#x64-desktop-176).
-Two Browser Preview galleries passed 58/58, both catalogs passed,
-Discord READY. Two unmatched connections reset. Down link at 150 s
-despite targeted polling. Fresh post-exit check clean. Exit 1.
-Keep the ordinary Edge and desktop results separate. Do not retry
-unchanged sessions. No installer change.
+[176](ROUTING_RESEARCH.md#x64-desktop-176). No zapret or Geph path.
+Discord READY. Native gallery 17/17, Browser Preview 58/58, both
+catalogs passed. Two unmatched connections reset. Down link at 150 s
+without routes or address. Exit 1. Fresh post-exit check clean.
+[CI for 00ebbc884](https://github.com/aiwaki/slipstream/actions/runs/49737933704)
+passed. [Ordinary Edge on 174](ROUTING_RESEARCH.md#x64-desktop-174)
+passed Mirror 13/13, CDN 0/16. Do not retry unchanged sessions.
 
-[172–175, private Discord desktop](ROUTING_RESEARCH.md#x64-desktop-174).
-Physical Windows x64, no zapret or Geph route. 60 tests passed.
-READY three times, client window and a mandatory legal notice observed.
-174 delivered login and gateway replies, native 17/17 and four complete
-animations. Ordinary Edge passed Mirror 13/13, CDN 0/16. Nine unmatched
-outer ECH resets. Exit 1, Wintun still listed a down row without address
-or routes at 150 s. Settings matched after exit. Temporary kit removed.
-
-175 replaced only the private kit in `Downloads\Slipstream-Discord` with
-`135a39c12`. All 13 hashes matched, staging removed. [CI](https://github.com/aiwaki/slipstream/actions/runs/49735715595)
-passed. Not a permanent installation. Keep ordinary Edge open as a
-separate problem. Verify chat media on first open and reopen once
-past the notice, then calls and streams.
+Next verify first and repeat in-chat image and sticker rendering once
+the user has addressed the legal notice seen in 172. Then verify calls
+and streams. The two-flow UDP test in 177 covers simulated timing only.
 
 [161–163, updater](ROUTING_RESEARCH.md#x64-updater-163).
 Private x64 trial only. The desktop started after four failed manifest
