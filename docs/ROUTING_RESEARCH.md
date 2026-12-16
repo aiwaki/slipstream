@@ -403,6 +403,56 @@ Local receipts in `continuity/` include `phase145.log`, `compare-origins145.log`
 `presence145.log`, `gateway145.log`, `concurrent-after-owner145.log`,
 `fresh-at-end145.log`, `cleanup-origins145.log` and `post145.log`.
 
+<a id="x64-discord-146"></a>
+**146, December 16, two opens with the second close at shutdown.**
+Physical Windows x64, no zapret or Geph. Experimental system
+`0a0d52bfcbdb1aa28dd1de8be47daf84422c65ee984f8367482761c07bb3e905`.
+After [145](#x64-discord-145) the next outer gateway open kept the
+initial pause while changing record length. No added connection.
+The client logged CONNECTED 07:11:18, CLOSED 07:11:33, CONNECTED
+07:12:35, CLOSED 07:12:37. No READY. The relay reported 139 bytes
+still outstanding with another 139 retransmitted, one fixed failure
+and one changed write. The second connection overlapped shutdown.
+At cancellation 2,689 bytes had arrived in complete records, with
+progress 1,551 ms before the sample. This trial cannot settle whether
+the new write can sustain a connection. Both galleries, both catalogs
+and 27 native downloads passed. 60 local connections, one error.
+
+Releasing the owned Wintun library immediately after closing its handles
+did not allow the down link to disappear within the same 150 s bound.
+Addresses and routes were gone at +97.233 s. At +247.337 s the owner
+was gone. At +259 s a separate process still saw the alias. The observer
+expired at +283.363 s, followed by a clear independent check at 07:15:46.
+Removed the early-unload experiment. The final route, DNS and proxy
+digest matched and all temporary processes, profiles and files were gone.
+See `continuity/compare-origins146.log`, `gateway146.log`, `presence146.log`,
+`concurrent-after-owner146.log`, `fresh-at-end146.log` and `post146.log`.
+
+<a id="x64-gallery-147"></a>
+**147, independent image sources, December 16.** A synthetic DOM with
+two identical blob references or a missing thumbnail replaced by
+a duplicate could previously pass. The verifier now checks each
+requested source, including the two distinct Wave URLs, per-origin
+blob IDs, load and dimensions. Before verification the shared script
+requires the final APNG response URL to equal the requested URL.
+Both origins serve the same file digest. A redirect to the other
+server could previously count twice. There is no evidence that the
+old successful checks had actually followed such a redirect.
+
+Browser Preview SHA-256
+`b8d625ea49803ef8230be6663ffca94a4793d9214c273f0fb491374f9b967f86`,
+existing private system `a783f8cd8`, same physical PC and connection.
+At 07:16:03 the ten current answers were idle. With no address pins,
+zapret or Geph, two separate cold profiles six seconds apart each
+decoded all 29 images including both 25-frame Wave animations. All
+28 connections local, no relay errors. The two-origin 26 s owner
+confirmed adapter removal and original routes. Independent alias
+checks clear before and after. All nine files verified before removal,
+settings unchanged. The separate desktop gateway was outside this test.
+See `continuity/red147.log`, `green147.log`, `url147.log`,
+`compare-origins147.log`, `fresh-before147.log`, `fresh-at-end147.log`,
+`cleanup-origins147.log` and `post147.log`.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 

@@ -116,7 +116,10 @@ pub(super) async fn write_flight(
             .ok_or(io::ErrorKind::InvalidData)?;
         writer.write_all(part).await?;
         remaining = rest;
-        sleep(gap).await;
+        // A pre-fragmented ClientHello can end at the second record.
+        if !remaining.is_empty() {
+            sleep(gap).await;
+        }
     }
     writer.write_all(remaining).await
 }
@@ -255,6 +258,34 @@ mod tests {
             Some(header)
         );
         assert_eq!(reader, tail);
+    }
+
+    #[tokio::test]
+    async fn two_record_hello_waits_only_between_writes() {
+        let wire = [22, 3, 1, 0, 2, 1, 0, 22, 3, 3, 0, 3, 0, 1, 0];
+        for cap in [16, 64] {
+            let flight = first_record(&mut &wire[..], "discord.com", cap)
+                .await
+                .unwrap()
+                .unwrap();
+            let (mut writer, mut reader) = tokio::io::duplex(wire.len());
+            let mut seen = Vec::new();
+            // A full-flight buffer cannot block the writer. Poll it first so
+            // the reader sees only what was queued before a pacing delay.
+            tokio::select! {
+                biased;
+                result = write_flight(&mut writer, &flight, cap, false) => result.unwrap(),
+                _ = async {
+                    while seen.len() < wire.len() {
+                        seen.push(reader.read_u8().await.unwrap());
+                    }
+                } => panic!("cap {cap} waited after the last record"),
+            }
+            assert_eq!(seen, &wire[..HEADER + 2]);
+            writer.shutdown().await.unwrap();
+            reader.read_to_end(&mut seen).await.unwrap();
+            assert_eq!(seen, wire);
+        }
     }
 
     #[tokio::test]

@@ -2,33 +2,24 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[Physical 145](ROUTING_RESEARCH.md#x64-discord-145), private x64
-system `a783f8cd8`, no zapret or Geph. Timed preflight to fit two
-natural Discord opens inside 90 s. CONNECTED twice for six seconds
-each. One noninitial gateway write, two partial-record deadlines,
-no READY. On the larger timeout, 22,774 bytes arrived and all were
-delivered, 1,424 into the next record, queue empty. No evidence of
-unread data. Both cold profiles passed 29/29 each. Verified 27 native
-media downloads and both catalogs. Same media results in [143](ROUTING_RESEARCH.md#x64-discord-143),
-which instead hit a confirmed 139-byte upload stall.
+[147, stricter gallery](ROUTING_RESEARCH.md#x64-gallery-147), private
+x64 on the physical PC. Browser `b8d625ea4`, system `a783f8cd8`.
+Two cold profiles passed 58/58 with distinct sources and four verified
+animations. 28 local connections, no Geph or zapret, clean adapter
+and restored routes. No evidence of in-chat rendering.
 
-Exit verification failed. Bindings, routes and addresses gone by
-+95.844 s. Link still down and listed after owner exit, confirmed in
-another process at +256 s. Observer timed out at +283.492 s. Fresh
-IP Helper check clear at 07:03:05. No test residue or settings changes.
-The installed build still lacks the private media path.
+[146, gateway](ROUTING_RESEARCH.md#x64-discord-146) recorded 139 bytes
+outstanding after retransmission. Shutdown interrupted a second open.
+Early library release failed to improve adapter removal. Reverted.
+[145](ROUTING_RESEARCH.md#x64-discord-145) had two partial reads,
+not enough to identify the failing mode. Keep the selected framing cap
+with the largest socket sample. See [144](ROUTING_RESEARCH.md#x64-gateway-144)
+for the prior reconnect test and CI.
 
-[144, physical loopback](ROUTING_RESEARCH.md#x64-gateway-144).
-Two x64 tests passed including a fresh connection after a simulated
-acknowledgment timeout. [CI 6d824dce6](https://github.com/aiwaki/slipstream/actions/runs/49696775508)
-passed 343 tests, date checks and both driver exits.
-In the [18 prior sessions](ROUTING_RESEARCH.md#x64-desktop-reopens)
-only two contained CONNECTED after CLOSED. 145 verified a live mode
-change without recovering the client. Do not repeat the unchanged
-trial or extend timeouts. Next isolate the gateway transfer independently
-of the working media delivery and verify adapter release within bounds.
-In-chat rendering, calls and streams remain unverified. Leave account
-prompts to the user.
+148 uses the stricter browser, private system `f91fe6604` and no
+extra link watcher. Two client opens, no READY. Await cleanup.
+Keep the installed client, prompts and accounts unchanged. No ordinary
+activation, voice or stream qualification from the private test.
 
 [Physical 126 and 128](ROUTING_RESEARCH.md#x64-link-126) measured
 82.6 s and 131.55 s from loss of IPv4 state to link disappearance.

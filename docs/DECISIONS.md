@@ -90,8 +90,10 @@ have stopped and the socket must still be open. Use the same Windows
 TCP counters and queued-byte count as the media diagnostic. Do not
 peek or record addresses or payload. Keep one line for the largest
 affected transfer, including the number of bytes delivered by that
-relay. Compare the socket counters with bytes returned by successful
-reads, even when a client accepts only part of a block. Report the
+relay. Record the selected framing cap on the same line. It identifies a
+mode, not a process or an actual TCP segment size. Compare the socket
+counters with bytes returned by successful reads, even when a client
+accepts only part of a block. Report the
 sample at the end of the trial, outside persistent stats.
 A failed query yields an error code. The sample cannot affect routing,
 deadlines, retries or the trial verdict.
@@ -187,6 +189,13 @@ replaces only the optional Edge control. Never combine with
 cold galleries, all five native pairs per host and both catalog checks.
 Add all client connections to the minimum expected from the system owner.
 Retain the same freshness checks, deadline and overall failure rules.
+
+For the [two-origin Browser Preview proof](ROUTING_RESEARCH.md#x64-gallery-147)
+require every avatar and thumbnail URL in its expected slot. Check the
+requested APNG URL per site and require two independent nonempty blob
+URLs. The script shared by both Edge checks compares the final response
+URL to the requested APNG URL before counting a hash or decoding frames.
+Do not print the URLs or other dynamic DOM values in failure summaries.
 
 <a id="windows-cold-session-edge"></a>
 ### 2026-12-16 — Render public media across the session refresh on Windows

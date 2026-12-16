@@ -662,6 +662,12 @@ function observePack(png, pack) {
 async function verifyPack(png, pack, proof) {
     proof.proof = "http-" + png.status + "-bytes-" + png.responseText.length;
     if (png.status !== 200 || png.responseText.length !== 471047) return;
+    // The APNG is byte-identical on both origins. A final response from
+    // another URL cannot establish delivery from the requested endpoint.
+    if (png.responseURL !== pack.dataset.src) {
+        proof.proof = "unexpected-source";
+        return;
+    }
     const bytes = Uint8Array.from(png.responseText, c => c.charCodeAt(0));
     const end = [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130];
     if (end.every((byte, i) => byte === bytes[bytes.length - end.length + i])) {

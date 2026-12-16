@@ -1281,8 +1281,9 @@ impl Session {
                     stats.gateway_socket = Some((
                         bytes,
                         format!(
-                            "Discord gateway delivered {bytes} {} read={read}",
-                            sample.report("at_gap")
+                            "Discord gateway delivered {bytes} {} cap={} read={read}",
+                            sample.report("at_gap"),
+                            cap.unwrap_or_default()
                         ),
                     ));
                 }

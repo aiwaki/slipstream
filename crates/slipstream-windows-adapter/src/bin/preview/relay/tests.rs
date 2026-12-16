@@ -2281,7 +2281,7 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
                 assert!(gap);
                 assert!(line.starts_with(&format!("Discord gateway delivered {bytes} TCP at_gap ")));
                 assert!(line.contains(" queued=0 "));
-                assert!(line.ends_with(&format!(" read={bytes}")));
+                assert!(line.ends_with(&format!(" cap=5 read={bytes}")));
                 assert!(!line.contains("127.0.0.1"));
                 assert!(!line.contains("peek"));
             }

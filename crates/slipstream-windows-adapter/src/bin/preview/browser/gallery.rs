@@ -3,6 +3,11 @@
 use std::fmt::Write;
 use std::io::{self, Read};
 
+const SITES: [(&str, &str, usize); 2] = [
+    ("CDN", "cdn.discordapp.com", 3),
+    ("Mirror", "media.discordapp.net", 0),
+];
+
 // A truncated DOM must never pass, even with a valid-looking prefix.
 const MAX_DOM: u64 = 1024 * 1024;
 
@@ -63,10 +68,7 @@ pub(super) fn page() -> String {
     let thumbnails = super::sticker_page();
     let thumbnails = thumbnails.strip_prefix("data:text/html,<body>").unwrap();
     let mut html = "<!doctype html><body>".to_owned();
-    for (name, host, avatars) in [
-        ("CDN", "cdn.discordapp.com", 3),
-        ("Mirror", "media.discordapp.net", 0),
-    ] {
+    for (name, host, avatars) in SITES {
         write!(html, "<section id='{name}' data-proof='pending'>").unwrap();
         for n in 0..avatars {
             write!(html, "<img src='https://{host}/embed/avatars/{n}.png' onload='this.alt=this.naturalWidth+&quot;x&quot;+this.naturalHeight'>").unwrap();
@@ -95,7 +97,8 @@ pub(crate) fn verified(html: &str) -> bool {
     if count(sections, "<section ") != 2 || count(sections, "<img ") != 29 {
         return false;
     }
-    for (name, avatars) in [("CDN", 3), ("Mirror", 0)] {
+    let mut previous_blob = None;
+    for (name, host, avatars) in SITES {
         let marker = format!(r#"<section id="{name}" "#);
         let Some((head, tail)) = sections
             .split_once(&marker)
@@ -125,16 +128,33 @@ pub(crate) fn verified(html: &str) -> bool {
                 return false;
             };
             let expected = if i < avatars {
-                r#" alt="256x256""#
-            } else if i < avatars + 12 {
-                r#" alt="160x160""#
-            } else {
-                if !src.starts_with("blob:") || !tag.contains(r#" data-transfer="load""#) {
+                if src != format!("https://{host}/embed/avatars/{i}.png") {
                     return false;
                 }
+                r#" alt="256x256""#
+            } else if let Some(id) = super::THUMBNAILS.get(i - avatars) {
+                if src != format!("https://{host}/stickers/{id}.webp?size=160") {
+                    return false;
+                }
+                r#" alt="160x160""#
+            } else {
+                // Both servers serve the same bytes. Require independent
+                // transfers even when the two frame proofs match.
+                if !src
+                    .strip_prefix("blob:")
+                    .is_some_and(|id| !id.trim().is_empty())
+                    || previous_blob == Some(src)
+                    || !tag.contains(&format!(
+                        r#" data-src="https://{host}/stickers/781291131828699156.png""#
+                    ))
+                    || !tag.contains(r#" data-transfer="load""#)
+                {
+                    return false;
+                }
+                previous_blob = Some(src);
                 r#" alt="320x320""#
             };
-            if src.is_empty() || !tag.contains(expected) {
+            if !tag.contains(expected) {
                 return false;
             }
         }
@@ -170,15 +190,27 @@ fn paired_gallery_needs_two_complete_independent_proofs() {
     assert_eq!(doc.matches("new ImageDecoder(").count(), 1);
     assert!(!verified(&doc));
     let mut dom = "<body>".to_owned();
-    for (name, avatars) in [("CDN", 3), ("Mirror", 0)] {
+    for (name, host, avatars) in SITES {
         write!(
             dom,
             r#"<section id="{name}" data-proof="verified" data-frames="verified-25">"#
         )
         .unwrap();
-        dom.push_str(&r#"<img src="avatar" alt="256x256">"#.repeat(avatars));
-        dom.push_str(&r#"<img src="thumbnail" alt="160x160">"#.repeat(12));
-        dom.push_str(r#"<img data-transfer="load" src="blob:pack" alt="320x320"></section>"#);
+        for i in 0..avatars {
+            write!(
+                dom,
+                r#"<img src="https://{host}/embed/avatars/{i}.png" alt="256x256">"#
+            )
+            .unwrap();
+        }
+        for id in super::THUMBNAILS {
+            write!(
+                dom,
+                r#"<img src="https://{host}/stickers/{id}.webp?size=160" alt="160x160">"#
+            )
+            .unwrap();
+        }
+        write!(dom, r#"<img data-src="https://{host}/stickers/781291131828699156.png" data-transfer="load" src="blob:{name}" alt="320x320"></section>"#).unwrap();
     }
     dom.push_str("<script></script></body>");
     assert!(read_proof(dom.as_bytes()).unwrap());
@@ -197,7 +229,23 @@ fn paired_gallery_needs_two_complete_independent_proofs() {
         .replacen("swap", "320x320", 1);
     assert!(!verified(&swapped));
     assert!(!verified(&dom.replacen(" src=", " data-src=", 1)));
-    assert!(!verified(&dom.replacen("blob:pack", "", 1)));
+    // Same sizes and frame hashes, but one origin or item is missing.
+    for (original, changed) in [
+        ("blob:CDN", ""),
+        ("blob:CDN", "blob:"),
+        ("blob:Mirror", "blob:CDN"),
+        ("media.discordapp.net", "cdn.discordapp.com"),
+        (
+            "media.discordapp.net/stickers/781291131828699156.png",
+            "cdn.discordapp.com/stickers/781291131828699156.png",
+        ),
+        (" data-src=", " data-other="),
+        ("avatars/1.png", "avatars/0.png"),
+        (super::THUMBNAILS[1], super::THUMBNAILS[0]),
+    ] {
+        assert!(dom.contains(original));
+        assert!(!verified(&dom.replacen(original, changed, 1)), "{original}");
+    }
     assert!(!verified(&dom.replacen("load", "timeout", 1)));
     for proof in [
         "verified-25",

@@ -52,22 +52,24 @@ pub(crate) mod gallery;
 
 // Same twelve public thumbnails as Test-SlipstreamDiscordThumbnails.
 // One page lets the browser choose connection reuse as it normally would.
+const THUMBNAILS: [&str; 12] = [
+    "781291131828699156",
+    "781291442961383434",
+    "781291606493495306",
+    "781321379546398740",
+    "781321702805340200",
+    "781321874650562560",
+    "781321970301796372",
+    "781322427820277791",
+    "781322566060343296",
+    "781322673527193620",
+    "781322765641973770",
+    "781322967127818240",
+];
+
 fn sticker_page() -> String {
     let mut html = String::from("data:text/html,<body>");
-    for id in [
-        "781291131828699156",
-        "781291442961383434",
-        "781291606493495306",
-        "781321379546398740",
-        "781321702805340200",
-        "781321874650562560",
-        "781321970301796372",
-        "781322427820277791",
-        "781322566060343296",
-        "781322673527193620",
-        "781322765641973770",
-        "781322967127818240",
-    ] {
+    for id in THUMBNAILS {
         html.push_str(&format!(
             "<img alt='pending' src='https://cdn.discordapp.com/stickers/{id}.webp?size=160' \
              onload='this.alt=this.naturalWidth+&quot;x&quot;+this.naturalHeight' \
