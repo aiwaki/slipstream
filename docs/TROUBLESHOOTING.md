@@ -318,7 +318,13 @@ the gateway stayed open, but one media host had no traffic.
 
 The [desktop check](DECISIONS.md#windows-desktop-174) requires a kit
 built with `--discord-desktop-launcher`. Confirm that `Discord-90s.cmd`
-calls `--trial-discord-desktop`. For a simultaneous Edge and Windows
+calls `--trial-discord-desktop`. If the trial fails, read both the
+original exit code and the fresh `--check-discord-idle` result.
+`Snapshot: no preview link` describes only that later instant. Check the
+original route and address results separately. If the snapshot fails,
+keep the output and do not start a second copy.
+
+For a simultaneous Edge and Windows
 curl check use `-BothSites -WindowsCurl -DiscordApplication -DiscordSession -SessionEdge -DiscordDesktop`
 with ordinary Windows resolution. To isolate the client, replace
 `-SessionEdge` with `-PreviewGallery -ExpectedPreviewSha256 <sha256>`

@@ -1048,6 +1048,19 @@ async fn timeout_media(gateway: &Gateway, image: &crate::media_save::Image) -> i
 
 pub(super) fn run(opts: Options) -> io::Result<()> {
     let native = crate::wintun::check_architecture(&opts.mode)?;
+    // A fresh process can observe a different link table after owner exit.
+    // This is a new snapshot only, never a substitute for the owner's
+    // original route, address and LUID-based removal checks.
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    if opts.mode == Mode::CheckDiscordIdle {
+        let _instance = Tun::exclusive_check()?;
+        Tun::check_session_idle()?;
+        crate::driver::absent()?;
+        return writeln!(
+            io::stdout(),
+            "Snapshot: no preview link, trial IPv4 address or active WinDivert conflict detected."
+        );
+    }
     #[cfg(all(feature = "packet-check", target_arch = "x86_64"))]
     if matches!(
         opts.mode,

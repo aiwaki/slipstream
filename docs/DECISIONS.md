@@ -21,6 +21,13 @@ paths for the desktop check. Bytes alone do not prove that the Discord
 client finished loading. The ordinary launcher, installer and system
 start keep their previous behavior.
 
+After a failed desktop trial, the private launcher runs
+`--check-discord-idle` once in a new process. Check exclusive access,
+the preview link, the reserved IPv4 address and driver conflicts before
+any driver load. Never change routes or retry the trial. A later
+snapshot cannot establish when the owner's link disappeared or prove
+restoration of prior routes. Always return the original exit code.
+
 <a id="windows-gateway-169"></a>
 ### 2026-12-16 — One live gateway handoff in a private Windows check
 

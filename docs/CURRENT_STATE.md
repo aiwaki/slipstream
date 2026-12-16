@@ -2,6 +2,12 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[177–178](ROUTING_RESEARCH.md#x64-desktop-178). Physical x64 loopback
+passed with concurrent voice retry and receive-only traffic. Private
+launcher preserves failure on a clean post-exit snapshot. Both branches
+tested with simulated trial results. [CI for 00ebbc884](https://github.com/aiwaki/slipstream/actions/runs/49737933704)
+passed.
+
 [176, private comparison](ROUTING_RESEARCH.md#x64-desktop-176).
 Two Browser Preview galleries passed 58/58, both catalogs passed,
 Discord READY. Two unmatched connections reset. Down link at 150 s

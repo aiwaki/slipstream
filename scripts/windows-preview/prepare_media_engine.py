@@ -44,7 +44,9 @@ def discord_desktop_session_launcher(client: bytes) -> bytes:
     # Require the new mode's retained diagnostic as well as the shared
     # session prompts. The CLI literal itself can be optimized away.
     if not all(tag in client for tag in (b"Open Discord now.", b"Discord session fresh proofs",
-                                          b"Discord login diagnostic handoffs ")):
+                                          b"Discord login diagnostic handoffs ",
+                                          b"Discord origin handoff bytes login ",
+                                          b"Snapshot: no preview link,")):
         raise ValueError("Expected the private Discord desktop session build")
     return f"""@echo off
 setlocal EnableExtensions DisableDelayedExpansion
@@ -55,6 +57,11 @@ echo Keep Discord closed until the start prompt. Wait for cleanup before closing
 set "result=%errorlevel%"
 echo.
 echo System check exit code: %result%
+if "%result%"=="0" goto finished
+echo Checking current adapter state. The original check still failed.
+"%~dp0{CLIENT}" --check-discord-idle
+if not "%errorlevel%"=="0" echo Could not confirm idle state. Do not start a second copy.
+:finished
 echo Network counters cannot confirm what appeared in your chat.
 pause
 exit /b %result%

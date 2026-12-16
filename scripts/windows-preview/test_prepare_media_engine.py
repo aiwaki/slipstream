@@ -94,7 +94,8 @@ class PrepareTests(unittest.TestCase):
     def test_desktop_launcher_requires_the_new_build_and_uses_only_its_adjacent_mode(self):
         base = self.exe.read_bytes()
         tags = (b"Open Discord now.", b"Discord session fresh proofs",
-                b"Discord login diagnostic handoffs ")
+                b"Discord login diagnostic handoffs ", b"Discord origin handoff bytes login ",
+                b"Snapshot: no preview link,")
         for missing in range(len(tags)):
             self.exe.write_bytes(base + b" ".join(tag for index, tag in enumerate(tags)
                                                 if index != missing)
@@ -110,7 +111,12 @@ class PrepareTests(unittest.TestCase):
         self.assertNotIn(b"\n", script.replace(b"\r\n", b""))
         lines = script.decode("ascii").splitlines()
         command = '"%~dp0slipstream-windows-system.exe" --trial-discord-desktop'
-        self.assertEqual([line for line in lines if "--" in line], [command])
+        snapshot = '"%~dp0slipstream-windows-system.exe" --check-discord-idle'
+        self.assertEqual([line for line in lines if "--" in line], [command, snapshot])
+        self.assertLess(lines.index('if "%result%"=="0" goto finished'), lines.index(snapshot))
+        self.assertLess(lines.index(snapshot), lines.index(":finished"))
+        self.assertEqual([line for line in lines if line.lower().startswith('set "result=')],
+                         ['set "result=%errorlevel%"'])
         notice = " ".join(lines[:lines.index(command)])
         for text in ("temporary", "90 seconds", "Keep Discord closed", "Wait for cleanup"):
             self.assertIn(text, notice)

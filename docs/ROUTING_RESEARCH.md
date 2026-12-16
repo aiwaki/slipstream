@@ -921,6 +921,22 @@ the passive wait instead of enumerating all interfaces at every tick.
 
 Receipts in `continuity/{system176test,compare176,gateway176,presence176,fresh-at-end176,clean176}.log`.
 
+<a id="x64-desktop-178"></a>
+**177–178, shared UDP peer and post-exit diagnostics.** On physical
+Windows x64, two virtual clients shared one peer through real loopback
+sockets. One missed discovery response triggered one voice rebind.
+The receive-only stream kept its port. All eight replies reached the
+right client across six simulated minutes. This does not test a live
+Discord call.
+
+The new private binary passed the argument and removal tests.
+In a separate directory without the drivers, the idle check passed.
+With only the trial command replaced by a controlled exit, the launcher
+returned 23 after one successful idle check and 0 without a second
+check on the success path. Removed the fixtures. Network settings and
+all 13 existing kit hashes matched before and after.
+See `continuity/{system177test,system178test,snapshot178}.log`.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 

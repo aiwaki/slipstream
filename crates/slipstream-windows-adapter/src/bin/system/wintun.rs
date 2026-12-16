@@ -181,6 +181,12 @@ impl Tun {
         interface::check_session_link()
     }
 
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    pub(super) fn check_session_idle() -> io::Result<()> {
+        Self::check_session_link()?;
+        interface::check_address()
+    }
+
     // Preflight performs signature and hash checks without loading a DLL,
     // creating a device or mutating any row.
     pub(super) fn verify(artifacts: &Path) -> io::Result<()> {

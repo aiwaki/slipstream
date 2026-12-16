@@ -1218,6 +1218,101 @@ fn udp_shared_port_preserves_discovery_when_payload_bytes_run_low() -> io::Resul
 }
 
 #[test]
+fn voice_retry_on_shared_peer_preserves_receive_only_stream() -> io::Result<()> {
+    use super::super::datagrams::{Datagrams, Discovery};
+    use std::net::UdpSocket;
+
+    // Both virtual clients use the same destination. Only the loopback
+    // socket sees real traffic. Advance the stack's clock without sleeping.
+    let mut client = Client::new();
+    let mut stack = Stack::new(SOURCE);
+    let voice = client.udp(33020);
+    let stream = client.udp(33021);
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let mut relay = Datagrams::default();
+    let remote = UdpSocket::bind("127.0.0.1:0")?;
+    remote.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let open = |dst| {
+        assert_eq!(dst, peer);
+        let socket = UdpSocket::bind("127.0.0.1:0")?;
+        socket.connect(remote.local_addr()?)?;
+        socket.set_nonblocking(true)?;
+        Ok(socket)
+    };
+    let (request, reply) = discovery_packets();
+    let mut send = |handle, data: &[u8], at: u64| -> io::Result<_> {
+        client.time = at;
+        client
+            .sockets
+            .get_mut::<udp::Socket>(handle)
+            .send_slice(data, peer)
+            .unwrap();
+        client.step(&mut stack);
+        relay.pump(&mut stack, client.start + Duration::from_millis(at), open)?;
+        let mut bytes = [0; 128];
+        let (size, endpoint) = remote.recv_from(&mut bytes)?;
+        assert_eq!(&bytes[..size], data);
+        Ok(endpoint)
+    };
+    let video_peer = send(stream, b"start", 0)?;
+    let silent = send(voice, &request, 10)?;
+    // No answer to the first discovery. Stream data is already arriving
+    // while the application retries on the other mapping.
+    remote.send_to(&[1; 1200], video_peer)?;
+    let voice_peer = send(voice, &request, 800)?;
+    assert_ne!(voice_peer, silent);
+    assert_ne!(voice_peer, video_peer);
+    remote.send_to(&reply, voice_peer)?;
+
+    // A receive-only stream spans more than UDP_IDLE. Each active
+    // endpoint must survive, even when the other one changed its port.
+    for (round, at) in [810, 120_000, 240_000, 360_000].into_iter().enumerate() {
+        let marker = 1 + round as u8;
+        let video = vec![marker; 1200];
+        let audio = if round == 0 {
+            reply.to_vec()
+        } else {
+            vec![marker; 160]
+        };
+        if round != 0 {
+            remote.send_to(&video, video_peer)?;
+            remote.send_to(&audio, voice_peer)?;
+        }
+        client.time = at;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while relay.received < (round as u64 + 1) * 2 {
+            assert!(Instant::now() < deadline, "missing media in round {round}");
+            let now = client.start + Duration::from_millis(client.time);
+            client.step(&mut stack);
+            relay.pump(&mut stack, now, |_| panic!("unexpected new mapping"))?;
+            std::thread::yield_now();
+        }
+        for _ in 0..3 {
+            client.step(&mut stack);
+        }
+        for (handle, expected) in [(voice, audio), (stream, video)] {
+            let socket = client.sockets.get_mut::<udp::Socket>(handle);
+            let (payload, meta) = socket.recv().unwrap();
+            assert_eq!(payload, expected);
+            assert_eq!(meta.endpoint, peer.into());
+            assert!(!socket.can_recv());
+        }
+    }
+    assert_eq!((relay.sent, relay.received, relay.dropped), (3, 8, 0));
+    assert_eq!(
+        relay.discovery,
+        Discovery {
+            requests: 2,
+            sent: 2,
+            replies: 1,
+            queued: 1,
+            rebound: 1
+        }
+    );
+    Ok(())
+}
+
+#[test]
 fn discord_discovery_counts_only_matching_replies_and_relays_all_datagrams_intact() {
     use super::super::datagrams::{Datagrams, Discovery};
     use std::net::UdpSocket;

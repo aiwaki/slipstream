@@ -107,6 +107,11 @@ enum Mode {
         any(test, all(windows, target_arch = "x86_64"))
     ))]
     EngineLifecycle,
+    #[cfg(all(
+        feature = "media-engine",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    CheckDiscordIdle,
     CompareDiscordMedia,
     OrderedMedia(&'static [Probe]),
     #[cfg(all(
@@ -202,6 +207,11 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
     let mode = match args.next().as_deref().map(std::ffi::OsStr::to_str) {
         None | Some(Some("--check")) => Mode::Check,
         Some(Some("--check-discord-media")) => Mode::CheckDiscordMedia,
+        #[cfg(all(
+            feature = "media-engine",
+            any(test, all(windows, target_arch = "x86_64"))
+        ))]
+        Some(Some("--check-discord-idle")) => Mode::CheckDiscordIdle,
         #[cfg(all(
             feature = "media-engine",
             any(test, all(windows, target_arch = "x86_64"))
@@ -437,6 +447,7 @@ fn no_implicit_activation_or_unbounded_trial() {
         "--trial-discord-session",
         "--trial-discord-gateway",
         "--trial-discord-desktop",
+        "--check-discord-idle",
         "--media-engine-owner",
         "--media-engine-lifecycle",
     ] {
@@ -454,6 +465,10 @@ fn no_implicit_activation_or_unbounded_trial() {
     {
         let mode = parse("--trial-adaptive-discord").unwrap().mode;
         assert_eq!(mode, Mode::TrialAdaptiveDiscord);
+        let idle = parse("--check-discord-idle").unwrap();
+        assert_eq!(idle.mode, Mode::CheckDiscordIdle);
+        assert!(idle.geph.is_none() && idle.mode.desktop_sites().is_none());
+        assert!(!idle.mode.discord_session());
         let session = parse("--trial-discord-session").unwrap();
         assert_eq!(
             session.mode,
