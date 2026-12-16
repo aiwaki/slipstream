@@ -293,13 +293,16 @@ pub(super) async fn desktop(
         let first = verified
             .wait_session_idle(base, tun.index(), &CANCEL)
             .await?;
-        crate::media_engine::recheck_session(
+        let answers = crate::media_engine::recheck_session(
             first,
             &scoped,
             &application,
             endpoints(sites),
             origins(),
-        )
+        );
+        crate::media_engine::confirm_session_routes(&CANCEL, answers, || {
+            base.before_routes(tun.index())
+        })
         .await?;
     } else if endpoints(sites).await? != scoped
         || (application.enabled() && origins().await? != application)

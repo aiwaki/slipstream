@@ -28,6 +28,7 @@ pub(super) fn guard(dir: &std::path::Path) -> std::io::Result<()> {
 }
 
 use crate::{media_check::Site, media_series::Sample};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use std::{
     io,
@@ -834,6 +835,42 @@ async fn session_idle(
     Ok(checks)
 }
 
+fn cancelled(cancel: &AtomicBool) -> io::Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    Ok(())
+}
+
+async fn interruptible<T>(
+    cancel: &AtomicBool,
+    task: impl std::future::Future<Output = io::Result<T>>,
+) -> io::Result<T> {
+    cancelled(cancel)?;
+    tokio::select! {
+        result = task => result,
+        _ = async {
+            while !cancel.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+        } => Err(io::ErrorKind::Interrupted.into()),
+    }
+}
+
+// Windows can request console close while the unrouted adapter is live.
+// Never spend the cleanup interval waiting for DNS. The earlier route
+// snapshot may have changed during the lookup, even on a matching answer.
+pub(super) async fn confirm_session_routes(
+    cancel: &AtomicBool,
+    answers: impl std::future::Future<Output = io::Result<()>>,
+    before_routes: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    interruptible(cancel, answers).await?;
+    cancelled(cancel)?;
+    before_routes()?;
+    cancelled(cancel)
+}
+
 // After the idle snapshot, avoid two sequential DNS waits while a client
 // could reconnect. Both checks share the original selection cutoff.
 pub(super) async fn recheck_session(
@@ -1025,6 +1062,77 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn session_close_interrupts_pending_dns_before_routes() {
+        let cancel = AtomicBool::new(false);
+        let wait = confirm_session_routes(
+            &cancel,
+            async {
+                cancel.store(true, Ordering::Relaxed);
+                std::future::pending().await
+            },
+            || panic!("routing check after cancellation"),
+        );
+        let error = tokio::time::timeout(Duration::from_secs(1), wait)
+            .await
+            .expect("pending DNS blocked teardown")
+            .unwrap_err();
+        assert!(continuity::is_stop(&error));
+
+        let stopped = confirm_session_routes(
+            &cancel,
+            async { panic!("started DNS after stop") },
+            || panic!(),
+        )
+        .await
+        .unwrap_err();
+        assert!(continuity::is_stop(&stopped));
+        cancel.store(false, Ordering::Relaxed);
+        let race = confirm_session_routes(
+            &cancel,
+            async {
+                cancel.store(true, Ordering::Relaxed);
+                Ok(())
+            },
+            || panic!("cancelled during DNS"),
+        )
+        .await
+        .unwrap_err();
+        assert!(continuity::is_stop(&race));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn session_rechecks_the_route_table_after_matching_dns() {
+        let cancel = AtomicBool::new(false);
+        let changed = std::cell::Cell::new(false);
+        let result = confirm_session_routes(
+            &cancel,
+            async {
+                changed.set(true);
+                Ok(())
+            },
+            || {
+                assert!(changed.get());
+                Err(io::Error::other("routes changed during startup"))
+            },
+        )
+        .await;
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "routes changed during startup"
+        );
+        let bad_dns = confirm_session_routes(
+            &cancel,
+            async { Err(io::Error::other("changed DNS")) },
+            || panic!(),
+        )
+        .await;
+        assert_eq!(bad_dns.unwrap_err().to_string(), "changed DNS");
+        confirm_session_routes(&cancel, async { Ok(()) }, || Ok(()))
+            .await
+            .unwrap();
     }
 
     #[tokio::test(flavor = "current_thread")]

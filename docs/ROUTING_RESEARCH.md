@@ -702,6 +702,30 @@ in Windows Downloads. See `archive158.log`, `delivery158.log` and
 `ci158-status.json`. This launcher includes no browser, observer or
 installed update. The [cold desktop check](TROUBLESHOOTING.md) remains open.
 
+<a id="x64-pre-route-cancel-160"></a>
+**160, December 16, closing during the final address check.**
+In 159 the app had about 56 seconds of routing left after CLOSED.
+In 156 the next open came 60 seconds after CLOSED. The outer gateway
+history lasts 300 seconds and its changed write was observed in 156.
+There was no second connection in 159 to use it. Neither run establishes
+a fixed retry interval or explains the missing TCP acknowledgment.
+
+Separate startup defects were reproduced with a pending resolver and
+a simulated change of the original route table during a successful
+lookup. With the adapter open but unrouted, the old DNS wait was
+bounded only by the selection deadline. The per-address checks could
+miss an unrelated route change until after installing the temporary
+routes. The session now honours the existing cancellation flag while
+awaiting the final DNS answers and repeats the full pre-route check
+before the first temporary route. The deadline and per-address checks
+are unchanged. This does not explain the delayed link removal in 159.
+
+Eight targeted tests passed on macOS and physical x64 Windows,
+including cancellation before polling, during pending resolution and
+on a matching response. No live route changes for these tests.
+See `continuity/stop160-red.log`, `idle160.log`, `system160test.log`
+and `clippy160.log`. The previous ZIP has not been replaced.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 

@@ -2,6 +2,11 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[160, pre-route shutdown](ROUTING_RESEARCH.md#x64-pre-route-cancel-160).
+Fixed cancellation during final DNS and rechecked the full route table
+after DNS. Eight focused tests passed on the physical x64 PC and Mac.
+No changes to active gateway delivery, session length or the 159 ZIP.
+
 [159, private Discord launcher](ROUTING_RESEARCH.md#x64-desktop-159).
 [CI for 1d38a2fc4](https://github.com/aiwaki/slipstream/actions/runs/49713163347)
 passed 119 browser, 29 session and 203 system tests plus driver cleanup.

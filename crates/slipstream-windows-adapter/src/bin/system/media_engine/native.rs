@@ -1,7 +1,10 @@
 mod session;
 pub(crate) use session::SessionLink;
 
-use super::{driver, observe::Observer, owner::Owner, Decision, Flow, PendingProbe, ProbePurpose};
+use super::{
+    cancelled, driver, interruptible, observe::Observer, owner::Owner, Decision, Flow,
+    PendingProbe, ProbePurpose,
+};
 use crate::{
     media_check::{self, CheckProgress, Site},
     media_series::{self, Probe, Sample, ENGINE_ORDER},
@@ -40,28 +43,6 @@ pub(crate) fn lifecycle(dir: &Path) -> io::Result<()> {
     handle.close()?;
     owner.close()?;
     driver::absent()
-}
-
-fn cancelled(cancel: &AtomicBool) -> io::Result<()> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err(io::ErrorKind::Interrupted.into());
-    }
-    Ok(())
-}
-
-async fn interruptible<T>(
-    cancel: &AtomicBool,
-    task: impl std::future::Future<Output = io::Result<T>>,
-) -> io::Result<T> {
-    cancelled(cancel)?;
-    tokio::select! {
-        result = task => result,
-        _ = async {
-            while !cancel.load(Ordering::Relaxed) {
-                tokio::time::sleep(Duration::from_millis(40)).await;
-            }
-        } => Err(io::ErrorKind::Interrupted.into()),
-    }
 }
 
 pub(crate) async fn compare(
