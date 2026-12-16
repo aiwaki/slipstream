@@ -226,10 +226,10 @@ FIN can leave the last observation in a report with `client_done=true`.
 
 If the desktop reaches READY but stickers or pack icons are missing,
 use the [opt-in client](DECISIONS.md#windows-discord-media-client).
-Prepare the private x64 kit with `--discord-desktop-launcher --discord-client`,
-`--preview-exe` and its independent `--preview-sha256`. Quit Discord
-from the tray. Run `Discord-90s.cmd` as administrator. At the start
-prompt open `Open-Discord.cmd` from Explorer as the regular user.
+Prepare the private x64 kit with `--discord-desktop-launcher`,
+`--discord-client`, `--discord-foreground`, `--preview-exe` and its
+independent `--preview-sha256`. Follow the [paired launch steps](#windows-opens-discord-but-fails-to-load-stickers)
+using `Discord-Desktop.cmd` and `Open-Discord.cmd`.
 Only that launch receives the two-host rule. Keep both windows open.
 Check a channel attachment, reopen the channel and switch to a new pack.
 Look for progress from placeholders to rendered and moving stickers.
@@ -242,6 +242,15 @@ does not change an earlier failure. To isolate rendering with public
 assets, use `-ScopedGallery` with `-BothSites -PreviewGallery -RepeatPreview`
 and `-ExpectedPreviewSha256` outside a Discord session. Record both hosts'
 system handoffs separately from the real client's results.
+
+To reproduce the [after-idle check](ROUTING_RESEARCH.md#x64-media-203),
+keep the paired client open. Wait at least 100 seconds after
+`Discord attached`, including 30 seconds without opening new media.
+From the same directory in a separate PowerShell window run
+`.\slipstream-windows-preview.exe --check-discord-scoped-gallery`.
+Record the exit code and `paired_gallery` result. The public gallery
+has its own fresh browser profile. Its traffic contributes to the
+system totals. Skip this step when measuring desktop bytes alone.
 
 For the original session check, prepare the private x64 directory with
 `--discord-launcher`. Quit Discord from the tray and close other trials

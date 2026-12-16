@@ -2,6 +2,15 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[204, desktop alone](ROUTING_RESEARCH.md#x64-media-204).
+Same x64 kit. READY, attachment, three game icons, Scream and all
+12 visible Wumpus stickers loaded. System exit 1. Both media totals
+were below threshold and ten outer-ECH connections reset before
+reply. No Edge gallery. Tray exit restored routes, settings matched
+and fresh idle check passed. Next distinguish background retries
+from media activity without assuming an inner host. Keep live
+voice and screen share open until tested with a participant.
+
 [202–203, desktop after idle](ROUTING_RESEARCH.md#x64-media-203).
 [5645b4246 CI](https://github.com/aiwaki/slipstream/actions/runs/49777707669)
 passed. Private kit in `Downloads\Slipstream-Discord-Desktop`, 17/17
@@ -10,8 +19,6 @@ an attachment and all 12 Cheerful Choco stickers with animation.
 Fresh Edge at +100 s passed 29/29 in 9 s. No zapret or Geph route.
 Tray exit restored routes, settings matched, fresh snapshot clear.
 System exit 1 persists. Ten resets before reply on outer-ECH connections.
-Next isolate those resets from the gallery traffic while preserving
-the strict check. Live voice and screen share still need a participant.
 
 [201, after idle](ROUTING_RESEARCH.md#x64-media-201). Two clean
 profiles passed 29/29 at +33 and +69 s on the physical PC. Two peer

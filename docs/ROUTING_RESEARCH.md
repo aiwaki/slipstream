@@ -1260,6 +1260,39 @@ matched. See `continuity/cold202.log`, `repair203.log`, `cold203.log`,
 `gateway203.log`, `after-window203-verified.log`, `pilot203.out`
 and `fresh203.log`.
 
+The same reset category occurred without the scoped gallery.
+[197 and 198](#x64-media-198) each had four. [201](#x64-media-201)
+with the gallery alone had zero unmatched outer names across 56
+connections. The combined run therefore cannot establish a gallery
+failure from the reset count. These totals cover shared IP routes
+across applications and do not identify the originating process.
+
+<a id="x64-media-204"></a>
+### 204 · Foreground desktop without a test gallery
+
+Same 17 files and system invocation as [203](#x64-media-203).
+No zapret, no Geph route, no gallery. The signed client attached and
+reported READY at 16:04:36. A channel attachment displayed. Three
+game icons replaced question marks. Scream and the pack icons filled
+in. Clyde Bot showed 12 slots with animation. In Wumpus & Co, Daily
+Routine, the visible count went from six to twelve with frame changes.
+No sends. The existing profile can serve cached images.
+
+The system counted 17 TCP connections. Seven used the local Discord
+path. All ten unmatched outer-ECH connections reset before any reply.
+The sampled error count often increased about every 20 s in both
+203 and 204, including before the 203 gallery started. Five-second
+sampling cannot prove a common client or a retry timer. Login, gateway
+and media upstream read errors were zero. CDN 313,358 bytes and
+mirror 8,896 bytes both fell short of 471,047. Keep exit 1. The
+combined totals from 203 cannot qualify a desktop-only run.
+
+Tray exit stopped the session at 16:09:19. Adapter removed, original
+IPv4 routes verified and settings unchanged. At 16:10:16, 17 hashes
+matched, no client or preview processes remained and the idle check
+passed. Evidence in `continuity/cold204.log`, `gateway204.log`,
+`pilot204.out` and `fresh204.log`.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 
