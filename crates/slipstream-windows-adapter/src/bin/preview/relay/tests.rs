@@ -1,6 +1,10 @@
 use super::*;
 use tokio::net::TcpListener;
 
+#[cfg(feature = "media-engine")]
+#[path = "tests/desktop_direct.rs"]
+mod desktop_direct;
+
 #[cfg(windows)]
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires an active public Discord voice host and Edge or Chrome"]

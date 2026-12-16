@@ -590,7 +590,10 @@ impl Gateway {
             return Err(io::Error::other("Discord trial upstream changed"));
         }
         self.count.connected.fetch_add(1, Relaxed);
-        if let Some(p) = policy.filter(|p| p.service_group.is_protected_local_bypass()) {
+        if let Some(p) = policy
+            .as_ref()
+            .filter(|p| p.service_group.is_protected_local_bypass())
+        {
             self.count.local.fetch_add(1, Relaxed);
             if p.service_group == ServiceGroup::Discord {
                 self.count.discord.fetch_add(1, Relaxed);
@@ -608,7 +611,7 @@ impl Gateway {
                     .relay_trial(
                         client,
                         remote,
-                        &p,
+                        p,
                         &self.count.failed,
                         crate::relay::TrialPath::Ordinary,
                     )
@@ -616,20 +619,28 @@ impl Gateway {
                 return Ok(());
             }
             #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-            if self.voice_start && crate::relay::local_gateway(&p) {
+            if self.voice_start && crate::relay::local_gateway(p) {
                 self.session
                     .relay_trial(
                         client,
                         remote,
-                        &p,
+                        p,
                         &self.count.failed,
                         crate::relay::TrialPath::VoiceGateway,
                     )
                     .await;
                 return Ok(());
             }
-            self.session.relay_tls(client, remote, &p).await;
+            self.session.relay_tls(client, remote, p).await;
         } else {
+            #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+            if self.controller.is_some() {
+                let visible = policy.as_ref().filter(|p| client.visible_host(&p.host));
+                return self
+                    .session
+                    .relay_desktop_default(client, remote, visible, &self.count.failed)
+                    .await;
+            }
             copy_bidirectional(&mut client, &mut remote).await?;
         }
         Ok(())

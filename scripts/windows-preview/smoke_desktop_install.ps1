@@ -20,24 +20,44 @@ $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SlipstreamDesk
 $tray = Join-Path $folder 'slipstream-windows-desktop.exe'
 $remove = Join-Path $folder 'Uninstall.exe'
 $mutexName = 'Local\Slipstream-Desktop-x64'
+$runPath = 'Software\Microsoft\Windows\CurrentVersion\Run'
+$runName = 'SlipstreamDesktop'
 $setup = Get-Item -LiteralPath $Installer
 if ($setup.PSIsContainer -or $setup.Name -cne 'Slipstream-Desktop-Private-x64-setup.exe' -or
     ($setup.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
     throw 'Expected the private x64 desktop installer.'
 }
 
-function Assert-DesktopIdle {
-    $run = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
-    if ($null -ne $run) {
-        try {
-            if ($run.GetValueNames() -contains 'SlipstreamDesktop') {
-                throw 'An unexpected desktop startup entry exists.'
-            }
-        } finally { $run.Dispose() }
-    }
+function Assert-DesktopIdle($Login) {
+    $run = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($runPath)
+    try {
+        $present = $null -ne $run -and $run.GetValueNames() -contains $runName
+        if ($present -ne ($null -ne $Login)) { throw 'Unexpected desktop startup entry state.' }
+        if ($present -and ($run.GetValueKind($runName) -ne $Login.Kind -or
+            $run.GetValue($runName, $null, 'DoNotExpandEnvironmentNames') -cne $Login.Command)) {
+            throw 'Desktop startup entry was changed.'
+        }
+    } finally { if ($null -ne $run) { $run.Dispose() } }
     if (Get-Process -Name 'slipstream-windows-desktop','slipstream-windows-system','slipstream-windows-preview' -ErrorAction SilentlyContinue) {
         throw 'Unexpected desktop component running.'
     }
+}
+
+function Set-TestLogin($Login, [switch]$Remove) {
+    $run = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($runPath)
+    try {
+        if ($Remove) {
+            # Never clean up anything except the exact fixture we inserted.
+            if ($run.GetValueNames() -contains $runName -and
+                $run.GetValueKind($runName) -eq $Login.Kind -and
+                $run.GetValue($runName, $null, 'DoNotExpandEnvironmentNames') -ceq $Login.Command) {
+                $run.DeleteValue($runName)
+            }
+        } else {
+            if ($run.GetValueNames() -contains $runName) { throw 'Refusing to overwrite startup entry.' }
+            $run.SetValue($runName, $Login.Command, $Login.Kind)
+        }
+    } finally { $run.Dispose() }
 }
 
 function Invoke-CheckedProgram([string]$File, [string]$Argument, [int]$Expected) {
@@ -50,7 +70,7 @@ function Invoke-CheckedProgram([string]$File, [string]$Argument, [int]$Expected)
     } finally { $process.Dispose() }
 }
 
-function Assert-DesktopInstalled {
+function Assert-DesktopInstalled($Login) {
     $entry = Get-ItemProperty -LiteralPath $key
     if ($entry.DisplayName -ne $product -or $entry.InstallLocation -ne $folder -or
         $entry.UninstallString -ne ('"{0}"' -f $remove) -or
@@ -70,23 +90,52 @@ function Assert-DesktopInstalled {
     $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
     if ($shortcut.TargetPath -ne $tray -or $shortcut.Arguments) { throw 'Wrong desktop shortcut.' }
     Invoke-CheckedProgram $tray '--check-desktop' 0
-    Assert-DesktopIdle
+    Assert-DesktopIdle $Login
 }
 
-$paths = @($folder, $link, $key)
-foreach ($path in $paths) {
-    if (Test-Path -LiteralPath $path) { throw "Refusing to touch existing path $path." }
+function Invoke-UninstallerCopy([int]$Expected) {
+    # Run a copy synchronously. _?= must be the last argument, unquoted even
+    # with spaces. Otherwise NSIS reports the bootstrapper's exit code only.
+    $probe = Join-Path $scratch 'probe-uninstall.exe'
+    Copy-Item -LiteralPath $remove -Destination $probe -Force
+    Invoke-CheckedProgram $probe "/S _?=$folder" $Expected
 }
-Assert-DesktopIdle
-Invoke-CheckedProgram $setup.FullName '/S' 0
-try {
-    Assert-DesktopInstalled
+
+function Assert-RefusedUninstall($Login) {
+    $oldID = (Get-ItemProperty -LiteralPath $key).FilesID
+    Invoke-UninstallerCopy 2
+    if ((Get-ItemProperty -LiteralPath $key).FilesID -cne $oldID) {
+        throw 'Refused uninstall changed the existing files.'
+    }
+    Assert-DesktopInstalled $Login
+}
+
+function Install-ReadOnlyTestCopy {
+    # Give only this test uninstaller a KEY_QUERY_VALUE handle instead of
+    # KEY_QUERY_VALUE | KEY_SET_VALUE. The OS rejects the real deletion.
+    # Do not change any key ACL or add a runtime test switch to the product.
+    $source = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'desktop.nsi') -Raw
+    $test = $source.Replace('i 0x103, *p .r1', 'i 0x101, *p .r1')
+    if ($source -ceq $test) { throw 'Missing Run key access in desktop installer.' }
+    Set-Content -LiteralPath (Join-Path $scratch 'desktop.nsi') -Value $test -Encoding utf8
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../../app-tauri/src-tauri/icons/icon.ico') -Destination $scratch
+    Get-ChildItem -LiteralPath $folder -File | Where-Object Name -ne 'Uninstall.exe' | Copy-Item -Destination $scratch
+    Push-Location $scratch
+    try {
+        & makensis.exe /NOCONFIG /WX /V2 /DVERSION=0.0.1 /INPUTCHARSET UTF8 desktop.nsi
+        if ($LASTEXITCODE) { throw 'Failed to build the read-only Run fixture.' }
+        Invoke-CheckedProgram (Join-Path $scratch $setup.Name) '/S' 0
+    } finally { Pop-Location }
+}
+
+function Test-BusyDesktop($Login) {
     $oldID = (Get-ItemProperty -LiteralPath $key).FilesID
     $created = $false
     $mutex = [Threading.Mutex]::new($false, $mutexName, [ref]$created)
     try {
         if (-not $created) { throw 'Desktop mutex already exists.' }
         Invoke-CheckedProgram $setup.FullName '/S' 2
+        Assert-RefusedUninstall $Login
     } finally { $mutex.Dispose() }
     if ((Get-ItemProperty -LiteralPath $key).FilesID -cne $oldID) {
         throw 'Busy setup changed the existing files.'
@@ -96,23 +145,72 @@ try {
     try {
         Invoke-CheckedProgram $tray '--check-desktop' 1
     } finally { $lock.Dispose() }
-    Assert-DesktopInstalled
-    Invoke-CheckedProgram $setup.FullName '/S' 0
-    Assert-DesktopInstalled
-    if ((Get-ItemProperty -LiteralPath $key).FilesID -ceq $oldID) {
-        throw 'Reinstallation did not replace the files.'
-    }
-} finally {
+    Assert-DesktopInstalled $Login
+}
+
+function Remove-Desktop($ExpectedLogin, [bool]$Direct) {
     # NSIS uninstalls from a temporary copy. The first process exiting
     # successfully does not prove that the private tree has disappeared.
-    Invoke-CheckedProgram $remove '/S' 0
+    if ($Direct) { Invoke-UninstallerCopy 0 }
+    else { Invoke-CheckedProgram $remove '/S' 0 }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
         $remaining = @($paths | Where-Object { Test-Path -LiteralPath $_ })
-        if (-not $remaining.Count) { break }
+        [Threading.Mutex]$held = $null
+        $busy = [Threading.Mutex]::TryOpenExisting($mutexName, [ref]$held)
+        if ($busy) { $held.Dispose() }
+        if (-not $remaining.Count -and -not $busy) { break }
         Start-Sleep -Milliseconds 150
     } while ($clock.Elapsed.TotalSeconds -lt 30)
     if ($remaining.Count) { throw "Uninstall left $remaining." }
-    Assert-DesktopIdle
+    if ($busy) { throw 'Uninstaller did not release its mutex.' }
+    Assert-DesktopIdle $ExpectedLogin
 }
-Write-Output 'Desktop install, package checks, busy refusal, reinstall and cleanup passed.'
+
+$paths = @($folder, $link, $key)
+foreach ($path in $paths) {
+    if (Test-Path -LiteralPath $path) { throw "Refusing to touch existing path $path." }
+}
+Assert-DesktopIdle
+$scratch = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()))).FullName
+$command = '"{0}" --login' -f $tray
+$owned = @{ Command = $command; Kind = [Microsoft.Win32.RegistryValueKind]::String }
+$other = @{ Command = $command.Replace('--login', '--LOGIN'); Kind = $owned.Kind }
+$expand = @{ Command = $command; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString }
+try {
+    # Keep a complete ordinary /S install and removal with no Run value.
+    Invoke-CheckedProgram $setup.FullName '/S' 0
+    try { Assert-DesktopInstalled } finally { Remove-Desktop $null $false }
+    foreach ($fixture in @($owned, $other, $expand)) {
+        $isOwn = [object]::ReferenceEquals($fixture, $owned)
+        $expected = if ($isOwn) { $null } else { $fixture }
+        if (-not $isOwn) { Set-TestLogin $fixture }
+        try {
+            Invoke-CheckedProgram $setup.FullName '/S' 0
+            try {
+                Assert-DesktopInstalled $expected
+                if ($isOwn) {
+                    Set-TestLogin $fixture
+                    Test-BusyDesktop $fixture
+                    Install-ReadOnlyTestCopy
+                }
+                try {
+                    $oldID = (Get-ItemProperty -LiteralPath $key).FilesID
+                    if ($isOwn) {
+                        Assert-DesktopInstalled $fixture
+                        Assert-RefusedUninstall $fixture
+                    }
+                } finally {
+                    # Replace the read-only fixture even if a rollback assertion fails.
+                    Invoke-CheckedProgram $setup.FullName '/S' 0
+                }
+                Assert-DesktopInstalled $fixture
+                if ((Get-ItemProperty -LiteralPath $key).FilesID -ceq $oldID) {
+                    throw 'Reinstallation did not replace the files.'
+                }
+            } finally { Remove-Desktop $expected $isOwn }
+        } finally { Set-TestLogin $fixture -Remove }
+        Assert-DesktopIdle
+    }
+} finally { Remove-Item -LiteralPath $scratch -Recurse -Force }
+Write-Output 'Desktop install, package checks, busy refusal, startup ownership, rollback and cleanup passed.'

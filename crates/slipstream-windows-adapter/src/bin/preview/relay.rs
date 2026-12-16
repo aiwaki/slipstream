@@ -375,6 +375,7 @@ enum Request {
 #[allow(dead_code)] // Only the x64 session knows when the origin peer is fixed.
 pub(crate) enum TrialPath {
     Ordinary,
+    DesktopDirect,
     FixedGateway,
     VoiceGateway,
     OuterGateway,
@@ -903,6 +904,39 @@ impl Session {
         self.relay_tls(client, remote, policy).await;
     }
 
+    /// Only the tray-owned system helper calls this after handling all
+    /// protected services. No DNS, dial, CONNECT or peer selection here.
+    #[cfg(feature = "media-engine")]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) async fn relay_desktop_default<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        mut client: S,
+        mut remote: TcpStream,
+        visible: Option<&RoutePolicyResult>,
+        failures: &AtomicU64,
+    ) -> io::Result<()> {
+        if let Some(policy) = visible.filter(|p| {
+            !p.service_group.is_protected_local_bypass()
+                && matches!(
+                    (p.route_class, p.strategy_set),
+                    (RouteClass::DirectFirst, StrategySet::DirectFirst)
+                        | (RouteClass::Unknown, StrategySet::General)
+                )
+        }) {
+            self.transfer(
+                client,
+                remote,
+                policy,
+                Framing::Adaptive,
+                Some((failures, TrialPath::DesktopDirect)),
+            )
+            .await;
+        } else {
+            tokio::io::copy_bidirectional(&mut client, &mut remote).await?;
+        }
+        Ok(())
+    }
+
     /// Relay one already-admitted stream from its first TLS record.
     /// The caller owns destination validation and the connection to it.
     /// A transparent client never receives an HTTP proxy response here.
@@ -1029,6 +1063,7 @@ impl Session {
         // Only a learned choice can earn or revoke a hint. Both isolated
         // paths still validate TLS records and report transfer outcomes.
         let system = matches!(framing, Framing::SystemHandoff);
+        let desktop_direct = matches!(trial, Some((_, TrialPath::DesktopDirect)));
         let learning = match trial {
             #[cfg(feature = "media-engine")]
             Some((_, TrialPath::Login(LoginPath::OuterEch)))
@@ -1057,7 +1092,11 @@ impl Session {
         let gateway_reply = gateway || voice_gateway;
         let (attempt, cap, handoff): (_, _, Option<Instant>) = match framing {
             Framing::Adaptive => {
-                let ticket = learning.lock().unwrap().begin(policy, Instant::now());
+                let ticket =
+                    learning
+                        .lock()
+                        .unwrap()
+                        .begin_scoped(policy, Instant::now(), desktop_direct);
                 (ticket, ticket.and_then(|a| a.mode.cap()), None)
             }
             Framing::SystemHandoff if discord_asset(policy) => (None, None, None),
@@ -1277,7 +1316,9 @@ impl Session {
             }
             // A complete short response may be a normal HTTP reply. Two
             // such EOFs must not retire a concurrent gateway's ticket.
-            let feedback = if gateway && outcome == Outcome::ShortClose {
+            let feedback = if desktop_direct {
+                p.desktop_feedback(outcome)
+            } else if gateway && outcome == Outcome::ShortClose {
                 Outcome::Ignore
             } else {
                 outcome
@@ -1338,7 +1379,8 @@ impl Session {
             // particular a failed write to the browser must not train a bad route.
             if timed_out {
                 fail("timeout");
-            } else if outcome == Outcome::Failure
+            } else if (desktop_direct && (error.is_some() || p.failed_eof()))
+                || (!desktop_direct && outcome == Outcome::Failure)
                 || (error.is_some() && !p.client_done && p.server_first)
             {
                 fail("transfer");
@@ -1365,7 +1407,10 @@ impl Session {
             |bytes| {
                 let mut p = progress.lock().unwrap();
                 p.record(true);
-                if !matches!(framing, Framing::Adaptive) {
+                if desktop_direct || !matches!(framing, Framing::Adaptive) {
+                    // This stream always keeps its original address. Track
+                    // partial records even when all learning slots are taken,
+                    // without installing a live address preference.
                     p.downstream.record(bytes);
                 } else if let Some(attempt) = attempt {
                     let before = p.downstream.progress_bytes();
@@ -1445,7 +1490,10 @@ impl Session {
                 // A failed final drain must not hide the upstream write
                 // error that triggered it.
                 p.download_failed = !p.upload_failed;
-            } else if (discord_asset(policy) || gateway_reply || handoff.is_some())
+            } else if (discord_asset(policy)
+                || gateway_reply
+                || handoff.is_some()
+                || desktop_direct)
                 && progress.lock().unwrap().failed_eof()
             {
                 // pump has flushed every reply byte and shut down the client
@@ -1460,7 +1508,9 @@ impl Session {
             tokio::pin!(download);
             let result = tokio::select! {
                 result = async { tokio::try_join!(upload, &mut download) } => result.map(|_| ()),
-                _ = watch(progress) => Err(io::ErrorKind::TimedOut.into()),
+                // Ordinary system connections keep the stack's idle budget.
+                // pump still bounds silence inside a record after delivery.
+                _ = watch(progress), if !desktop_direct => Err(io::ErrorKind::TimedOut.into()),
             };
             // Record a confirmed upstream failure before waiting on a slow client.
             // Cancellation during the final write cannot erase that evidence.
@@ -1625,6 +1675,18 @@ impl Progress {
     fn failed_eof(&self) -> bool {
         self.server_eof
             && (self.downstream.truncated() || (!self.replied && self.waiting.is_some()))
+    }
+
+    fn desktop_feedback(&self, outcome: Outcome) -> Outcome {
+        // A server can reset an idle connection after a successful exchange.
+        // Neither that nor a complete TLS alert warrants changing framing.
+        match outcome {
+            Outcome::Failure if self.downstream.bytes == 0 || self.downstream.truncated() => {
+                outcome
+            }
+            Outcome::Progress => outcome,
+            _ => Outcome::Ignore,
+        }
     }
 
     fn outcome(&self, timed_out: bool) -> Outcome {

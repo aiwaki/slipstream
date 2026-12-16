@@ -8,6 +8,12 @@ Open **Slipstream Desktop Private** from Start or leave the tray checkbox
 selected on the last page of setup. Run the installer and tray as a regular
 user. Only the system component asks for administrator approval.
 
+To replace a private build, stop the session and quit the tray first.
+Run setup again as the same Windows user. It retains the existing startup
+choice. If uninstall reports a startup error, check the per-user Startup
+Apps settings. The uninstaller attempts to restore the previous files
+and shortcut. Leave unrelated startup entries in place.
+
 * For websites, choose **Включить системный режим**. This changes public
   IPv4 routes temporarily for the PC. Windows still handles IPv6 and more
   specific routes. This build does not use Geph.

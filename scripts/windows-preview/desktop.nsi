@@ -59,6 +59,8 @@ LangString Busy ${LANG_ENGLISH} "Files are in use or unavailable. Close ${PRODUC
 LangString Busy ${LANG_RUSSIAN} "Файлы заняты или недоступны. Закрой ${PRODUCT} и другие копии установщика, затем повтори попытку."
 LangString Failed ${LANG_ENGLISH} "Could not finish writing files or the uninstall entry. Check access to $INSTDIR and free disk space."
 LangString Failed ${LANG_RUSSIAN} "Не удалось записать файлы или сведения об удалении. Проверь доступ к $INSTDIR и свободное место на диске."
+LangString LoginFailed ${LANG_ENGLISH} "Could not check or remove Slipstream's startup entry. Check access to your startup settings and try uninstalling again."
+LangString LoginFailed ${LANG_RUSSIAN} "Не удалось проверить или удалить запись автозапуска Slipstream. Проверь доступ к настройкам автозапуска и повтори удаление."
 
 Var Existing
 Var LinkID
@@ -412,6 +414,45 @@ failed:
 done:
 SectionEnd
 
+Function un.RemoveLogin
+  ; Keep the 64-bit Run key open for the check, deletion and confirmation.
+  ; A read-only key is fine when the value is absent or belongs to someone else.
+  System::Call 'advapi32::RegOpenKeyExW(p 0x80000001, w "${RUN_KEY}", i 0, i 0x103, *p .r1) i.r0'
+  ${If} $0 == 5
+    System::Call 'advapi32::RegOpenKeyExW(p 0x80000001, w "${RUN_KEY}", i 0, i 0x101, *p .r1) i.r0'
+  ${EndIf}
+  StrCmp $0 2 done
+  StrCmp $0 0 0 failed
+  ; ReadRegStr alone also accepts REG_EXPAND_SZ and stops at embedded NULs.
+  ; Match the tray's REG_SZ type and full UTF-16 byte count, including NUL.
+  System::Call 'advapi32::RegQueryValueExW(p r1, w "SlipstreamDesktop", p 0, *i .r2, p 0, *i .r3) i.r0'
+  StrCmp $0 2 close
+  StrCmp $0 0 0 close_failed
+  StrCmp $2 1 0 close
+  StrCpy $4 '"$INSTDIR\${CLIENT}" --login'
+  StrLen $5 $4
+  IntOp $5 $5 + 1
+  IntOp $5 $5 * 2
+  StrCmp $3 $5 0 close
+  ClearErrors
+  ReadRegStr $0 HKCU "${RUN_KEY}" "SlipstreamDesktop"
+  IfErrors close_failed
+  StrCmpS $0 $4 0 close
+  System::Call 'advapi32::RegDeleteValueW(p r1, w "SlipstreamDesktop") i.r0'
+  StrCmp $0 0 0 close_failed
+  System::Call 'advapi32::RegQueryValueExW(p r1, w "SlipstreamDesktop", p 0, p 0, p 0, *i .r3) i.r0'
+  StrCmp $0 2 close close_failed
+close_failed:
+  System::Call 'advapi32::RegCloseKey(p r1)'
+failed:
+  SetErrors
+  Return
+close:
+  System::Call 'advapi32::RegCloseKey(p r1)'
+done:
+  ClearErrors
+FunctionEnd
+
 Section "Uninstall"
   Call un.Check
   ${If} $Existing != 1
@@ -424,16 +465,16 @@ Section "Uninstall"
   ClearErrors
   !insertmacro Files Backup
   ${If} $LinkID != ""
-    Delete "${LINK}"
+    Rename "${LINK}" "${STAGE}\old-link"
     IfErrors restore
   ${EndIf}
-  ; An unrelated value with the same name must survive uninstallation.
-  ReadRegStr $0 HKCU "${RUN_KEY}" "SlipstreamDesktop"
-  StrCmpS $0 '"$INSTDIR\${CLIENT}" --login' 0 keep_login
-  DeleteRegValue HKCU "${RUN_KEY}" "SlipstreamDesktop"
-keep_login:
+  Call un.RemoveLogin
+  IfErrors restore_login
   !insertmacro RemoveRegistration
   ClearErrors
+  ${If} $LinkID != ""
+    Delete "${STAGE}\old-link"
+  ${EndIf}
   !insertmacro Files DiscardOld
   IfErrors busy
   RMDir "${STAGE}"
@@ -445,6 +486,13 @@ keep_login:
   ${EndIf}
   ClearErrors
   Goto done
+restore_login:
+  ${If} $LinkID != ""
+    Rename "${STAGE}\old-link" "${LINK}"
+  ${EndIf}
+  !insertmacro Files Restore
+  RMDir "${STAGE}"
+  !insertmacro Stop LoginFailed
 restore:
   !insertmacro Files Restore
   RMDir "${STAGE}"

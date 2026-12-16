@@ -89,6 +89,7 @@ pub(crate) enum GatewaySkip {
 
 struct Entry {
     attempt: Attempt,
+    desktop_direct: bool,
     // One eligible ticket for late progress after a failed transfer or open.
     parallel_progress: Option<Attempt>,
     expires: Instant,
@@ -334,6 +335,15 @@ impl Learning {
     }
 
     pub(super) fn begin(&mut self, policy: &RoutePolicyResult, now: Instant) -> Option<Attempt> {
+        self.begin_scoped(policy, now, false)
+    }
+
+    pub(super) fn begin_scoped(
+        &mut self,
+        policy: &RoutePolicyResult,
+        now: Instant,
+        desktop_direct: bool,
+    ) -> Option<Attempt> {
         let first = Self::initial_mode(policy)?;
         if let Some(entry) = self.entries.get(&policy.host) {
             if now < entry.expires && entry.direct_retry.is_none_or(|t| now < t) {
@@ -343,11 +353,14 @@ impl Learning {
         self.entries
             .retain(|host, entry| now < entry.expires && *host != policy.host);
         if self.entries.len() >= CAPACITY {
+            // A desktop can visit hundreds of unrelated sites. Recycle
+            // one of those slots first, including on a new protected open.
+            // Browser entries never carry this flag, so their order is unchanged.
             let oldest = self
                 .entries
                 .iter()
-                .min_by_key(|(_, entry)| entry.expires)
-                .unwrap()
+                .filter(|(_, entry)| !desktop_direct || entry.desktop_direct)
+                .min_by_key(|(_, entry)| (!entry.desktop_direct, entry.expires))?
                 .0
                 .clone();
             self.entries.remove(&oldest);
@@ -357,6 +370,7 @@ impl Learning {
             policy.host.clone(),
             Entry {
                 attempt,
+                desktop_direct,
                 expires: now + MEMORY,
                 direct_retry: None,
                 parallel_progress: None,
@@ -767,11 +781,13 @@ impl Learning {
             && (peers.good.is_none() || (media_asset && peers.hint_id.is_some())))
         .then_some(attempt);
         let media = std::mem::take(&mut entry.media);
+        let desktop_direct = entry.desktop_direct;
         let attempt = self.ticket(next);
         self.entries.insert(
             policy.host.clone(),
             Entry {
                 attempt,
+                desktop_direct,
                 expires: now + MEMORY,
                 direct_retry,
                 parallel_progress,
@@ -1774,6 +1790,36 @@ mod tests {
         );
         assert!(book.begin(&route("github.com"), now).is_none());
         assert!(book.begin(&route("chatgpt.com"), now).is_none());
+    }
+
+    #[test]
+    fn desktop_direct_churn_cannot_replace_live_discord_or_youtube_history() {
+        let mut book = Learning::default();
+        let now = Instant::now();
+        let discord = route("gateway.discord.gg");
+        let youtube = route("www.youtube.com");
+        let a = book.begin(&discord, now).unwrap();
+        let b = book.begin(&youtube, now).unwrap();
+        let later = now + Duration::from_secs(1);
+        for i in 0..CAPACITY {
+            book.begin_scoped(&route(&format!("host{i}.example")), later, true)
+                .unwrap();
+        }
+        assert_eq!(book.entries.len(), CAPACITY);
+        book.begin(&route("cdn.discordapp.com"), later).unwrap();
+        assert_eq!(book.begin(&discord, later), Some(a));
+        assert_eq!(book.begin(&youtube, later), Some(b));
+
+        let mut full = Learning::default();
+        for i in 0..CAPACITY {
+            full.begin(&route(&format!("r{i}.googlevideo.com")), now)
+                .unwrap();
+        }
+        let one = route("one.example");
+        assert!(full.begin_scoped(&one, later, true).is_none());
+        assert_eq!(full.entries.len(), CAPACITY);
+        assert!(full.begin_scoped(&one, now + MEMORY, true).is_some());
+        assert_eq!(full.entries.len(), 1);
     }
 
     #[test]

@@ -108,16 +108,21 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(list(self.out.iterdir()), [output])
         self.assertEqual(output.read_bytes(), b"previous")
 
-    @unittest.skipUnless(shutil.which("makensis"), "requires NSIS")
-    def test_expanded_finish_page_only_hands_off_to_the_tray(self):
-        # Check the code actually emitted by the installed Modern UI macros.
-        # The Windows runner exercises /S and verifies no tray or Run entry.
+    @staticmethod
+    def expanded_script():
         prefix = "/" if os.name == "nt" else "-"
         options = ["NOCONFIG", "PPO", "DVERSION=0.1.8", "INPUTCHARSET"]
         raw = subprocess.check_output(
             ["makensis", *(prefix + opt for opt in options), "UTF8", "desktop.nsi"],
             cwd=desktop.HERE)
-        script = raw.decode("utf-16" if raw.startswith(b"\xff\xfe") else "ascii", errors="replace")
+        text = raw.decode("utf-16" if raw.startswith(b"\xff\xfe") else "ascii", errors="replace")
+        return text.replace("\r\n", "\n")
+
+    @unittest.skipUnless(shutil.which("makensis"), "requires NSIS")
+    def test_expanded_finish_page_only_hands_off_to_the_tray(self):
+        # Check the code actually emitted by the installed Modern UI macros.
+        # The Windows runner exercises /S and verifies no tray or Run entry.
+        script = self.expanded_script()
 
         def body(name):
             return script.split("Function " + name, 1)[1].split("FunctionEnd", 1)[0]
@@ -140,6 +145,37 @@ class DesktopTests(unittest.TestCase):
                    args, "IfErrors failed done", "$(LaunchFailed)"]
         positions = [launch.index(action) for action in actions]
         self.assertEqual(positions, sorted(positions))
+
+    @unittest.skipUnless(shutil.which("makensis"), "requires NSIS")
+    def test_uninstall_confirms_login_removal_before_discarding_backups(self):
+        script = self.expanded_script()
+        login = script.split("Function un.RemoveLogin", 1)[1].split("FunctionEnd", 1)[0]
+        self.assertEqual(script.count("RegDeleteValueW("), 1)
+        self.assertIn("StrCmp $2 1 0 close", login)  # REG_SZ
+        self.assertIn("StrCmp $3 $5 0 close", login)  # entire data length
+        self.assertIn("StrCmpS $0 $4 0 close", login)
+        delete = login.split("RegDeleteValueW(", 1)[1]
+        self.assertIn("StrCmp $0 0 0 close_failed\n", delete)
+        self.assertIn("RegQueryValueExW(", delete)
+        self.assertIn("StrCmp $0 2 close close_failed", delete)  # FILE_NOT_FOUND
+        section = script.split('Section "Uninstall"', 1)[1]
+        before, rollback = section.split("restore_login:", 1)
+        self.assertLess(before.index("Call un.RemoveLogin\nIfErrors restore_login"),
+                        before.index("DeleteRegValue HKCU"))
+        self.assertIn(r'Rename "$INSTDIR\.setup\old-link" "$SMPROGRAMS', rollback)
+        self.assertIn(fr'Rename "$INSTDIR\.setup\old-{desktop.TRAY}" "$INSTDIR\{desktop.TRAY}"', rollback)
+        self.assertIn('"$(LoginFailed)" /SD IDOK\nSetErrorLevel 2\nAbort', rollback)
+
+    @unittest.skipUnless(shutil.which("makensis"), "requires NSIS")
+    def test_read_only_uninstaller_fixture_compiles(self):
+        # Exercise the runner's failure injection with the same fake payload.
+        source = (desktop.HERE / "desktop.nsi").read_text(encoding="utf-8")
+        access, restricted = "i 0x103, *p .r1", "i 0x101, *p .r1"
+        self.assertEqual(source.count(access), 1)
+        (self.stage / "desktop.nsi").write_text(source.replace(access, restricted), encoding="utf-8")
+        with patch.object(desktop, "HERE", self.stage):
+            output = desktop.build(self.source, self.archive, self.out)
+        self.assertEqual(output.read_bytes()[:2], b"MZ")
 
     @unittest.skipUnless(shutil.which("makensis"), "requires NSIS")
     def test_compile_setup_and_inspect_exact_payload(self):

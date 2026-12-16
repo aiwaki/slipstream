@@ -1,5 +1,30 @@
 # Decisions
 
+<a id="windows-desktop-direct"></a>
+### 2026-12-16 — Detect incomplete HTTPS replies in both private desktop modes
+
+Only a tray-owned system session can opt an ordinary TCP 443 connection
+into the shared relay. Require a complete, unread, single-record ClientHello
+with a visible name and an exact `Unknown/General` or
+`DirectFirst/DirectFirst` policy. Keep the Windows destination and existing
+uplink socket. Never issue a CONNECT, redial, resolve another address or
+replay application data. Leave opaque traffic, ECH, direct passthrough,
+GeoExit, protected services, CLI previews and UDP on their previous paths.
+
+The first attempt stays plain. Allow 12 seconds without progress inside a
+reply record after delivery to the application. Keep the stack's idle
+budget at a record boundary and before the first reply. A failed transfer
+with an incomplete record or no response can change local framing on the
+next connection to the same host. A complete alert, a short whole reply
+or a reset after whole records cannot. Reuse the 256-entry session cache.
+Recycle ordinary entries first. When every slot is protected, still detect
+partial replies without recording a new preference.
+
+On private setup removal, delete only the tray's exact startup command
+as a REG_SZ value. Check that it is gone before discarding the backup.
+If that step fails, restore the program and shortcut and keep the uninstall
+registration. Setup never enables startup.
+
 <a id="windows-desktop-session"></a>
 ### 2026-12-16 — Run either a system session or a paired Discord session from the private x64 tray
 

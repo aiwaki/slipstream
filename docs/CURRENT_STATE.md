@@ -2,6 +2,19 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+**234, private Desktop x64.** [Incomplete TLS records](ROUTING_RESEARCH.md#desktop-234)
+now reach the shared watchdog for ordinary sites in tray sessions. The
+uninstaller checks startup ownership and restores files on refusal.
+Local results in `engine-native/continuity/desktop234` include
+`before.log` (two reproduced failures), `unit-final.log` (417 passed,
+6 ignored), `package.log` and `native-tray.log`. All 9 extracted files
+matched on the physical PC. The 22 native tests, read-only preflight,
+package check and missing-helper rejection passed. No routes changed.
+All 9 packaging tests passed locally. Next verify the hosted Windows
+setup, startup and removal checks, then the interactive desktop flow.
+The physical PC still had no installed tray at the last observation.
+Do not count loopback or a successful install as a real call or stream.
+
 **233, private Desktop x64.** [Two tray modes](DECISIONS.md#windows-desktop-session).
 The interactive installer can open the tray on Finish. The diagnostics
 dialog retains the last session outcome in memory. An observed Discord

@@ -212,12 +212,18 @@ impl Replay {
         desktop_record_identity(&self.prefix)
     }
 
+    // A transparent TCP client has no CONNECT authority. Do not share
+    // history across sites hidden behind the same outer ECH name.
+    #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+    pub(super) fn visible_host(&self, expected: &str) -> bool {
+        self.desktop_identity()
+            .is_some_and(|(name, ech)| !ech && name == expected)
+    }
+
     // A shared address or an outer ECH name cannot change an application peer.
     #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
     pub(super) fn visible_origin(&self, expected: &str) -> bool {
-        self.desktop_identity().is_some_and(|(name, ech)| {
-            !ech && matches!(expected, "discord.com" | "gateway.discord.gg") && name == expected
-        })
+        matches!(expected, "discord.com" | "gateway.discord.gg") && self.visible_host(expected)
     }
 
     #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
@@ -820,6 +826,37 @@ mod tests {
         let mut wire = vec![22, 3, 1];
         wire.extend(framed(&message));
         wire
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[tokio::test]
+    async fn desktop_direct_requires_a_whole_visible_unread_hello() {
+        let host = "one.example";
+        let mut ext = sni(host.as_bytes());
+        let clear = record(&ext);
+        ext.extend([0xfe, 0x0d]);
+        ext.extend(framed(&[0, 0, 1, 0, 1, 2, 0, 0, 0, 1, 3]));
+        let outer = record(&ext);
+        assert_eq!(
+            desktop_record_identity(&outer),
+            Some((host.to_owned(), true))
+        );
+        let split = fragments(&[&clear[HEADER..9], &clear[9..]]);
+        for (prefix, visible) in [
+            (clear.clone(), true),
+            (clear[..clear.len() - 1].to_vec(), false),
+            (split, false),
+            (outer, false),
+        ] {
+            let (stream, _) = tokio::io::duplex(128);
+            let mut replay = Replay::new(stream, prefix.clone());
+            assert_eq!(replay.visible_host(host), visible);
+            assert!(!replay.visible_host("other.example"));
+            let mut bytes = vec![replay.read_u8().await.unwrap()];
+            assert!(!replay.visible_host(host));
+            replay.read_to_end(&mut bytes).await.unwrap();
+            assert_eq!(bytes, prefix);
+        }
     }
 
     fn fragments(parts: &[&[u8]]) -> Vec<u8> {
