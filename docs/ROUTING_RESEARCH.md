@@ -185,6 +185,48 @@ combined check, busy snapshots and elapsed wait even on failure.
 Other modes still drain before opening the adapter. See `red125.log`,
 `green125.log` and `clippy125.log`.
 
+<a id="x64-physical-125"></a>
+### 124–125 · Successful media and unresolved gateway and link shutdown
+
+On the same PC, both private checks passed both cold browser profiles
+(29/29 each), the 27 native downloads and both catalog requests.
+No zapret, Geph, DNS pins or changes to user settings. Neither run
+reached READY in the installed client. Neither passed overall.
+
+**124.** The temporary comparison kept the original outer handshake
+record in the first mode. It was used once. Two other timeouts, no
+record deadline, 60 local connections. No basis to keep this change.
+The observer wrapper stopped waiting 30 seconds after process exit and
+lost its independent samples. The wrapper now waits for the observer's
+own deadline and distinguishes timeout from a negative result.
+Driver and adapter lifetimes are unchanged.
+
+**125.** [Windows CI ed70d9258](https://github.com/aiwaki/slipstream/actions/runs/49682742948)
+passed 118 browser, 16 session and 195 system tests plus driver cleanup.
+Physical system SHA-256
+`d36e119b7a85347c72d54beaa07086d73591b548aad6a845532f053f92f44c4a`.
+The initial busy wait lasted 26,888 ms. The new path deferred the
+second drain at age 6,367 ms. Before the first capture route the
+combined check started at age 6,628 ms and passed in 6 ms with zero
+busy snapshots. Five pairs renewed all ten proofs. One error in 59
+local relays. CONNECTED at 05:25:29, CLOSED at 05:25:33.
+
+At +3,994 ms the stalled gateway had delivered 20,415 bytes, including
+10,447 in complete records. Windows reported 20,839 bytes in and zero
+queued. The difference does not prove a lost client write. Keep a
+per-flow total of bytes returned by reads independent of both the
+TCP counter and completed writes. The loopback control read seven bytes
+while only three fit before client close. No extra socket reads.
+See `read127red.log`, `read127green.log` and `xtests127.log`.
+
+The independent IP Helper observer saw 23 routes on the adapter at
++34,760 ms. At +124,821 ms no IPv4 address or routes remained. The
+same down link outlived the owner (+139,844 ms) and was still present
+at +175,019 ms. A later empty PowerShell adapter list cannot overrule
+this result. All nine staged files matched before removal and both
+settings digests matched. See `continuity/compare-origins125.log`,
+`gateway125.log`, `cleanup-origins125.log` and `post125.log`.
+
 <a id="x64-client-session"></a>
 ## Windows · Client gallery before and after selection expiry
 

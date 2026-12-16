@@ -8,7 +8,9 @@ have stopped and the socket must still be open. Use the same Windows
 TCP counters and queued-byte count as the media diagnostic. Do not
 peek or record addresses or payload. Keep one line for the largest
 affected transfer, including the number of bytes delivered by that
-relay. Report it at the end of the trial, outside persistent stats.
+relay. Compare the socket counters with bytes returned by successful
+reads, even when a client accepts only part of a block. Report the
+sample at the end of the trial, outside persistent stats.
 A failed query yields an error code. The sample cannot affect routing,
 deadlines, retries or the trial verdict.
 

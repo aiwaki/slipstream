@@ -2,13 +2,17 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[CI 2ed76456b](https://github.com/aiwaki/slipstream/actions/runs/49681733832)
-passed 118 browser, 16 session and 194 system tests plus driver cleanup.
-The private session now releases an upstream socket on truncated FIN
-and advances on the next independent connection. [123](ROUTING_RESEARCH.md#x64-setup-drain)
-expired after probing all ten addresses, before capture. The first
-media drain can now overlap unrouted adapter setup, with the original
-combined idle, proof and route guards. Verify on physical x64.
+[CI ed70d9258](https://github.com/aiwaki/slipstream/actions/runs/49682742948)
+passed 118 browser, 16 session and 195 system tests plus driver cleanup.
+[Physical 125](ROUTING_RESEARCH.md#x64-physical-125) reached readiness
+on the new deferred drain path with all final checks. Two galleries
+58/58, 27 native transfers and both catalogs passed without zapret or
+Geph. The installed client closed after four seconds. A local read
+counter now distinguishes socket reads from delivery and TCP counters.
+The same down link persisted over 50 s with no IPv4 address or routes,
+including 35 s after owner exit. Settings unchanged. Observe that
+exact interface to disappearance. Do not waive removal.
+The temporary handshake change in 124 failed and was discarded.
 
 After the late mirror timeout in 118,
 independent renewals overlap in pairs with exclusive driver access.
@@ -22,9 +26,7 @@ All three sessions still failed. Discord logged CONNECTED then CLOSED
 measured 22,779 bytes received and forwarded, zero queued and 4,272
 in an incomplete gateway record. No evidence of unread buffered data.
 The down adapter row persisted 15 s with no IPv4 address or routes.
-Independent post-checks clean, settings unchanged. Next distinguish
-the gateway stall from the healthy control and verify the exact
-interface lifetime across owner exit. Installed chat rendering,
+Independent post-checks clean, settings unchanged. Installed chat rendering,
 voice and streams remain unverified. Leave account prompts to the user.
 
 [Physical 113](ROUTING_RESEARCH.md#x64-client-session) passed 58/58,

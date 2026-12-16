@@ -1160,9 +1160,9 @@ impl Session {
             let bytes = {
                 let p = progress.lock().unwrap();
                 (p.read_gap_expired && p.server_failed && p.downstream.truncated())
-                    .then_some(p.downstream.bytes)
+                    .then_some((p.downstream.bytes, p.read_bytes))
             };
-            if let Some(bytes) = bytes {
+            if let Some((bytes, read)) = bytes {
                 let sample =
                     socket_observer::Snapshot::sample(started.into_std(), &remote.split().0);
                 let mut stats = self.stats.lock().unwrap();
@@ -1174,7 +1174,7 @@ impl Session {
                     stats.gateway_socket = Some((
                         bytes,
                         format!(
-                            "Discord gateway delivered {bytes} {}",
+                            "Discord gateway delivered {bytes} {} read={read}",
                             sample.report("at_gap")
                         ),
                     ));
@@ -1203,6 +1203,8 @@ struct Progress {
     hint_id: Option<u64>,
     download_failed: bool,
     downstream: records::Downstream,
+    #[cfg(all(feature = "media-engine", any(windows, test)))]
+    read_bytes: u64,
 }
 impl Default for Progress {
     fn default() -> Self {
@@ -1223,6 +1225,8 @@ impl Default for Progress {
             hint_id: None,
             download_failed: false,
             downstream: records::Downstream::default(),
+            #[cfg(all(feature = "media-engine", any(windows, test)))]
+            read_bytes: 0,
         }
     }
 }
@@ -1465,6 +1469,12 @@ async fn pump(
                 // Stop the hello deadline on read. Only a complete write
                 // contributes to TLS progress and peer learning below.
                 let mut p = progress.lock().unwrap();
+                #[cfg(all(feature = "media-engine", any(windows, test)))]
+                {
+                    // Independent of TCP_INFO and the downstream writer. A
+                    // blocked write need not accept the entire input block.
+                    p.read_bytes = p.read_bytes.saturating_add(n as u64);
+                }
                 if !p.replied {
                     p.record(true);
                 }

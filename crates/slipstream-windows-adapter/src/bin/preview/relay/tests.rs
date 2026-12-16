@@ -1987,6 +1987,7 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
                 assert!(gap);
                 assert!(line.starts_with(&format!("Discord gateway delivered {bytes} TCP at_gap ")));
                 assert!(line.contains(" queued=0 "));
+                assert!(line.ends_with(&format!(" read={bytes}")));
                 assert!(!line.contains("127.0.0.1"));
                 assert!(!line.contains("peek"));
             }
@@ -3127,6 +3128,31 @@ async fn check_parallel_media_recovery(withdrawal: Withdrawal) {
         }
     );
     assert_eq!(stats.switches, 1);
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn gateway_diagnostics_only_count_reads_before_delivery() {
+    let progress = Mutex::new(Progress::default());
+    let stats = Mutex::new(Stats::default());
+    let reply = [23u8, 3, 3, 0, 2, 8, 9];
+    let (writer, mut reader) = tokio::io::duplex(3);
+    let transfer = pump(
+        &reply[..],
+        writer,
+        PumpStart::Reply(&progress, &stats),
+        |_| panic!("short write cannot complete a block"),
+        |_| {},
+    );
+    tokio::pin!(transfer);
+    tokio::select! {
+        _ = &mut transfer => panic!("writer should be blocked"),
+        result = reader.read_u8() => assert_eq!(result.unwrap(), 23),
+    }
+    drop(reader);
+    assert!(transfer.await.is_err());
+    assert_eq!(progress.lock().unwrap().read_bytes, 7);
+    assert_eq!(stats.lock().unwrap().received, 3);
 }
 
 #[tokio::test]
