@@ -42,12 +42,15 @@ const LOCAL_HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 // The two public controls and the desktop client can use the gateway at
 // the same time. Keep the reset and its timing in one observation.
 #[cfg(feature = "media-engine")]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct GatewayReset {
     pub bytes: u64,
     pub complete: u64,
     pub since_reply: Duration,
     pub since_progress: Duration,
+    pub partial_upload: usize,
+    #[cfg(windows)]
+    pub quiet: Option<String>,
     pub client_done: bool,
 }
 
@@ -150,14 +153,17 @@ impl Stats {
             if index == 1
                 && error == Some(io::ErrorKind::ConnectionReset)
                 && p.replied
-                && p.downstream.bytes > self.gateway_reset.map_or(0, |reset| reset.bytes)
+                && p.downstream.bytes > self.gateway_reset.as_ref().map_or(0, |reset| reset.bytes)
             {
                 let now = Instant::now();
                 self.gateway_reset = Some(GatewayReset {
                     bytes: p.downstream.bytes,
                     complete: p.downstream.progress_bytes(),
                     since_reply: now.saturating_duration_since(p.last_reply),
-                    since_progress: now.saturating_duration_since(p.last),
+                    since_progress: now.saturating_duration_since(p.last_transfer()),
+                    partial_upload: p.partial_upload.map_or(0, |(count, _)| count),
+                    #[cfg(windows)]
+                    quiet: p.quiet.clone(),
                     client_done: p.client_done,
                 });
             }
@@ -372,7 +378,7 @@ impl Session {
     #[cfg(feature = "media-engine")]
     #[allow(dead_code)]
     pub(crate) fn gateway_reset(&self) -> Option<GatewayReset> {
-        self.stats.lock().unwrap().gateway_reset
+        self.stats.lock().unwrap().gateway_reset.clone()
     }
 
     #[cfg(feature = "media-engine")]
@@ -897,6 +903,12 @@ impl Session {
         let (sr, mut sw) = remote.split();
         #[cfg(all(windows, feature = "system-preview"))]
         let sr = socket_observer::Observed::new(sr, self.media_trace.as_ref());
+        #[cfg(all(windows, feature = "media-engine"))]
+        let sr = if gateway {
+            sr.watch_gateway(&active.progress)
+        } else {
+            sr
+        };
         let started = Instant::now();
         let progress = &active.progress;
         let upload = async {
@@ -941,10 +953,17 @@ impl Session {
                     self.stats.lock().unwrap().fixed_gateway.1 += 1;
                 }
             }
+            let start = PumpStart::upload(discord_asset(policy));
+            #[cfg(feature = "media-engine")]
+            let start = if gateway {
+                PumpStart::GatewayUpload(progress)
+            } else {
+                start
+            };
             let result = pump(
                 cr,
                 sw,
-                PumpStart::upload(discord_asset(policy)),
+                start,
                 |_| {
                     progress.lock().unwrap().record(false);
                     None
@@ -1224,6 +1243,10 @@ struct Progress {
     last: Instant,
     #[cfg(feature = "media-engine")]
     last_reply: Instant,
+    #[cfg(feature = "media-engine")]
+    partial_upload: Option<(usize, Instant)>,
+    #[cfg(all(windows, feature = "media-engine"))]
+    quiet: Option<String>,
     waiting: Option<Instant>,
     replied: bool,
     client_done: bool,
@@ -1248,6 +1271,10 @@ impl Default for Progress {
             last: Instant::now(),
             #[cfg(feature = "media-engine")]
             last_reply: Instant::now(),
+            #[cfg(feature = "media-engine")]
+            partial_upload: None,
+            #[cfg(all(windows, feature = "media-engine"))]
+            quiet: None,
             waiting: None,
             replied: false,
             client_done: false,
@@ -1314,8 +1341,21 @@ impl Progress {
             Outcome::Ignore
         }
     }
+    // Keep the watchdog on complete writes. The diagnostic can also
+    // account for the accepted prefix of an interrupted upload.
+    #[cfg(feature = "media-engine")]
+    fn last_transfer(&self) -> Instant {
+        self.partial_upload
+            .map_or(self.last, |(_, at)| at.max(self.last))
+    }
+
     fn record(&mut self, downstream: bool) {
         self.last = Instant::now();
+        // Never attach a snapshot from an earlier pause to a later reset.
+        #[cfg(all(windows, feature = "media-engine"))]
+        {
+            self.quiet = None;
+        }
         if downstream {
             #[cfg(feature = "media-engine")]
             {
@@ -1452,9 +1492,45 @@ enum PumpStart<'a> {
     Immediate,
     Gather,
     Reply(&'a Mutex<Progress>, &'a Mutex<Stats>),
+    #[cfg(feature = "media-engine")]
+    GatewayUpload(&'a Mutex<Progress>),
 }
 
 impl PumpStart<'_> {
+    // Keep a single deadline for the entire block. A failed or cancelled
+    // write_all would lose the count of bytes already accepted.
+    async fn write_block(
+        &self,
+        writer: &mut (impl AsyncWrite + Unpin),
+        block: &[u8],
+    ) -> io::Result<()> {
+        if matches!(self, Self::Immediate | Self::Gather) {
+            return writer.write_all(block).await;
+        }
+        let mut remaining = block;
+        while !remaining.is_empty() {
+            let written = writer.write(remaining).await?;
+            if written == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            remaining = &remaining[written..];
+            if let Self::Reply(_, stats) = self {
+                stats.lock().unwrap().received += written as u64;
+            }
+            #[cfg(feature = "media-engine")]
+            if let Self::GatewayUpload(progress) = self {
+                let mut p = progress.lock().unwrap();
+                p.partial_upload = (!remaining.is_empty())
+                    .then(|| (block.len() - remaining.len(), Instant::now()));
+                #[cfg(windows)]
+                {
+                    p.quiet = None;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn upload(batch: bool) -> Self {
         if batch {
             Self::Gather
@@ -1522,27 +1598,10 @@ async fn pump(
                 None
             }
             PumpStart::Immediate => None,
+            #[cfg(feature = "media-engine")]
+            PumpStart::GatewayUpload(_) => None,
         };
-        if let PumpStart::Reply(_, stats) = start {
-            // Count each accepted prefix before the next await. A failed
-            // or cancelled write_all would otherwise lose its byte count.
-            // Keep one deadline for the entire block, including short writes.
-            timeout(IO_TIMEOUT, async {
-                let mut remaining = &buffer[..n];
-                while !remaining.is_empty() {
-                    let written = writer.write(remaining).await?;
-                    if written == 0 {
-                        return Err(io::Error::from(io::ErrorKind::WriteZero));
-                    }
-                    stats.lock().unwrap().received += written as u64;
-                    remaining = &remaining[written..];
-                }
-                Ok(())
-            })
-            .await??;
-        } else {
-            timeout(IO_TIMEOUT, writer.write_all(&buffer[..n])).await??;
-        }
+        timeout(IO_TIMEOUT, start.write_block(&mut writer, &buffer[..n])).await??;
         gap = sent(&buffer[..n]);
         if let PumpStart::Reply(progress, _) = start {
             let mut p = progress.lock().unwrap();

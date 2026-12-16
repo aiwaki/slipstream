@@ -1394,7 +1394,7 @@ fn gateway_diagnostics_only_keep_timing_from_the_largest_reset() {
             Some(io::ErrorKind::ConnectionReset),
             Some(TrialPath::FixedGateway),
         );
-        stats.gateway_reset.unwrap()
+        stats.gateway_reset.clone().unwrap()
     };
     let first = sample(4, true);
     assert!(first.client_done);
@@ -1917,6 +1917,164 @@ async fn gateway_diagnostics_only_count_live_session_relays_on_cancel() {
         assert_eq!(failures.load(Ordering::Relaxed), 0);
     }
     assert_eq!(s.relay_ends().cancelled, 4);
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn gateway_diagnostics_only_report_accepted_upload_prefix_if_cancelled() {
+    let progress = Mutex::new(Progress::default());
+    let before = {
+        let mut p = progress.lock().unwrap();
+        p.record(true);
+        p.last -= Duration::from_secs(7);
+        p.deadline()
+    };
+    let (writer, mut reader) = tokio::io::duplex(3);
+    {
+        let transfer = pump(
+            &b"abcdefg"[..],
+            writer,
+            PumpStart::GatewayUpload(&progress),
+            |_| panic!("incomplete upload"),
+            |_| {},
+        );
+        tokio::pin!(transfer);
+        tokio::select! {
+            _ = &mut transfer => panic!("writer should be blocked"),
+            byte = reader.read_u8() => assert_eq!(byte.unwrap(), b'a'),
+        }
+    }
+    let mut tail = Vec::new();
+    reader.read_to_end(&mut tail).await.unwrap();
+    assert_eq!(tail, b"bc");
+    let mut p = progress.lock().unwrap();
+    p.server_failed = true;
+    let mut stats = Stats::default();
+    let policy = session().classify("gateway.discord.gg").unwrap();
+    p.downstream.record(&[23, 3, 3, 0, 1, 0]);
+    stats.observe_end(
+        &policy,
+        &p,
+        Some(io::ErrorKind::ConnectionReset),
+        Some(TrialPath::OuterGateway),
+    );
+    let reset = stats.gateway_reset.unwrap();
+    assert_eq!(reset.partial_upload, 3);
+    assert!(p.last_transfer() > p.last);
+    assert_eq!(p.deadline(), before);
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn gateway_diagnostics_only_clear_prefix_when_the_upload_finishes() {
+    let progress = Mutex::new(Progress::default());
+    let (mut writer, mut reader) = tokio::io::duplex(3);
+    let block = b"abcdefg";
+    let mut received = [0; 7];
+    let start = PumpStart::GatewayUpload(&progress);
+    let (written, read) = tokio::join!(
+        start.write_block(&mut writer, block),
+        reader.read_exact(&mut received),
+    );
+    written.unwrap();
+    read.unwrap();
+    assert_eq!(&received, block);
+    assert!(progress.lock().unwrap().partial_upload.is_none());
+}
+
+#[cfg(all(windows, feature = "media-engine"))]
+#[tokio::test]
+async fn gateway_diagnostics_only_quiet_snapshot_survives_only_a_reset_on_the_same_pause() {
+    let s = session();
+    let policy = s.classify("gateway.discord.gg").unwrap();
+    let failures = AtomicU64::new(0);
+    let (mut client, inbound) = tokio::io::duplex(32_768);
+    let (outbound, mut server) = pair().await;
+    let relay = s.relay_trial(
+        inbound,
+        outbound,
+        &policy,
+        &failures,
+        TrialPath::OuterGateway,
+    );
+    let mut reply = vec![23, 3, 3, 0x40, 0];
+    reply.resize(16_389, 0);
+    timeout(Duration::from_secs(14), async {
+        tokio::join!(relay, async {
+            exchange_test_hello(&mut client, &mut server).await;
+            server.write_all(&reply).await.unwrap();
+            let mut delivered = vec![0; reply.len()];
+            client.read_exact(&mut delivered).await.unwrap();
+            assert_eq!(delivered, reply);
+            // Let the first sample expire on a later write without any
+            // further inbound data, as in the 136 desktop transfer.
+            tokio::time::sleep(Duration::from_millis(3500)).await;
+            client.write_all(b"next").await.unwrap();
+            let mut upload = [0; 4];
+            server.read_exact(&mut upload).await.unwrap();
+            assert_eq!(&upload, b"next");
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            assert!(s.gateway_reset().is_none());
+            socket2::SockRef::from(&server)
+                .set_linger(Some(Duration::ZERO))
+                .unwrap();
+            drop(server);
+        });
+    })
+    .await
+    .unwrap();
+    let r = s.gateway_reset().unwrap();
+    assert_eq!((r.bytes, r.complete), (16_389, 16_389));
+    assert!(!r.client_done);
+    let line = r.quiet.unwrap();
+    let observed = line
+        .strip_prefix("TCP quiet ms=")
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse::<u128>()
+        .unwrap();
+    assert!((3000..=r.since_progress.as_millis()).contains(&observed));
+    assert!(line.contains(" queued=0 "));
+    assert!(
+        line.contains(" unacked=0 ") || line.contains(" info_error="),
+        "{line}"
+    );
+    assert!(!line.contains("127.0.0.1") && !line.contains("next"));
+    assert_eq!(s.gateway_gaps(), (0, 0, 0));
+    assert!(s.gateway_socket().is_none());
+}
+
+#[cfg(all(windows, feature = "media-engine"))]
+#[tokio::test]
+async fn gateway_diagnostics_only_discard_old_samples_and_skip_incomplete_records() {
+    let (mut socket, _peer) = pair().await;
+    let progress = Mutex::new(Progress::default());
+    let mut reader =
+        socket_observer::Observed::new(socket.split().0, None).watch_gateway(&progress);
+    let mut buf = [0; 1];
+    for n in 0..4 {
+        {
+            let mut p = progress.lock().unwrap();
+            match n {
+                0 => {
+                    p.downstream.record(&[23, 3, 3, 0x40, 0]);
+                    p.downstream.record(&[1; 16_383]);
+                }
+                1 => p.downstream.record(&[1]),
+                _ => {
+                    p.record(false);
+                    assert!(p.quiet.is_none());
+                }
+            }
+            p.last -= Duration::from_secs(5);
+        }
+        assert!(timeout(Duration::from_millis(60), reader.read(&mut buf))
+            .await
+            .is_err());
+        assert_eq!(progress.lock().unwrap().quiet.is_some(), matches!(n, 1 | 2));
+    }
 }
 
 #[cfg(feature = "media-engine")]

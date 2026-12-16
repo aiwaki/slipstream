@@ -124,9 +124,55 @@ in the observed adapter window. Thirteen logged CONNECTED. Only 117
 logged READY or RESUMED. This is a selected set across builds and log
 sampling intervals. It shows why a gallery pass cannot certify chat.
 
+| Gateway connections including the public control | Runs | Fixed-path failures | Noninitial gateway writes per run | Runs with READY or RESUMED |
+|---|---|---|---|---|
+| 2 | 11 | 10 | 0 | 0 |
+| 3 | 1 | 0 | 1 | 0 |
+| 4 | 2 | 3 | 2 | 1 |
+
+Counts come from `Discord ordinary connections` and `Discord gateway fixed
+failures` in the original reports. The client controls when to open a new
+connection. An isolated 90-second trial can record a failure and end
+before the next independent connection can use its history. Retrying
+a fresh trial starts with an empty history. This does not establish
+which framing the client would have used on a later connection.
+
 Local evidence in `continuity/` includes `compare-origins134.log`,
 `gateway134.log`, `presence134.log`, `cleanup-origins134.log`,
 `post134.log`, `after134.log`, `rollup134.csv` and `gateway135test.log`.
+
+<a id="x64-discord-136"></a>
+**136, physical x64.** The private system binary `24e94d31d` used
+ordinary DNS, no zapret, no Geph. Both clean Browser Preview profiles
+passed 29/29, the native checks verified all 27 transfers and both
+136,481-byte catalogs. Four samples of installed-client TLS during
+routing. CONNECTED at 06:10:35, CLOSED at 06:11:00. No READY.
+One gateway socket reset after 19,932 bytes, all complete records.
+The two gateway connections included the public control. No noninitial
+gateway write. No login or media read failures.
+
+The last completed upload was 5,918 ms after the last reply. The
+three-second observation could already have fired and then been
+invalidated. No matching sample survived. The reset came 19,186 ms
+after that write, compared with 19,196 ms in 134. Neither interval
+identifies the cause or sender of the reset.
+
+Both IP bindings cleared at +95,715 ms, no routes or addresses. The
+link alone remained at +282,040 ms. Failed with code 14. Nine files
+matched before deletion, no changes in settings. Independent IP Helper
+check clear at 06:15:23. Evidence in `continuity/compare-origins136.log`,
+`gateway136.log`, `presence136.log`, `cleanup-origins136.log`,
+`post136.log` and `after136.log`.
+
+**137–138, controls.** Cancelling a seven-byte write after three bytes
+had entered a bounded pipe gave zero accepted bytes. Counting each
+accepted prefix fixed the regression, keeping a single block deadline.
+Completing the block clears the partial count. A separate loopback
+test writes again after 3.5 seconds of silence with no new inbound data.
+Only a fresh sample on the second pause can accompany the reset.
+Eight adapter checks, including missing identity, passed on Windows.
+See `prefix137before.log`, `prefix137after.log`, `gateway137final.log`,
+`gateway138updated.log` and `system136test.log`.
 
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16

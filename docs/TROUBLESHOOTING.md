@@ -195,6 +195,18 @@ Both measure the same socket at the largest reset. The first counts from
 the last chunk passed to the local client pipe. A shorter second interval
 means the relay wrote to the server again after that chunk. Neither
 counter confirms delivery to the application at the other end.
+If `accepted prefix` appears, the last upload block was interrupted.
+Its number counts only bytes accepted in that block.
+
+`TCP quiet` reports one snapshot before a reset, taken during the last
+pause at a complete record boundary. Compare `unacked`, `retrans_bytes`
+and `tcp_timeouts` with the local receive queue `queued`. Retransmissions
+and timeouts are cumulative. A zero at one instant cannot rule out
+later loss. An absent line means there is no matching observation.
+The client was still sending or able to send at sample time. A later
+FIN can leave the last observation in a report with `client_done=true`.
+A short public gateway response and successful image checks together
+still cannot establish readiness of the desktop client.
 `client_done=true` means client input had already ended. Always check
 `Discord ordinary connections` before pairing a reset with a timestamp
 from the installed client. The public control opens a gateway socket too.

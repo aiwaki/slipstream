@@ -1,5 +1,6 @@
 //! Passive TCP counters. Only the app-owned media check enables per-read
-//! tracing. A private gateway trial may sample once after a read deadline.
+//! tracing. A private gateway trial can also sample during silence at
+//! complete record boundaries, or at a partial read deadline.
 //! No payloads, addresses or socket option changes.
 use std::{
     io,
@@ -143,12 +144,20 @@ struct Trace<'a> {
 pub(super) struct Observed<'a> {
     reader: ReadHalf<'a>,
     trace: Option<Box<Trace<'a>>>,
+    #[cfg(feature = "media-engine")]
+    gateway: Option<(&'a std::sync::Mutex<super::Progress>, u8)>,
+    #[cfg(feature = "media-engine")]
+    timer: Option<Pin<Box<tokio::time::Sleep>>>,
 }
 
 impl<'a> Observed<'a> {
     pub(super) fn new(reader: ReadHalf<'a>, output: Option<&'a OnceLock<Report>>) -> Self {
         Self {
             reader,
+            #[cfg(feature = "media-engine")]
+            gateway: None,
+            #[cfg(feature = "media-engine")]
+            timer: None,
             trace: output.map(|output| {
                 Box::new(Trace {
                     start: Instant::now(),
@@ -160,6 +169,61 @@ impl<'a> Observed<'a> {
             }),
         }
     }
+
+    #[cfg(feature = "media-engine")]
+    pub(super) fn watch_gateway(mut self, progress: &'a std::sync::Mutex<super::Progress>) -> Self {
+        self.gateway = Some((progress, 2));
+        self
+    }
+
+    // Poll the real read first, even when both wakers fire together. This
+    // observation never completes a read or starts a second socket read.
+    #[cfg(feature = "media-engine")]
+    fn pending_gateway(&mut self, cx: &mut Context<'_>) {
+        use std::future::Future;
+        let Some((progress, remaining)) = self.gateway else {
+            return;
+        };
+        let mut p = progress.lock().unwrap();
+        if p.client_done
+            || p.upload_failed
+            || p.delivering
+            || p.downstream.bytes < 16 * 1024
+            || p.downstream.progress_bytes() != p.downstream.bytes
+        {
+            self.timer = None;
+            return;
+        }
+        // An accepted upload prefix can move this observation back. No
+        // changes to the relay's own idle or partial record deadlines.
+        let last = p.last_transfer();
+        let interval = std::time::Duration::from_secs(3);
+        let due = last + interval;
+        let timer = self
+            .timer
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep_until(due)));
+        if p.quiet.is_none() && timer.deadline() != due {
+            timer.as_mut().reset(due);
+        }
+        if timer.as_mut().poll(cx).is_pending() {
+            return;
+        }
+        if p.quiet.is_none() {
+            let sample = Snapshot::sample(last.into_std(), &self.reader);
+            p.quiet = Some(sample.report("quiet"));
+            if remaining == 1 {
+                self.gateway = None;
+                self.timer = None;
+                return;
+            }
+            self.gateway = Some((progress, remaining - 1));
+        }
+        // A later upload can invalidate the first sample without causing
+        // the pending read to wake. Recheck the clock, never the socket,
+        // while the sample still describes this pause.
+        timer.as_mut().reset(tokio::time::Instant::now() + interval);
+        let _ = timer.as_mut().poll(cx);
+    }
 }
 
 impl AsyncRead for Observed<'_> {
@@ -168,7 +232,8 @@ impl AsyncRead for Observed<'_> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        let Self { reader, trace } = self.get_mut();
+        let this = self.get_mut();
+        let Self { reader, trace, .. } = this;
         let before = buf.filled().len();
         let result = Pin::new(&mut *reader).poll_read(cx, buf);
         if let Some(trace) = trace {
@@ -183,6 +248,10 @@ impl AsyncRead for Observed<'_> {
                 }
                 _ => {}
             }
+        }
+        #[cfg(feature = "media-engine")]
+        if result.is_pending() {
+            this.pending_gateway(cx);
         }
         result
     }

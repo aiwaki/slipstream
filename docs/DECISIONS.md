@@ -1,5 +1,26 @@
 # Decisions
 
+### 2026-12-16 — Passive sample during Windows gateway silence
+
+For a private 90 s Discord session gateway only, the upstream reader
+may collect one Windows TCP_INFO and queued-byte sample per pause,
+at most two per socket, while the real read is pending. The second
+sample requires new progress after the first. Require at least 16 KiB delivered in complete TLS
+records, open client input and three seconds since the last delivery or
+accepted upload bytes. Count the prefix even if a later write stalls.
+Poll the real read first. Never peek or alter the socket. New progress
+in either direction invalidates the sample. Only report it with
+a read reset on that same pause if it is the largest reset of the run.
+No endpoints or payloads, no persistent stats, no change to the idle
+timer, route, retry policy or trial result. A sample describes a single
+instant and cannot establish application delivery or identify the peer
+that produced the reset.
+
+When Wintun creation returns no usable interface identity, always
+release the creation handle and report removal as unconfirmed. Do not
+substitute a lookup or deletion by name.
+
+
 ### 2026-12-16 — Do not overlap Windows Discord test adapters
 
 Only for the private x64 90 s Discord session, check the IP Helper

@@ -377,7 +377,7 @@ pub(super) async fn desktop(
             );
         }
         let reset = gateway.session.gateway_reset();
-        let (reset_size, reset_complete) = reset.map_or((0, 0), |r| (r.bytes, r.complete));
+        let (reset_size, reset_complete) = reset.as_ref().map_or((0, 0), |r| (r.bytes, r.complete));
         let _ = writeln!(
             io::stderr(),
             "Discord gateway upstream reset largest {reset_size} complete {reset_complete}"
@@ -392,6 +392,16 @@ pub(super) async fn desktop(
                     r.since_progress.as_millis(),
                     r.client_done
                 );
+                if r.partial_upload != 0 {
+                    let _ = writeln!(
+                        io::stderr(),
+                        "Discord gateway reset accepted prefix {}",
+                        r.partial_upload
+                    );
+                }
+                if let Some(line) = r.quiet {
+                    let _ = writeln!(io::stderr(), "Discord gateway reset {} {}", r.bytes, line);
+                }
             }
             let (cancelled, largest, complete) = gateway.session.gateway_cancelled();
             let _ = writeln!(

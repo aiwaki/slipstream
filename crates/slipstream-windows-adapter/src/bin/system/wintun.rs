@@ -324,22 +324,37 @@ impl Tun {
             unsafe { (self.api.end)(self.session) };
             self.session = ptr::null_mut();
         }
-        unsafe { (self.api.close)(self.adapter) };
-        self.adapter = ptr::null_mut();
-        if unsafe { self.luid.Value } != 0 {
-            if let Err(removal) =
-                interface::wait_for_removal(self.luid, index, || rows.is_ok() && may_wait())
-            {
-                return Err(match rows {
-                    Ok(()) => removal,
-                    Err(routes) => {
-                        io::Error::other(format!("{routes}. Adapter removal: {removal}"))
-                    }
-                });
-            }
+        let removal = close_and_verify(
+            unsafe { self.luid.Value },
+            || {
+                unsafe { (self.api.close)(self.adapter) };
+                self.adapter = ptr::null_mut();
+            },
+            || interface::wait_for_removal(self.luid, index, || rows.is_ok() && may_wait()),
+        );
+        match (rows, removal) {
+            (Err(routes), Err(removal)) => Err(io::Error::other(format!(
+                "{routes}. Adapter removal: {removal}"
+            ))),
+            (rows, removal) => rows.and(removal),
         }
-        rows
     }
+}
+
+fn close_and_verify(
+    luid: u64,
+    close: impl FnOnce(),
+    verify: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    // Creation can succeed before start obtains a usable identity.
+    // Release the handle even when no table lookup can prove removal.
+    close();
+    if luid == 0 {
+        return Err(io::Error::other(
+            "Wintun removal unconfirmed: missing interface identity",
+        ));
+    }
+    verify()
 }
 
 #[cfg(not(test))]
@@ -362,6 +377,34 @@ fn for_adapter(bytes: &[u8], offset: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removal_closes_before_checking_identity_and_requires_proof() {
+        let closed = std::cell::Cell::new(false);
+        let error = close_and_verify(
+            0,
+            || closed.set(true),
+            || panic!("cannot verify an unknown interface"),
+        )
+        .unwrap_err();
+        assert!(closed.get());
+        assert_eq!(
+            error.to_string(),
+            "Wintun removal unconfirmed: missing interface identity"
+        );
+
+        closed.set(false);
+        let error = close_and_verify(
+            7,
+            || closed.set(true),
+            || {
+                assert!(closed.get());
+                Err(io::ErrorKind::TimedOut.into())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
 
     #[test]
     fn driver_requires_a_positive_native_match() {

@@ -2,6 +2,16 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[136](ROUTING_RESEARCH.md#x64-discord-136) repeated the media passes,
+but Discord connected for 25 s without READY. One upstream gateway reset
+19.186 s after the last full write. The disabled adapter outlasted the
+deadline. Independent check clear at 06:15:23. Settings unchanged.
+[Windows CI 30279b81f](https://github.com/aiwaki/slipstream/actions/runs/49689826078)
+passed. In 137–138 the private gateway counts interrupted upload
+prefixes and can replace a stale TCP sample on a second pause.
+Trial 138 is running with less frequent independent polling
+after both IP bindings disappear. No change to system removal checks.
+
 [Physical 134](ROUTING_RESEARCH.md#x64-discord-134) without zapret or
 Geph passed 58/58 Browser Preview images, 27 native transfers and two
 catalogs. Session failed. Discord CONNECTED then CLOSED in 20 s.
