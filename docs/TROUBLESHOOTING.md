@@ -2,9 +2,43 @@
 
 This page keeps operational checks short and current.
 
+### Private Windows x64 desktop
+
+Open **Slipstream Desktop Private** from Start or leave the tray checkbox
+selected on the last page of setup. Run the installer and tray as a regular
+user. Only the system component asks for administrator approval.
+
+* For websites, choose **Включить системный режим**. This changes public
+  IPv4 routes temporarily for the PC. Windows still handles IPv6 and more
+  specific routes. This build does not use Geph.
+* For Discord, quit the previous Discord from its tray icon first. Choose
+  **Запустить Discord и включить системный режим**. Wait for the channel
+  list. A client launch alone cannot establish that calls or streaming work.
+* **Состояние и диагностика…** shows a snapshot. Reopen it for a fresh
+  reading. If startup failed, the last result remains available until the
+  next session finishes or the tray exits.
+* **Остановить Slipstream** releases routing. Restart Discord afterwards
+  if you launched it through Slipstream and want to keep using it. To
+  replace the installation, exit the tray too.
+
+Do not run the old `Open-Discord.cmd` or start another trial alongside
+the installed app. To check a running desktop session, pass the trusted
+SHA-256 of **slipstream-windows-system.exe** from that build. The following
+check leaves the session running and uses a disposable Edge profile.
+
+```powershell
+$folder = Join-Path $env:LOCALAPPDATA 'Slipstream Desktop Private'
+./scripts/windows-preview/system-smoke.ps1 -Directory $folder -ExpectedSha256 $exeHash -RunningDesktop -DiscordEdge -DiscordMedia
+```
+
+The check requires access to the paths of both running components.
+It rejects a session change during measurement. Check the HTTPS and UDP
+results alongside the decoded images. A successful public fixture does
+not verify delivery inside an authenticated Discord window.
+
 ### Discord shows chats and images but stays on Connecting
 
-For the **private Windows x64 voice trial** (226 onward), quit Discord
+For the **standalone Windows x64 voice trial** (226–230), quit Discord
 from the tray. Double-click `Open-Discord.cmd` as a regular user.
 Windows asks to elevate only the Slipstream system component. Keep both
 windows open. The launcher waits for the routes before starting Discord.

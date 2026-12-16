@@ -1,9 +1,11 @@
-# Default and comparison checks are read-only. Reserve -Trial for a test VM.
+# -RunningDesktop checks an existing session without starting a second
+# owner, elevating, changing routes or stopping anything. -Trial is VM-only.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Directory,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedSha256,
     [switch]$Trial,
+    [switch]$RunningDesktop,
     [switch]$DiscordMedia,
     [switch]$DiscordEdge,
     [switch]$DiscordThumbnails,
@@ -13,21 +15,28 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Requires Windows.' }
+if ($RunningDesktop -and ($Trial -or $DiscordComparison -or $DiscordStandalone)) {
+    throw 'Check a running desktop session separately from trials and comparisons.'
+}
 if ($DiscordStandalone -and ($Trial -or $DiscordComparison)) {
     throw 'Run -DiscordStandalone by itself, outside any routing trial.'
 }
 if ($DiscordComparison -and $Trial) { throw 'Run the comparison outside any routing trial.' }
-if (($DiscordMedia -or $DiscordEdge -or $DiscordThumbnails) -and !$Trial) { throw 'Discord checks require -Trial.' }
+if (($DiscordMedia -or $DiscordEdge -or $DiscordThumbnails) -and !($Trial -or $RunningDesktop)) {
+    throw 'Discord checks require -Trial or -RunningDesktop.'
+}
 if ($DiscordThumbnails -and ($DiscordMedia -or $DiscordEdge)) {
-    throw 'Run -DiscordThumbnails in its own 90-second trial.'
+    throw 'Run -DiscordThumbnails in its own check.'
 }
 $folder = (Get-Item -LiteralPath $Directory).FullName
 $exe = Join-Path $folder 'slipstream-windows-system.exe'
 if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $ExpectedSha256) {
     throw 'Unexpected system executable.'
 }
-& $exe --check
-if ($LASTEXITCODE -ne 0) { throw 'Preflight failed.' }
+if (!$RunningDesktop) {
+    & $exe --check
+    if ($LASTEXITCODE -ne 0) { throw 'Preflight failed.' }
+}
 
 # Public Cheerful Choco animation. A small avatar and compressed Wave can
 # both succeed while this 25-frame APNG ends mid-transfer after HTTP 200.
@@ -124,7 +133,7 @@ if ($DiscordComparison) {
     if (!$verified) { throw 'Windows curl did not verify the entire sticker.' }
     return
 }
-if (!$Trial) { return }
+if (!$Trial -and !$RunningDesktop) { return }
 
 function Test-SlipstreamDiscordMedia {
     # Public fixtures only. Do not fetch a private attachment, inherit curl
@@ -401,9 +410,69 @@ function Test-SlipstreamUdp([Net.IPAddress]$Address) {
     }
 }
 
+function Assert-SlipstreamDesktop {
+    param([string]$Folder, [string]$ExpectedSha256, [string]$Previous)
+    $tray = @(Get-Process -Name 'slipstream-windows-desktop' -ErrorAction SilentlyContinue)
+    $owner = @(Get-Process -Name 'slipstream-windows-system' -ErrorAction SilentlyContinue)
+    if ($tray.Count -ne 1 -or $owner.Count -ne 1) { throw 'Expected a single desktop and system helper.' }
+    $tray = $tray[0]
+    $owner = $owner[0]
+    $image = Join-Path $Folder 'slipstream-windows-system.exe'
+    if ($tray.SessionId -le 0 -or $owner.SessionId -ne $tray.SessionId -or
+        $tray.Path -ne (Join-Path $Folder 'slipstream-windows-desktop.exe') -or
+        $owner.Path -ne $image -or (Get-FileHash -LiteralPath $image -Algorithm SHA256).Hash -ne $ExpectedSha256) {
+        throw 'Cannot confirm the installed desktop and system helper in the same interactive session.'
+    }
+    $stamp = '{0}:{1}/{2}:{3}' -f $tray.Id, $tray.StartTime.Ticks, $owner.Id, $owner.StartTime.Ticks
+    if ($tray.HasExited -or $owner.HasExited -or ($Previous -and $stamp -cne $Previous)) {
+        throw 'The desktop session ended or changed during the check.'
+    }
+    return $stamp
+}
+
+function Test-SlipstreamTraffic {
+    $failures = @()
+    try { Test-SlipstreamUdp $stun } catch { $failures += $_.Exception.Message }
+    try {
+        $result = & curl.exe -q -4 -sS --noproxy '*' --max-time 10 -o NUL --write-out '%{http_code} %{local_ip} %{size_download}' https://example.com/
+        if ($LASTEXITCODE -ne 0 -or $result -notmatch '^200 192\.0\.2\.1 [1-9]\d*$') {
+            throw 'Missing HTTPS response via preview.'
+        }
+        'HTTPS 200 via preview'
+    } catch { $failures += $_.Exception.Message }
+    if ($DiscordThumbnails) {
+        try { Test-SlipstreamDiscordThumbnails } catch { $failures += $_.Exception.Message }
+    }
+    if ($DiscordEdge) {
+        try { Test-SlipstreamDiscordEdge } catch { $failures += $_.Exception.Message }
+    }
+    if ($DiscordMedia) {
+        try { Test-SlipstreamDiscordMedia } catch { $failures += $_.Exception.Message }
+    }
+    if ($failures.Count) { throw ($failures -join [Environment]::NewLine) }
+}
+
+function Test-SlipstreamRunningDesktop {
+    $initial = Assert-SlipstreamDesktop $folder $ExpectedSha256
+    $baseline = Get-SlipstreamMediaBaseline
+    $links = @(Get-NetIPAddress -AddressFamily IPv4 -IPAddress '192.0.2.1' -ErrorAction SilentlyContinue)
+    if ($links.Count -ne 1 -or $links[0].InterfaceAlias -notlike 'Slipstream-*') {
+        throw 'The installed desktop has no active Slipstream IPv4 adapter.'
+    }
+    try { Test-SlipstreamTraffic } finally {
+        $null = Assert-SlipstreamDesktop $folder $ExpectedSha256 $initial
+        if ($baseline -cne (Get-SlipstreamMediaBaseline)) { throw 'Reference service state changed.' }
+    }
+    'Traffic checks passed with the same desktop session still running.'
+}
+
 $stun = [Net.Dns]::GetHostAddresses('stun.cloudflare.com.') |
     Where-Object AddressFamily -eq InterNetwork | Select-Object -First 1
 if (!$stun) { throw 'STUN name did not resolve.' }
+if ($RunningDesktop) {
+    Test-SlipstreamRunningDesktop
+    return
+}
 $before = Read-SlipstreamBaseline
 if ($before.Adapters -or (Get-Process slipstream-windows-system -ErrorAction SilentlyContinue)) {
     throw 'A preview is already running.'
@@ -419,21 +488,7 @@ try {
         $active = $routes.Count -gt 0 -and $routes.Count -eq $lastCount
         $lastCount = $routes.Count
     } until ($active)
-    Test-SlipstreamUdp $stun
-    $result = & curl.exe -q -4 -sS --max-time 10 -o NUL --write-out '%{http_code} %{local_ip} %{size_download}' https://example.com/
-    if ($LASTEXITCODE -ne 0 -or $result -notmatch '^200 192\.0\.2\.1 [1-9]\d*$') {
-        throw 'Missing HTTPS response via preview.'
-    }
-    'HTTPS 200 via preview'
-    if ($DiscordThumbnails) { Test-SlipstreamDiscordThumbnails }
-    $mediaErrors = @()
-    if ($DiscordEdge) {
-        try { Test-SlipstreamDiscordEdge } catch { $mediaErrors += $_.Exception.Message }
-    }
-    if ($DiscordMedia) {
-        try { Test-SlipstreamDiscordMedia } catch { $mediaErrors += $_.Exception.Message }
-    }
-    if ($mediaErrors.Count) { throw ($mediaErrors -join [Environment]::NewLine) }
+    Test-SlipstreamTraffic
     $delay = [Math]::Max(0, 35000 - [int]$timer.ElapsedMilliseconds)
     if ($process.WaitForExit($delay)) { throw 'Preview stopped early.' }
     Test-SlipstreamUdp $stun

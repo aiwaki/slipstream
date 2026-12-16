@@ -12,20 +12,20 @@ did 7 local packaging tests. The system executable is identical to 232.
 Receipts in `engine-native/continuity/desktop233` include `package.log` and
 `native-tray.log`. Before starting, a fresh Edge profile without system
 routing decoded 0/3 avatars and neither public sticker
-(`desktop232/edge-before.log`). Next check hosted setup, the interactive
-installer and UAC, then verify routes, public sites, Discord, operation
-beyond 300 s and cleanup. The SSH profile differs from the interactive
-profile. No public release.
+(`desktop232/edge-before.log`). Hosted [232](https://github.com/aiwaki/slipstream/actions/runs/49864943924)
+and [233](https://github.com/aiwaki/slipstream/actions/runs/49866118141)
+passed silent install, busy refusal, reinstall and cleanup on Windows.
 
-**232, private Desktop x64.**
-Public IPv4 can now run independently of the paired Discord launcher.
-On the physical PC, nine native tray tests and five system tests passed,
-including marker lifetimes, cancellation, package checks and refusal with a
-missing helper. No interactive tray or routing change in those tests.
-Receipts in `engine-native/continuity/desktop232` include `native-tray.log`,
-`native-system.log` and `package.log`. Six local packaging tests passed.
-[Hosted 231](https://github.com/aiwaki/slipstream/actions/runs/49863649644)
-passed install, busy refusal, reinstall and cleanup on a disposable runner.
+The private, unsigned `Slipstream-Desktop-233-x64-setup.exe` was staged
+and verified in the interactive user's Downloads (`desktop233/stage.log`,
+SHA-256 `ce4939ef2c9532c7de49cd4461778571c5b78270c36969dc8c7fe3823d7acf0c`).
+At last observation the old Discord and client proxy were still open,
+with no installed tray or system owner. The SSH profile differs from the
+interactive profile. Next verify interactive setup and UAC, then run
+[the existing-session checks](TROUBLESHOOTING.md#private-windows-x64-desktop),
+public sites, Discord, operation beyond 300 s and cleanup. The physical
+PC disallows PowerShell script files. Do not change execution policy.
+No public release.
 
 [Discord screen share on the physical PC](ROUTING_RESEARCH.md#x64-share-dec16)
 reached RTC_CONNECTED for about 20 s between the measured 229 and 230

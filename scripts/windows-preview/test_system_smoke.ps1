@@ -206,3 +206,119 @@ foreach ($case in 'absent','stopped','active','pending','unknown','denied','driv
     }
 }
 'Offline standalone sticker checks passed.'
+
+function Test-DesktopIdentity {
+    $definition = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -eq 'Assert-SlipstreamDesktop'
+    }, $false)
+    if (!$definition -or $definition.Parameters) { throw 'Expected desktop check with in-body parameters.' }
+    Set-Item -Path Function:Assert-SlipstreamDesktop -Value $definition.Body.GetScriptBlock()
+
+    $dir = Join-Path $PSScriptRoot 'desktop fixture'
+    $systemPath = Join-Path $dir 'slipstream-windows-system.exe'
+    $digest = 'a' * 64
+    $start = [datetime]::new(2026, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+    function Get-Process($Name, $ErrorAction) {
+        switch ($Name) {
+            'slipstream-windows-desktop' { $mockTray }
+            'slipstream-windows-system' { $mockSystem }
+            default { throw 'Unexpected desktop process query.' }
+        }
+    }
+    function Get-FileHash($LiteralPath, $Algorithm) {
+        if ($Algorithm -ne 'SHA256' -or ($LiteralPath -ne $systemPath -and $case -ne 'systemPath')) { throw 'Unexpected desktop hash query.' }
+        [pscustomobject]@{ Hash = $actualHash }
+    }
+    foreach ($case in 'first','same','trayPath','systemPath','hash','session','background','twoTrays','twoSystems',
+                      'missing','exited','newPid','reusedPid') {
+        $mockTray = [pscustomobject]@{
+            Id = 123; SessionId = 2; StartTime = $start; HasExited = $false
+            Path = Join-Path $dir 'slipstream-windows-desktop.exe'
+        }
+        $mockSystem = [pscustomobject]@{
+            Id = 456; SessionId = 2; StartTime = $start.AddSeconds(1); HasExited = $false; Path = $systemPath
+        }
+        $actualHash = $digest
+        $key = "123:$($mockTray.StartTime.Ticks)/456:$($mockSystem.StartTime.Ticks)"
+        $previousKey = if ($case -eq 'first') { '' } else { $key }
+        switch ($case) {
+            'trayPath' { $mockTray.Path = Join-Path $PSScriptRoot 'slipstream-windows-desktop.exe' }
+            'systemPath' { $mockSystem.Path = Join-Path $PSScriptRoot 'slipstream-windows-system.exe' }
+            'hash' { $actualHash = 'b' * 64 }
+            'session' { $mockSystem.SessionId++ }
+            'background' { $mockTray.SessionId = $mockSystem.SessionId = 0 }
+            'twoTrays' { $mockTray = @($mockTray, $mockTray) }
+            'twoSystems' { $mockSystem = @($mockSystem, $mockSystem) }
+            'missing' { $mockSystem = $null }
+            'exited' { $mockTray.HasExited = $true }
+            'newPid' { $mockTray.Id++ }
+            'reusedPid' { $mockSystem.StartTime = $mockSystem.StartTime.AddSeconds(1) }
+        }
+        $failed = $false
+        try { $identity = Assert-SlipstreamDesktop -Folder $dir -ExpectedSha256 $digest -Previous $previousKey }
+        catch {
+            if ($case -in 'first','same') { throw }
+            $failed = $true
+        }
+        if ($case -in 'first','same') {
+            if ($identity -isnot [string] -or $identity -ne $key) { throw "Invalid desktop identity for $case." }
+        } elseif (!$failed) { throw "Accepted unexpected desktop identity for $case." }
+    }
+}
+Test-DesktopIdentity
+'Offline desktop identity checks passed.'
+
+function Test-RunningDesktop {
+    foreach ($name in 'Test-SlipstreamRunningDesktop','Test-SlipstreamTraffic') {
+        $definition = $ast.Find({
+            param($node)
+            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+                $node.Name -eq $name
+        }, $false)
+        Set-Item -Path "Function:$name" -Value $definition.Body.GetScriptBlock()
+    }
+    $folder = 'fixture'
+    $ExpectedSha256 = 'a' * 64
+    $DiscordEdge = $DiscordMedia = $true
+    $DiscordThumbnails = $false
+    $stun = 'fixture'
+    $LASTEXITCODE = 0
+    function Assert-SlipstreamDesktop($Path, $Hash, $Previous) {
+        if ($Previous) {
+            $calls.Add('final')
+            if ($Previous -ne 'first' -or $case -eq 'changed') { throw 'Changed session.' }
+        } else { $calls.Add('initial') }
+        'first'
+    }
+    function Get-SlipstreamMediaBaseline {
+        if ($case -eq 'reference' -and $calls.Contains('final')) { return 'changed' }
+        return 'original'
+    }
+    function Get-NetIPAddress {
+        if ($case -ne 'noLink') { [pscustomobject]@{ InterfaceAlias = 'Slipstream-fixture' } }
+    }
+    function Test-SlipstreamUdp { $calls.Add('udp'); if ($case -eq 'udp') { throw 'Simulated timeout.' } }
+    function curl.exe {
+        $calls.Add('https')
+        if ($case -eq 'direct') { return '200 192.0.2.9 500' }
+        return '200 192.0.2.1 500'
+    }
+    function Test-SlipstreamDiscordEdge { $calls.Add('edge') }
+    function Test-SlipstreamDiscordMedia { $calls.Add('media'); if ($case -eq 'media') { throw 'Truncated.' } }
+    foreach ($case in 'complete','noLink','changed','reference','direct','udp','media') {
+        $calls = [Collections.Generic.List[string]]::new()
+        $failed = $false
+        try { $null = Test-SlipstreamRunningDesktop } catch {
+            if ($case -eq 'complete') { throw }
+            $failed = $true
+        }
+        $expected = if ($case -eq 'noLink') { 'initial' } else { 'initial,udp,https,edge,media,final' }
+        if ($failed -ne ($case -ne 'complete') -or ($calls -join ',') -ne $expected) {
+            throw "Incorrect running session check for $case ($calls)."
+        }
+    }
+}
+Test-RunningDesktop
+'Offline running desktop traffic checks passed.'
