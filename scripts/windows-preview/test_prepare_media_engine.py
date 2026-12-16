@@ -1,8 +1,11 @@
 """Offline packaging checks using synthetic PE headers and local ZIP fixtures."""
 import hashlib
+import io
 import json
+from contextlib import redirect_stderr
 from pathlib import Path
 import struct
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -87,6 +90,62 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(lines[lines.index(command) + 1], 'set "result=%errorlevel%"')
         self.assertEqual(lines[-1], "exit /b %result%")
         self.assertNotIn("%*", script.decode("ascii"))
+
+    def test_desktop_launcher_requires_the_new_build_and_uses_only_its_adjacent_mode(self):
+        base = self.exe.read_bytes()
+        tags = (b"Open Discord now.", b"Discord session fresh proofs",
+                b"Discord login diagnostic handoffs ")
+        for missing in range(len(tags)):
+            self.exe.write_bytes(base + b" ".join(tag for index, tag in enumerate(tags)
+                                                if index != missing)
+                                 + b"--trial-discord-desktop")
+            with self.subTest(missing=missing):
+                with self.assertRaisesRegex(ValueError, "desktop session"):
+                    engine.prepare(self.exe, self.wt, self.wd, self.out,
+                                   discord_desktop_launcher=True)
+                self.assertFalse(self.out.exists())
+        self.exe.write_bytes(base + b" ".join(tags))
+        engine.prepare(self.exe, self.wt, self.wd, self.out, discord_desktop_launcher=True)
+        script = (self.out / "Discord-90s.cmd").read_bytes()
+        self.assertNotIn(b"\n", script.replace(b"\r\n", b""))
+        lines = script.decode("ascii").splitlines()
+        command = '"%~dp0slipstream-windows-system.exe" --trial-discord-desktop'
+        self.assertEqual([line for line in lines if "--" in line], [command])
+        notice = " ".join(lines[:lines.index(command)])
+        for text in ("temporary", "90 seconds", "Keep Discord closed", "Wait for cleanup"):
+            self.assertIn(text, notice)
+        self.assertNotIn("Open Discord now", notice)
+        self.assertEqual(lines[lines.index(command) + 1], 'set "result=%errorlevel%"')
+        self.assertEqual(lines[-1], "exit /b %result%")
+        self.assertNotIn("%*", script.decode("ascii"))
+
+    def test_conflicting_launchers_fail_before_reading_inputs(self):
+        with patch.object(Path, "read_bytes", side_effect=AssertionError("Unexpected input read")):
+            with self.assertRaisesRegex(ValueError, "only one Discord launcher"):
+                engine.prepare(self.exe, self.wt, self.wd, self.out,
+                               discord_launcher=True, discord_desktop_launcher=True)
+        self.assertFalse(self.out.exists())
+
+    def test_cli_launcher_flags_are_optional_and_mutually_exclusive(self):
+        argv = ["prepare_media_engine.py", "--exe", str(self.exe), "--wintun", str(self.wt),
+                "--windivert", str(self.wd), "--out", str(self.out)]
+        for flags, expected in [
+            ([], (False, False)),
+            (["--discord-launcher"], (True, False)),
+            (["--discord-desktop-launcher"], (False, True)),
+        ]:
+            with self.subTest(flags=flags), patch.object(sys, "argv", argv + flags), \
+                    patch.object(engine, "prepare") as prepare:
+                engine.main()
+                prepare.assert_called_once_with(
+                    self.exe, self.wt, self.wd, self.out, None, None,
+                    discord_launcher=expected[0], discord_desktop_launcher=expected[1])
+        with patch.object(sys, "argv", argv + ["--discord-launcher", "--discord-desktop-launcher"]), \
+                patch.object(engine, "prepare") as prepare, redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as raised:
+                engine.main()
+            self.assertEqual(raised.exception.code, 2)
+            prepare.assert_not_called()
 
     def test_rejects_wrong_clients_without_leaving_output(self):
         good = self.exe.read_bytes()

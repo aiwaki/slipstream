@@ -26,7 +26,7 @@ use windows_sys::Win32::Networking::WinSock::{
 };
 
 #[cfg(not(test))]
-use windows_sys::Win32::Networking::WinSock::{IpDadStatePreferred, MIB_IPPROTO_NETMGMT};
+use windows_sys::Win32::Networking::WinSock::{IpDadStatePreferred, AF_INET6, MIB_IPPROTO_NETMGMT};
 
 #[cfg(not(test))]
 fn status(action: &str, code: u32) -> io::Result<()> {
@@ -169,6 +169,7 @@ struct AdapterSamples {
     index_match: Option<bool>,
     first: (i32, i32),
     last: (i32, i32),
+    last_flags: u8,
     first_bytes: (u64, u64),
     bytes_changed: bool,
     unexpected_state: bool,
@@ -181,6 +182,7 @@ impl AdapterSamples {
             return false;
         }
         self.last = (row.OperStatus, row.MediaConnectState);
+        self.last_flags = row.InterfaceAndOperStatusFlags._bitfield;
         self.unexpected_state |= self.last != (IfOperStatusDown, MediaConnectStateUnknown);
         let bytes = (row.InOctets, row.OutOctets);
         if self.count == 0 {
@@ -224,10 +226,12 @@ fn poll_removal(
     may_wait: impl Fn() -> bool,
     mut snapshot: impl FnMut(&mut AdapterSamples) -> io::Result<[bool; 3]>,
     lookup_status: impl Fn() -> u32,
+    mut ip_status: impl FnMut() -> [u32; 2],
     mut sleep: impl FnMut(Duration),
 ) -> io::Result<()> {
     let mut samples = AdapterSamples::default();
     let mut stable = true;
+    let mut at_grace = None;
     let mut limit = REMOVAL_TIMEOUT;
     loop {
         // A table read can straddle the deadline. A pending row in a
@@ -241,14 +245,34 @@ fn poll_removal(
             && !samples.unexpected_state
             && !samples.bytes_changed;
         if limit == DOWN_LINK_LIMIT {
-            expired |= !stable || !may_wait();
+            if !stable || !may_wait() {
+                expired = true;
+                at_grace = None;
+            }
         } else if expired && stable && may_wait() {
             limit = DOWN_LINK_LIMIT;
             expired = false;
+            // A link can remain listed after its IPv4 address and routes
+            // disappear. Sample both IP families once on entering grace.
+            at_grace = Some((samples.last_flags, ip_status()));
         }
-        if removal_complete(present, expired, &lookup_status)
-            .map_err(|error| samples.annotate_timeout(error))?
-        {
+        if removal_complete(present, expired, &lookup_status).map_err(|error| {
+            let error = samples.annotate_timeout(error);
+            // Only a timeout on the same stable link gets a second sample.
+            // Neither lookup status is evidence of successful removal.
+            let Some((flags, [v4, v6])) = at_grace else {
+                return error;
+            };
+            let [end_v4, end_v6] = ip_status();
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "{error} ipif_v4_status={v4}->{end_v4} ipif_v6_status={v6}->{end_v6} \
+                     if_flags={flags:#04x}->{:#04x}",
+                    samples.last_flags
+                ),
+            )
+        })? {
             return Ok(());
         }
         let left = remaining(limit);
@@ -293,6 +317,19 @@ pub(super) fn wait_for_removal(
             let mut index = 0;
             // SAFETY: both pointers are valid for this synchronous lookup.
             unsafe { ConvertInterfaceLuidToIndex(&luid, &mut index) }
+        },
+        || {
+            [AF_INET, AF_INET6].map(|family| {
+                let mut row = MIB_IPINTERFACE_ROW {
+                    Family: family,
+                    InterfaceLuid: luid,
+                    InterfaceIndex: index.unwrap_or_default(),
+                    ..Default::default()
+                };
+                // SAFETY: the original LUID and its checked index select
+                // one row. Only the return code leaves this stack frame.
+                unsafe { GetIpInterfaceEntry(&mut row) }
+            })
         },
         std::thread::sleep,
     );
@@ -686,6 +723,7 @@ mod tests {
                     Ok([samples.observe(&row, luid, index), false, false])
                 },
                 || 0,
+                || panic!("no IP lookup for ordinary cleanup"),
                 |pause| left.set(left.get() - pause),
             )
             .unwrap_err();
@@ -725,6 +763,7 @@ mod tests {
                     lookups.set(lookups.get() + 1);
                     0
                 },
+                || panic!("no IP lookup for ordinary cleanup"),
                 |pause| {
                     assert_eq!(pause, Duration::from_millis(100));
                     elapsed.set(elapsed.get() + pause);
@@ -785,6 +824,7 @@ mod tests {
             let now = Cell::new(0u64);
             let luid = NET_LUID_LH { Value: 987654 };
             let index = (change != "unknown index").then_some(4321);
+            let mut ip_samples = Vec::new();
             let result = poll_removal(
                 |limit| limit.saturating_sub(Duration::from_millis(now.get())),
                 || change != "ordinary" && (change != "cancel" || now.get() < at),
@@ -796,7 +836,7 @@ mod tests {
                     if event == "read error" {
                         return Err(io::ErrorKind::InvalidData.into());
                     }
-                    let row = MIB_IF_ROW2 {
+                    let mut row = MIB_IF_ROW2 {
                         InterfaceLuid: luid,
                         InterfaceIndex: if event == "index" { 7654 } else { 4321 },
                         OperStatus: if event == "up" { 1 } else { IfOperStatusDown },
@@ -808,6 +848,8 @@ mod tests {
                         InOctets: u64::from(event == "traffic"),
                         ..Default::default()
                     };
+                    row.InterfaceAndOperStatusFlags._bitfield =
+                        if now.get() == 5000 { 0x20 } else { 0x01 };
                     Ok([
                         samples.observe(&row, luid, index),
                         event == "route",
@@ -815,11 +857,34 @@ mod tests {
                     ])
                 },
                 || 0,
+                || {
+                    ip_samples.push(now.get());
+                    if now.get() == 5000 {
+                        [0, 1168]
+                    } else {
+                        [1168, 87]
+                    }
+                },
                 |pause| now.set(now.get() + pause.as_millis() as u64),
             );
             assert_eq!(now.get(), last, "{change} at {at}");
             assert_eq!(result.is_ok(), ok, "{change} at {at}");
+            let expected_samples: &[u64] = if last <= 5000 {
+                &[]
+            } else if !ok && last == 150_000 {
+                &[5000, 150_000]
+            } else {
+                &[5000]
+            };
+            assert_eq!(ip_samples, expected_samples, "{change} at {at}");
             if let Err(err) = result {
+                if ip_samples.len() == 2 {
+                    assert!(err.to_string().ends_with(
+                        "ipif_v4_status=0->1168 ipif_v6_status=1168->87 if_flags=0x20->0x01"
+                    ));
+                } else {
+                    assert!(!err.to_string().contains("ipif_"));
+                }
                 let expected = if change == "read error" {
                     io::ErrorKind::InvalidData
                 } else {
@@ -849,6 +914,7 @@ mod tests {
                     assert!(still_present);
                     0
                 },
+                || panic!("no IP lookup for ordinary cleanup"),
                 |_| panic!("no pause after the deadline"),
             );
             assert_eq!(reads, 2);

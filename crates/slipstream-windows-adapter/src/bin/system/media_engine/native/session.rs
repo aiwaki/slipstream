@@ -3,7 +3,9 @@
 //! an active measurement or delivery, and must report cleanup to the pump.
 use super::*;
 use crate::media_engine::{
-    continuity::{finish_delivery, next_request, renew_pending, Book, Ticket, WriteResets},
+    continuity::{
+        finish_delivery, next_request, renew_pending, Book, DeliveryError, Ticket, WriteResets,
+    },
     DiscordOrigins, Endpoint,
 };
 use crate::runtime::wintun_media;
@@ -16,13 +18,21 @@ use tokio::{
 
 const DURATION: Duration = Duration::from_secs(90);
 
-use crate::media_engine::{origins::GatewayTrial, HelloOrigin, Trial};
+use crate::media_engine::{
+    origins::{GatewayTrial, LoginTrial},
+    HelloOrigin, Trial,
+};
 
 #[derive(Clone, Copy)]
 enum Delivery {
     Media(Ticket),
     OuterGateway,
+    OuterLogin(SocketAddrV4),
 }
+
+// Only the session link can issue this permit. Moving it into open_origin
+// prevents a caller from authorizing a second connection with one claim.
+pub(crate) struct OriginPermit(Delivery);
 
 type Delivered = (TcpStream, tokio::time::Instant);
 
@@ -43,6 +53,7 @@ pub(crate) struct SessionLink {
     selects: mpsc::Sender<Request>,
     handoffs: mpsc::Sender<Request>,
     gateway: Option<Arc<GatewayTrial>>,
+    login: Option<Arc<LoginTrial>>,
 }
 
 fn stopped() -> io::Error {
@@ -58,29 +69,56 @@ impl SessionLink {
         }
     }
 
-    pub(crate) fn claim_gateway(&self, origins: &DiscordOrigins, peer: SocketAddrV4) -> bool {
+    pub(crate) fn claim_gateway(
+        &self,
+        origins: &DiscordOrigins,
+        peer: SocketAddrV4,
+    ) -> Option<OriginPermit> {
         self.gateway
-            .as_ref()
-            .is_some_and(|trial| trial.claim(origins, peer, Instant::now()))
+            .as_ref()?
+            .claim(origins, peer, Instant::now())
+            .then_some(OriginPermit(Delivery::OuterGateway))
     }
 
-    // Called only for the first exact outer name in the separate diagnostic.
-    // Nothing is written or redialled on an admission failure.
-    pub(crate) async fn open_gateway(
+    pub(crate) fn claim_login(
         &self,
+        origins: &DiscordOrigins,
+        peer: SocketAddrV4,
+    ) -> Option<OriginPermit> {
+        self.login
+            .as_ref()?
+            .claim(origins, peer, Instant::now())
+            .then_some(OriginPermit(Delivery::OuterLogin(peer)))
+    }
+
+    pub(crate) fn retire_login(&self, peer: SocketAddrV4) {
+        if let Some(trial) = &self.login {
+            trial.retire(peer);
+        }
+    }
+
+    pub(crate) async fn open_origin(
+        &self,
+        permit: OriginPermit,
         uplink: &Uplink,
         peer: SocketAddrV4,
         stream: &mut (impl tokio::io::AsyncRead + Unpin),
     ) -> io::Result<(TcpStream, tokio::time::Instant)> {
         self.check()?;
         let record = timeout(Duration::from_secs(2), read_hello(stream)).await??;
-        crate::media_engine::validate_gateway_hello(&record)?;
+        match permit.0 {
+            Delivery::OuterGateway => crate::media_engine::validate_gateway_hello(&record)?,
+            Delivery::OuterLogin(pin) if pin == peer => {
+                crate::media_engine::validate_login_hello(&record)?
+            }
+            _ => return Err(io::ErrorKind::InvalidInput.into()),
+        }
         let (flow, remote) = reserved(uplink, peer).await?;
         remote.set_nodelay(true)?;
         let (reply, delivered) = oneshot::channel();
         self.handoffs
             .send(Request::Deliver {
-                delivery: Delivery::OuterGateway,
+                delivery: permit.0,
                 flow,
                 remote,
                 record,
@@ -90,7 +128,7 @@ impl SessionLink {
             .map_err(|_| stopped())?;
         let (remote, started) = delivered.await.map_err(|_| stopped())??;
         if remote.peer_addr()? != SocketAddr::V4(peer) {
-            return Err(io::Error::other("Unexpected Discord gateway peer"));
+            return Err(io::Error::other("Unexpected Discord origin peer"));
         }
         Ok((remote, started))
     }
@@ -207,6 +245,7 @@ struct Active {
     media: Vec<Endpoint>,
     origins: DiscordOrigins,
     gateway: Option<Arc<GatewayTrial>>,
+    login: Option<Arc<LoginTrial>>,
     book: Book,
     cancel: Arc<AtomicBool>,
     renewed: [u32; 2],
@@ -222,7 +261,7 @@ impl Verified {
         base: &Baseline,
         tun: u32,
         origins: &DiscordOrigins,
-        gateway_trial: bool,
+        origin_trial: crate::OriginTrial,
     ) -> io::Result<Worker> {
         if !self.session || !origins.enabled() || self.index != base.uplink.index() {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -246,7 +285,10 @@ impl Verified {
         let now = Instant::now();
         self.deadline(now)?;
         let deadline = now + DURATION;
-        let gateway = gateway_trial.then(|| Arc::new(GatewayTrial::new(deadline)));
+        let gateway = (origin_trial != crate::OriginTrial::Ordinary)
+            .then(|| Arc::new(GatewayTrial::new(deadline)));
+        let login = (origin_trial == crate::OriginTrial::Desktop)
+            .then(|| Arc::new(LoginTrial::new(deadline)));
         // At most one pending operation per flow. Backpressure here
         // affects new media opens only, never the adapter packet loop.
         // Reserve half of the same bounded queue budget for sockets
@@ -262,6 +304,7 @@ impl Verified {
             media,
             origins: origins.clone(),
             gateway: gateway.clone(),
+            login: login.clone(),
             book: Book::new(self.strategies, self.index, deadline),
             cancel: cancel.clone(),
             renewed: [0; 2],
@@ -291,6 +334,7 @@ impl Verified {
                 selects,
                 handoffs,
                 gateway,
+                login,
             },
             deadline,
             cancel,
@@ -333,7 +377,7 @@ impl Active {
                         let _ = reply.send(Err(error));
                         continue;
                     }
-                    if matches!(delivery, Delivery::OuterGateway) {
+                    if !matches!(delivery, Delivery::Media(_)) {
                         self.verify_scope().await?;
                     }
                     let admission = self
@@ -445,6 +489,12 @@ impl Active {
                 .as_ref()
                 .ok_or(io::ErrorKind::PermissionDenied)?
                 .validate(&self.origins, flow.peer, Instant::now()),
+            Delivery::OuterLogin(pin) if pin == flow.peer => self
+                .login
+                .as_ref()
+                .ok_or(io::ErrorKind::PermissionDenied)?
+                .validate(&self.origins, flow.peer, Instant::now()),
+            Delivery::OuterLogin(_) => Err(io::ErrorKind::PermissionDenied.into()),
         }
     }
 
@@ -470,6 +520,10 @@ impl Active {
             Delivery::OuterGateway => {
                 self.check_delivery(delivery, &flow)?;
                 (Trial::Flight, HelloOrigin::OuterGateway, flow.peer)
+            }
+            Delivery::OuterLogin(pin) => {
+                self.check_delivery(delivery, &flow)?;
+                (Trial::Flight, HelloOrigin::OuterLogin, pin)
             }
         };
         if flow.peer != peer
@@ -508,6 +562,14 @@ impl Active {
                     observer.deliver(&flow, remote, record, trial, origin),
                 )
                 .await?;
+                if let (
+                    Delivery::OuterLogin(pin),
+                    Err(DeliveryError::SocketReset(_)),
+                    Some(login),
+                ) = (delivery, &write, &self.login)
+                {
+                    login.retire(pin);
+                }
                 self.write_resets.scope_send(write, &mut admission)
             }
             .await;

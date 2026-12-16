@@ -40,6 +40,27 @@ exit /b %result%
 """.replace("\n", "\r\n").encode("ascii")
 
 
+def discord_desktop_session_launcher(client: bytes) -> bytes:
+    # Require the new mode's retained diagnostic as well as the shared
+    # session prompts. The CLI literal itself can be optimized away.
+    if not all(tag in client for tag in (b"Open Discord now.", b"Discord session fresh proofs",
+                                          b"Discord login diagnostic handoffs ")):
+        raise ValueError("Expected the private Discord desktop session build")
+    return f"""@echo off
+setlocal EnableExtensions DisableDelayedExpansion
+set "errorlevel="
+echo Slipstream - temporary Discord desktop check, 90 seconds. Run as administrator.
+echo Keep Discord closed until the start prompt. Wait for cleanup before closing this window.
+"%~dp0{CLIENT}" --trial-discord-desktop
+set "result=%errorlevel%"
+echo.
+echo System check exit code: %result%
+echo Network counters cannot confirm what appeared in your chat.
+pause
+exit /b %result%
+""".replace("\n", "\r\n").encode("ascii")
+
+
 def driver_files(path: Path) -> dict[str, bytes]:
     with path.open("rb") as stream:
         raw = stream.read(WINDIVERT_LENGTH + 1)
@@ -72,7 +93,9 @@ def gallery_client(path: Path, expected: str) -> bytes:
 
 def prepare(exe: Path, wintun: Path, windivert: Path, out: Path,
             preview_exe: Path | None = None, preview_sha256: str | None = None,
-            *, discord_launcher: bool = False) -> None:
+            *, discord_launcher: bool = False, discord_desktop_launcher: bool = False) -> None:
+    if discord_launcher and discord_desktop_launcher:
+        raise ValueError("Choose only one Discord launcher")
     cpu, machine = ARCHES["x64"]
     client = exe.read_bytes()
     if ENGINE_MARKER not in client or exe.name.lower() in ("winws.exe", "winws2.exe"):
@@ -87,6 +110,8 @@ def prepare(exe: Path, wintun: Path, windivert: Path, out: Path,
     files = driver_files(windivert)
     if discord_launcher:
         files["Discord-90s.cmd"] = discord_session_launcher(client)
+    elif discord_desktop_launcher:
+        files["Discord-90s.cmd"] = discord_desktop_session_launcher(client)
     if preview_exe is not None and preview_sha256 is not None:
         files[CLIENTS[0]] = gallery_client(preview_exe, preview_sha256)
     files.update(wintun_files(wintun, cpu, machine))
@@ -112,12 +137,16 @@ def main() -> None:
         parser.add_argument(option, type=Path, required=True)
     parser.add_argument("--preview-exe", type=Path, help="Optional release Browser Preview client")
     parser.add_argument("--preview-sha256", help="Expected hash from the client build")
-    parser.add_argument("--discord-launcher", action="store_true",
-                        help="Include the interactive 90-second desktop check in a private x64 directory")
+    launchers = parser.add_mutually_exclusive_group()
+    launchers.add_argument("--discord-launcher", action="store_true",
+                          help="Include the interactive 90-second desktop check in a private x64 directory")
+    launchers.add_argument("--discord-desktop-launcher", action="store_true",
+                          help="Include the new temporary 90-second Discord desktop check in a private x64 directory")
     args = parser.parse_args()
     try:
         prepare(args.exe, args.wintun, args.windivert, args.out, args.preview_exe, args.preview_sha256,
-                discord_launcher=args.discord_launcher)
+                discord_launcher=args.discord_launcher,
+                discord_desktop_launcher=args.discord_desktop_launcher)
     except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
         parser.exit(1, f"Preparation failed: {exc}\n")
 

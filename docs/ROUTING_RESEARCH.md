@@ -831,6 +831,60 @@ with no routes or address. The independent check after exit found no
 test adapter, driver or staging and unchanged settings. Temporary kit
 removed. See `continuity/{preview169test,system169test,cold169,gateway169,presence169,clean169}.log`.
 
+<a id="x64-desktop-174"></a>
+## Windows · Login, gallery and teardown on physical x64, December 16
+
+No zapret, external media proxy or Geph route. The
+[private desktop trial](DECISIONS.md#windows-desktop-174) also checks
+the original login peer. It does not change installed system mode.
+
+**171–172.** System SHA-256
+`0a72a7af7d3e58d71f6444942eb54c9df5a291408c15e1d93ec680f75c56f7de`.
+171 stopped on busy peers before routing. On the next natural retry
+Discord logged CONNECTED at 11:07:25, READY at 11:07:26 and CLOSED at
+11:08:13 as the trial ended. One gateway and one login handoff, no
+observed login failure. The gateway delivered 33,547 bytes in complete
+records. Two updater opens delivered 10,634 bytes. The client showed
+its main window and a mandatory legal notice. No interaction with the
+notice. Media counters (CDN 3,012, Mirror 0) did not qualify rendering.
+No attribution of the two unrelated outer ECH resets to any hidden host.
+
+172 exited 1. Windows still listed a down interface at 150 s with
+no address or routes. Both IP interface lookups returned 1168 on
+entry into grace and at expiry. Keep this failure separate from
+the post-exit settings check. See `continuity/cold17{1,2}.log`,
+`gateway172.log` and `presence172.log`.
+
+**173.** Same system binary, paired public gallery. The client
+reported READY at 11:14:24. All 17 native gallery files passed SHA-256,
+including full animation transfers of 471,047 bytes. Ordinary Edge
+passed 13/13 on Mirror including 25 frames, 0/16 on CDN. No late
+profile after failure. The outer SSH deadline of 210 s cut off the
+owner summary during cleanup. No verdict inferred. Owner gone and
+settings matched independently after exit. See `compare173.log`,
+`gateway173.log`, `presence173.log` and `clean172.log`.
+
+**174.** SHA-256
+`12d5a125374202fbc5c6791784924eddc8ac942e5853fc8b07f8852ad25db3db`.
+Retire a failed login peer on observation even if the client stops
+reading and the relay is later cancelled. Count client delivery.
+60 focused tests on x64, strict PowerShell desktop verdict cases
+and eight packaging tests passed. Only the SSH collector allowance
+changed to 405 s. The owner and browser deadlines stayed the same.
+
+| Physical PC observation | Result |
+|---|---|
+| Installed client | CONNECTED and READY at 11:27:32, CLOSED at 11:28:19 near trial stop |
+| Live origin replies | One login handoff with 9,088 bytes and no reported upstream failure. One gateway handoff with 34,050 bytes. Updater received 10,635 bytes separately. |
+| Windows curl | 17/17 gallery by digest, both Wave representations, two complete pairs of 471,047-byte animations, compressed catalog |
+| Ordinary Edge | CDN 0/16, 15 pending, animation timed out without headers. Mirror 13/13, 25 frames. Late checks skipped on first failure. |
+| Local routing | 37 Discord connections, zero Geph. Nine other outer ECH connections reset before a reply. This does not identify their destinations. |
+| Removal | Exit 1. Stable down row in 822 samples, both IP family checks returned 1168. No routes or address left. Independent check found unchanged settings and no active trial adapter or driver. Temporary kit removed. |
+
+See `continuity/{preview174test,system174test,compare174,gateway174,presence174,clean174}.log`.
+Compare [the same-window control](#x64-media-same-window). A passing
+native hash alone cannot qualify another client.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 

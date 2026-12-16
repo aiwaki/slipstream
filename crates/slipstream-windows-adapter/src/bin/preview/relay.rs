@@ -358,6 +358,7 @@ pub(crate) enum TrialPath {
 pub(crate) enum LoginPath {
     Preconnected,
     OuterEch,
+    OuterHandoff,
     Unranked,
     Preferred,
     Changed,
@@ -377,11 +378,13 @@ pub(crate) struct LoginStats {
     pub shutdown_errors: u64,
 }
 
-enum Framing {
+enum Framing<'a> {
     Adaptive,
     SystemHandoff,
     #[cfg(feature = "media-engine")]
     GatewayHandoff(Instant),
+    #[cfg_attr(not(feature = "media-engine"), allow(dead_code))]
+    LoginHandoff(Instant, &'a (dyn Fn() + Sync)),
     #[cfg(any(test, feature = "system-preview"))]
     #[cfg_attr(not(test), allow(dead_code))] // Selected only by the system binary.
     MeasuredMedia,
@@ -872,12 +875,36 @@ impl Session {
         .await
     }
 
+    /// Continue after the original login peer received the first record.
+    /// Publish this flow's confirmed failure before the final client drain,
+    /// which can be cancelled or outlast the next independent connection.
+    #[cfg(feature = "media-engine")]
+    #[allow(dead_code)] // Only the system trial owns this handoff.
+    pub(crate) async fn relay_login_handoff<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        client: S,
+        remote: TcpStream,
+        policy: &RoutePolicyResult,
+        failures: &AtomicU64,
+        started: Instant,
+        on_failure: &(dyn Fn() + Sync),
+    ) {
+        self.transfer(
+            client,
+            remote,
+            policy,
+            Framing::LoginHandoff(started, on_failure),
+            Some((failures, TrialPath::Login(LoginPath::OuterHandoff))),
+        )
+        .await
+    }
+
     async fn transfer<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
         client: S,
         mut remote: TcpStream,
         policy: &RoutePolicyResult,
-        framing: Framing,
+        framing: Framing<'_>,
         trial: Option<(&AtomicU64, TrialPath)>,
     ) {
         // Publish the same failure to the trial at the point it is known.
@@ -926,6 +953,14 @@ impl Session {
             Framing::GatewayHandoff(started)
                 if gateway
                     && matches!(trial, Some((_, TrialPath::OuterGateway)))
+                    && started <= Instant::now() =>
+            {
+                (None, None, Some(started))
+            }
+            #[cfg(feature = "media-engine")]
+            Framing::LoginHandoff(started, _)
+                if crate::adaptive::discord_origin(policy)
+                    && matches!(trial, Some((_, TrialPath::Login(LoginPath::OuterHandoff))))
                     && started <= Instant::now() =>
             {
                 (None, None, Some(started))
@@ -1107,6 +1142,12 @@ impl Session {
             let ack_timeout = false;
             drop(stats);
             let outcome = p.outcome(timed_out);
+            #[cfg(feature = "media-engine")]
+            if let Framing::LoginHandoff(_, on_failure) = framing {
+                if p.login_upstream_failed(outcome, error) {
+                    on_failure();
+                }
+            }
             // A complete short response may be a normal HTTP reply. Two
             // such EOFs must not retire a concurrent gateway's ticket.
             let feedback = if gateway && outcome == Outcome::ShortClose {
@@ -1277,7 +1318,9 @@ impl Session {
                 // A failed final drain must not hide the upstream write
                 // error that triggered it.
                 p.download_failed = !p.upload_failed;
-            } else if (discord_asset(policy) || gateway) && progress.lock().unwrap().failed_eof() {
+            } else if (discord_asset(policy) || gateway || handoff.is_some())
+                && progress.lock().unwrap().failed_eof()
+            {
                 // pump has flushed every reply byte and shut down the client
                 // writer. A missing reply or an incomplete TLS record can no
                 // longer recover. Release the other half even if the client
@@ -1401,6 +1444,28 @@ impl Default for Progress {
     }
 }
 impl Progress {
+    #[cfg(feature = "media-engine")]
+    fn login_upstream_failed(&self, outcome: Outcome, error: Option<io::ErrorKind>) -> bool {
+        if outcome != Outcome::Failure || self.client_read_failed {
+            return false;
+        }
+        // A clean upload FIN leaves the peer's reply deadline in force.
+        // An error shutting down the writer after that FIN is inconclusive.
+        if self.server_eof {
+            return self.failed_eof();
+        }
+        if self.server_failed || (self.upload_failed && !self.client_done) {
+            return matches!(
+                error,
+                Some(io::ErrorKind::ConnectionReset | io::ErrorKind::TimedOut)
+            );
+        }
+        error == Some(io::ErrorKind::TimedOut)
+            && self.waiting.is_some()
+            && !self.upload_failed
+            && !self.download_failed
+    }
+
     fn skip_same_gateway_mode(
         &self,
         fixed: bool,

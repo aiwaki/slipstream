@@ -152,6 +152,71 @@ impl GatewayTrial {
     }
 }
 
+/// Only the private desktop session can spend these handoffs. A failure
+/// changes future decisions for that peer, never a concurrent socket.
+#[derive(Debug)]
+pub(crate) struct LoginTrial {
+    deadline: std::time::Instant,
+    issued: std::sync::Mutex<Vec<(SocketAddrV4, bool)>>,
+}
+
+impl LoginTrial {
+    const LIMIT: usize = 8;
+
+    pub(crate) fn new(deadline: std::time::Instant) -> Self {
+        Self {
+            deadline,
+            issued: Default::default(),
+        }
+    }
+
+    pub(crate) fn claim(
+        &self,
+        origins: &DiscordOrigins,
+        peer: SocketAddrV4,
+        now: std::time::Instant,
+    ) -> bool {
+        if now >= self.deadline || !origins.contains("discord.com", peer) {
+            return false;
+        }
+        let mut issued = self.issued.lock().unwrap();
+        if issued.len() >= Self::LIMIT || issued.contains(&(peer, true)) {
+            return false;
+        }
+        issued.push((peer, false));
+        true
+    }
+
+    pub(crate) fn retire(&self, peer: SocketAddrV4) {
+        let mut issued = self.issued.lock().unwrap();
+        if let Some((_, failed)) = issued.iter_mut().find(|(addr, _)| *addr == peer) {
+            *failed = true;
+        }
+    }
+
+    pub(crate) fn validate(
+        &self,
+        origins: &DiscordOrigins,
+        peer: SocketAddrV4,
+        now: std::time::Instant,
+    ) -> io::Result<()> {
+        if now >= self.deadline
+            || !origins.contains("discord.com", peer)
+            || !self
+                .issued
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(addr, _)| *addr == peer)
+        {
+            return Err(io::Error::other(
+                "Discord login trial expired or peer changed",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,6 +224,51 @@ mod tests {
 
     fn peer(n: u8) -> SocketAddrV4 {
         SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, n), 443)
+    }
+
+    #[test]
+    fn login_trial_retires_only_the_failed_peer_for_future_clients() {
+        let now = std::time::Instant::now();
+        let end = now + std::time::Duration::from_secs(90);
+        let (a, b, c) = (peer(1), peer(2), peer(3));
+        let pins = DiscordOrigins::new(vec![a, b], vec![c]).unwrap();
+        let other = DiscordOrigins::new(vec![b], vec![a, c]).unwrap();
+        let trial = LoginTrial::new(end);
+        assert!(trial.validate(&pins, a, now).is_err());
+        assert!(!trial.claim(&pins, c, now));
+        assert!(trial.claim(&pins, a, now));
+        assert!(trial.claim(&pins, a, now));
+        trial.retire(a);
+        assert!(!trial.claim(&pins, a, now));
+        trial.validate(&pins, a, now).unwrap(); // already admitted
+        assert!(trial.validate(&other, a, now).is_err());
+        assert!(trial.validate(&pins, b, now).is_err());
+        assert!(trial.claim(&pins, b, now));
+        assert!(trial.validate(&pins, b, end).is_err());
+        assert!(!trial.claim(&pins, b, end));
+        assert!(LoginTrial::new(end).claim(&pins, a, now));
+    }
+
+    #[test]
+    fn login_trial_bounds_parallel_admissions_across_the_session() {
+        let now = std::time::Instant::now();
+        let trial = LoginTrial::new(now + std::time::Duration::from_secs(90));
+        let pins = DiscordOrigins::new(vec![peer(1), peer(2)], vec![peer(3)]).unwrap();
+        std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..16)
+                .map(|i| {
+                    let addr = peer(1 + i % 2);
+                    let (t, p) = (&trial, &pins);
+                    scope.spawn(move || t.claim(p, addr, now))
+                })
+                .collect();
+            let count = jobs
+                .into_iter()
+                .map(|j| j.join().unwrap())
+                .filter(|ok| *ok)
+                .count();
+            assert_eq!(count, LoginTrial::LIMIT);
+        });
     }
 
     #[test]

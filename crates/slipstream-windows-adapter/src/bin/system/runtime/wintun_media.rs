@@ -281,7 +281,7 @@ pub(super) async fn desktop(
     scoped: Vec<crate::media_engine::Endpoint>,
     sites: &[Site],
     application: crate::media_engine::DiscordOrigins,
-    gateway_trial: bool,
+    origin_trial: crate::OriginTrial,
 ) -> io::Result<crate::media_engine::DesktopVerdict> {
     let peers = application.routes(&scoped)?;
     if gateway.geph
@@ -298,6 +298,7 @@ pub(super) async fn desktop(
         .verified
         .as_ref()
         .ok_or_else(|| io::Error::other("Missing desktop media selection"))?;
+    let gateway_trial = origin_trial != crate::OriginTrial::Ordinary;
     if gateway_trial && !verified.is_session() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -343,6 +344,9 @@ pub(super) async fn desktop(
         login_fallback: Default::default(),
         gateway_kept: Default::default(),
         gateway_handoffs: Default::default(),
+        origin_delivery: Default::default(),
+        login_handoffs: Default::default(),
+        login_failures: Default::default(),
         gateway_changed: Default::default(),
         gateway_fallback: Default::default(),
         peers: scoped.into_iter().map(|p| (p, Arc::default())).collect(),
@@ -371,7 +375,7 @@ pub(super) async fn desktop(
     if gateway.verified.as_ref().is_some_and(|v| v.is_session()) {
         let verified = gateway.verified.take().ok_or(io::ErrorKind::InvalidData)?;
         let desktop = gateway.desktop.as_mut().ok_or(io::ErrorKind::InvalidData)?;
-        let worker = verified.begin(base, tun.index(), &desktop.origins, gateway_trial)?;
+        let worker = verified.begin(base, tun.index(), &desktop.origins, origin_trial)?;
         stop = Some(worker.deadline());
         desktop.link = Some(worker.link());
         session = Some(worker);
@@ -389,10 +393,24 @@ pub(super) async fn desktop(
     let (tcp, local, discord, geo) = counts(&gateway);
     let desktop = gateway.desktop.as_ref().ok_or(io::ErrorKind::InvalidData)?;
     let handoffs = desktop.gateway_handoffs.load(Relaxed);
+    let [login_bytes, gateway_bytes] = desktop.origin_delivery.each_ref().map(|n| n.load(Relaxed));
+    let login_handoffs = desktop.login_handoffs.load(Relaxed);
+    let login_trial = origin_trial == crate::OriginTrial::Desktop;
     if gateway_trial {
         let _ = writeln!(
             io::stderr(),
             "Discord gateway diagnostic handoffs {handoffs}"
+        );
+    }
+    if login_trial {
+        let _ = writeln!(
+            io::stderr(),
+            "Discord origin handoff bytes login {login_bytes} gateway {gateway_bytes}"
+        );
+        let login_failures = desktop.login_failures.load(Relaxed);
+        let _ = writeln!(
+            io::stderr(),
+            "Discord login diagnostic handoffs {login_handoffs} upstream failures {login_failures}"
         );
     }
     let origins_ok = if desktop.origins.enabled() {
@@ -472,9 +490,11 @@ pub(super) async fn desktop(
             .origin_connections
             .each_ref()
             .map(|n| n.load(Relaxed));
+        let ordinary_login = login.saturating_sub(login_handoffs);
+        let ordinary_gateway = gateway.saturating_sub(handoffs);
         let _ = writeln!(
             io::stderr(),
-            "Discord ordinary connections login {login} gateway {gateway}"
+            "Discord ordinary connections login {ordinary_login} gateway {ordinary_gateway}"
         );
         if desktop.link.is_some() {
             let _ = writeln!(
@@ -512,7 +532,10 @@ pub(super) async fn desktop(
                 desktop.login_fallback.load(Relaxed)
             );
         }
-        login > 0 && gateway > 0 && (!gateway_trial || handoffs == 1)
+        login > 0
+            && gateway > 0
+            && (!gateway_trial || (handoffs == 1 && gateway_bytes > 0))
+            && (!login_trial || (login_handoffs > 0 && login_bytes > 0))
     } else {
         true
     };

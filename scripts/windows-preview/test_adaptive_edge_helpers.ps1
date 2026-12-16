@@ -120,6 +120,24 @@ Assert-Rejected { Assert-WindowsCurlOwner $sixteen "$fresh`nDiscord ordinary con
 Assert-Rejected { Assert-WindowsCurlOwner $sixteen "$fresh`nDiscord ordinary connections login 3 gateway 2" @sessionArgs } 'Expected at least twelve*'
 Assert-WindowsCurlOwner $eight.Replace('8','18') "$sessionOrigins`n$fresh" @sessionArgs -SessionEdge
 Assert-Rejected { Assert-WindowsCurlOwner $eight.Replace('8','17') "$sessionOrigins`n$fresh" @sessionArgs -SessionEdge } 'Expected two more*'
+$desktopArgs = @{DiscordApplication=$true; DiscordSession=$true; SessionEdge=$true; DiscordDesktop=$true}
+$desktopProof = @($sessionOrigins, $fresh, 'Discord updater opens 2 delivery 13132',
+    'Discord gateway diagnostic handoffs 1', 'Discord login diagnostic handoffs 2 upstream failures 0',
+    'Discord origin handoff bytes login 442 gateway 853') -join [Environment]::NewLine
+$desktopTotals = 'Adaptive desktop TCP 23 local 23 Discord 23 Geph 0 relay errors 0'
+Assert-WindowsCurlOwner $desktopTotals $desktopProof @desktopArgs
+Assert-Rejected { Assert-WindowsCurlOwner $desktopTotals.Replace('23','22') $desktopProof @desktopArgs } 'Expected two more*'
+Assert-Rejected { Assert-WindowsCurlOwner $desktopTotals $desktopProof.Replace('opens 2','opens x') @desktopArgs } 'Expected one Discord updater*'
+foreach ($bad in @($desktopProof.Replace('handoffs 2','handoffs 9'), $desktopProof.Replace('failures 0','failures 1'),
+    $desktopProof.Replace('handoffs 1','handoffs 0'), ($desktopProof+[Environment]::NewLine+'Discord gateway diagnostic handoffs 1'))) {
+    Assert-Rejected { Assert-WindowsCurlOwner $desktopTotals $bad @desktopArgs } 'Expected one live gateway*'
+}
+foreach ($bad in @($desktopProof.Replace('login 442','login 0'), $desktopProof.Replace('gateway 853','gateway 0'),
+    $desktopProof.Replace('origin handoff bytes','other bytes'), ($desktopProof+[Environment]::NewLine+'Discord origin handoff bytes login 1 gateway 1'))) {
+    Assert-Rejected { Assert-WindowsCurlOwner $desktopTotals $bad @desktopArgs } 'Expected response bytes*'
+}
+Assert-Rejected { Get-AdaptiveProfileCount -DiscordDesktop } 'Use -DiscordDesktop*'
+Assert-Rejected { Get-AdaptiveProfileCount -DiscordDesktop -SessionEdge -PinCurrentAnswer } 'Use -DiscordDesktop*'
 Assert-Rejected { Assert-WindowsCurlOwner $sixteen $fresh @sessionArgs } 'Expected one Discord origin*'
 foreach ($bad in '', "$fresh`n$fresh", $fresh.Replace('CDN 1','CDN 0'), $fresh.Replace('Mirror 2','Mirror 0'),
     $fresh.Replace('CDN 1','CDN -1'), "$fresh extra") {

@@ -142,12 +142,7 @@ enum Mode {
         feature = "media-engine",
         any(test, all(windows, target_arch = "x86_64"))
     ))]
-    TrialDiscordSession,
-    #[cfg(all(
-        feature = "media-engine",
-        any(test, all(windows, target_arch = "x86_64"))
-    ))]
-    TrialDiscordGateway,
+    TrialDiscordSession(OriginTrial),
     TrialDiscordMedia,
     Trial,
     Start,
@@ -157,16 +152,35 @@ enum Mode {
     feature = "media-engine",
     any(test, all(windows, target_arch = "x86_64"))
 ))]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum OriginTrial {
+    Ordinary,
+    Gateway,
+    Desktop,
+}
+
+#[cfg(all(
+    feature = "media-engine",
+    any(test, all(windows, target_arch = "x86_64"))
+))]
 impl Mode {
     pub(crate) fn discord_session(&self) -> bool {
-        matches!(self, Self::TrialDiscordSession | Self::TrialDiscordGateway)
+        matches!(self, Self::TrialDiscordSession(_))
+    }
+
+    fn origin_trial(&self) -> OriginTrial {
+        if let Self::TrialDiscordSession(origins) = self {
+            *origins
+        } else {
+            OriginTrial::Ordinary
+        }
     }
 
     fn desktop_sites(&self) -> Option<&'static [media_check::Site]> {
         use media_check::Site;
         match self {
             Self::TrialAdaptiveDesktop(sites) => Some(sites),
-            Self::TrialAdaptiveDiscord | Self::TrialDiscordSession | Self::TrialDiscordGateway => {
+            Self::TrialAdaptiveDiscord | Self::TrialDiscordSession(_) => {
                 Some(&[Site::Cdn, Site::Mirror])
             }
             _ => None,
@@ -252,12 +266,17 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
             feature = "media-engine",
             any(test, all(windows, target_arch = "x86_64"))
         ))]
-        Some(Some("--trial-discord-session")) => Mode::TrialDiscordSession,
+        Some(Some("--trial-discord-session")) => Mode::TrialDiscordSession(OriginTrial::Ordinary),
         #[cfg(all(
             feature = "media-engine",
             any(test, all(windows, target_arch = "x86_64"))
         ))]
-        Some(Some("--trial-discord-gateway")) => Mode::TrialDiscordGateway,
+        Some(Some("--trial-discord-gateway")) => Mode::TrialDiscordSession(OriginTrial::Gateway),
+        #[cfg(all(
+            feature = "media-engine",
+            any(test, all(windows, target_arch = "x86_64"))
+        ))]
+        Some(Some("--trial-discord-desktop")) => Mode::TrialDiscordSession(OriginTrial::Desktop),
         Some(Some("--trial-discord-media")) => Mode::TrialDiscordMedia,
         Some(Some("--compare-discord-media")) => {
             match args.next().as_deref().map(std::ffi::OsStr::to_str) {
@@ -417,6 +436,7 @@ fn no_implicit_activation_or_unbounded_trial() {
         "--trial-adaptive-discord",
         "--trial-discord-session",
         "--trial-discord-gateway",
+        "--trial-discord-desktop",
         "--media-engine-owner",
         "--media-engine-lifecycle",
     ] {
@@ -435,12 +455,21 @@ fn no_implicit_activation_or_unbounded_trial() {
         let mode = parse("--trial-adaptive-discord").unwrap().mode;
         assert_eq!(mode, Mode::TrialAdaptiveDiscord);
         let session = parse("--trial-discord-session").unwrap();
-        assert_eq!(session.mode, Mode::TrialDiscordSession);
+        assert_eq!(
+            session.mode,
+            Mode::TrialDiscordSession(OriginTrial::Ordinary)
+        );
         assert!(session.geph.is_none());
         assert_eq!(session.mode.desktop_sites(), mode.desktop_sites());
         assert!(session.mode.discord_session());
         let gateway = parse("--trial-discord-gateway").unwrap();
-        assert_eq!(gateway.mode, Mode::TrialDiscordGateway);
+        assert_eq!(gateway.mode.origin_trial(), OriginTrial::Gateway);
+        let desktop = parse("--trial-discord-desktop").unwrap();
+        assert_eq!(desktop.mode.origin_trial(), OriginTrial::Desktop);
+        assert!(desktop.geph.is_none() && desktop.mode.discord_session());
+        assert_eq!(desktop.mode.desktop_sites(), session.mode.desktop_sites());
+        assert_eq!(Mode::Start.origin_trial(), OriginTrial::Ordinary);
+        assert_eq!(mode.origin_trial(), OriginTrial::Ordinary);
         assert!(gateway.geph.is_none());
         assert!(gateway.mode.discord_session());
         assert_ne!(gateway.mode, session.mode);

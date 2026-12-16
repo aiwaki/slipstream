@@ -3,7 +3,7 @@
 param(
     [switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles,
     [switch]$WindowsCurl, [switch]$WindowsGallery, [switch]$PreviewGallery, [string]$ExpectedPreviewSha256,
-    [switch]$RepeatPreview, [switch]$DiscordApplication, [switch]$DiscordSession, [switch]$SessionEdge
+    [switch]$RepeatPreview, [switch]$DiscordApplication, [switch]$DiscordSession, [switch]$SessionEdge, [switch]$DiscordDesktop
 )
 $ErrorActionPreference = 'Stop'
 
@@ -11,8 +11,11 @@ function Get-AdaptiveProfileCount {
     param(
         [switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles,
         [switch]$WindowsCurl, [switch]$WindowsGallery, [switch]$PreviewGallery, [string]$ExpectedPreviewSha256,
-        [switch]$RepeatPreview, [switch]$DiscordApplication, [switch]$DiscordSession, [switch]$SessionEdge
+        [switch]$RepeatPreview, [switch]$DiscordApplication, [switch]$DiscordSession, [switch]$SessionEdge, [switch]$DiscordDesktop
     )
+    if ($DiscordDesktop -and (!$SessionEdge -or $PinCurrentAnswer)) {
+        throw 'Use -DiscordDesktop only with -SessionEdge and ordinary Windows DNS.'
+    }
     if ($SessionEdge -and !$DiscordSession) { throw 'Use -SessionEdge only with -DiscordSession.' }
     if ($DiscordSession -and (!$BothSites -or !$WindowsCurl -or !$DiscordApplication)) {
         throw 'Use -DiscordSession only with -BothSites -WindowsCurl -DiscordApplication.'
@@ -493,7 +496,8 @@ function Invoke-DiscordSessionRepeat {
 
 function Assert-WindowsCurlOwner {
     param([string]$Report, [string]$Diagnostics, [switch]$DiscordApplication, [switch]$DiscordSession,
-        [switch]$SessionEdge, [uint64]$PreviewConnections)
+        [switch]$SessionEdge, [switch]$DiscordDesktop, [uint64]$PreviewConnections)
+    if ($DiscordDesktop -and !$SessionEdge) { throw 'Desktop check requires both Edge profiles.' }
     if ($PSBoundParameters.ContainsKey('PreviewConnections') -and
         (!$DiscordSession -or $SessionEdge -or $PreviewConnections -lt 4)) {
         throw 'Invalid preview connection count or mode.'
@@ -522,6 +526,28 @@ function Assert-WindowsCurlOwner {
         if ([uint64]$Matches[1] -lt 3) {
             throw 'Expected discovery and two catalog connections on discord.com.'
         }
+        # Do not let the desktop client or its updater satisfy a gallery
+        # minimum. Count every non-media connection once, including handoffs.
+        $updates = @($Diagnostics -split '\r?\n' | Where-Object { $_ -clike 'Discord updater opens*' })
+        if ($updates.Count -or $DiscordDesktop) {
+            if ($updates.Count -ne 1 -or $updates[0] -cnotmatch '\ADiscord updater opens ([0-9]+) delivery [0-9]+\z') {
+                throw 'Expected one Discord updater report.'
+            }
+            $ordinary += [uint64]$Matches[1]
+        }
+        if ($DiscordDesktop) {
+            $gateway = @($Diagnostics -split '\r?\n' | Where-Object { $_ -clike 'Discord gateway diagnostic*' })
+            $login = @($Diagnostics -split '\r?\n' | Where-Object { $_ -clike 'Discord login diagnostic*' })
+            if ($gateway.Count -ne 1 -or $gateway[0] -cne 'Discord gateway diagnostic handoffs 1' -or
+                $login.Count -ne 1 -or $login[0] -cnotmatch '\ADiscord login diagnostic handoffs ([1-8]) upstream failures 0\z') {
+                throw 'Expected one live gateway and successful login handoffs.'
+            }
+            $ordinary += 1 + [uint64]$Matches[1]
+            $delivered = @($Diagnostics -split '\r?\n' | Where-Object { $_ -clike 'Discord origin handoff bytes*' })
+            if ($delivered.Count -ne 1 -or $delivered[0] -cnotmatch '\ADiscord origin handoff bytes login [1-9][0-9]* gateway [1-9][0-9]*\z') {
+                throw 'Expected response bytes for both Discord handoffs.'
+            }
+        }
         if ($discordTotal -lt (12 + $ordinary)) {
             throw 'Expected at least twelve independent media connections in addition to both origins.'
         }
@@ -541,7 +567,9 @@ function Assert-WindowsCurlOwner {
     }
 }
 
-if ($DiscordSession) {
+if ($DiscordDesktop) {
+    $trial = '--trial-discord-desktop'
+} elseif ($DiscordSession) {
     $trial = '--trial-discord-session'
 } elseif ($DiscordApplication) {
     $trial = '--trial-adaptive-discord'
@@ -976,7 +1004,7 @@ try {
         if ($WindowsCurl) {
             $extra = @{}
             if ($PreviewGallery) { $extra.PreviewConnections = $previewConnections }
-            Assert-WindowsCurlOwner $reports[0] $errors.Result -DiscordApplication:$DiscordApplication -DiscordSession:$DiscordSession -SessionEdge:$SessionEdge @extra
+            Assert-WindowsCurlOwner $reports[0] $errors.Result -DiscordApplication:$DiscordApplication -DiscordSession:$DiscordSession -SessionEdge:$SessionEdge -DiscordDesktop:$DiscordDesktop @extra
         }
         if ($PreviewGallery -and !$DiscordSession -and $null -ne $previewConnections) {
             Assert-PreviewOwner $previewConnections $reports[0]

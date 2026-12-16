@@ -73,6 +73,9 @@ struct Desktop {
     login_fallback: AtomicU64,
     gateway_kept: GatewayKept,
     gateway_handoffs: AtomicU64,
+    origin_delivery: [Arc<AtomicU64>; 2],
+    login_handoffs: AtomicU64,
+    login_failures: AtomicU64,
     gateway_changed: AtomicU64,
     gateway_fallback: AtomicU64,
     peers: Vec<(crate::media_engine::Endpoint, Arc<AtomicU64>)>,
@@ -296,25 +299,53 @@ impl Gateway {
                 let updater = p.host == crate::media_engine::DiscordOrigins::UPDATER;
                 let eligible = !updater && desktop.link.is_some() && !already_open && visible;
                 let gateway = p.host == "gateway.discord.gg";
-                // Only the separate private gateway diagnostic can claim
-                // one fresh outer connection. Never replace a preconnection.
-                if gateway && !visible && !already_open && client.supports_gateway() {
-                    if let Some(link) = desktop
-                        .link
-                        .as_ref()
-                        .filter(|link| link.claim_gateway(&desktop.origins, original))
-                    {
+                // A permit exists only for a new, untouched outer connection
+                // in an explicit diagnostic. Preserve all preconnected sockets.
+                if let Some(link) = desktop.link.as_ref().filter(|_| !visible && !already_open) {
+                    let permit = if gateway && client.supports_gateway() {
+                        link.claim_gateway(&desktop.origins, original)
+                    } else if crate::adaptive::discord_origin(p) && client.supports_login() {
+                        link.claim_login(&desktop.origins, original)
+                    } else {
+                        None
+                    };
+                    if let Some(permit) = permit {
                         let (remote, started) = link
-                            .open_gateway(&self.uplink, original, &mut client)
+                            .open_origin(permit, &self.uplink, original, &mut client)
                             .await?;
                         self.count.connected.fetch_add(1, Relaxed);
                         self.count.local.fetch_add(1, Relaxed);
                         self.count.discord.fetch_add(1, Relaxed);
-                        desktop.origin_connections[1].fetch_add(1, Relaxed);
-                        desktop.gateway_handoffs.fetch_add(1, Relaxed);
-                        self.session
-                            .relay_gateway_handoff(client, remote, p, &self.count.failed, started)
-                            .await;
+                        desktop.origin_connections[usize::from(gateway)].fetch_add(1, Relaxed);
+                        client
+                            .count_delivery(desktop.origin_delivery[usize::from(gateway)].clone());
+                        if gateway {
+                            desktop.gateway_handoffs.fetch_add(1, Relaxed);
+                            self.session
+                                .relay_gateway_handoff(
+                                    client,
+                                    remote,
+                                    p,
+                                    &self.count.failed,
+                                    started,
+                                )
+                                .await;
+                        } else {
+                            desktop.login_handoffs.fetch_add(1, Relaxed);
+                            self.session
+                                .relay_login_handoff(
+                                    client,
+                                    remote,
+                                    p,
+                                    &self.count.failed,
+                                    started,
+                                    &|| {
+                                        link.retire_login(original);
+                                        desktop.login_failures.fetch_add(1, Relaxed);
+                                    },
+                                )
+                                .await;
+                        }
                         return Ok(());
                     }
                 }
@@ -1329,7 +1360,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
                                 desktop_endpoints,
                                 sites,
                                 origins,
-                                opts.mode == Mode::TrialDiscordGateway,
+                                opts.mode.origin_trial(),
                             )
                             .await?,
                         );

@@ -316,6 +316,17 @@ and failed writes even after READY. Compare both delivery totals with
 an actual image and sticker in the client. In [169](ROUTING_RESEARCH.md#x64-gateway-169)
 the gateway stayed open, but one media host had no traffic.
 
+The [desktop check](DECISIONS.md#windows-desktop-174) requires a kit
+built with `--discord-desktop-launcher`. Confirm that `Discord-90s.cmd`
+calls `--trial-discord-desktop`. For a simultaneous Edge and Windows
+curl check use `-BothSites -WindowsCurl -DiscordApplication -DiscordSession -SessionEdge -DiscordDesktop`
+with ordinary Windows resolution. Check `Discord origin handoff bytes`
+for positive login and gateway totals. The updater, public catalog
+and gallery cannot supply these counts. Check for zero upstream
+failures, exactly one gateway handoff and one to eight login handoffs.
+A READY event does not establish that media rendered. If a legal
+agreement blocks the client, defer the in-chat check to the user.
+
 For the separate 90-second [continuity check](DECISIONS.md#windows-discord-session)
 add `-DiscordSession` to the combined command. Expect two more
 pairs at least 40 seconds after readiness and positive counts for

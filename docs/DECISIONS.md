@@ -1,5 +1,26 @@
 # Decisions
 
+<a id="windows-desktop-174"></a>
+### 2026-12-16 — Check Discord login and gateway delivery separately on x64
+
+Only `--trial-discord-desktop` adds the login check to the
+[private gateway trial](#windows-gateway-169). Reuse its session deadline
+and existing address sets. Allow up to eight new exact `discord.com`
+outer-name connections in total during the session. Use the same
+single-record eligibility and peer revalidation as for the gateway.
+Keep preconnected sockets and unknown names on their existing paths.
+No inference about the encrypted name. Preserve the client bytes and
+peer. Never copy a live request to a second connection.
+
+On a confirmed upstream failure, stop granting new login handoffs to
+that peer before waiting for a client write. Other peers and already
+granted connections keep their decisions. Do not retain this state
+across sessions. Count bytes delivered to the client separately for
+login, gateway, updater and media. Require a reply on both tested origin
+paths for the desktop check. Bytes alone do not prove that the Discord
+client finished loading. The ordinary launcher, installer and system
+start keep their previous behavior.
+
 <a id="windows-gateway-169"></a>
 ### 2026-12-16 — One live gateway handoff in a private Windows check
 

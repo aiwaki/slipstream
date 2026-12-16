@@ -590,6 +590,7 @@ fn adjacent(first: u32, len: usize, next: u32) -> bool {
 pub(super) enum HelloOrigin {
     Media(Site),
     OuterGateway,
+    OuterLogin,
 }
 
 impl From<Site> for HelloOrigin {
@@ -602,6 +603,10 @@ impl From<Site> for HelloOrigin {
 // still verifies the negotiated segment size on the original connection.
 pub(crate) fn validate_gateway_hello(record: &[u8]) -> io::Result<()> {
     first_write(record, 1460, HelloOrigin::OuterGateway).map(|_| ())
+}
+
+pub(crate) fn validate_login_hello(record: &[u8]) -> io::Result<()> {
+    first_write(record, 1460, HelloOrigin::OuterLogin).map(|_| ())
 }
 
 // The diagnostic owns the whole record, including the TLS handshake.
@@ -621,6 +626,7 @@ fn first_write(record: &[u8], mss: usize, origin: impl Into<HelloOrigin>) -> io:
         HelloOrigin::OuterGateway if crate::tls::outer_gateway_hello(record) => {
             "gateway.discord.gg"
         }
+        HelloOrigin::OuterLogin if crate::tls::outer_login_hello(record) => "discord.com",
         _ => return Err(bad()),
     }
     .as_bytes();
@@ -2552,6 +2558,83 @@ mod tests {
             [wire.as_slice(), &[0]].concat(),
         ] {
             assert!(first_write(&bad, 1400, origin).is_err());
+        }
+    }
+
+    #[test]
+    fn login_first_write_requires_its_own_exact_outer_record() {
+        let origin = HelloOrigin::OuterLogin;
+        let wire = origin_record(b"discord.com", &outer_extension());
+        validate_login_hello(&wire).unwrap();
+        assert!(validate_gateway_hello(&wire).is_err());
+        for mss in [wire.len().div_ceil(2), 1400, 9000] {
+            let split = first_write(&wire, mss, origin).unwrap();
+            let (a, b) = wire.split_at(split);
+            assert!((1..=mss.min(1460)).contains(&a.len()));
+            assert!((1..=mss.min(1460)).contains(&b.len()));
+            assert_eq!([a, b].concat(), wire);
+        }
+        assert!(first_write(&wire, 0, origin).is_err());
+        assert!(first_write(&wire, wire.len().div_ceil(2) - 1, origin).is_err());
+        for name in [
+            b"gateway.discord.gg".as_slice(),
+            b"updates.discord.com",
+            b"discord.com.invalid",
+            b"cdn.discordapp.com",
+            b"media.discordapp.net",
+        ] {
+            assert!(validate_login_hello(&origin_record(name, &outer_extension())).is_err());
+        }
+        let gateway = origin_record(b"gateway.discord.gg", &outer_extension());
+        validate_gateway_hello(&gateway).unwrap();
+        for site in [Site::Cdn, Site::Mirror] {
+            assert!(first_write(&wire, 1400, site).is_err());
+            assert!(first_write(&origin_record(site.host().as_bytes(), &[]), 1400, site).is_ok());
+        }
+    }
+
+    #[test]
+    fn login_first_write_rejects_plain_malformed_ambiguous_and_oversized_records() {
+        let name = b"discord.com";
+        let outer = outer_extension();
+        let wire = origin_record(name, &outer);
+        for extra in [
+            vec![],
+            hello_extension(0xfe0d, &[0]),
+            hello_extension(0xfe0d, &[1, 0, 1, 0, 1, 42, 0, 1, 7, 0, 1, 9]),
+            hello_extension(0xfe0d, &[0, 0, 1, 0, 1, 42, 0, 1, 7, 0, 0]),
+            [outer.as_slice(), outer.as_slice()].concat(),
+        ] {
+            assert!(validate_login_hello(&origin_record(name, &extra)).is_err());
+        }
+        for end in 0..wire.len() {
+            assert!(validate_login_hello(&wire[..end]).is_err());
+        }
+        let mut ambiguous = wire.clone();
+        ambiguous[11..11 + name.len()].copy_from_slice(name);
+        let mut fragmented = vec![22, 3, 1, 0, 1, wire[5], 22, 3, 1];
+        fragmented.extend(((wire.len() - 6) as u16).to_be_bytes());
+        fragmented.extend_from_slice(&wire[6..]);
+        for bad in [
+            ambiguous,
+            fragmented,
+            [wire.as_slice(), wire.as_slice()].concat(),
+            [wire.as_slice(), &[0]].concat(),
+        ] {
+            assert!(validate_login_hello(&bad).is_err());
+        }
+        let padding = 2920 - wire.len() - 4;
+        for (extra_byte, valid) in [(0, true), (1, false)] {
+            let padded = origin_record(
+                name,
+                &[
+                    outer.as_slice(),
+                    hello_extension(21, &vec![0; padding + extra_byte]).as_slice(),
+                ]
+                .concat(),
+            );
+            assert_eq!(padded.len(), 2920 + extra_byte);
+            assert_eq!(validate_login_hello(&padded).is_ok(), valid);
         }
     }
 

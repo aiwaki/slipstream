@@ -225,6 +225,11 @@ impl Replay {
         self.offset == 0 && crate::media_engine::validate_gateway_hello(&self.prefix).is_ok()
     }
 
+    #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+    pub(super) fn supports_login(&self) -> bool {
+        self.offset == 0 && crate::media_engine::validate_login_hello(&self.prefix).is_ok()
+    }
+
     // Never attach a media counter to either application origin.
     #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
     pub(super) fn discord_origin(
@@ -458,10 +463,15 @@ fn desktop_record_identity(record: &[u8]) -> Option<(String, bool)> {
 }
 
 // Byte identity only. The caller must independently bind the original socket
-// and gateway DNS answer; an outer name says nothing about the hidden name.
+// and the corresponding DNS answer; an outer name says nothing about the hidden name.
 #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
 pub(super) fn outer_gateway_hello(record: &[u8]) -> bool {
     desktop_record_identity(record).is_some_and(|(name, ech)| ech && name == "gateway.discord.gg")
+}
+
+#[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+pub(super) fn outer_login_hello(record: &[u8]) -> bool {
+    desktop_record_identity(record).is_some_and(|(name, ech)| ech && name == "discord.com")
 }
 
 fn parse_hello(mut body: &[u8], desktop: bool) -> Option<(String, bool)> {

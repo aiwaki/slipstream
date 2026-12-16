@@ -2,20 +2,21 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[169, live Discord gateway](ROUTING_RESEARCH.md#x64-gateway-169).
-Private diagnostic on physical Windows x64 without zapret or Geph.
-43 focused tests passed. The desktop client reached READY one second
-after CONNECTED. CDN delivered 1,174,414 bytes. Mirror delivered zero.
-Six relay errors including two login writes and one login read reset.
-Exit 1. Down adapter still reported at the deadline. No routes, address,
-driver or staging left after exit. Settings matched. Next, isolate the
-login failures, qualify visible media on first open and reopen, then
-calls and streams. No installer change.
+[172–174, private Discord desktop](ROUTING_RESEARCH.md#x64-desktop-174).
+Physical Windows x64, no zapret or Geph route. 60 tests passed.
+READY three times, client window and a mandatory legal notice observed.
+174 delivered login and gateway replies, native 17/17 and four complete
+animations. Ordinary Edge passed Mirror 13/13, CDN 0/16. Nine unmatched
+outer ECH resets. Exit 1, Wintun still listed a down row without address
+or routes at 150 s. Settings matched after exit. Temporary kit removed.
+Next, isolate ordinary Edge and the down row independently. Verify chat
+media on first open and reopen once past the notice, then calls and
+streams. No installer change.
 
-The [164–165 kit](ROUTING_RESEARCH.md#x64-gateway-164) in
-`Downloads\Slipstream-Discord` still uses `d063bde6b`. All 13 files
-verified. [Windows CI](https://github.com/aiwaki/slipstream/actions/runs/49722583034)
-passed. Its ordinary gateway did not reach READY on this PC.
+[169](ROUTING_RESEARCH.md#x64-gateway-169) reached READY with login
+errors. [Windows CI](https://github.com/aiwaki/slipstream/actions/runs/49730489691)
+passed for `600f6d834`. The [older private kit](ROUTING_RESEARCH.md#x64-gateway-164)
+in `Downloads\Slipstream-Discord` uses `d063bde6b`.
 
 [161–163, updater](ROUTING_RESEARCH.md#x64-updater-163).
 Private x64 trial only. The desktop started after four failed manifest

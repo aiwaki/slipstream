@@ -22,18 +22,34 @@ async fn discord_origins_cannot_borrow_media_delivery_or_another_names_dns() {
         client.shutdown().await.unwrap();
         let (_, mut replay) = inspect_now(stream).await.unwrap();
         assert_eq!(replay.visible_origin("discord.com"), host == "discord.com");
-        assert_eq!(replay.visible_origin("gateway.discord.gg"), host=="gateway.discord.gg");
+        assert_eq!(
+            replay.visible_origin("gateway.discord.gg"),
+            host == "gateway.discord.gg"
+        );
         assert_eq!(replay.discord_origin(&origins, peer, host), valid);
         assert!(!replay.discord_origin(&origins, peer, "updates.discord.com"));
-        assert!(!replay.discord_origin(&origins, peer, if host == "discord.com" { "gateway.discord.gg" } else { "discord.com" }));
+        assert!(!replay.discord_origin(
+            &origins,
+            peer,
+            if host == "discord.com" {
+                "gateway.discord.gg"
+            } else {
+                "discord.com"
+            }
+        ));
         assert!(!replay.discord_origin(&Default::default(), peer, host));
-        assert_eq!(replay.desktop_admit(peer, &media, Some(host)).1,
-            (host == Site::Cdn.host()).then_some(Site::Cdn));
+        assert_eq!(
+            replay.desktop_admit(peer, &media, Some(host)).1,
+            (host == Site::Cdn.host()).then_some(Site::Cdn)
+        );
         let mut actual = Vec::new();
         replay.read_to_end(&mut actual).await.unwrap();
         assert_eq!(actual, wire);
         replay.write_all(b"reply").await.unwrap();
-        assert_eq!(bytes.load(Ordering::Relaxed), if host == Site::Cdn.host() {5} else {0});
+        assert_eq!(
+            bytes.load(Ordering::Relaxed),
+            if host == Site::Cdn.host() { 5 } else { 0 }
+        );
     }
 }
 
@@ -47,7 +63,12 @@ async fn updater_accepts_only_visible_exact_name_and_pinned_original_peer() {
     let host = DiscordOrigins::UPDATER;
     let clear = sni(host.as_bytes());
     let ech = outer_hello(host);
-    for (ext, ok) in [(clear, true), (ech, false), (sni(b"updates.discord.com.invalid"), false), (sni(b"discord.com"), false)] {
+    for (ext, ok) in [
+        (clear, true),
+        (ech, false),
+        (sni(b"updates.discord.com.invalid"), false),
+        (sni(b"discord.com"), false),
+    ] {
         let wire = record(&ext);
         let (mut client, stream) = duplex(512);
         client.write_all(&wire).await.unwrap();
@@ -57,7 +78,10 @@ async fn updater_accepts_only_visible_exact_name_and_pinned_original_peer() {
         assert!(!replay.discord_origin(&base, a, host));
         assert!(!replay.discord_origin(&origins, b, host));
         assert!(!replay.visible_origin(host));
-        assert!(replay.desktop_admit(a, &[((Site::Cdn, a), Arc::default())], Some(host)).1.is_none());
+        assert!(replay
+            .desktop_admit(a, &[((Site::Cdn, a), Arc::default())], Some(host))
+            .1
+            .is_none());
         let mut actual = Vec::new();
         replay.read_to_end(&mut actual).await.unwrap();
         assert_eq!(actual, wire);
@@ -253,6 +277,43 @@ async fn desktop_outer_extension_requires_an_intact_deliverable_gateway_prefix()
 }
 
 #[tokio::test]
+async fn desktop_outer_extension_login_requires_an_intact_role_specific_prefix() {
+    let name = "discord.com";
+    let good = record(&outer_hello(name));
+    let gateway = record(&outer_hello("gateway.discord.gg"));
+    let mut ambiguous = good.clone();
+    ambiguous[11..11 + name.len()].copy_from_slice(name.as_bytes());
+    let mut padded = outer_hello(name);
+    padded.extend([0, 21]);
+    padded.extend(framed(&[0; 2920]));
+    let mut malformed = sni(name.as_bytes());
+    malformed.extend([0xfe, 0x0d, 0, 1, 0]);
+    for (wire, login_ok, gateway_ok) in [
+        (good.clone(), true, false),
+        (gateway, false, true),
+        (ambiguous, false, false),
+        (record(&padded), false, false),
+        (record(&sni(name.as_bytes())), false, false),
+        (record(&malformed), false, false),
+        (record(&outer_hello("discord.com.invalid")), false, false),
+        (record(&outer_hello("cdn.discordapp.com")), false, false),
+        ([good.as_slice(), good.as_slice()].concat(), false, false),
+    ] {
+        let (client, stream) = duplex(8);
+        drop(client);
+        let mut replay = Replay::new(stream, wire.clone());
+        assert_eq!(replay.supports_login(), login_ok);
+        assert_eq!(replay.supports_gateway(), gateway_ok);
+        assert_eq!(replay.read_u8().await.unwrap(), 22);
+        assert!(!replay.supports_login());
+        assert!(!replay.supports_gateway());
+        let mut tail = Vec::new();
+        replay.read_to_end(&mut tail).await.unwrap();
+        assert_eq!(tail, wire[1..]);
+    }
+}
+
+#[tokio::test]
 async fn desktop_outer_extension_keeps_the_exact_name_and_every_byte() {
     for (name, eligible) in [
         ("cdn.discordapp.com", true),
@@ -266,6 +327,8 @@ async fn desktop_outer_extension_keeps_the_exact_name_and_every_byte() {
         client.write_all(&wire).await.unwrap();
         client.shutdown().await.unwrap();
         let (_, mut replay) = inspect_now(stream).await.unwrap();
+        assert_eq!(replay.supports_login(), name == "discord.com");
+        assert_eq!(replay.supports_gateway(), name == "gateway.discord.gg");
         assert!(!replay.visible_origin("discord.com"));
         assert!(!replay.visible_origin("gateway.discord.gg"));
         assert_eq!(

@@ -1278,6 +1278,164 @@ async fn discord_read_errors_track_login_resets_by_open_path_without_overwriting
 
 #[cfg(feature = "media-engine")]
 #[test]
+fn login_diagnostics_only_requires_a_confirmed_upstream_error() {
+    let mut p = Progress::default();
+    p.record(false);
+    let failed = |p: &Progress, error| {
+        p.login_upstream_failed(p.outcome(error == io::ErrorKind::TimedOut), Some(error))
+    };
+    for kind in [io::ErrorKind::ConnectionReset, io::ErrorKind::TimedOut] {
+        p.upload_failed = true;
+        assert!(failed(&p, kind));
+        assert!(!failed(&p, io::ErrorKind::Other));
+        p.client_done = true;
+        assert!(!failed(&p, kind)); // shutdown after FIN
+        p.upload_failed = false;
+        p.client_read_failed = true;
+        assert!(!failed(&p, kind));
+        p.client_done = false;
+        p.client_read_failed = false;
+        p.download_failed = true;
+        assert!(!failed(&p, kind)); // delivery to client
+        p.server_failed = true;
+        assert!(failed(&p, kind));
+        p.server_failed = false;
+        p.download_failed = false;
+    }
+    p.record(true);
+    assert!(!failed(&p, io::ErrorKind::TimedOut)); // idle between records
+    p.downstream.record(&[23, 3, 3, 0, 3, 1]);
+    p.server_failed = true;
+    p.read_gap_expired = true;
+    assert!(failed(&p, io::ErrorKind::TimedOut));
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn login_diagnostics_only_handoff_continues_once_and_reports_incomplete_eof() {
+    let s = session();
+    let policy = s.classify("discord.com").unwrap();
+    let failures = AtomicU64::new(0);
+    for truncated in [false, true] {
+        let (mut client, inbound) = tokio::io::duplex(128);
+        let (mut outbound, mut server) = pair().await;
+        let started = Instant::now();
+        outbound.write_all(b"first").await.unwrap();
+        client.write_all(b"tail").await.unwrap();
+        let exchange = async {
+            let mut flight = [0; 9];
+            server.read_exact(&mut flight).await.unwrap();
+            assert_eq!(&flight, b"firsttail");
+            let reply = [23, 3, 3, 0, 1 + u8::from(truncated), 7];
+            server.write_all(&reply).await.unwrap();
+            server.shutdown().await.unwrap();
+            let mut delivered = Vec::new();
+            client.read_to_end(&mut delivered).await.unwrap();
+            assert_eq!(delivered, reply);
+            if !truncated {
+                client.shutdown().await.unwrap();
+            }
+            assert_eq!(server.read(&mut [0]).await.unwrap(), 0);
+        };
+        let signals = AtomicU64::new(0);
+        let on_failure = || {
+            signals.fetch_add(1, Ordering::Relaxed);
+        };
+        timeout(Duration::from_secs(2), async {
+            let relay =
+                s.relay_login_handoff(inbound, outbound, &policy, &failures, started, &on_failure);
+            tokio::join!(relay, exchange);
+        })
+        .await
+        .unwrap();
+        assert_eq!(signals.load(Ordering::Relaxed), u64::from(truncated));
+    }
+    assert_eq!(failures.load(Ordering::Relaxed), 1);
+    assert_eq!(s.login_paths()[&LoginPath::OuterHandoff].opens, 2);
+    assert_eq!(s.relay_ends().partial_eof, 1);
+    assert_eq!(s.fixed_gateway(), (0, 0));
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn login_diagnostics_only_publishes_failure_before_cancelled_client_drain() {
+    let s = session();
+    let policy = s.classify("discord.com").unwrap();
+    let (mut client, inbound) = tokio::io::duplex(128);
+    // Accept the partial record in full but block the subsequent shutdown
+    // flush. The caller cancels without ever returning from the relay.
+    let inbound = tokio::io::BufWriter::with_capacity(2048, inbound);
+    let (outbound, mut server) = pair().await;
+    let failures = AtomicU64::new(0);
+    let signals = AtomicU64::new(0);
+    let on_failure = || {
+        signals.fetch_add(1, Ordering::Relaxed);
+    };
+    let mut reply = [7; 1029];
+    reply[..5].copy_from_slice(&[23, 3, 3, 4, 1]); // one byte missing
+    let started = Instant::now();
+    server.write_all(&reply).await.unwrap();
+    server.shutdown().await.unwrap();
+    {
+        let relay =
+            s.relay_login_handoff(inbound, outbound, &policy, &failures, started, &on_failure);
+        tokio::pin!(relay);
+        tokio::select! {
+            _ = &mut relay => panic!("relay finished before pending delivery"),
+            byte = client.read_u8() => {
+                assert_eq!(byte.unwrap(), reply[0]);
+                assert_eq!(s.stats.lock().unwrap().active, 1);
+                assert_eq!(signals.load(Ordering::Relaxed), 1);
+            }
+            _ = tokio::time::sleep(Duration::from_secs(2)) => panic!("no pending delivery"),
+        }
+    }
+    assert_eq!(signals.load(Ordering::Relaxed), 1);
+    assert_eq!(failures.load(Ordering::Relaxed), 1);
+    assert_eq!(s.stats.lock().unwrap().active, 0);
+    assert_eq!(s.relay_ends().cancelled, 0);
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn login_diagnostics_only_handoff_preserves_deadline_and_requires_origin_policy() {
+    let s = session();
+    let failures = AtomicU64::new(0);
+    let policy = s.classify("discord.com").unwrap();
+    let ticket = || s.learning.lock().unwrap().begin(&policy, Instant::now());
+    let before = ticket();
+    for host in ["gateway.discord.gg", "cdn.discordapp.com", "discord.com"] {
+        let target = s.classify(host).unwrap();
+        let (_client, inbound) = tokio::io::duplex(128);
+        let (outbound, _server) = pair().await;
+        let started = Instant::now() - LOCAL_HELLO_TIMEOUT;
+        let signals = AtomicU64::new(0);
+        let on_failure = || {
+            signals.fetch_add(1, Ordering::Relaxed);
+        };
+        timeout(
+            Duration::from_secs(1),
+            s.relay_login_handoff(inbound, outbound, &target, &failures, started, &on_failure),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            signals.load(Ordering::Relaxed),
+            u64::from(host == "discord.com")
+        );
+    }
+    assert_eq!(before, ticket());
+    assert_eq!(failures.load(Ordering::Relaxed), 3);
+    let stats = s.stats.lock().unwrap();
+    assert_eq!(
+        (stats.opened, stats.active, stats.ends.other_timeout),
+        (1, 0, 1)
+    );
+    assert_eq!((stats.failed, stats.unsupported, stats.switches), (1, 2, 0));
+}
+
+#[cfg(feature = "media-engine")]
+#[test]
 fn discord_read_errors_distinguish_client_input_from_remote_write_and_shutdown() {
     let policy = session().classify("discord.com").unwrap();
     for (client_done, client_read_failed, upload_failed, expected) in [
