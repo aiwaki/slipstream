@@ -228,6 +228,18 @@ still cannot establish readiness of the desktop client.
 `Discord ordinary connections` before pairing a reset with a timestamp
 from the installed client. The public control opens a gateway socket too.
 
+For local desktop status, run the following from the repository root
+on Windows. Replace the two example bounds with the observed adapter
+interval on that PC. Both seconds are included. Keep the log on the PC.
+Use only the filter output in a report. A recently written renderer
+log can still include [events from other dates](ROUTING_RESEARCH.md#x64-gateway-dates).
+
+```powershell
+Get-Content -Path "$env:APPDATA\discord\logs\*renderer*.log" |
+    .\scripts\windows-preview\select_discord_gateway.ps1 -FromLocal '2026-12-16 06:26:11' -ThroughLocal '2026-12-16 06:27:51' |
+    Sort-Object
+```
+
 A session can now stop before selection with `a Slipstream adapter is still
 listed` even when the IPv4 address is free. The previous disabled link
 can remain visible to IP Helper after a clean PowerShell check. Wait for

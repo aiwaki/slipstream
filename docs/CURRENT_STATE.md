@@ -13,16 +13,23 @@ in this window. Recovery on that path remains unproven on live traffic.
 Failed on Wintun cleanup. A separate process confirmed the down row
 even after owner exit. Routes and addresses gone by +95.566 s. The
 observer expired at +283.257 s. PowerShell checks clear, settings
-unchanged. New SSH sessions reset before a final IP Helper check.
+unchanged. After SSH recovered, IP Helper found no alias at 06:37:55.
 [CI 603d0c294](https://github.com/aiwaki/slipstream/actions/runs/49692759386)
 passed 118 browser, 24 relay, 200 system tests and both driver checks.
 
-141 distinguishes an active transfer from earlier progress at cancellation.
-Ten local relay tests and x64 Clippy passed. Keep the installed version
-unchanged. Verify link absence before another session. No extra time
-or repeated trials on unchanged evidence. Visible chat, voice and streams
-still require separate checks. [Prior trials](ROUTING_RESEARCH.md#x64-discord-134)
-explain why public image success alone does not certify chat.
+[CI f85b4e7b1](https://github.com/aiwaki/slipstream/actions/runs/49693998839)
+passed 118 browser, 25 relay, 200 system tests and both driver checks.
+The cancellation report tracks time since the last transfer. Three
+physical loopback and timing checks passed. No new live routing.
+
+[142, date correction](ROUTING_RESEARCH.md#x64-gateway-dates).
+Filtering by full local timestamps removed seven unrelated closes.
+Only one of 17 two-gallery runs (117) logged READY. No READY from 06:26:11
+through 06:39:04. Test the offline event filter in Windows CI.
+Keep the installed version unchanged. Next, distinguish progress
+at teardown from a quiet gateway using the new cancellation report.
+No longer trial or change to the shutdown deadline. Visible chat,
+voice and streams still require separate checks.
 
 [Physical 126 and 128](ROUTING_RESEARCH.md#x64-link-126) measured
 82.6 s and 131.55 s from loss of IPv4 state to link disappearance.

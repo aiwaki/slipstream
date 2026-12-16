@@ -16,6 +16,8 @@ on:
       - "scripts/windows-preview/test_media_engine_lifecycle.ps1"
       - "scripts/windows-preview/test_adaptive_edge.ps1"
       - "scripts/windows-preview/test_adaptive_edge_helpers.ps1"
+      - "scripts/windows-preview/select_discord_gateway.ps1"
+      - "scripts/windows-preview/test_discord_gateway.ps1"
       - "vendor/wintun/SOURCE.json"
 
 permissions:
@@ -34,6 +36,9 @@ jobs:
           toolchain: stable
       - name: Check private x64 bundle and optional gallery client
         run: python -B scripts/windows-preview/test_prepare_media_engine.py
+      - name: Check Discord gateway event dates and redaction on synthetic logs
+        shell: powershell
+        run: ./scripts/windows-preview/test_discord_gateway.ps1
       - name: Check offline media trial assertions
         shell: powershell
         run: ./scripts/windows-preview/test_adaptive_edge_helpers.ps1

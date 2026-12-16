@@ -239,12 +239,43 @@ This rules out a stale view limited to the long-running observer at
 those two instants. All nine temporary files matched before removal.
 Route, DNS and proxy digest unchanged. The independent PowerShell check
 reported no adapter, IP, route, driver staging, test profile, folder or
-process left. New SSH connections reset before the final IP Helper check.
+process left. New SSH connections initially reset. At 06:37:55 a fresh
+IP Helper process found no alias. Three targeted x64 tests passed on
+the PC and the two temporary test directories were removed.
+[CI for f85b4e7b1](https://github.com/aiwaki/slipstream/actions/runs/49693998839)
+passed the 118 browser, 25 relay and 200 system tests and both driver
+cleanup paths. No repeat of the live session.
 
 Local evidence in `continuity/` includes `compare-origins140.log`,
 `gateway140.log`, `presence140.log`, `concurrent140check.log`,
 `afterowner140.log`, `cleanup-origins140.log`, `post140.log`,
 `ssh-after140.log`, `ci140.log`, `gateway140test.log` and `loop141.log`.
+
+<a id="x64-gateway-dates"></a>
+**142, full local dates for desktop events.** The renderer log contains
+several days. Filtering by file modification time and then comparing
+only the time of day included an unrelated READY from December 9
+at 06:32:30 in a follow-up to 140. A file written today can contain
+events recorded last week. Recheck the timestamp on every matching
+line. The [offline filter](../scripts/windows-preview/select_discord_gateway.ps1)
+emits only the full local time to the second and one of four statuses.
+
+The dated query on the same PC and the filter expression agreed on
+368 events for December 16 from midnight through 06:39:04. No READY
+or RESUMED between 06:26:11 and that cutoff. Rejoining earlier
+adapter intervals by date removed one extra CLOSED each in 128,
+130, 132, 134, 136, 138 and 140. The recorded 06:27:00 CONNECTED and
+06:27:50 CLOSED in 140 are from December 16. Do not infer the cause
+of that close from its proximity to the end of routing.
+
+Across the 14 [two-gallery runs through 134](#x64-discord-134) plus
+136, 138 and 140, sixteen had CONNECTED, only 117 had READY. Six runs
+recorded a gateway reset, eight recorded at least one partial-record
+timeout and three recorded neither. These are selected runs across
+builds, not reliability estimates. The controls share gateway counters
+with the installed client. Keep raw log lines out of receipts.
+Evidence in `continuity/after140.log`, `gateway141test.log`, `ci141.log`,
+`gateway-filter142.log`, `dated141.csv` and `outcomes141.csv`.
 
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
