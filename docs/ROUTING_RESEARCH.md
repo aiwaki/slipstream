@@ -10,7 +10,9 @@
 Discord уходили напрямую через Wi-Fi. [В системном режиме](#x64-voice-220)
 они прошли через Wintun. Смена локального порта сработала четыре раза,
 но ни одного ответа на запрос определения адреса подтвердить не удалось.
-Звонок до передачи звука не дошёл. Место потери пока неизвестно.
+[В проверке 223](#x64-voice-223) все 18 отправок за три попытки
+видны и на Wintun, и на Wi-Fi. Ответов от выбранного сервера на Wi-Fi
+за эти интервалы не видно. Точное место потери пока неизвестно.
 
 ### Что и с чем сравнивали
 
@@ -127,6 +129,53 @@ Flowseal, скрипты службы и тестов. Это статическ
 [Таблица UDP Windows](https://learn.microsoft.com/en-us/windows/win32/api/udpmib/ns-udpmib-mib_udprow_owner_module)
 содержит локальную привязку. Для решения нужны согласованные наблюдения
 о владельце и потоке.
+
+<a id="x64-voice-223"></a>
+## Windows · Discord Discovery on Wintun and Wi-Fi, December 16
+
+**223.** The three 90-second trials of [222](#x64-voice-222) missed the
+overlap between a fresh voice attempt and the adapter counters. The first
+six requests came after the monitor expired. All three teardowns passed.
+For the next check the user kept the same desktop launcher from
+`519b2b433`. Its binary matched the one in `81955db31`. Both kits matched
+all 17 files. Private 223 archive SHA-256
+`33e6f6c1a44df231cabceac6c2d406dd2e8308133d22bc9e4949a087cf48ff3f`.
+
+On the physical x64 PC, `--trial-system-voice` ran from 20:21:57 to
+20:26:57 local time with 116 IPv4 prefixes, no Geph or winws. Gateway
+READY followed a client reload at 20:24:38. The user joined the same
+channel and stayed on Connecting. The filtered native log
+(`result223/events-final.txt`) shows nine attempts, 27 sending-echo
+events, nine UDP timeouts and nine socket failures. `trial223.log`
+shows 54 Discovery requests and 54 sends, zero replies, queued replies,
+unmatched packets, rebinds or restored mappings. The 29 receives across
+all UDP traffic are outside this Discovery verdict.
+
+Windows Packet Monitor counted UDP for the selected voice server address
+and port on both adapters. Each sample started before the two fresh
+sockets of one Discord child appeared. The destination stayed stable
+within each sample. Event totals matched adapter counters. Exclude the
+partial attempt at the start of each trace. Each row counts the same
+attempt at two observation points. No packet contents were collected.
+
+| Local evidence | Fresh pair | End | Client timeout (whole second) | Wintun out / in | Wi-Fi out / in |
+|---|---|---|---|---|---|
+| `live223.log` | 20:24:58 | 20:25:04.971 | 20:25:04 | 6 / 0 | 6 / 0 |
+| `live223-next.log` | 20:25:39 | 20:25:45.973 | 20:25:46 | 6 / 0 | 6 / 0 |
+| `live223-end.log` | 20:26:29 | 20:26:37.373 | 20:26:35 | 6 / 0 | 6 / 0 |
+
+All three windows cover the three sends per socket. Only the last one
+unambiguously extends past the logged timeout. No matching inbound
+datagram was visible at Wi-Fi during these intervals. The observations
+cannot establish radio delivery, receipt by the server or the point of
+loss. No port changed in this run. [220](#x64-voice-220) changed four
+ports without recovering the call. Neither result qualifies voice or
+streaming. Avoid repeating a call just to test late reply delivery.
+
+The temporary traces and filters were removed. The adapter closed,
+original IPv4 routes verified and the settings digest matched. At
+20:28:52 Discord and the preview processes had exited. The monitor was
+idle with no filters and `--check-discord-idle` passed.
 
 <a id="x64-voice-222"></a>
 ## Windows · Late reply after a client retry, December 16

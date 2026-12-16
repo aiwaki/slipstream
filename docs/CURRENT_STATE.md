@@ -2,15 +2,16 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[222, late Discovery reply](ROUTING_RESEARCH.md#x64-voice-222).
-Reproduced a dropped reply to the previous port and fixed it on loopback.
-234 portable and 37 physical x64 tests passed. Private `519b2b433`
-matched 17 files. The first six Discovery sends in `trial222.log` came
-after the monitor timed out. The next attempts occurred outside the
-90-second system trial. No physical receive verdict. All three adapter
-and route teardowns verified, settings matched. [223](DECISIONS.md)
-gives the explicit private system check five minutes. Next check both
-interfaces during the same voice attempt, then verify cleanup.
+[223, paired Wintun and Wi-Fi counts](ROUTING_RESEARCH.md#x64-voice-223).
+Physical x64, private `81955db31`. Nine Discord attempts timed out.
+54 Discovery sends, zero replies. Three fresh socket pairs accounted for
+18 sends visible at both adapters, zero matching inbound packets in the
+sampled windows. The last window spanned the timeout. No rebind, so the
+[late reply fix](ROUTING_RESEARCH.md#x64-voice-222) was only exercised on
+loopback (234 portable and 37 physical x64 tests passed). Routes, settings,
+idle check and monitor cleanup verified. No call or stream acceptance.
+Next isolate why retry eligibility differed from 220 before considering
+another live run. Keep the region and peer unchanged.
 
 [220, physical Windows x64 Discord call](ROUTING_RESEARCH.md#x64-voice-220)
 failed before audio. The 90 s system trial sent 24 Discovery datagrams,

@@ -37,6 +37,12 @@ system relay. A zero in one mode says nothing about the other.
 READY nor successful cleanup confirms a call. If no reply matches, compare
 inbound traffic on the physical interface before attributing the failure.
 
+In [223](ROUTING_RESEARCH.md#x64-voice-223), the two interfaces showed
+18 outgoing datagrams each across three samples. Count those sends once.
+Wi-Fi saw no matching return traffic. Do not treat unrelated UDP receives
+as voice replies or infer where the packets were lost. A zero `rebound`
+also means this trial did not exercise delayed replies on the old port.
+
 If Discord reaches Ready but stays on RTC Connecting, use the PC's
 local start and end times for one attempt. From the repository root
 in PowerShell, read only the native voice log on that PC.
