@@ -281,6 +281,7 @@ pub(super) async fn desktop(
     scoped: Vec<crate::media_engine::Endpoint>,
     sites: &[Site],
     application: crate::media_engine::DiscordOrigins,
+    gateway_trial: bool,
 ) -> io::Result<crate::media_engine::DesktopVerdict> {
     let peers = application.routes(&scoped)?;
     if gateway.geph
@@ -297,6 +298,9 @@ pub(super) async fn desktop(
         .verified
         .as_ref()
         .ok_or_else(|| io::Error::other("Missing desktop media selection"))?;
+    if gateway_trial && !verified.is_session() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     if verified.is_session() {
         if !application.enabled() {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -338,6 +342,7 @@ pub(super) async fn desktop(
         login_changed: Default::default(),
         login_fallback: Default::default(),
         gateway_kept: Default::default(),
+        gateway_handoffs: Default::default(),
         gateway_changed: Default::default(),
         gateway_fallback: Default::default(),
         peers: scoped.into_iter().map(|p| (p, Arc::default())).collect(),
@@ -366,7 +371,7 @@ pub(super) async fn desktop(
     if gateway.verified.as_ref().is_some_and(|v| v.is_session()) {
         let verified = gateway.verified.take().ok_or(io::ErrorKind::InvalidData)?;
         let desktop = gateway.desktop.as_mut().ok_or(io::ErrorKind::InvalidData)?;
-        let worker = verified.begin(base, tun.index(), &desktop.origins)?;
+        let worker = verified.begin(base, tun.index(), &desktop.origins, gateway_trial)?;
         stop = Some(worker.deadline());
         desktop.link = Some(worker.link());
         session = Some(worker);
@@ -383,6 +388,13 @@ pub(super) async fn desktop(
     }
     let (tcp, local, discord, geo) = counts(&gateway);
     let desktop = gateway.desktop.as_ref().ok_or(io::ErrorKind::InvalidData)?;
+    let handoffs = desktop.gateway_handoffs.load(Relaxed);
+    if gateway_trial {
+        let _ = writeln!(
+            io::stderr(),
+            "Discord gateway diagnostic handoffs {handoffs}"
+        );
+    }
     let origins_ok = if desktop.origins.enabled() {
         let (gaps, largest, complete) = gateway.session.gateway_gaps();
         let _ = writeln!(
@@ -500,7 +512,7 @@ pub(super) async fn desktop(
                 desktop.login_fallback.load(Relaxed)
             );
         }
-        login > 0 && gateway > 0
+        login > 0 && gateway > 0 && (!gateway_trial || handoffs == 1)
     } else {
         true
     };

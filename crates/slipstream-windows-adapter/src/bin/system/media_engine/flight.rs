@@ -1,6 +1,6 @@
-//! Fixed public-sticker comparison. Adapted from the TLS first-flight
+//! Private Discord first-flight check. Adapted from the TLS first-flight
 //! decision in bol-van/zapret v72.9 nfq/desync.c, MIT, see zapret-LICENSE.txt.
-//! No external profiles, packet templates, user sockets or caller-supplied host.
+//! Only the owned relay socket. No external profiles or caller-supplied host.
 use super::Flow;
 use std::io;
 use tokio_rustls::rustls::{crypto::ring, ClientConfig, ClientConnection, RootCertStore};
@@ -62,9 +62,9 @@ fn fixture() -> io::Result<Vec<u8>> {
 pub(super) fn split(
     record: &[u8],
     mss: usize,
-    site: super::Site,
+    origin: impl Into<super::HelloOrigin>,
 ) -> io::Result<(&[u8], &[u8], &[u8])> {
-    super::first_write(record, mss, site)?;
+    super::first_write(record, mss, origin)?;
     let limit = mss.min(1460);
     if limit < SIZE + 1 {
         return Err(invalid());

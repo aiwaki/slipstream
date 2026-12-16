@@ -308,6 +308,14 @@ does not qualify a live gateway. Compare the client's READY or RESUMED
 time and any close with the adapter lifetime. A zero gateway deadline
 count rules out only that particular relay timeout in that run.
 
+For the [private gateway check](DECISIONS.md#windows-gateway-169),
+compare `Discord gateway diagnostic handoffs` with the desktop client's
+CONNECTED and READY times. A handoff means the first record reached
+the relay socket. Check `Discord login path OuterEch` for read resets
+and failed writes even after READY. Compare both delivery totals with
+an actual image and sticker in the client. In [169](ROUTING_RESEARCH.md#x64-gateway-169)
+the gateway stayed open, but one media host had no traffic.
+
 For the separate 90-second [continuity check](DECISIONS.md#windows-discord-session)
 add `-DiscordSession` to the combined command. Expect two more
 pairs at least 40 seconds after readiness and positive counts for

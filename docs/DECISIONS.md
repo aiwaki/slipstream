@@ -1,5 +1,21 @@
 # Decisions
 
+<a id="windows-gateway-169"></a>
+### 2026-12-16 — One live gateway handoff in a private Windows check
+
+`--trial-discord-gateway` is a separate x64 diagnostic with the same
+limits, address sets and checks as the [90 s session](#windows-discord-session).
+Allow one new connection to the original peer on the local Discord path.
+Require its original and current DNS membership, an untouched single TLS
+record with an exact outer `gateway.discord.gg` name, a well-formed ECH
+extension and a valid split. Never infer the hidden name or replace an
+open socket. No synthetic request to the gateway. Serialize with the
+existing driver owner, recheck the socket and routes, send the original
+record once, then relay the remaining bytes on the same connection.
+Keep the original first-reply deadline. Do not learn a media choice from
+the gateway or count this connection as media. Require exactly one
+handoff in addition to the existing checks. See [169](ROUTING_RESEARCH.md#x64-gateway-169).
+
 ### 2026-12-16 — Discord updater on an existing Windows login route
 
 During the private 90 s session only, admit `updates.discord.com` to

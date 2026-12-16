@@ -72,6 +72,7 @@ struct Desktop {
     login_changed: AtomicU64,
     login_fallback: AtomicU64,
     gateway_kept: GatewayKept,
+    gateway_handoffs: AtomicU64,
     gateway_changed: AtomicU64,
     gateway_fallback: AtomicU64,
     peers: Vec<(crate::media_engine::Endpoint, Arc<AtomicU64>)>,
@@ -295,6 +296,28 @@ impl Gateway {
                 let updater = p.host == crate::media_engine::DiscordOrigins::UPDATER;
                 let eligible = !updater && desktop.link.is_some() && !already_open && visible;
                 let gateway = p.host == "gateway.discord.gg";
+                // Only the separate private gateway diagnostic can claim
+                // one fresh outer connection. Never replace a preconnection.
+                if gateway && !visible && !already_open && client.supports_gateway() {
+                    if let Some(link) = desktop
+                        .link
+                        .as_ref()
+                        .filter(|link| link.claim_gateway(&desktop.origins, original))
+                    {
+                        let (remote, started) = link
+                            .open_gateway(&self.uplink, original, &mut client)
+                            .await?;
+                        self.count.connected.fetch_add(1, Relaxed);
+                        self.count.local.fetch_add(1, Relaxed);
+                        self.count.discord.fetch_add(1, Relaxed);
+                        desktop.origin_connections[1].fetch_add(1, Relaxed);
+                        desktop.gateway_handoffs.fetch_add(1, Relaxed);
+                        self.session
+                            .relay_gateway_handoff(client, remote, p, &self.count.failed, started)
+                            .await;
+                        return Ok(());
+                    }
+                }
                 let movable_gateway =
                     gateway && eligible && desktop.origins.gateway_has_alternative(original);
                 let selected = if eligible && crate::adaptive::discord_origin(p) {
@@ -1172,24 +1195,22 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     // Keep the selection baseline strictly media-only. The optional
     // combined baseline is independently validated before any route.
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    let (origins, combined) = if matches!(
-        opts.mode,
-        Mode::TrialAdaptiveDiscord | Mode::TrialDiscordSession
-    ) {
-        // No owner, route or custom console handler yet. Cancelling
-        // during preflight leaves all existing application sockets alone.
-        let sites = desktop_sites.ok_or(io::ErrorKind::InvalidInput)?;
-        let (origins, combined) = runtime.block_on(wintun_media::preflight(
-            &base,
-            &desktop_endpoints,
-            sites,
-            opts.mode == Mode::TrialDiscordSession,
-            preflight_start,
-        ))?;
-        (origins, Some(combined))
-    } else {
-        (Default::default(), None)
-    };
+    let (origins, combined) =
+        if opts.mode == Mode::TrialAdaptiveDiscord || opts.mode.discord_session() {
+            // No owner, route or custom console handler yet. Cancelling
+            // during preflight leaves all existing application sockets alone.
+            let sites = desktop_sites.ok_or(io::ErrorKind::InvalidInput)?;
+            let (origins, combined) = runtime.block_on(wintun_media::preflight(
+                &base,
+                &desktop_endpoints,
+                sites,
+                opts.mode.discord_session(),
+                preflight_start,
+            ))?;
+            (origins, Some(combined))
+        } else {
+            (Default::default(), None)
+        };
     let (base, trial_peer) = if sticker_trial {
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
         let all = if desktop_endpoints.is_empty() {
@@ -1228,7 +1249,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let (gateway, lease, reservation) = if adaptive {
         let instance = Tun::exclusive_check()?;
-        if opts.mode == Mode::TrialDiscordSession {
+        if opts.mode.discord_session() {
             Tun::check_session_link()?;
         }
         let peer = trial_peer.ok_or(io::ErrorKind::InvalidInput)?;
@@ -1263,7 +1284,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
             &base,
             endpoints,
             &CANCEL,
-            opts.mode == Mode::TrialDiscordSession,
+            opts.mode.discord_session(),
         )))?;
         // An ordinary-only win needs no driver, but still has a deadline.
         gateway.verified = Some(verified);
@@ -1308,6 +1329,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
                                 desktop_endpoints,
                                 sites,
                                 origins,
+                                opts.mode == Mode::TrialDiscordGateway,
                             )
                             .await?,
                         );
@@ -1334,7 +1356,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
             // A completed session joined the renewal worker and verified
             // driver absence. Only its passive link-table check may wait.
             #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-            let observe_down = opts.mode == Mode::TrialDiscordSession
+            let observe_down = opts.mode.discord_session()
                 && result.is_ok()
                 && desktop_verdict.is_some()
                 && lease.is_none();

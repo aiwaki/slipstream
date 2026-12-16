@@ -234,6 +234,25 @@ fn outer_hello(name: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn desktop_outer_extension_requires_an_intact_deliverable_gateway_prefix() {
+    let name = "gateway.discord.gg";
+    let mut ext = outer_hello(name);
+    let good = record(&ext);
+    let mut ambiguous = good.clone();
+    ambiguous[11..11 + name.len()].copy_from_slice(name.as_bytes());
+    ext.extend([0, 21]); // TLS padding
+    ext.extend(framed(&[0; 2920]));
+    for wire in [record(&ext), ambiguous, good.clone()] {
+        let (_client, stream) = duplex(8);
+        let mut replay = Replay::new(stream, wire.clone());
+        assert!(super::outer_gateway_hello(&wire));
+        assert_eq!(replay.supports_gateway(), wire == good);
+        assert_eq!(replay.read_u8().await.unwrap(), 22);
+        assert!(!replay.supports_gateway());
+    }
+}
+
+#[tokio::test]
 async fn desktop_outer_extension_keeps_the_exact_name_and_every_byte() {
     for (name, eligible) in [
         ("cdn.discordapp.com", true),

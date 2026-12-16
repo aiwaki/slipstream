@@ -797,6 +797,40 @@ was gone after exit. Settings matched and the temporary files were
 removed. See `continuity/gateway164{red,green}test.log`, `cold164.log`,
 `gateway164.log`, `presence164.log`, `pnp164.log` and `clean164.log`.
 
+165 delivered the private `d063bde6b` ZIP, SHA-256
+`7f0e2db42cfc96d6de59fb366de344b6304cd9173523a2ab489efd9cfec69a45`,
+with the system executable from 164. The first transfer left the
+original folder intact. The independent content check rejected that
+old copy. Moving the verified extraction into place then passed
+all 13 checks. Settings matched. Staging removed. Previous ZIP retained
+locally. See `archive164.log` and `deliveryagain164.log`.
+
+<a id="x64-gateway-169"></a>
+### 166–169 · Desktop gateway handoff on physical x64
+
+In 166, spacing an extra write by 35 ms failed twice. CONNECTED to
+CLOSED took six seconds each time, with at most 20,356 bytes read and
+18,932 in complete records. No READY. Discarded that change. See
+`continuity/cold166.log` and `gateway166.log`.
+
+169, system SHA-256
+`e4b51fbe0533fc98113ec7a0c7dac29718eefb7dc55f4fae4c4050ced7204690`.
+On the same PC without zapret or Geph, 22 preview and 21 system
+tests passed. The [separate check](DECISIONS.md#windows-gateway-169)
+handed off one original gateway connection. Discord logged CONNECTED
+10:45:38, READY 10:45:39 and CLOSED 10:46:52 at session shutdown.
+The desktop owned TCP on the trial adapter during this interval.
+The gateway had 34,437 bytes in complete records and no partial timeout,
+reset or ACK stall. No client payload or account data was needed.
+
+CDN 1,174,414 bytes, Mirror zero, updater 6,452 bytes. Six relay errors.
+Five outer login connections included two failed writes and one read
+reset after a reply. No proof of visible images, sticker playback or
+calls. Exit 1. IP Helper still saw the unchanged down link at 150 s
+with no routes or address. The independent check after exit found no
+test adapter, driver or staging and unchanged settings. Temporary kit
+removed. See `continuity/{preview169test,system169test,cold169,gateway169,presence169,clean169}.log`.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 

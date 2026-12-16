@@ -143,6 +143,11 @@ enum Mode {
         any(test, all(windows, target_arch = "x86_64"))
     ))]
     TrialDiscordSession,
+    #[cfg(all(
+        feature = "media-engine",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    TrialDiscordGateway,
     TrialDiscordMedia,
     Trial,
     Start,
@@ -153,11 +158,15 @@ enum Mode {
     any(test, all(windows, target_arch = "x86_64"))
 ))]
 impl Mode {
+    pub(crate) fn discord_session(&self) -> bool {
+        matches!(self, Self::TrialDiscordSession | Self::TrialDiscordGateway)
+    }
+
     fn desktop_sites(&self) -> Option<&'static [media_check::Site]> {
         use media_check::Site;
         match self {
             Self::TrialAdaptiveDesktop(sites) => Some(sites),
-            Self::TrialAdaptiveDiscord | Self::TrialDiscordSession => {
+            Self::TrialAdaptiveDiscord | Self::TrialDiscordSession | Self::TrialDiscordGateway => {
                 Some(&[Site::Cdn, Site::Mirror])
             }
             _ => None,
@@ -244,6 +253,11 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
             any(test, all(windows, target_arch = "x86_64"))
         ))]
         Some(Some("--trial-discord-session")) => Mode::TrialDiscordSession,
+        #[cfg(all(
+            feature = "media-engine",
+            any(test, all(windows, target_arch = "x86_64"))
+        ))]
+        Some(Some("--trial-discord-gateway")) => Mode::TrialDiscordGateway,
         Some(Some("--trial-discord-media")) => Mode::TrialDiscordMedia,
         Some(Some("--compare-discord-media")) => {
             match args.next().as_deref().map(std::ffi::OsStr::to_str) {
@@ -402,6 +416,7 @@ fn no_implicit_activation_or_unbounded_trial() {
         "--trial-adaptive-pair",
         "--trial-adaptive-discord",
         "--trial-discord-session",
+        "--trial-discord-gateway",
         "--media-engine-owner",
         "--media-engine-lifecycle",
     ] {
@@ -423,8 +438,17 @@ fn no_implicit_activation_or_unbounded_trial() {
         assert_eq!(session.mode, Mode::TrialDiscordSession);
         assert!(session.geph.is_none());
         assert_eq!(session.mode.desktop_sites(), mode.desktop_sites());
+        assert!(session.mode.discord_session());
+        let gateway = parse("--trial-discord-gateway").unwrap();
+        assert_eq!(gateway.mode, Mode::TrialDiscordGateway);
+        assert!(gateway.geph.is_none());
+        assert!(gateway.mode.discord_session());
+        assert_ne!(gateway.mode, session.mode);
+        assert_eq!(gateway.mode.desktop_sites(), session.mode.desktop_sites());
+        assert!(!mode.discord_session());
         let pair = parse("--trial-adaptive-pair").unwrap().mode;
         assert_ne!(mode, pair);
+        assert!(!pair.discord_session());
         assert_eq!(mode.desktop_sites(), pair.desktop_sites());
         assert_eq!(
             mode.desktop_sites().unwrap(),
@@ -437,6 +461,7 @@ fn no_implicit_activation_or_unbounded_trial() {
             Mode::Check,
         ] {
             assert!(regular.desktop_sites().is_none());
+            assert!(!regular.discord_session());
         }
     }
     let media = parse("--trial-discord-media").unwrap();
@@ -449,6 +474,14 @@ fn no_implicit_activation_or_unbounded_trial() {
         "--trial 900",
         "--trial 90 --start",
         "--trial-discord-session 90",
+        "--trial-discord-gateway 90",
+        "--trial-discord-gateway --trial-discord-gateway",
+        "--trial-discord-gateway --trial-discord-session",
+        "--trial-discord-session --trial-discord-gateway",
+        "--trial-discord-gateway --trial-adaptive-discord",
+        "--trial-adaptive-discord --trial-discord-gateway",
+        "--start --trial-discord-gateway",
+        "--check --trial-discord-gateway",
         "--trial-discord-session --trial-adaptive-discord",
         "--trial-adaptive-discord --trial-discord-session",
         "--start --trial-discord-session",

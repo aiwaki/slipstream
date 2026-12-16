@@ -2,14 +2,20 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[164, gateway](ROUTING_RESEARCH.md#x64-gateway-164).
-Physical x64 Windows, no zapret or Geph. 18 focused tests passed.
-The client reconnected once. Two samples confirmed 139 outstanding
-bytes and a further 139 retransmitted. The relay ended the socket.
-No later attempt within 90 s. No READY. Exit 1. No routes or address
-left, down interface absent after exit but still reported at timeout.
-Next, address the first connection. Repeating the same background
-check cannot qualify an adaptive retry or prove visible media.
+[169, live Discord gateway](ROUTING_RESEARCH.md#x64-gateway-169).
+Private diagnostic on physical Windows x64 without zapret or Geph.
+43 focused tests passed. The desktop client reached READY one second
+after CONNECTED. CDN delivered 1,174,414 bytes. Mirror delivered zero.
+Six relay errors including two login writes and one login read reset.
+Exit 1. Down adapter still reported at the deadline. No routes, address,
+driver or staging left after exit. Settings matched. Next, isolate the
+login failures, qualify visible media on first open and reopen, then
+calls and streams. No installer change.
+
+The [164–165 kit](ROUTING_RESEARCH.md#x64-gateway-164) in
+`Downloads\Slipstream-Discord` still uses `d063bde6b`. All 13 files
+verified. [Windows CI](https://github.com/aiwaki/slipstream/actions/runs/49722583034)
+passed. Its ordinary gateway did not reach READY on this PC.
 
 [161–163, updater](ROUTING_RESEARCH.md#x64-updater-163).
 Private x64 trial only. The desktop started after four failed manifest
@@ -22,8 +28,7 @@ passed. Verify chat media on first and repeat open, then calls and
 streams. No installer change.
 
 [160, pre-route shutdown](ROUTING_RESEARCH.md#x64-pre-route-cancel-160).
-`Downloads\Slipstream-Discord` still contains 13 files from `9fe2926dd`
-without the updater change. [CI](https://github.com/aiwaki/slipstream/actions/runs/49715573554)
+The earlier `9fe2926dd` kit lacked updater handling. [CI](https://github.com/aiwaki/slipstream/actions/runs/49715573554)
 passed 119 browser, 29 session and 205 system tests plus driver cleanup.
 The [159 launcher](ROUTING_RESEARCH.md#x64-desktop-159) and public
 gallery ZIP are separate earlier checks.

@@ -340,12 +340,12 @@ impl<'a> Observed<'a> {
     pub(super) fn watch_gateway(
         mut self,
         progress: &'a std::sync::Mutex<super::Progress>,
-        outer: bool,
+        outer_opened: Option<tokio::time::Instant>,
     ) -> Self {
         self.gateway = Some(Box::new(GatewayWatch {
             progress,
             remaining: 2,
-            outer_opened: outer.then(tokio::time::Instant::now),
+            outer_opened,
             pending: None,
             timer: None,
         }));

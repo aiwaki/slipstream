@@ -380,6 +380,8 @@ pub(crate) struct LoginStats {
 enum Framing {
     Adaptive,
     SystemHandoff,
+    #[cfg(feature = "media-engine")]
+    GatewayHandoff(Instant),
     #[cfg(any(test, feature = "system-preview"))]
     #[cfg_attr(not(test), allow(dead_code))] // Selected only by the system binary.
     MeasuredMedia,
@@ -847,6 +849,29 @@ impl Session {
             .await
     }
 
+    /// The trial caller has pinned the original outer gateway socket and
+    /// sent exactly the first TLS record. Continue with the unread client
+    /// bytes and the original first-byte deadline. Never reopen or replay.
+    #[cfg(feature = "media-engine")]
+    #[allow(dead_code)] // Only the system trial owns this handoff.
+    pub(crate) async fn relay_gateway_handoff<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        client: S,
+        remote: TcpStream,
+        policy: &RoutePolicyResult,
+        failures: &AtomicU64,
+        started: Instant,
+    ) {
+        self.transfer(
+            client,
+            remote,
+            policy,
+            Framing::GatewayHandoff(started),
+            Some((failures, TrialPath::OuterGateway)),
+        )
+        .await
+    }
+
     async fn transfer<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
         client: S,
@@ -882,19 +907,39 @@ impl Session {
             }
             _ => &self.learning,
         };
-        let (attempt, cap) = match framing {
+        let gateway = matches!(
+            trial,
+            Some((
+                _,
+                TrialPath::FixedGateway | TrialPath::OuterGateway | TrialPath::EligibleGateway
+            ))
+        ) && policy.host == "gateway.discord.gg"
+            && policy.service_group == ServiceGroup::Discord
+            && policy.route_class == RouteClass::LocalBypass;
+        let (attempt, cap, handoff): (_, _, Option<Instant>) = match framing {
             Framing::Adaptive => {
                 let ticket = learning.lock().unwrap().begin(policy, Instant::now());
-                (ticket, ticket.and_then(|a| a.mode.cap()))
+                (ticket, ticket.and_then(|a| a.mode.cap()), None)
             }
-            Framing::SystemHandoff if discord_asset(policy) => (None, None),
+            Framing::SystemHandoff if discord_asset(policy) => (None, None, None),
+            #[cfg(feature = "media-engine")]
+            Framing::GatewayHandoff(started)
+                if gateway
+                    && matches!(trial, Some((_, TrialPath::OuterGateway)))
+                    && started <= Instant::now() =>
+            {
+                (None, None, Some(started))
+            }
             #[cfg(any(test, feature = "system-preview"))]
-            Framing::MeasuredMedia if discord_asset(policy) => {
-                (None, Learning::initial_mode(policy).and_then(|m| m.cap()))
-            }
+            Framing::MeasuredMedia if discord_asset(policy) => (
+                None,
+                Learning::initial_mode(policy).and_then(|m| m.cap()),
+                None,
+            ),
             _ => return fail("policy"),
         };
-        if policy.route_class == RouteClass::LocalBypass && cap.is_none() && !system {
+        let local = cap.is_some() || system || handoff.is_some();
+        if policy.route_class == RouteClass::LocalBypass && !local {
             return fail("policy");
         }
         {
@@ -909,20 +954,12 @@ impl Session {
             }
             if policy.route_class == RouteClass::GeoExit {
                 stats.geph += 1;
-            } else if cap.is_some() || system {
+            } else if local {
                 stats.local += 1;
                 stats.system_media += u64::from(system);
             }
         }
-        let gateway = matches!(
-            trial,
-            Some((
-                _,
-                TrialPath::FixedGateway | TrialPath::OuterGateway | TrialPath::EligibleGateway
-            ))
-        ) && policy.host == "gateway.discord.gg"
-            && policy.service_group == ServiceGroup::Discord
-            && policy.route_class == RouteClass::LocalBypass;
+        let started = handoff.unwrap_or_else(Instant::now);
         let active = ActiveRelay {
             #[cfg(feature = "media-engine")]
             session_gateway: gateway,
@@ -936,6 +973,10 @@ impl Session {
                 } else {
                     RECORD_GAP
                 },
+                waiting: handoff,
+                last: started,
+                #[cfg(feature = "media-engine")]
+                last_reply: started,
                 ..Progress::default()
             }),
         };
@@ -962,12 +1003,11 @@ impl Session {
         let sr = if gateway {
             sr.watch_gateway(
                 &active.progress,
-                matches!(trial, Some((_, TrialPath::OuterGateway))),
+                matches!(trial, Some((_, TrialPath::OuterGateway))).then_some(started),
             )
         } else {
             sr
         };
-        let started = Instant::now();
         let progress = &active.progress;
         let upload = async {
             if cap.is_some() || system {

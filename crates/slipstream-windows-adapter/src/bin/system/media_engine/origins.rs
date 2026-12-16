@@ -107,6 +107,51 @@ impl DiscordOrigins {
     }
 }
 
+/// A single original peer in the private gateway check. This is not
+/// a media ticket and carries no learned or caller-supplied address.
+#[derive(Debug)]
+pub(crate) struct GatewayTrial {
+    deadline: std::time::Instant,
+    peer: std::sync::OnceLock<SocketAddrV4>,
+}
+
+impl GatewayTrial {
+    pub(crate) fn new(deadline: std::time::Instant) -> Self {
+        Self {
+            deadline,
+            peer: Default::default(),
+        }
+    }
+
+    pub(crate) fn claim(
+        &self,
+        origins: &DiscordOrigins,
+        original: SocketAddrV4,
+        now: std::time::Instant,
+    ) -> bool {
+        now < self.deadline
+            && origins.contains("gateway.discord.gg", original)
+            && self.peer.set(original).is_ok()
+    }
+
+    pub(crate) fn validate(
+        &self,
+        origins: &DiscordOrigins,
+        peer: SocketAddrV4,
+        now: std::time::Instant,
+    ) -> io::Result<()> {
+        if now >= self.deadline
+            || self.peer.get() != Some(&peer)
+            || !origins.contains("gateway.discord.gg", peer)
+        {
+            return Err(io::Error::other(
+                "Discord gateway trial expired or peer changed",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,6 +159,26 @@ mod tests {
 
     fn peer(n: u8) -> SocketAddrV4 {
         SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, n), 443)
+    }
+
+    #[test]
+    fn gateway_trial_accepts_one_original_peer_and_rejects_stale_scope() {
+        let now = std::time::Instant::now();
+        let end = now + std::time::Duration::from_secs(90);
+        let (a, b, c) = (peer(1), peer(2), peer(3));
+        let pins = DiscordOrigins::new(vec![a], vec![b, c]).unwrap();
+        let trial = GatewayTrial::new(end);
+        assert!(trial.validate(&pins, b, now).is_err());
+        assert!(!trial.claim(&pins, a, now));
+        assert!(trial.claim(&pins, b, now));
+        assert!(!trial.claim(&pins, b, now));
+        assert!(!trial.claim(&pins, c, now));
+        trial.validate(&pins, b, now).unwrap();
+        assert!(trial.validate(&pins, c, now).is_err());
+        let moved = DiscordOrigins::new(vec![b], vec![c]).unwrap();
+        assert!(trial.validate(&moved, b, now).is_err());
+        assert!(trial.validate(&pins, b, end).is_err());
+        assert!(!GatewayTrial::new(end).claim(&pins, b, end));
     }
 
     #[test]

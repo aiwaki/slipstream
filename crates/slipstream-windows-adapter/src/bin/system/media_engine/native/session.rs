@@ -16,15 +16,25 @@ use tokio::{
 
 const DURATION: Duration = Duration::from_secs(90);
 
+use crate::media_engine::{origins::GatewayTrial, HelloOrigin, Trial};
+
+#[derive(Clone, Copy)]
+enum Delivery {
+    Media(Ticket),
+    OuterGateway,
+}
+
+type Delivered = (TcpStream, tokio::time::Instant);
+
 enum Request {
     Select(Endpoint, oneshot::Sender<Ticket>),
     Confirm(Ticket, oneshot::Sender<io::Result<()>>),
     Deliver {
-        ticket: Ticket,
+        delivery: Delivery,
         flow: Flow,
         remote: TcpStream,
         record: Vec<u8>,
-        reply: oneshot::Sender<io::Result<TcpStream>>,
+        reply: oneshot::Sender<io::Result<Delivered>>,
     },
 }
 
@@ -32,6 +42,7 @@ enum Request {
 pub(crate) struct SessionLink {
     selects: mpsc::Sender<Request>,
     handoffs: mpsc::Sender<Request>,
+    gateway: Option<Arc<GatewayTrial>>,
 }
 
 fn stopped() -> io::Error {
@@ -45,6 +56,43 @@ impl SessionLink {
         } else {
             Ok(())
         }
+    }
+
+    pub(crate) fn claim_gateway(&self, origins: &DiscordOrigins, peer: SocketAddrV4) -> bool {
+        self.gateway
+            .as_ref()
+            .is_some_and(|trial| trial.claim(origins, peer, Instant::now()))
+    }
+
+    // Called only for the first exact outer name in the separate diagnostic.
+    // Nothing is written or redialled on an admission failure.
+    pub(crate) async fn open_gateway(
+        &self,
+        uplink: &Uplink,
+        peer: SocketAddrV4,
+        stream: &mut (impl tokio::io::AsyncRead + Unpin),
+    ) -> io::Result<(TcpStream, tokio::time::Instant)> {
+        self.check()?;
+        let record = timeout(Duration::from_secs(2), read_hello(stream)).await??;
+        crate::media_engine::validate_gateway_hello(&record)?;
+        let (flow, remote) = reserved(uplink, peer).await?;
+        remote.set_nodelay(true)?;
+        let (reply, delivered) = oneshot::channel();
+        self.handoffs
+            .send(Request::Deliver {
+                delivery: Delivery::OuterGateway,
+                flow,
+                remote,
+                record,
+                reply,
+            })
+            .await
+            .map_err(|_| stopped())?;
+        let (remote, started) = delivered.await.map_err(|_| stopped())??;
+        if remote.peer_addr()? != SocketAddr::V4(peer) {
+            return Err(io::Error::other("Unexpected Discord gateway peer"));
+        }
+        Ok((remote, started))
     }
 
     pub(crate) async fn open(
@@ -75,20 +123,13 @@ impl SessionLink {
                 remote
             }
             Decision::Engine(_) => {
-                let (reservation, source) = uplink.reserve_check(peer)?;
-                let local = reservation
-                    .local_addr()?
-                    .as_socket_ipv4()
-                    .ok_or(io::ErrorKind::InvalidInput)?;
-                let flow = Flow::new(uplink.index(), source, local, peer)?;
-                let socket = TcpSocket::from_std_stream(reservation.into());
-                let remote = timeout(MEDIA_CONNECT, socket.connect(peer.into())).await??;
+                let (flow, remote) = reserved(uplink, peer).await?;
                 crate::relay::configure_engine_delivery(&remote, policy, endpoint.0.host())?;
                 let record = timeout(Duration::from_secs(2), read_hello(stream)).await??;
                 let (reply, delivered) = oneshot::channel();
                 self.handoffs
                     .send(Request::Deliver {
-                        ticket,
+                        delivery: Delivery::Media(ticket),
                         flow,
                         remote,
                         record,
@@ -96,7 +137,7 @@ impl SessionLink {
                     })
                     .await
                     .map_err(|_| stopped())?;
-                delivered.await.map_err(|_| stopped())??
+                delivered.await.map_err(|_| stopped())??.0
             }
         };
         if remote.peer_addr()? != SocketAddr::V4(peer) {
@@ -105,6 +146,18 @@ impl SessionLink {
         ticket.check_handoff(endpoint, uplink.index(), Instant::now())?;
         Ok((remote, ticket.decision))
     }
+}
+
+async fn reserved(uplink: &Uplink, peer: SocketAddrV4) -> io::Result<(Flow, TcpStream)> {
+    let (reservation, source) = uplink.reserve_check(peer)?;
+    let local = reservation
+        .local_addr()?
+        .as_socket_ipv4()
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let flow = Flow::new(uplink.index(), source, local, peer)?;
+    let socket = TcpSocket::from_std_stream(reservation.into());
+    let remote = timeout(MEDIA_CONNECT, socket.connect(peer.into())).await??;
+    Ok((flow, remote))
 }
 
 pub(crate) struct Worker {
@@ -153,6 +206,7 @@ struct Active {
     dir: std::path::PathBuf,
     media: Vec<Endpoint>,
     origins: DiscordOrigins,
+    gateway: Option<Arc<GatewayTrial>>,
     book: Book,
     cancel: Arc<AtomicBool>,
     renewed: [u32; 2],
@@ -168,6 +222,7 @@ impl Verified {
         base: &Baseline,
         tun: u32,
         origins: &DiscordOrigins,
+        gateway_trial: bool,
     ) -> io::Result<Worker> {
         if !self.session || !origins.enabled() || self.index != base.uplink.index() {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -191,6 +246,7 @@ impl Verified {
         let now = Instant::now();
         self.deadline(now)?;
         let deadline = now + DURATION;
+        let gateway = gateway_trial.then(|| Arc::new(GatewayTrial::new(deadline)));
         // At most one pending operation per flow. Backpressure here
         // affects new media opens only, never the adapter packet loop.
         // Reserve half of the same bounded queue budget for sockets
@@ -205,6 +261,7 @@ impl Verified {
             dir: self.dir,
             media,
             origins: origins.clone(),
+            gateway: gateway.clone(),
             book: Book::new(self.strategies, self.index, deadline),
             cancel: cancel.clone(),
             renewed: [0; 2],
@@ -230,7 +287,11 @@ impl Verified {
                 )
             })?;
         Ok(Worker {
-            link: SessionLink { selects, handoffs },
+            link: SessionLink {
+                selects,
+                handoffs,
+                gateway,
+            },
             deadline,
             cancel,
             stop: Some(stop),
@@ -260,7 +321,7 @@ impl Active {
                         .await?;
                 }
                 Request::Deliver {
-                    ticket,
+                    delivery,
                     flow,
                     mut remote,
                     record,
@@ -268,14 +329,17 @@ impl Active {
                 } if !reply.is_closed() => {
                     // A refresh may have won while this TCP socket was
                     // opening. Reject only that flow before starting an owner.
-                    if let Err(error) = self.book.validate(ticket, Instant::now()) {
+                    if let Err(error) = self.check_delivery(delivery, &flow) {
                         let _ = reply.send(Err(error));
                         continue;
                     }
+                    if matches!(delivery, Delivery::OuterGateway) {
+                        self.verify_scope().await?;
+                    }
                     let admission = self
-                        .deliver(ticket, flow, &mut remote, &record, &reply)
+                        .deliver(delivery, flow, &mut remote, &record, &reply)
                         .await?;
-                    let _ = reply.send(admission.map(|_| remote));
+                    let _ = reply.send(admission.map(|started| (remote, started)));
                 }
                 _ => {}
             }
@@ -373,18 +437,41 @@ impl Active {
         Ok(())
     }
 
+    fn check_delivery(&self, delivery: Delivery, flow: &Flow) -> io::Result<()> {
+        match delivery {
+            Delivery::Media(ticket) => self.book.validate(ticket, Instant::now()),
+            Delivery::OuterGateway => self
+                .gateway
+                .as_ref()
+                .ok_or(io::ErrorKind::PermissionDenied)?
+                .validate(&self.origins, flow.peer, Instant::now()),
+        }
+    }
+
     async fn deliver(
         &mut self,
-        ticket: Ticket,
+        delivery: Delivery,
         flow: Flow,
         remote: &mut TcpStream,
         record: &[u8],
-        reply: &oneshot::Sender<io::Result<TcpStream>>,
-    ) -> io::Result<io::Result<()>> {
-        let Decision::Engine(trial) = ticket.decision else {
-            return Err(io::ErrorKind::InvalidInput.into());
+        reply: &oneshot::Sender<io::Result<Delivered>>,
+    ) -> io::Result<io::Result<tokio::time::Instant>> {
+        let (trial, origin, peer) = match delivery {
+            Delivery::Media(ticket) => {
+                let Decision::Engine(trial) = ticket.decision else {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                };
+                (
+                    trial,
+                    HelloOrigin::Media(ticket.endpoint.0),
+                    ticket.endpoint.1,
+                )
+            }
+            Delivery::OuterGateway => {
+                self.check_delivery(delivery, &flow)?;
+                (Trial::Flight, HelloOrigin::OuterGateway, flow.peer)
+            }
         };
-        let (site, peer) = ticket.endpoint;
         if flow.peer != peer
             || flow.index != self.base.uplink.index()
             || remote.local_addr()? != SocketAddr::V4(flow.local)
@@ -393,6 +480,7 @@ impl Active {
             return Err(io::Error::other("Session media socket mismatch"));
         }
         let mut admission = Ok(());
+        let mut started = None;
         cancelled(&self.cancel)?;
         self.base.unchanged(Some(self.tun))?;
         driver::absent()?;
@@ -405,16 +493,19 @@ impl Active {
             self.base.unchanged(Some(self.tun))?;
             let mut observer = Observer::open(&self.dir, Some(&flow))?;
             let sent = async {
-                admission = self.book.validate(ticket, Instant::now());
+                admission = self.check_delivery(delivery, &flow);
                 cancelled(&self.cancel)?;
                 if admission.is_err() || reply.is_closed() {
                     return Ok(());
                 }
                 // The socket remains registered with the packet-pump runtime.
                 // Its reactor need not keep running while the worker drains.
+                // Queueing, DNS revalidation and driver startup cannot
+                // consume the relay's first-response window.
+                started = Some(tokio::time::Instant::now());
                 let write = timeout(
                     Duration::from_secs(5),
-                    observer.deliver(&flow, remote, record, trial, site),
+                    observer.deliver(&flow, remote, record, trial, origin),
                 )
                 .await?;
                 self.write_resets.scope_send(write, &mut admission)
@@ -425,6 +516,6 @@ impl Active {
         }
         .await;
         let session = crate::runtime::with_cleanup(result, owner.close(), "Session owner");
-        finish_delivery(admission, session)
+        Ok(finish_delivery(admission, session)?.and_then(|()| started.ok_or_else(stopped)))
     }
 }

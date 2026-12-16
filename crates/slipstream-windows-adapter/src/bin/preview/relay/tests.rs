@@ -2017,6 +2017,138 @@ fn gateway_diagnostics_only_keep_the_cancelled_transfer_and_its_timing_together(
 
 #[cfg(feature = "media-engine")]
 #[tokio::test]
+async fn gateway_diagnostics_only_handoff_continues_on_the_original_socket_once() {
+    let s = session();
+    let policy = s.classify("gateway.discord.gg").unwrap();
+    let failures = AtomicU64::new(0);
+    let (mut client, inbound) = tokio::io::duplex(128);
+    let (mut outbound, mut server) = pair().await;
+    let first = [22, 3, 1, 0, 4, 1, 0, 0, 0];
+    let tail = [23, 3, 3, 0, 3, 1, 2, 3];
+    let reply = [23, 3, 3, 0, 2, 4, 5];
+    let started = Instant::now();
+    outbound.write_all(&first).await.unwrap();
+    client.write_all(&tail).await.unwrap();
+    let exchange = async {
+        let mut flight = [0; 17];
+        server.read_exact(&mut flight).await.unwrap();
+        assert_eq!(&flight[..first.len()], first);
+        assert_eq!(&flight[first.len()..], tail);
+        server.write_all(&reply).await.unwrap();
+        let mut copy = [0; 7];
+        client.read_exact(&mut copy).await.unwrap();
+        assert_eq!(copy, reply);
+        assert_eq!(s.stats.lock().unwrap().active, 1);
+        client.shutdown().await.unwrap();
+        assert_eq!(server.read(&mut [0]).await.unwrap(), 0);
+        server.shutdown().await.unwrap();
+        assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+    };
+    timeout(Duration::from_secs(2), async {
+        tokio::join!(
+            s.relay_gateway_handoff(inbound, outbound, &policy, &failures, started),
+            exchange
+        );
+    })
+    .await
+    .unwrap();
+    assert_eq!(failures.load(Ordering::Relaxed), 0);
+    let stats = s.stats.lock().unwrap();
+    assert_eq!((stats.opened, stats.active, stats.local), (1, 0, 1));
+    assert_eq!((stats.system_media, stats.geph, stats.failed), (0, 0, 0));
+    assert_eq!(stats.received, reply.len() as u64);
+    assert_eq!(stats.ends.cancelled, 0);
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn gateway_diagnostics_only_handoff_keeps_the_first_byte_deadline_without_learning() {
+    let s = session();
+    let policy = s.classify("gateway.discord.gg").unwrap();
+    let ticket = || {
+        s.outer_origins
+            .lock()
+            .unwrap()
+            .begin(&policy, Instant::now())
+            .unwrap()
+    };
+    let before = ticket();
+    let failures = AtomicU64::new(0);
+    let (_client, inbound) = tokio::io::duplex(128);
+    let (outbound, _server) = pair().await;
+    // No follow-up client bytes. Waiting began on the caller's first write.
+    let started = Instant::now() - LOCAL_HELLO_TIMEOUT;
+    timeout(
+        Duration::from_secs(1),
+        s.relay_gateway_handoff(inbound, outbound, &policy, &failures, started),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ticket(), before);
+    assert_eq!(failures.load(Ordering::Relaxed), 1);
+    let stats = s.stats.lock().unwrap();
+    assert_eq!(
+        (stats.active, stats.failed, stats.ends.other_timeout),
+        (0, 1, 1)
+    );
+    assert_eq!(
+        (stats.system_media, stats.switches, stats.ends.cancelled),
+        (0, 0, 0)
+    );
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn gateway_diagnostics_only_handoff_tracks_truncated_reply_without_rotating() {
+    let s = session();
+    let policy = s.classify("gateway.discord.gg").unwrap();
+    let failures = AtomicU64::new(0);
+    let (mut client, inbound) = tokio::io::duplex(128);
+    let (outbound, mut server) = pair().await;
+    let partial = [23, 3, 3, 0, 5, 1];
+    server.write_all(&partial).await.unwrap();
+    server.shutdown().await.unwrap();
+    timeout(
+        Duration::from_secs(1),
+        s.relay_gateway_handoff(inbound, outbound, &policy, &failures, Instant::now()),
+    )
+    .await
+    .unwrap();
+    let mut copy = Vec::new();
+    client.read_to_end(&mut copy).await.unwrap();
+    assert_eq!(copy, partial);
+    assert_eq!(s.relay_ends().partial_eof, 1);
+    assert_eq!(s.fixed_gateway(), (1, 0));
+    assert_eq!(failures.load(Ordering::Relaxed), 1);
+    let stats = s.stats.lock().unwrap();
+    assert_eq!((stats.failed, stats.switches, stats.active), (1, 0, 0));
+    assert_eq!(stats.received, partial.len() as u64);
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn gateway_diagnostics_only_handoff_rejects_other_hosts_before_reading() {
+    let s = session();
+    let failures = AtomicU64::new(0);
+    for host in ["discord.com", "cdn.discordapp.com", "media.discordapp.net"] {
+        let policy = s.classify(host).unwrap();
+        let (_client, inbound) = tokio::io::duplex(128);
+        let (outbound, _server) = pair().await;
+        timeout(
+            Duration::from_secs(1),
+            s.relay_gateway_handoff(inbound, outbound, &policy, &failures, Instant::now()),
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(failures.load(Ordering::Relaxed), 3);
+    let stats = s.stats.lock().unwrap();
+    assert_eq!((stats.opened, stats.system_media, stats.local), (0, 0, 0));
+    assert_eq!(stats.last_error, Some("policy"));
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
 async fn gateway_diagnostics_only_count_live_session_relays_on_cancel() {
     let s = session();
     let failures = AtomicU64::new(0);
@@ -2188,8 +2320,8 @@ async fn gateway_diagnostics_only_quiet_snapshot_survives_only_a_reset_on_the_sa
 async fn gateway_diagnostics_only_discard_old_samples_and_skip_incomplete_records() {
     let (mut socket, _peer) = pair().await;
     let progress = Mutex::new(Progress::default());
-    let mut reader =
-        socket_observer::Observed::new(socket.split().0, None).watch_gateway(&progress, true);
+    let mut reader = socket_observer::Observed::new(socket.split().0, None)
+        .watch_gateway(&progress, Some(Instant::now()));
     let mut buf = [0; 1];
     for n in 0..4 {
         {

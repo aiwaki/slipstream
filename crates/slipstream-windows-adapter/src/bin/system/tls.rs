@@ -206,12 +206,10 @@ impl Replay {
     // name. Never infer an inner name, redirect or learn from this hint.
     #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
     fn desktop_identity(&self) -> Option<(String, bool)> {
-        if let [22, 3, 1..=3, hi, lo, body @ ..] = self.prefix.as_slice() {
-            if self.offset == 0 && usize::from(u16::from_be_bytes([*hi, *lo])) == body.len() {
-                return parse_hello(body, true);
-            }
+        if self.offset != 0 {
+            return None;
         }
-        None
+        desktop_record_identity(&self.prefix)
     }
 
     // A shared address or an outer ECH name cannot change an application peer.
@@ -220,6 +218,11 @@ impl Replay {
         self.desktop_identity().is_some_and(|(name, ech)| {
             !ech && matches!(expected, "discord.com" | "gateway.discord.gg") && name == expected
         })
+    }
+
+    #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+    pub(super) fn supports_gateway(&self) -> bool {
+        self.offset == 0 && crate::media_engine::validate_gateway_hello(&self.prefix).is_ok()
     }
 
     // Never attach a media counter to either application origin.
@@ -442,6 +445,23 @@ fn short_vector<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
 
 pub(super) fn hello(body: &[u8]) -> Option<String> {
     parse_hello(body, false).map(|(name, _)| name)
+}
+
+#[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+fn desktop_record_identity(record: &[u8]) -> Option<(String, bool)> {
+    if let [22, 3, 1..=3, hi, lo, body @ ..] = record {
+        if usize::from(u16::from_be_bytes([*hi, *lo])) == body.len() {
+            return parse_hello(body, true);
+        }
+    }
+    None
+}
+
+// Byte identity only. The caller must independently bind the original socket
+// and gateway DNS answer; an outer name says nothing about the hidden name.
+#[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+pub(super) fn outer_gateway_hello(record: &[u8]) -> bool {
+    desktop_record_identity(record).is_some_and(|(name, ech)| ech && name == "gateway.discord.gg")
 }
 
 fn parse_hello(mut body: &[u8], desktop: bool) -> Option<(String, bool)> {

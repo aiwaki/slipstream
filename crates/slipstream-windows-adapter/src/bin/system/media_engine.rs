@@ -1,5 +1,6 @@
 //! Internal x64 qualification. Only an owned, exclusively bound connection
-//! to the public Discord fixture is eligible. No generic filter or URL input.
+//! to a verified Discord peer is eligible. Media selection and the single
+//! gateway diagnostic are separate. No generic filter or URL input.
 #[cfg(not(test))]
 use crate::driver;
 mod continuity;
@@ -585,16 +586,44 @@ fn adjacent(first: u32, len: usize, next: u32) -> bool {
     (1..=1460).contains(&len) && first.wrapping_add(len as u32) == next
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum HelloOrigin {
+    Media(Site),
+    OuterGateway,
+}
+
+impl From<Site> for HelloOrigin {
+    fn from(site: Site) -> Self {
+        Self::Media(site)
+    }
+}
+
+// Check the fixed upper bound before spending the gateway trial. Delivery
+// still verifies the negotiated segment size on the original connection.
+pub(crate) fn validate_gateway_hello(record: &[u8]) -> io::Result<()> {
+    first_write(record, 1460, HelloOrigin::OuterGateway).map(|_| ())
+}
+
 // The diagnostic owns the whole record, including the TLS handshake.
-fn first_write(record: &[u8], mss: usize, site: Site) -> io::Result<usize> {
+fn first_write(record: &[u8], mss: usize, origin: impl Into<HelloOrigin>) -> io::Result<usize> {
     let bad = || io::Error::other("Unexpected Discord fixture ClientHello");
     if !matches!(record, [22, 3, 1..=3, _, _, 1, ..])
         || record.len() != 5 + u16::from_be_bytes([record[3], record[4]]) as usize
-        || crate::tls::hello(&record[5..]).as_deref() != Some(site.host())
     {
         return Err(bad());
     }
-    let name = site.host().as_bytes();
+    let name = match origin.into() {
+        HelloOrigin::Media(site)
+            if crate::tls::hello(&record[5..]).as_deref() == Some(site.host()) =>
+        {
+            site.host()
+        }
+        HelloOrigin::OuterGateway if crate::tls::outer_gateway_hello(record) => {
+            "gateway.discord.gg"
+        }
+        _ => return Err(bad()),
+    }
+    .as_bytes();
     let mut offsets = record
         .windows(name.len())
         .enumerate()
@@ -2423,6 +2452,109 @@ mod tests {
         assert!(Flow::new(9, SRC, LOCAL, LOCAL).is_err());
         assert!(Flow::new(9, Ipv4Addr::LOCALHOST, LOCAL, PEER).is_err());
     }
+    fn hello_extension(kind: u16, body: &[u8]) -> Vec<u8> {
+        [
+            kind.to_be_bytes().as_slice(),
+            &(body.len() as u16).to_be_bytes(),
+            body,
+        ]
+        .concat()
+    }
+
+    fn origin_record(name: &[u8], extra: &[u8]) -> Vec<u8> {
+        let named = [&[0][..], &(name.len() as u16).to_be_bytes(), name].concat();
+        let sni = [&(named.len() as u16).to_be_bytes(), named.as_slice()].concat();
+        let extensions = [hello_extension(0, &sni).as_slice(), extra].concat();
+        let mut body = vec![3, 3];
+        body.extend([0; 32]);
+        body.extend([0, 0, 2, 0x13, 1, 1, 0]);
+        body.extend((extensions.len() as u16).to_be_bytes());
+        body.extend(extensions);
+        let mut handshake = vec![1, 0];
+        handshake.extend((body.len() as u16).to_be_bytes());
+        handshake.extend(body);
+        let mut record = vec![22, 3, 1];
+        record.extend((handshake.len() as u16).to_be_bytes());
+        record.extend(handshake);
+        record
+    }
+
+    fn outer_extension() -> Vec<u8> {
+        // Framing only: outer type, cipher suite, config ID, enc and payload.
+        // No cryptographic or remote-server claim is made by this fixture.
+        hello_extension(0xfe0d, &[0, 0, 1, 0, 1, 42, 0, 1, 7, 0, 1, 9])
+    }
+
+    #[test]
+    fn gateway_first_write_requires_exact_outer_record() {
+        let wire = origin_record(b"gateway.discord.gg", &outer_extension());
+        let origin = HelloOrigin::OuterGateway;
+        for mss in [wire.len().div_ceil(2), 1400, 9000] {
+            let split = first_write(&wire, mss, origin).unwrap();
+            let (a, b) = wire.split_at(split);
+            assert!((1..=mss.min(1460)).contains(&a.len()));
+            assert!((1..=mss.min(1460)).contains(&b.len()));
+            assert_eq!([a, b].concat(), wire);
+        }
+        assert!(first_write(&wire, 0, origin).is_err());
+        assert!(first_write(&wire, wire.len().div_ceil(2) - 1, origin).is_err());
+        for extra in [
+            vec![],
+            hello_extension(0xfe0d, &[0]),
+            hello_extension(0xfe0d, &[1, 0, 1, 0, 1, 42, 0, 1, 7, 0, 1, 9]),
+            hello_extension(0xfe0d, &[0, 0, 1, 0, 1, 42, 0, 1, 7, 0, 0]),
+        ] {
+            assert!(
+                first_write(&origin_record(b"gateway.discord.gg", &extra), 1400, origin).is_err()
+            );
+        }
+        for name in [
+            b"discord.com".as_slice(),
+            b"gateway.discord.gg.invalid",
+            b"cdn.discordapp.com",
+        ] {
+            assert!(first_write(&origin_record(name, &outer_extension()), 1400, origin).is_err());
+        }
+        // Passing the closed gateway variant cannot borrow media admission.
+        assert!(first_write(&wire, 1400, Site::Cdn).is_err());
+        assert!(first_write(&wire, 1400, Site::Mirror).is_err());
+        for site in [Site::Cdn, Site::Mirror] {
+            for extra in [vec![], outer_extension()] {
+                let media = origin_record(site.host().as_bytes(), &extra);
+                assert!(first_write(&media, 1400, site).is_ok());
+                assert!(first_write(&media, 1400, origin).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn gateway_first_write_rejects_incomplete_multiple_or_ambiguous_records() {
+        let name = b"gateway.discord.gg";
+        let outer = outer_extension();
+        let wire = origin_record(name, &outer);
+        let origin = HelloOrigin::OuterGateway;
+        for end in 0..wire.len() {
+            assert!(first_write(&wire[..end], 1400, origin).is_err());
+        }
+        let duplicate_extension =
+            origin_record(name, &[outer.as_slice(), outer.as_slice()].concat());
+        let mut ambiguous = wire.clone();
+        // A second literal occurrence in the random is not an SNI split point.
+        ambiguous[11..11 + name.len()].copy_from_slice(name);
+        let mut fragmented = vec![22, 3, 1, 0, 1, wire[5], 22, 3, 1];
+        fragmented.extend(((wire.len() - 6) as u16).to_be_bytes());
+        fragmented.extend_from_slice(&wire[6..]);
+        for bad in [
+            duplicate_extension,
+            ambiguous,
+            fragmented,
+            [wire.as_slice(), wire.as_slice()].concat(),
+            [wire.as_slice(), &[0]].concat(),
+        ] {
+            assert!(first_write(&bad, 1400, origin).is_err());
+        }
+    }
+
     #[test]
     fn large_original_client_hello_fits_two_full_tcp_payloads() {
         use tokio_rustls::rustls::{crypto::ring, ClientConfig, ClientConnection, RootCertStore};
