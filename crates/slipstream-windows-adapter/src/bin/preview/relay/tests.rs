@@ -1260,7 +1260,7 @@ async fn discord_read_errors_track_login_resets_by_open_path_without_overwriting
             partial: 1,
             largest: 12,
             complete: 6,
-            upload: 0,
+            ..Default::default()
         }
     );
     assert_eq!(
@@ -1271,7 +1271,73 @@ async fn discord_read_errors_track_login_resets_by_open_path_without_overwriting
             partial: 0,
             largest: 6,
             complete: 6,
-            upload: 0,
+            ..Default::default()
+        }
+    );
+}
+
+#[cfg(feature = "media-engine")]
+#[test]
+fn discord_read_errors_distinguish_client_input_from_remote_write_and_shutdown() {
+    let policy = session().classify("discord.com").unwrap();
+    for (client_done, client_read_failed, upload_failed, expected) in [
+        (false, false, false, [1, 0, 0]), // before the first TLS write
+        (true, true, false, [1, 0, 0]),   // client read failed during transfer
+        (false, false, true, [0, 1, 0]),  // upstream write
+        (true, false, true, [0, 0, 1]),   // shutdown after client FIN
+        (true, false, false, [0, 0, 1]),  // shutdown of an unused connection
+    ] {
+        let mut stats = Stats::default();
+        let p = Progress {
+            client_done,
+            client_read_failed,
+            upload_failed,
+            ..Default::default()
+        };
+        stats.observe_end(
+            &policy,
+            &p,
+            Some(io::ErrorKind::ConnectionReset),
+            Some(TrialPath::Login(LoginPath::OuterEch)),
+        );
+        assert_eq!(stats.ends.upload_error, 1);
+        assert_eq!(stats.ends.upstream_read, 0);
+        let row = stats.login_paths[&LoginPath::OuterEch];
+        assert_eq!(
+            [row.input_errors, row.write_errors, row.shutdown_errors],
+            expected
+        );
+    }
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn discord_read_errors_reject_bad_login_input_without_blame_on_the_server() {
+    let s = session();
+    let policy = s.classify("discord.com").unwrap();
+    let (outbound, mut server) = pair().await;
+    let failures = AtomicU64::new(0);
+    let client = tokio::io::join(ReadFault(io::ErrorKind::ConnectionReset), tokio::io::sink());
+    timeout(Duration::from_secs(3), async {
+        s.relay_trial(
+            client,
+            outbound,
+            &policy,
+            &failures,
+            TrialPath::Login(LoginPath::OuterEch),
+        )
+        .await;
+        assert_eq!(server.read(&mut [0; 1]).await.unwrap(), 0);
+    })
+    .await
+    .unwrap();
+    assert_eq!(failures.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        s.login_paths()[&LoginPath::OuterEch],
+        LoginStats {
+            opens: 1,
+            input_errors: 1,
+            ..Default::default()
         }
     );
 }
@@ -1297,7 +1363,7 @@ fn discord_read_errors_keep_upload_and_non_login_failures_out_of_login_resets() 
     assert_eq!(
         stats.login_paths[&LoginPath::Changed],
         LoginStats {
-            upload: 1,
+            write_errors: 1,
             ..Default::default()
         }
     );

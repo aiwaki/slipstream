@@ -525,6 +525,77 @@ gateway connection or account access. See `continuity/red150.log`,
 `green150.log` and `gateway150test.log`. A write reset and a stalled
 acknowledgment are different outcomes. This does not explain 149.
 
+<a id="x64-native-151"></a>
+**151, December 16, desktop during a native-only session.**
+[950b798bc](https://github.com/aiwaki/slipstream/commit/950b798bc6f7d1de33c2a802d69fa09de12b6bb9),
+system `d1b4e166d`. Same physical PC and Wi-Fi, no zapret, zero Geph
+connections. As in [149](#x64-discord-149), start preflight 40 s
+after the last CLOSED. This time omit both browser galleries.
+No account interaction.
+
+| Observation | Result |
+|---|---|
+| Public media | Both Wave encodings, four APNG pairs, 17/17 gallery and two 136,481-byte catalogs verified. Both origins refreshed on demand. |
+| Desktop log | CONNECTED 07:49:02, READY 07:49:03, CLOSED 07:50:25. Trial interface last seen 07:50:24. 40 samples with client TLS on the adapter. |
+| Gateway | No upload stalls, fixed failures, read resets or partial-record deadlines. One cancellation at shutdown with 33,017 complete bytes. No noninitial write. |
+| Six relay errors | Four on the outer login path, including three resets after data and one upload error. Two resets without a reply for other ECH names. The inner names are unknown. |
+| Removal | Original down link present on all 823 polls. No routes, address or changes in byte counts. At 07:52:58 a fresh process found no matching alias. |
+
+The connection reached READY a second after CONNECTED. The close
+coincided with shutdown. This result does not attribute the change to
+the write reset fix or to the absence of Edge. The successful connection
+did not exercise the new retry. The 90 s trial failed on both transport
+and cleanup. The settings digest matched and staging was removed.
+See `continuity/phase151.log`, `compare-origins151.log`, `gateway151.log`,
+`presence151.log`, `fresh-at-end151.log`, `cleanup-origins151.log`
+and `post151.log`.
+
+<a id="x64-kit-152"></a>
+**152, December 16, standalone private x64 media checks.**
+[Windows CI](https://github.com/aiwaki/slipstream/actions/runs/49704185755)
+for the same revision passed 119 browser, 26 session and 201 system
+checks and both driver cleanup paths. 16 browser tests skipped.
+The local release builds in the private archive have these SHA-256 values.
+
+| File | SHA-256 |
+|---|---|
+| System, media-engine | `d1b4e166d4fc328099495e0e8ef9485c40497a9d6221023cccbecbd0ddae32cd` |
+| Browser Preview | `12118a1f8c0c2efeaa8e79688fdbbf7dc3b49594fdacd9f460ff03316e56bb00` |
+| Private ZIP | `eca8c46287516cfb7f8db3b65399a4d1febf50526a3d7ed0e00ad11604aa6200` |
+
+Matched all eight runtime files against the archive and the PC. A
+separate status-only observer in staging was outside the archive.
+No zapret or Geph routing. The native `--trial-adaptive-gallery`
+verified 16/16 public assets on one address, including the complete
+471,047-byte sticker in 334 ms. Zero relay errors. Independent checks
+before, between and after the two runs found no trial alias.
+
+On the same PC `--trial-adaptive-pair` and two cold Browser Preview
+profiles six seconds apart verified all 58 images, including four
+25-frame animations. All 28 connections used the local handoff with
+zero errors. Both owners confirmed adapter removal and restored routes.
+All staging, test profiles and processes gone. The original settings
+digest matched. Verified the separate 4,238,239-byte ZIP on the PC.
+No installer, release or normal activation change. The desktop screen
+was unavailable, so no claim about the Discord picker, voice or video.
+See `continuity/archive152.log`, `native152.log`, `compare-origins152.log`,
+`fresh-before152.log`, `fresh-middle152.log`, `fresh-at-end152.log`,
+`cleanup-origins152.log`, `post152.log` and `delivery152.log`.
+
+<a id="x64-login-errors-153"></a>
+**153, December 16, distinguish login error sources.**
+The four outer login errors in [151](#x64-native-151) include three
+read resets after data and one `upload`. The original counters gave
+identical results for failed input and a failed upstream write.
+The session report now preserves `upload` as a sum and splits it by
+client input, upstream write and upstream shutdown. Only the first
+terminal event counts. A loopback test verified that a reset on the
+first client read sends no data to the remote peer and counts no
+upstream failure. Eight focused tests passed locally and on the
+physical x64 PC. Routing and the [private ZIP](#x64-kit-152) are
+unchanged. The older `upload` event cannot be attributed retroactively.
+See `continuity/red153.log`, `green153.log` and `gateway153test.log`.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 

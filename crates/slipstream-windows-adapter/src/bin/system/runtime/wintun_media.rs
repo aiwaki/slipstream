@@ -425,8 +425,10 @@ pub(super) async fn desktop(
         for (path, row) in gateway.session.login_paths() {
             let _ = writeln!(
                 io::stderr(),
-                "Discord login path {path:?} opens {} resets {} partial {} largest {} complete {} upload {}",
-                row.opens, row.resets, row.partial, row.largest, row.complete, row.upload,
+                "Discord login path {path:?} opens {} resets {} partial {} largest {} complete {} upload {} input_errors {} write_errors {} shutdown_errors {}",
+                row.opens, row.resets, row.partial, row.largest, row.complete,
+                row.input_errors + row.write_errors + row.shutdown_errors,
+                row.input_errors, row.write_errors, row.shutdown_errors,
             );
         }
         let [login, gateway] = desktop

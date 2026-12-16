@@ -2,6 +2,26 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[152, private x64 ZIP](ROUTING_RESEARCH.md#x64-kit-152) tested on the
+physical PC. [CI for 950b798bc](https://github.com/aiwaki/slipstream/actions/runs/49704185755)
+passed 119 browser, 26 session and 201 system tests plus driver cleanup.
+System `d1b4e166d`, browser `12118a1f8`. Native 16/16 and Edge 58/58,
+four verified animations. Clean adapter and routes. No zapret or Geph
+routing. ZIP verified on the PC. Installed and published builds unchanged.
+
+[151, no Edge load](ROUTING_RESEARCH.md#x64-native-151) reached desktop
+READY for 82 s until trial shutdown with all public media verified.
+Still failed with four outer login errors, two other ECH resets
+and a down link at the owner deadline. Final check clean. No evidence
+that Edge caused prior failures. The successful open used the initial
+mode.
+
+[153, login diagnostics](ROUTING_RESEARCH.md#x64-login-errors-153).
+Eight focused tests passed locally and on the PC. New reports split
+`upload` into input, write and shutdown errors. The ZIP has the older
+aggregate only. Next, verify media inside Discord when the desktop is
+available, then calls and streams. Check adapter removal separately.
+
 [150, gateway write reset](ROUTING_RESEARCH.md#x64-write-reset-150).
 Reproduced an unchanged mode after a confirmed write reset. Fixed
 within the existing independent reconnect path. 21 focused checks

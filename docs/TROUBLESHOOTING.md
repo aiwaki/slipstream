@@ -344,7 +344,11 @@ matched the preference. `Changed` and `Fallback` describe the peer
 actually reached. `Unranked` had no usable hint. `Preconnected` and
 `OuterEch` kept their original sockets or addresses. `partial` counts
 only read resets inside a record. Compare `largest` and `complete` on
-the same row, never across rows. `upload` counts a separate error.
+the same row, never across rows. In the [new report](ROUTING_RESEARCH.md#x64-login-errors-153),
+`upload` sums `input_errors` (client input, including an invalid first
+record), `write_errors` (upstream writes) and `shutdown_errors` (closing
+the upstream writer after a clean client FIN). Older reports with only
+`upload` cannot distinguish these cases. Timeouts are counted separately.
 These totals cannot tell a catalog request from another request to
 the same host. Keep shared-address passthrough failures separate.
 

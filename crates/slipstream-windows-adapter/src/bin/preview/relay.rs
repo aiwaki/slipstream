@@ -166,7 +166,18 @@ impl Stats {
                 // Attribute only the winning terminal event. A late upload
                 // error during drain must not also count as a read failure.
                 let row = self.login_paths.entry(path).or_default();
-                row.upload += self.ends.upload_error - previous.upload_error;
+                if self.ends.upload_error != previous.upload_error {
+                    // Before the first TLS write, input errors can return
+                    // without entering pump. A clean client FIN, on the
+                    // other hand, invokes shutdown on the remote writer.
+                    if p.client_done && !p.client_read_failed {
+                        row.shutdown_errors += 1;
+                    } else if p.upload_failed {
+                        row.write_errors += 1;
+                    } else {
+                        row.input_errors += 1;
+                    }
+                }
                 if self.ends.upstream_read != previous.upstream_read
                     && error == Some(io::ErrorKind::ConnectionReset)
                 {
@@ -361,7 +372,9 @@ pub(crate) struct LoginStats {
     pub partial: u64,
     pub largest: u64,
     pub complete: u64,
-    pub upload: u64,
+    pub input_errors: u64,
+    pub write_errors: u64,
+    pub shutdown_errors: u64,
 }
 
 enum Framing {
