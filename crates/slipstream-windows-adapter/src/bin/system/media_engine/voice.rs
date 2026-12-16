@@ -43,14 +43,15 @@ fn unique(rows: &mut Vec<Binding>) {
 // First check the owning process against a pinned launch. Then take a
 // second UDP snapshot to reject bind changes during process observation.
 // No PID, address, port or creation timestamp is printed.
-fn verified(
+fn verified_snapshot(
+    root: u32,
     mut rows: Vec<Binding>,
     source: Ipv4Addr,
     launch: u64,
     now: u64,
     mut owns: impl FnMut(u32, u64) -> io::Result<bool>,
     reread: impl FnOnce() -> io::Result<Vec<Binding>>,
-) -> io::Result<Vec<Binding>> {
+) -> io::Result<Snapshot> {
     unique(&mut rows);
     rows.retain(|r| {
         (r.local.is_unspecified() || r.local == source)
@@ -67,22 +68,62 @@ fn verified(
             accepted.extend_from_slice(group);
         }
     }
+    let mut stable_set = false;
     if !accepted.is_empty() {
         let mut current = reread()?;
         unique(&mut current);
+        let before = accepted.len();
         accepted.retain(|r| {
             current
                 .binary_search_by_key(&r.port, |row| row.port)
                 .is_ok_and(|idx| current[idx] == *r)
         });
+        // Counts use the stable intersection. Admission also requires that
+        // nothing disappeared or appeared, even after the first read's `now`.
+        stable_set = accepted.len() == before;
+        if stable_set {
+            for row in current {
+                if row.pid == 0
+                    || row.created < launch
+                    || !(row.local.is_unspecified() || row.local == source)
+                {
+                    continue;
+                }
+                let key = |r: &Binding| (r.pid, r.created, r.port);
+                if accepted.binary_search_by_key(&key(&row), key).is_err()
+                    && (accepted.binary_search_by_key(&row.pid, |r| r.pid).is_ok()
+                        || owns(row.pid, row.created)?)
+                {
+                    stable_set = false;
+                    break;
+                }
+            }
+        }
     }
-    Ok(accepted)
+    Ok(Snapshot {
+        stable_set,
+        bindings: accepted,
+        root,
+    })
+}
+
+#[cfg(test)]
+fn verified(
+    rows: Vec<Binding>,
+    source: Ipv4Addr,
+    launch: u64,
+    now: u64,
+    owns: impl FnMut(u32, u64) -> io::Result<bool>,
+    reread: impl FnOnce() -> io::Result<Vec<Binding>>,
+) -> io::Result<Vec<Binding>> {
+    Ok(verified_snapshot(0, rows, source, launch, now, owns, reread)?.bindings)
 }
 
 // Compare complete generations even when a pair of sockets is replaced
 // between ticks and its count does not change. Only the aggregate is printable.
 #[derive(PartialEq, Eq)]
 pub(super) struct Snapshot {
+    stable_set: bool,
     bindings: Vec<Binding>,
     root: u32,
 }
@@ -147,7 +188,8 @@ pub(super) fn sample(pair: &super::paired::Pair, source: Ipv4Addr) -> io::Result
         }
     })
     .ok_or_else(|| io::Error::other("Cannot observe Discord processes"))?;
-    let bindings = verified(
+    let snapshot = verified_snapshot(
+        pair.discord_pid(),
         rows,
         source,
         pair.discord_start(),
@@ -164,10 +206,7 @@ pub(super) fn sample(pair: &super::paired::Pair, source: Ipv4Addr) -> io::Result
     if !pair_alive(pair)? {
         return Err(io::ErrorKind::Interrupted.into());
     }
-    Ok(Snapshot {
-        bindings,
-        root: pair.discord_pid(),
-    })
+    Ok(snapshot)
 }
 
 #[cfg(test)]
@@ -292,7 +331,8 @@ mod tests {
             },
         ];
         let mut checks = vec![];
-        let live = verified(
+        let live = verified_snapshot(
+            1,
             rows.clone(),
             SOURCE,
             90,
@@ -305,21 +345,68 @@ mod tests {
         )
         .unwrap();
         assert_eq!(checks, [(1, 101), (7, 100)]);
+        assert!(live.stable_set);
         assert_eq!(
-            Snapshot {
-                bindings: live,
-                root: 1
-            }
-            .to_string(),
+            live.to_string(),
             "Discord IPv4 UDP bindings | main 1 child 2 wildcard 2"
         );
     }
+
+    #[test]
+    fn a_stable_intersection_must_not_hide_a_changing_bind_set() {
+        let pair = vec![ROW, Binding { port: 49962, ..ROW }];
+        let third = Binding { port: 49963, ..ROW };
+        let triple = |r| vec![r, pair[1], pair[0]];
+        let sample = |before, after| {
+            let snapshot = verified_snapshot(
+                1,
+                before,
+                SOURCE,
+                90,
+                110,
+                |pid, _| Ok(matches!(pid, 1 | 7 | 8)),
+                || Ok(after),
+            )
+            .unwrap();
+            assert_eq!(
+                snapshot.to_string(),
+                "Discord IPv4 UDP bindings | main 0 child 2 wildcard 2"
+            );
+            snapshot.stable_set
+        };
+        for extra in [
+            third,
+            Binding { pid: 8, ..third },
+            Binding { pid: 1, ..third },
+        ] {
+            assert!(!sample(triple(extra), pair.clone()));
+            assert!(!sample(pair.clone(), triple(extra)));
+        }
+        assert!(!sample(
+            pair.clone(),
+            triple(Binding {
+                created: 111,
+                ..third
+            })
+        ));
+        assert!(!sample(
+            triple(third),
+            triple(Binding {
+                created: 108,
+                ..third
+            })
+        ));
+        assert!(sample(pair.clone(), triple(Binding { pid: 42, ..third })));
+        assert!(sample(pair.clone(), vec![pair[1], pair[0]]));
+    }
+
     #[test]
     fn unchanged_count_still_reports_turnover_and_gaps_without_identifiers() {
         let mut history = Observation::default();
         let mut output = Vec::new();
         let pair = |time| {
             Some(Snapshot {
+                stable_set: true,
                 bindings: vec![
                     Binding {
                         created: time,

@@ -12,9 +12,21 @@ pub(in crate::media_engine) struct Window([Binding; 2]);
 
 impl Snapshot {
     pub(in crate::media_engine) fn window(&self) -> Option<Window> {
-        let [a, b] = self.bindings.as_slice() else {
+        if !self.stable_set {
             return None;
-        };
+        }
+        // Desktop can leave one background socket open while the call
+        // creates a new pair. Only consider the newest setup generation.
+        // Never pick two out of three contemporaneous bindings.
+        let latest = self.bindings.iter().map(|r| r.created).max()?;
+        let mut recent = self
+            .bindings
+            .iter()
+            .filter(|r| latest - r.created <= END_MS * TICKS_PER_MS);
+        let (a, b) = (recent.next()?, recent.next()?);
+        if recent.next().is_some() {
+            return None;
+        }
         if a.pid == 0
             || a.pid == self.root
             || a.pid != b.pid
@@ -35,6 +47,16 @@ impl Snapshot {
 impl Window {
     pub(in crate::media_engine) fn ports(self) -> [u16; 2] {
         self.0.map(|r| r.port)
+    }
+
+    // Two pairs can be created during login, before any voice
+    // connection. Do not spend the bounded observations on that burst.
+    pub(in crate::media_engine) fn after_login(self, launch: u64) -> bool {
+        launch != 0
+            && self
+                .0
+                .iter()
+                .all(|r| r.created.saturating_sub(launch) >= 6000 * TICKS_PER_MS)
     }
 
     fn elapsed(self, now: u64) -> Option<u64> {
@@ -97,6 +119,7 @@ mod tests {
             created: T,
         };
         Snapshot {
+            stable_set: true,
             bindings: vec![a, Binding { port: 47002, ..a }],
             root: 1,
         }
@@ -152,6 +175,36 @@ mod tests {
         s.bindings.push(saved);
         assert!(s.window().is_none());
         s.bindings.truncate(1);
+        assert!(s.window().is_none());
+    }
+
+    #[test]
+    fn only_a_stable_pair_separate_from_background_and_login_can_start() {
+        let mut s = sample();
+        for b in &mut s.bindings {
+            b.created += 15_000 * TICKS_PER_MS;
+        }
+        let fresh = s.window().unwrap();
+        assert!(fresh.after_login(T));
+        assert!(!fresh.after_login(T + 10_000 * TICKS_PER_MS));
+        assert!(!fresh.after_login(0));
+        s.bindings.insert(
+            1,
+            Binding {
+                created: T,
+                port: 47004,
+                ..s.bindings[0]
+            },
+        );
+        assert!(s.window() == Some(fresh));
+        s.stable_set = false;
+        assert!(s.window().is_none());
+        s.stable_set = true;
+        s.bindings[1].created = s.bindings[0].created - END_MS * TICKS_PER_MS;
+        assert!(s.window().is_none());
+        s.bindings[1].created += 1;
+        assert!(s.window().is_none());
+        s.bindings[1].created = s.bindings[0].created + (END_MS + 1) * TICKS_PER_MS;
         assert!(s.window().is_none());
     }
 

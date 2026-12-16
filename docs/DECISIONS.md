@@ -1,5 +1,17 @@
 # Decisions
 
+### 2026-12-16 — Distinguish Discord startup sockets and request shapes
+
+For the [private foreground observer](ROUTING_RESEARCH.md#x64-voice-219),
+require a stable set across both reads. Ignore binds created in the first
+six seconds of client startup for admission. Select only a unique pair in
+the newest 4.9-second generation. Older background binds need not close.
+The three-window limit and the physical interface scope are unchanged.
+
+Recognize an empty 64-byte address independently of the trailing port.
+A zero SSRC can count as a request but never match a response. These
+observations do not relax the stricter Wintun rebind conditions.
+
 ### 2026-12-16 — Observe Discord setup on the Windows uplink
 
 Only the private x64 foreground client can request this diagnostic.

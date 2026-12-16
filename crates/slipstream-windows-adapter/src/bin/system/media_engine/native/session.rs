@@ -395,7 +395,7 @@ impl Active {
                     updated.map_err(|_| stopped())?;
                     let current = observations.borrow_and_update().clone();
                     if let Some((pair, window)) = current {
-                        if budget.admit(window, voice::clock()) {
+                        if window.after_login(pair.discord_start()) && budget.admit(window, voice::clock()) {
                             self.inspect_voice(&pair, window, || {
                                 self.cancel.load(Ordering::Relaxed) || !connected.is_empty()
                                     || !requests.is_empty() || observations.has_changed().unwrap_or(true)

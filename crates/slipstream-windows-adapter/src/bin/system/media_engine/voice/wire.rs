@@ -22,6 +22,10 @@ struct Slot {
     pending: Option<Request>,
     discovery: u64,
     discovery_matched: u64,
+    nonempty_port: u64,
+    zero_id: u64,
+    header_only: u64,
+    other_74: u64,
     binding: u64,
     success_matched: u64,
     error_matched: u64,
@@ -108,6 +112,11 @@ impl Slot {
             Unknown => {
                 if outbound {
                     self.unknown_out += 1;
+                    if crate::voice_protocol::discovery_request(data).is_some() {
+                        self.header_only += 1;
+                    } else if data.len() == 74 {
+                        self.other_74 += 1;
+                    }
                 } else {
                     self.unknown_in += 1;
                 }
@@ -116,12 +125,19 @@ impl Slot {
         };
         match (outbound, kind) {
             (true, DiscoveryRequest | StunBindingRequest) => {
-                self.pending = Some(id);
                 if kind == DiscoveryRequest {
                     self.discovery += 1;
+                    self.nonempty_port += u64::from(data[72..] != [0, 0]);
+                    // A zero SSRC identifies the request shape, but
+                    // cannot link an inbound reply to this attempt.
+                    if id == Request::Discovery([0; 4]) {
+                        self.zero_id += 1;
+                        return Ok(());
+                    }
                 } else {
                     self.binding += 1;
                 }
+                self.pending = Some(id);
             }
             (false, DiscoveryReply | StunBindingSuccess | StunBindingError)
                 if self.pending.take_if(|pending| *pending == id).is_some() =>
@@ -150,6 +166,13 @@ impl fmt::Display for Report {
                 index + 1, s.discovery, s.discovery_matched, s.binding, s.success_matched,
                 s.error_matched, s.mismatched, s.unknown_out, s.unknown_in,
             )?;
+            if s.nonempty_port | s.zero_id | s.header_only | s.other_74 != 0 {
+                write!(
+                    out,
+                    " port set {} zero id {} header only {} other74 {}",
+                    s.nonempty_port, s.zero_id, s.header_only, s.other_74
+                )?;
+            }
         }
         Ok(())
     }
@@ -215,6 +238,31 @@ mod tests {
         report
             .observe(LOCAL, PORTS, outbound, &frame(slot, outbound, data))
             .unwrap();
+    }
+
+    #[test]
+    fn discovery_shapes_are_counted_without_promoting_unknowns_or_zero_ids() {
+        let mut r = Report::default();
+        let mut p = discovery(false, 7);
+        p[72..].copy_from_slice(&59000u16.to_be_bytes());
+        see(&mut r, 0, true, &p);
+        see(&mut r, 0, false, &discovery(true, 7));
+        see(&mut r, 0, true, &p);
+        see(&mut r, 0, true, &discovery(false, 0));
+        see(&mut r, 0, false, &discovery(true, 7));
+        see(&mut r, 0, false, &discovery(true, 0));
+        p[8] = 42;
+        see(&mut r, 1, true, &p);
+        p[0] = 99;
+        see(&mut r, 1, true, &p);
+        assert_eq!(r.slots[0].discovery, 3);
+        assert_eq!(r.slots[0].discovery_matched, 1);
+        assert!(r.slots[0].pending.is_none() && r.slots[1].pending.is_none());
+        assert_eq!(r.slots[1].discovery, 0);
+        let text = r.to_string();
+        assert!(text.contains("port set 2 zero id 1 header only 0 other74 0"));
+        assert!(text.contains("port set 0 zero id 0 header only 1 other74 1"));
+        assert!(!text.contains("59000"));
     }
 
     #[test]

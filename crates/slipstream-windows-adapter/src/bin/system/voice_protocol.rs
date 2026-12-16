@@ -48,7 +48,11 @@ pub(super) enum Handshake {
 #[cfg(any(test, all(feature = "media-engine", target_arch = "x86_64")))]
 pub(super) fn classify_handshake(data: &[u8]) -> Handshake {
     use Handshake::*;
-    if initial_request(data).is_some() {
+    // Match the request layout used by zapret2 v1.0.9's
+    // IsDiscordIpDiscoveryRequest. The address field is empty. The
+    // final two bytes are the port, not padding. Keep initial_request
+    // separate: a passive classification must never authorize a rebind.
+    if discovery_request(data).is_some() && data[8..72].iter().all(|&b| b == 0) {
         return DiscoveryRequest;
     }
     if discovery_reply(data).is_some_and(|id| id != [0; 4]) {
@@ -178,7 +182,18 @@ mod tests {
         missing_port[72..].fill(0);
         let mut bad_address = reply(1);
         bad_address[8] = b'x';
-        for data in [request(0), reply(0), mixed, missing_port, bad_address] {
+        assert_eq!(classify_handshake(&request(0)), DiscoveryRequest);
+        assert!(initial_request(&request(0)).is_none());
+        let mut with_port = request(1);
+        with_port[72..].copy_from_slice(&51234u16.to_be_bytes());
+        assert_eq!(classify_handshake(&with_port), DiscoveryRequest);
+        assert!(initial_request(&with_port).is_none());
+        for len in 0..74 {
+            assert_eq!(classify_handshake(&with_port[..len]), Unknown);
+        }
+        let mut tail = request(1);
+        tail[71] = 1;
+        for data in [reply(0), mixed, tail, missing_port, bad_address] {
             assert_eq!(classify_handshake(&data), Unknown);
         }
     }

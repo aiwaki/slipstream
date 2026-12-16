@@ -2,12 +2,13 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[218, private x64 foreground observer](ROUTING_RESEARCH.md#x64-voice-218).
-The new code classifies setup on the physical interface under the existing
-driver owner. Passed 227 portable system tests, 36 targeted tests on the
-physical x64 PC, filter syntax and both x64 Clippy configurations. Release
-binaries built. Next verify actual per-port results during a user call.
-No change to the standalone installed app, ordinary system mode or routing.
+[219, Windows x64 Discord voice](ROUTING_RESEARCH.md#x64-voice-219).
+On the physical PC build 218 saw one unclassified outbound packet on
+each port in a partial window. All 11 real attempts timed out. Original
+routes and settings restored. Build 219 separates the login burst, old
+bindings and Discovery variants. Passed 230 portable and 39 targeted
+physical x64 tests. Next check both ports on the same live channel.
+Voice recovery and audio remain unconfirmed.
 
 [215–217, simultaneous Discord UDP counts](ROUTING_RESEARCH.md#x64-voice-217).
 Physical x64, [206 kit](ROUTING_RESEARCH.md#x64-voice-206) active without

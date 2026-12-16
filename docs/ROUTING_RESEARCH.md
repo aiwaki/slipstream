@@ -130,6 +130,24 @@ Wintun в комплекте 206 → фильтр адресов → очере�
 содержит локальную привязку. Для решения нужны согласованные наблюдения
 о владельце и потоке.
 
+<a id="x64-voice-219"></a>
+## Windows · Separate startup activity and voice discovery, December 16
+
+**219.** The [218 trial](#x64-voice-218) spent two observations before
+the user joined. A background socket persisted as the first pair opened.
+Reject a change between the two process-checked snapshots, even when
+their intersection contains two valid sockets. Count stable bindings as
+before, but only inspect the newest unambiguous pair outside startup.
+
+The [Discord layout](https://docs.discord.com/developers/topics/voice-connections#ip-discovery)
+separates the 64-byte address from the two-byte port. The
+[zapret2 request test](https://github.com/bol-van/zapret2/blob/v1.0.9/nfq2/protocol.c#L1390-L1397)
+checks the empty address without requiring a zero port or a nonzero SSRC.
+Use that distinction in the passive parser only. Count nonempty ports,
+zero identifiers, header-only candidates and other 74-byte frames separately.
+Do not infer any of those variants from the old unknown counter.
+Portable `unit219.log`, x64 `voice219test.log` and `lint219.log` passed.
+
 <a id="x64-voice-218"></a>
 ## Windows · Classify UDP setup on the physical interface, December 16
 
@@ -152,7 +170,19 @@ must not give a negative call verdict.
 Local receipts in the [same directory as 213](#x64-voice-213) include
 `unit218-final.log`, `voice218test.log`, `filter218.log`, `release218.log`
 and `lint218*.log`. On the physical PC the pinned DLL accepted the filter
-without activating the driver. This test did not include a live call.
+without activating the driver.
+
+The subsequent private kit `01e042ed5` (archive SHA-256
+`bb306a2fe391824e207a0353ccae71a26c72cb6622c9fc6a639837d891c45162`)
+matched 17 files. The first launch timed out before routing. One connection
+to a gateway address was still in FIN_WAIT_2. After it cleared, `trial218.log`
+showed two interrupted windows during startup and a third at 18:58:21
+with one unclassified send per slot and no inbound candidate. Client
+events in `events218.txt` recorded 11 starts, 33 echo sends and 11 failures
+from 18:58:08 through 19:00:43. The user saw a stalled connection.
+Wintun's six UDP sends predated the call and stayed flat during it.
+The media check lacked traffic on one origin and exited 1. Adapter removal,
+route verification and the separate settings comparison all succeeded.
 
 <a id="x64-voice-217"></a>
 ## Windows · Both voice sockets on the same retry, December 16
