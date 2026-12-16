@@ -2,19 +2,22 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[CI c8be29989](https://github.com/aiwaki/slipstream/actions/runs/49685643929)
-passed 118 browser, 17 session and 195 system tests plus driver cleanup.
-[Physical 130](ROUTING_RESEARCH.md#windows-udp-rounds) passed 58/58
-images, 27 native transfers and both catalogs without zapret or Geph.
-Still failed. Gateway reset at 21,685 complete bytes, no READY.
-IPv4 state cleared. A down link remained in IP Helper after exit
-and at the end of the independent trace. PowerShell post-check clean.
-Do not extend the timer again. Recheck IP Helper when SSH recovers.
+[Physical 132](ROUTING_RESEARCH.md#windows-udp-rounds) without zapret or
+Geph passed two Browser Preview galleries (58/58), 27 native transfers
+and both catalogs. Still failed. The gateway reset after 22,749 bytes,
+all in complete TLS records. Discord logged CONNECTED then CLOSED after
+33 s, no READY. Two gateway sockets, no proof of which one closed.
+The down adapter remained in IP Helper 186 s after the IPv4 state cleared.
+Later alias check clear at 05:58:06. Settings and cleanup post-checks clean.
 
-Local regressions now cover delayed gateway data after partial progress
-and UDP starvation at 126 flows. All 19 UDP and discovery checks passed.
-Verify on Windows. The four-origin test does not cover voice servers.
-Installed UI, calls and streams remain open. Preserve user account state.
+[CI b38bc7503](https://github.com/aiwaki/slipstream/actions/runs/49686959845)
+failed on an incomplete test server read. Reproduced before and passed
+after correction on physical x64, plus 25 UDP and cleanup tests and
+15 follow-up gateway and preflight tests. Check the new CI head.
+The private session now checks for a previous adapter before selection
+and times the largest gateway read reset. Do not increase exit timers.
+The installed app, chat rendering, voice and streams remain unverified.
+Do not interact with the account or infer call quality from UDP tests.
 
 [Physical 126 and 128](ROUTING_RESEARCH.md#x64-link-126) measured
 82.6 s and 131.55 s from loss of IPv4 state to link disappearance.

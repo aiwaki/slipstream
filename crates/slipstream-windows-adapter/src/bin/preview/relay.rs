@@ -39,6 +39,18 @@ const DISCORD_START_RECORD_GAP: Duration = Duration::from_secs(3);
 const DISCORD_PROGRESS_GAP: Duration = Duration::from_secs(5);
 const LOCAL_HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 
+// The two public controls and the desktop client can use the gateway at
+// the same time. Keep the reset and its timing in one observation.
+#[cfg(feature = "media-engine")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct GatewayReset {
+    pub bytes: u64,
+    pub complete: u64,
+    pub since_reply: Duration,
+    pub since_progress: Duration,
+    pub client_done: bool,
+}
+
 #[derive(Default, serde::Serialize)]
 struct Stats {
     opened: u64,
@@ -69,7 +81,7 @@ struct Stats {
     fixed_gateway: (u64, u64),
     #[cfg(feature = "media-engine")]
     #[serde(skip)]
-    gateway_reset: (u64, u64),
+    gateway_reset: Option<GatewayReset>,
     #[cfg(feature = "media-engine")]
     #[serde(skip)]
     gateway_cancelled: (u64, u64, u64),
@@ -138,10 +150,16 @@ impl Stats {
             if index == 1
                 && error == Some(io::ErrorKind::ConnectionReset)
                 && p.replied
-                && p.downstream.bytes > self.gateway_reset.0
+                && p.downstream.bytes > self.gateway_reset.map_or(0, |reset| reset.bytes)
             {
-                // Keep both sizes from the same reply, never the reply itself.
-                self.gateway_reset = (p.downstream.bytes, p.downstream.progress_bytes());
+                let now = Instant::now();
+                self.gateway_reset = Some(GatewayReset {
+                    bytes: p.downstream.bytes,
+                    complete: p.downstream.progress_bytes(),
+                    since_reply: now.saturating_duration_since(p.last_reply),
+                    since_progress: now.saturating_duration_since(p.last),
+                    client_done: p.client_done,
+                });
             }
             let (no_reply, after_reply, resets) = &mut self.discord_read_errors[index];
             if p.replied {
@@ -353,7 +371,7 @@ impl Session {
 
     #[cfg(feature = "media-engine")]
     #[allow(dead_code)]
-    pub(crate) fn gateway_reset(&self) -> (u64, u64) {
+    pub(crate) fn gateway_reset(&self) -> Option<GatewayReset> {
         self.stats.lock().unwrap().gateway_reset
     }
 
@@ -1204,6 +1222,8 @@ struct Progress {
     reported: bool,
     first_byte: Duration,
     last: Instant,
+    #[cfg(feature = "media-engine")]
+    last_reply: Instant,
     waiting: Option<Instant>,
     replied: bool,
     client_done: bool,
@@ -1226,6 +1246,8 @@ impl Default for Progress {
             reported: false,
             first_byte: RECORD_GAP,
             last: Instant::now(),
+            #[cfg(feature = "media-engine")]
+            last_reply: Instant::now(),
             waiting: None,
             replied: false,
             client_done: false,
@@ -1295,6 +1317,10 @@ impl Progress {
     fn record(&mut self, downstream: bool) {
         self.last = Instant::now();
         if downstream {
+            #[cfg(feature = "media-engine")]
+            {
+                self.last_reply = self.last;
+            }
             self.replied = true;
             self.waiting = None;
         } else if !self.replied {

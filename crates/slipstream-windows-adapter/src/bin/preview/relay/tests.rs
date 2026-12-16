@@ -1366,6 +1366,43 @@ fn discord_read_errors_exclude_other_policies_timeouts_and_client_errors() {
 
 #[cfg(feature = "media-engine")]
 #[test]
+fn gateway_diagnostics_only_keep_timing_from_the_largest_reset() {
+    let s = session();
+    let policy = s.classify("gateway.discord.gg").unwrap();
+    let mut stats = Stats::default();
+    let mut sample = |bytes: u8, fin: bool| {
+        let mut p = Progress {
+            server_failed: true,
+            client_done: fin,
+            ..Default::default()
+        };
+        p.record(true);
+        p.downstream.record(&[23, 3, 3, 0, bytes]);
+        p.downstream.record(&vec![1; usize::from(bytes)]);
+        p.last_reply -= Duration::from_secs(4);
+        stats.observe_end(
+            &policy,
+            &p,
+            Some(io::ErrorKind::ConnectionReset),
+            Some(TrialPath::FixedGateway),
+        );
+        stats.gateway_reset.unwrap()
+    };
+    let first = sample(4, true);
+    assert!(first.client_done);
+    assert_eq!(
+        first.since_reply - first.since_progress,
+        Duration::from_secs(4)
+    );
+    assert_eq!(sample(3, false), first);
+    assert_eq!(sample(4, false), first);
+    let last = sample(5, false);
+    assert!(!last.client_done);
+    assert_eq!((last.bytes, last.complete), (10, 10));
+}
+
+#[cfg(feature = "media-engine")]
+#[test]
 fn gateway_diagnostics_only_count_local_partial_record_expiry() {
     let s = session();
     let gateway = s.classify("gateway.discord.gg").unwrap();
@@ -1838,7 +1875,7 @@ async fn gateway_client_reset_after_reply_is_not_an_upstream_reset() {
         .await
         .unwrap();
         assert_eq!(ticket(), initial);
-        assert_eq!(s.gateway_reset(), (0, 0));
+        assert_eq!(s.gateway_reset(), None);
         assert_eq!(s.fixed_gateway(), (0, 0));
         assert_eq!(failures.load(Ordering::Relaxed), 0);
     }
@@ -1877,7 +1914,7 @@ async fn gateway_diagnostics_only_count_live_session_relays_on_cancel() {
         .unwrap();
         assert_eq!(s.gateway_cancelled(), expected);
         assert_eq!(s.gateway_gaps(), (0, 0, 0));
-        assert_eq!(s.gateway_reset(), (0, 0));
+        assert_eq!(s.gateway_reset(), None);
         assert_eq!(failures.load(Ordering::Relaxed), 0);
     }
     assert_eq!(s.relay_ends().cancelled, 4);
@@ -1998,14 +2035,18 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         assert_eq!(s.relay_ends().partial_eof, u64::from(fin));
         assert_eq!(s.relay_ends().upstream_read, u64::from(reset));
         let fixed = u64::from(path != EligibleGateway);
-        assert_eq!(
-            s.gateway_reset(),
-            if reset {
-                (bytes as u64, if boundary { bytes as u64 } else { 16_389 })
-            } else {
-                (0, 0)
-            }
-        );
+        if reset {
+            let sample = s.gateway_reset().unwrap();
+            assert_eq!(sample.bytes, bytes as u64);
+            assert_eq!(
+                sample.complete,
+                if boundary { bytes as u64 } else { 16_389 }
+            );
+            assert!(!sample.client_done);
+            assert_eq!(sample.since_reply, sample.since_progress);
+        } else {
+            assert_eq!(s.gateway_reset(), None);
+        }
         let candidates = [peer, SocketAddr::from(([127, 0, 0, 2], peer.port()))];
         assert_eq!(
             s.gateway_retry(&policy, peer, &candidates),
@@ -3557,13 +3598,28 @@ async fn gateway_diagnostics_only_wait_for_a_late_tail_in_the_desktop_session() 
                 .write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0])
                 .await
                 .unwrap();
-            server.read_exact(&mut [0; 9]).await.unwrap();
+            // The relay sends the four handshake bytes in three records.
+            // Closing with unread input can reset Winsock before the tail
+            // reaches the relay, even after a successful write_all.
+            let mut flight = [0; 19];
+            server.read_exact(&mut flight).await.unwrap();
+            assert_eq!(
+                flight,
+                [22, 3, 1, 0, 1, 1, 22, 3, 1, 0, 1, 0, 22, 3, 1, 0, 2, 0, 0]
+            );
             server.write_all(&response[..20_415]).await.unwrap();
             let mut data = vec![0; 20_415];
             client.read_exact(&mut data).await.unwrap();
             if deliver_tail {
                 tokio::time::sleep(Duration::from_millis(3500)).await;
-                let _ = server.write_all(&response[20_415..]).await;
+                if matches!(path, TrialPath::Ordinary) {
+                    // The control should already have expired. A late
+                    // write may succeed locally or fail on that closed peer.
+                    let _ = server.write_all(&response[20_415..]).await;
+                } else {
+                    server.write_all(&response[20_415..]).await.unwrap();
+                    server.shutdown().await.unwrap();
+                }
                 drop(server);
                 let _ = client.shutdown().await;
             }

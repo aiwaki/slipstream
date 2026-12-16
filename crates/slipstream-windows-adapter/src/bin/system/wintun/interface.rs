@@ -107,6 +107,34 @@ pub(super) fn check_address() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(any(test, all(feature = "media-engine", target_arch = "x86_64")))]
+fn preview_link(row: &MIB_IF_ROW2) -> bool {
+    let prefix = super::ADAPTER_PREFIX;
+    let end = prefix.len() + 16;
+    row.Alias[end] == 0
+        && row.Alias[..prefix.len()]
+            .iter()
+            .copied()
+            .eq(prefix.encode_utf16())
+        && row.Alias[prefix.len()..end].iter().all(|&unit| {
+            u8::try_from(unit).is_ok_and(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+}
+
+// Before a private session, under the instance reservation. A disabled link
+// can outlive its IPv4 address and its owner. An alias can block a new trial,
+// but never authorizes opening or removing the existing interface.
+#[cfg(all(not(test), feature = "media-engine", target_arch = "x86_64"))]
+pub(super) fn check_session_link() -> io::Result<()> {
+    if table_any!(GetIfTable2(), preview_link) {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "Discord session cannot start while a Slipstream adapter is still listed",
+        ));
+    }
+    Ok(())
+}
+
 fn removal_complete(
     [adapter, routes, address]: [bool; 3],
     expired: bool,
@@ -524,6 +552,37 @@ fn remove_route(row: MIB_IPFORWARD_ROW2) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removal_session_detects_only_exact_preview_aliases_even_when_down() {
+        let listed = |name: &str| {
+            let mut row = MIB_IF_ROW2 {
+                OperStatus: IfOperStatusDown,
+                MediaConnectState: MediaConnectStateUnknown,
+                ..Default::default()
+            };
+            for (slot, unit) in row.Alias.iter_mut().zip(name.encode_utf16()) {
+                *slot = unit;
+            }
+            preview_link(&row)
+        };
+        assert!(listed("Slipstream-0123456789abcdef"));
+        assert!(listed("Slipstream-0000000000000000\0padding"));
+        for other in [
+            "",
+            "Slipstream-",
+            "slipstream-0123456789abcdef",
+            "Slipstream-0123456789abcde",
+            "Slipstream-0123456789abcdef0",
+            "Slipstream-0123456789abcdef 2",
+            "Slipstream-0123456789abcdeF",
+            "Slipstream-0123456789abcdeg",
+            "Slipstream-0123456789abcdeš",
+            "Slipstream-0123456789abc\0ef",
+        ] {
+            assert!(!listed(other), "{other:?}");
+        }
+    }
 
     #[test]
     fn removal_attempts_address_cleanup_and_preserves_route_and_address_errors() {

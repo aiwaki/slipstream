@@ -47,7 +47,50 @@ reproduced starvation of receiver 8. With the new rotation every client
 received a correctly addressed reply over four ticks. The loopback
 check inspects packets emitted by the stack. No user traffic, Discord
 call or public server was used. All 19 focused UDP and discovery tests
-passed locally. See `udp132red.log` and `udp132patched.log`.
+passed locally, including eight more runs of the socket case. On the
+physical x64 PC all 25 selected UDP, discovery and removal tests passed.
+At 05:51:52, after SSH recovered, the separate IP Helper check found
+no matching alias from 130. That check starts without the old LUID.
+It cannot establish the time of removal. See `udp132red.log`,
+`udp132patched.log`, `udp132repeat.log`, `removalpc132udp.log` and `after130.log`.
+
+**132, physical session.** System SHA-256
+`621ab01a9c9502c447e92112ab99a9dd91e3427fdcfcb975156085af7a6ea8b1`.
+Same x64 PC, browser and four address sets, without zapret, Geph or
+pins. First and repeat galleries at +8,153 and +40,022 ms each passed
+29/29. All 27 native media downloads passed. Both catalog checks
+returned 136,481 bytes. Ten peer proofs refreshed in six batches.
+One gateway read reset after 22,749 bytes in complete records, no
+record timeouts, 59 local connections. Five samples showed the installed
+Discord client using the test adapter. CONNECTED 05:52:38, CLOSED
+05:53:11, no READY. Two gateway sockets. No direct correlation of the
+33-second interval with the failing socket.
+
+Routes and address gone at +95,380 ms. IP Helper still showed the
+disabled interface at +245,504 ms after exit and through the observer
+cutoff at +282,079 ms. The test failed. Nine files matched before
+deletion, settings unchanged, no profile, adapter, address, route,
+test process or driver staging in the separate PowerShell check.
+At 05:58:06 IP Helper found no matching alias. See
+`continuity/compare-origins132.log`, `presence132.log`, `gateway132.log`,
+`cleanup-origins132.log`, `post132.log` and `after132.log`.
+
+**133–134, loopback and preflight.** [Windows CI b38bc7503](https://github.com/aiwaki/slipstream/actions/runs/49686959845)
+passed 118 browser tests but failed the late-tail case. The server
+fixture read nine of the 19 handshake bytes. It closed with unread
+data and the relay got ConnectionReset after 20,415 bytes. Same result
+on the physical PC. The fixture now verifies the complete flight and
+shuts down its write half after a successful tail. On the same PC
+it received all 26,836 bytes. The ordinary and permanently stalled
+controls still expired. This fixes the fixture only.
+
+The session now rejects an existing preview alias under the instance
+reservation before media selection. It also reports relative times
+for the largest gateway reset after a reply, separately from the
+Discord event timestamps. Seven removal cases and eight gateway cases
+passed on x64 without activating networking outside loopback. All
+temporary test files removed. See `gateway133before.log`,
+`gateway133after.log`, `system134test.log` and `gateway134test.log`.
 
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16

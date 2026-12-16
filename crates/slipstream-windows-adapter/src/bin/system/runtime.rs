@@ -1214,6 +1214,9 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let (gateway, lease, reservation) = if adaptive {
         let instance = Tun::exclusive_check()?;
+        if opts.mode == Mode::TrialDiscordSession {
+            Tun::check_session_link()?;
+        }
         let peer = trial_peer.ok_or(io::ErrorKind::InvalidInput)?;
         let mut gateway = gateway;
         let single = [(Site::Cdn, peer)];

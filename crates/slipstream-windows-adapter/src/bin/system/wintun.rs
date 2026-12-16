@@ -30,6 +30,7 @@ use windows_sys::Win32::{
 };
 
 const ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
+const ADAPTER_PREFIX: &str = "Slipstream-";
 const MTU: usize = 1420;
 #[cfg(not(test))]
 const RING_CAPACITY: u32 = 4 * 1024 * 1024;
@@ -175,6 +176,11 @@ impl Tun {
         acquire(INSTANCE)
     }
 
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    pub(super) fn check_session_link() -> io::Result<()> {
+        interface::check_session_link()
+    }
+
     // Preflight performs signature and hash checks without loading a DLL,
     // creating a device or mutating any row.
     pub(super) fn verify(artifacts: &Path) -> io::Result<()> {
@@ -194,7 +200,7 @@ impl Tun {
         let api = Api::load(pinned)?;
         let nonce =
             getrandom::u64().map_err(|_| io::Error::other("adapter randomness unavailable"))?;
-        let name: Vec<_> = format!("Slipstream-{nonce:016x}\0")
+        let name: Vec<_> = format!("{ADAPTER_PREFIX}{nonce:016x}\0")
             .encode_utf16()
             .collect();
         let kind: Vec<_> = "Slipstream\0".encode_utf16().collect();

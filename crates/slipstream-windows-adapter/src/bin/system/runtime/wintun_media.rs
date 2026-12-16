@@ -376,13 +376,23 @@ pub(super) async fn desktop(
                 "Discord upstream read {label} no-reply {no_reply} after-reply {replied} reset {resets}"
             );
         }
-        let (reset_size, reset_complete) = gateway.session.gateway_reset();
+        let reset = gateway.session.gateway_reset();
+        let (reset_size, reset_complete) = reset.map_or((0, 0), |r| (r.bytes, r.complete));
         let _ = writeln!(
             io::stderr(),
             "Discord gateway upstream reset largest {reset_size} complete {reset_complete}"
         );
         let fixed_counts = gateway.session.fixed_gateway();
         if desktop.link.is_some() {
+            if let Some(r) = reset {
+                let _ = writeln!(
+                    io::stderr(),
+                    "Discord gateway reset after reply_ms={} progress_ms={} client_done={}",
+                    r.since_reply.as_millis(),
+                    r.since_progress.as_millis(),
+                    r.client_done
+                );
+            }
             let (cancelled, largest, complete) = gateway.session.gateway_cancelled();
             let _ = writeln!(
                 io::stderr(),

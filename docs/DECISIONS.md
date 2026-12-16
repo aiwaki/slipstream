@@ -1,5 +1,22 @@
 # Decisions
 
+### 2026-12-16 — Do not overlap Windows Discord test adapters
+
+Only for the private x64 90 s Discord session, check the IP Helper
+interface table once under the instance reservation before media
+selection. Refuse a new session if any exact preview alias remains,
+even a disabled link without IPv4 state. A name can veto a test. It
+cannot prove ownership or authorize changing an existing interface.
+Keep the address check, removal deadline and regular activation unchanged.
+
+For the largest gateway read reset with a reply, report whether the
+client input had ended, the time since the last successful reply delivery
+and the time since the last progress in either direction. Keep these
+relative intervals together with the sizes from the same socket. The
+report contains no endpoint, payload or wall time and cannot influence
+routing. Two separate connections may share a gateway. Do not attribute
+a reset to a desktop status interval based on byte counts alone.
+
 ### 2026-12-16 — Windows UDP fairness across ticks
 
 Keep the existing 512-operation budget and eight-datagram bursts.
