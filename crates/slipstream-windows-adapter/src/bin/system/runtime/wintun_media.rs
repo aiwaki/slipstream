@@ -290,11 +290,18 @@ pub(super) async fn desktop(
         }
         // Recheck all four DNS sets below after waiting. Once installation
         // begins even one newly occupied peer still aborts the transaction.
-        verified
+        let first = verified
             .wait_session_idle(base, tun.index(), &CANCEL)
             .await?;
-    }
-    if endpoints(sites).await? != scoped
+        crate::media_engine::recheck_session(
+            first,
+            &scoped,
+            &application,
+            endpoints(sites),
+            origins(),
+        )
+        .await?;
+    } else if endpoints(sites).await? != scoped
         || (application.enabled() && origins().await? != application)
     {
         return Err(io::Error::other(

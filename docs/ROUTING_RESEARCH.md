@@ -640,6 +640,32 @@ See `continuity/compare-origins154.log`, `compare-origins156.log`,
 the corresponding `presence`, `gateway`, `fresh-at-end` and `post` logs,
 `gateway155redtest.log`, `gateway155greentest.log` and `launcher-fixture155.log`.
 
+<a id="x64-activation-157"></a>
+**157–158, December 16, desktop launcher.** 157 used 156's system
+and `Discord-90s.cmd` (`db7ddc01c`) on the physical x64 PC. All ten
+staged files verified. No zapret, external gallery or Geph route.
+Preflight passed. Public downloads completed in 5,341 ms. A media
+address was already busy before opening the adapter (oldest proof
+4,334 ms). The combined check began at 4,582 ms and returned 41 busy
+snapshots in 5,419 ms. No trial routes activated. The samples cannot
+identify the process or establish that the same address stayed busy.
+Exit 1 propagated. Adapter removal, original settings, driver and
+staging cleanup verified. See `continuity/compare-origins157.log`,
+`presence157.log`, `cleanup-origins157.log` and `post157.log`.
+
+158 distinguishes expiry following a busy TCP observation from an
+expired initial proof, a later read error or a clean sample arriving
+too late. The launcher reserves the start prompt for the running
+session. Only after a clean idle check, final media and application
+lookups now overlap under the same original cutoff. This reduces the
+opportunity for a new connection during DNS. It cannot release a
+busy peer and 157 never reached that stage. Exact DNS comparisons,
+per-route checks and all deadlines remain in force.
+The regression failed on the older message. Six focused tests passed
+on the Mac and physical x64 PC, including a two-party rendezvous,
+stalled lookup and changed answers. See `idle158-red.log`, `idle158.log`,
+`system158test.log` and `bundle158.log`. These tests did not open a chat.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 

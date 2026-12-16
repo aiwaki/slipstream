@@ -473,7 +473,7 @@ impl Verified {
         base: &Baseline,
         tun: u32,
         cancel: &AtomicBool,
-    ) -> io::Result<()> {
+    ) -> io::Result<Instant> {
         if !self.session || self.index != base.uplink.index() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -506,7 +506,9 @@ impl Verified {
             io::stdout(),
             "Discord session idle checks {checks} elapsed {} ms",
             since.elapsed().as_millis()
-        )
+        )?;
+        // The final DNS check spends the same budget as the idle check.
+        Ok(self.start)
     }
 
     pub(crate) fn deadline(&self, now: Instant) -> io::Result<Instant> {

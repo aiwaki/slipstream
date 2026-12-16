@@ -29,7 +29,7 @@ def discord_session_launcher(client: bytes) -> bytes:
 setlocal EnableExtensions DisableDelayedExpansion
 set "errorlevel="
 echo Slipstream - temporary Discord check. Run as administrator.
-echo Wait for Open Discord now. Leave this window open until cleanup finishes.
+echo Keep Discord closed until the start prompt. Leave this window open through cleanup.
 "%~dp0{CLIENT}" --trial-discord-session
 set "result=%errorlevel%"
 echo.

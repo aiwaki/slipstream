@@ -82,6 +82,8 @@ class PrepareTests(unittest.TestCase):
         lines = script.decode("ascii").splitlines()
         command = '"%~dp0slipstream-windows-system.exe" --trial-discord-session'
         self.assertEqual([line for line in lines if "--" in line], [command])
+        self.assertIn("Keep Discord closed", " ".join(lines[:lines.index(command)]))
+        self.assertNotIn("Open Discord now", script.decode("ascii"))
         self.assertEqual(lines[lines.index(command) + 1], 'set "result=%errorlevel%"')
         self.assertEqual(lines[-1], "exit /b %result%")
         self.assertNotIn("%*", script.decode("ascii"))

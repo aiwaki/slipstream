@@ -207,13 +207,19 @@ The client was still sending or able to send at sample time. A later
 FIN can leave the last observation in a report with `client_done=true`.
 
 For a desktop-only check, prepare the private x64 directory with
-`--discord-launcher`. Close other trials and start `Discord-90s.cmd`
-as administrator. Wait for `Open Discord now`. Open a channel with
+`--discord-launcher`. Quit Discord from the tray and close other trials
+before starting `Discord-90s.cmd` as administrator. Wait for the system
+process to print `Open Discord now`. Start Discord and open a channel with
 images and animated stickers, switch away, then open it again.
 Keep the window open until adapter cleanup finishes. No second
 terminal or public gallery client is required. The session can touch
 other apps connecting to the same addresses. It never starts Discord,
 signs in or reads chat content.
+
+If `busy at the last check` appears, the trial installed no routes.
+One of the selected addresses still had an active TCP entry at the
+last sample. This can include a closing probe. Let connections drain
+before trying again. Do not terminate unrelated applications.
 
 A missing origin or insufficient traffic can fail the automated check
 even if cached images were visible. Conversely, counters cannot verify

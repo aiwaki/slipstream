@@ -2,6 +2,15 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[157–158, launcher](ROUTING_RESEARCH.md#x64-activation-157).
+[CI for b30efd814](https://github.com/aiwaki/slipstream/actions/runs/49711850927)
+passed 119 browser, 29 session and 201 system tests plus driver cleanup.
+157 stopped before routes after 41 busy samples. Cleanup verified.
+158 separates busy expiry and overlaps the final DNS checks under the
+same cutoff. Six focused tests passed locally and on the physical PC.
+Check the private build with Discord initially closed, then verify
+images and moving stickers inside the client after the start prompt.
+
 [154–156, desktop only](ROUTING_RESEARCH.md#x64-late-upload-154).
 The background Discord client still failed to reach READY without
 parallel gallery traffic. 154 exposed an upload outside the 30 s check.
@@ -9,8 +18,7 @@ Fixed in 155 with bounded second-sample coverage. 16 targeted tests
 passed on the PC. 156 confirmed one stall and a later changed write.
 The second connection had four seconds before shutdown. The down link
 missed the removal deadline. Independent post-check clear. No evidence
-yet of in-chat rendering or sustained recovery. Test the private
-launcher, then check Discord when the desktop becomes available.
+yet of in-chat rendering or sustained recovery.
 
 [152, private x64 ZIP](ROUTING_RESEARCH.md#x64-kit-152) tested on the
 physical PC. [CI for 950b798bc](https://github.com/aiwaki/slipstream/actions/runs/49704185755)

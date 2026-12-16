@@ -666,6 +666,7 @@ type Selection = (Option<Trial>, Duration, Instant);
 const SELECTION_LIFETIME: Duration = Duration::from_secs(36);
 
 const TRIAL_WINDOW: Duration = Duration::from_secs(26);
+const SETUP_WINDOW: Duration = SELECTION_LIFETIME.saturating_sub(TRIAL_WINDOW);
 
 // Windows can round a sub-tick clock reversal to zero elapsed time.
 // Check ordering before using a duration to admit a new transfer.
@@ -677,7 +678,7 @@ fn elapsed_since(start: Instant, now: Instant) -> Option<Duration> {
 // same validity. Allow the full window only while every proof covers it.
 fn remaining_setup(first: Instant, now: Instant) -> io::Result<Duration> {
     elapsed_since(first, now)
-        .and_then(|age| (SELECTION_LIFETIME - TRIAL_WINDOW).checked_sub(age))
+        .and_then(|age| SETUP_WINDOW.checked_sub(age))
         .filter(|remaining| !remaining.is_zero())
         .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Expired public media selection"))
 }
@@ -807,17 +808,60 @@ async fn session_idle(
     now: impl Fn() -> Instant,
 ) -> io::Result<u32> {
     let mut checks = 0;
-    wait_idle(
+    let mut last_busy = false;
+    let result = wait_idle(
         || {
+            // A subsequent route or TCP table error supersedes a busy sample.
+            last_busy = false;
             check_routes().map_err(io::Error::other)?;
             checks += 1;
-            check_peers()
+            let snapshot = check_peers();
+            last_busy = matches!(&snapshot, Err(e) if e.kind() == io::ErrorKind::AddrInUse);
+            snapshot
         },
         first,
         now,
     )
-    .await?;
+    .await;
+    if last_busy && matches!(&result, Err(e) if e.kind() == io::ErrorKind::TimedOut) {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "Discord destination busy at the last check before selection expired. \
+             No trial routes added. Quit Discord before the next check and wait for the start prompt.",
+        ));
+    }
+    result?;
     Ok(checks)
+}
+
+// After the idle snapshot, avoid two sequential DNS waits while a client
+// could reconnect. Both checks share the original selection cutoff.
+pub(super) async fn recheck_session(
+    first: Instant,
+    expected_media: &[Endpoint],
+    expected_origins: &DiscordOrigins,
+    media: impl std::future::Future<Output = io::Result<Vec<Endpoint>>>,
+    origins: impl std::future::Future<Output = io::Result<DiscordOrigins>>,
+) -> io::Result<()> {
+    remaining_setup(first, Instant::now())?;
+    let (fresh_media, fresh_origins) =
+        tokio::time::timeout_at((first + SETUP_WINDOW).into(), async {
+            tokio::try_join!(media, origins)
+        })
+        .await
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Discord address checks exceeded the media selection deadline",
+            )
+        })??;
+    remaining_setup(first, Instant::now())?;
+    if fresh_media != expected_media || &fresh_origins != expected_origins {
+        return Err(io::Error::other(
+            "Desktop media endpoints changed or expired",
+        ));
+    }
+    Ok(())
 }
 
 // During a desktop reconnect the original gateway can stay busy until
@@ -917,6 +961,127 @@ mod tests {
             },
             || clock.get(),
         )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn session_idle_distinguishes_a_busy_peer_from_other_timeouts() {
+        let first = Instant::now();
+        let end = first + SELECTION_LIFETIME - TRIAL_WINDOW;
+        let now = std::cell::Cell::new(end - Duration::from_millis(1));
+        let busy = session_idle(
+            first,
+            || Ok(()),
+            || {
+                now.set(end);
+                Err(io::ErrorKind::AddrInUse.into())
+            },
+            || now.get(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(busy.kind(), io::ErrorKind::TimedOut);
+        assert!(busy.to_string().contains("busy at the last check"));
+
+        let expired = session_idle(first, || panic!(), || panic!(), || end)
+            .await
+            .unwrap_err();
+        assert_eq!(expired.to_string(), "Expired public media selection");
+        for step in ["route", "table", "idle"] {
+            let mut reads = 0;
+            now.set(end - Duration::from_millis(1));
+            let error = session_idle(
+                first,
+                || {
+                    reads += 1;
+                    if step == "route" && reads > 1 {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "route"));
+                    }
+                    Ok(())
+                },
+                || {
+                    if now.get() < end - Duration::from_micros(500) {
+                        now.set(end - Duration::from_micros(500));
+                        return Err(io::ErrorKind::AddrInUse.into());
+                    }
+                    if step == "table" {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "table"));
+                    }
+                    now.set(end);
+                    Ok(())
+                },
+                || now.get(),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                if step == "idle" {
+                    "Expired public media selection"
+                } else {
+                    step
+                }
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn session_recheck_requires_both_fresh_answers_under_one_deadline() {
+        use std::future::{pending, ready};
+        let media = vec![(Site::Cdn, address(1))];
+        let origins = DiscordOrigins::new(vec![address(2)], vec![address(3)]).unwrap();
+        let first = Instant::now();
+        let barrier = tokio::sync::Barrier::new(2);
+        recheck_session(
+            first,
+            &media,
+            &origins,
+            async {
+                barrier.wait().await;
+                Ok(media.clone())
+            },
+            async {
+                barrier.wait().await;
+                Ok(origins.clone())
+            },
+        )
+        .await
+        .unwrap();
+        for (changed, other) in [
+            (vec![(Site::Cdn, address(4))], origins.clone()),
+            (
+                media.clone(),
+                DiscordOrigins::new(vec![address(3)], vec![address(2)]).unwrap(),
+            ),
+        ] {
+            assert!(recheck_session(
+                first,
+                &media,
+                &origins,
+                ready(Ok(changed)),
+                ready(Ok(other))
+            )
+            .await
+            .is_err());
+        }
+
+        let almost = Instant::now() - SETUP_WINDOW + Duration::from_millis(15);
+        let err = recheck_session(
+            almost,
+            &media,
+            &origins,
+            pending(),
+            ready(Ok(origins.clone())),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        let expired = Instant::now() - SETUP_WINDOW;
+        let err = recheck_session(expired, &media, &origins, async { panic!() }, async {
+            panic!()
+        })
         .await
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
