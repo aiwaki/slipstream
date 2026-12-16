@@ -79,6 +79,9 @@ struct Stats {
     #[cfg(all(windows, feature = "media-engine"))]
     #[serde(skip)]
     gateway_socket: Option<(u64, String)>,
+    #[cfg(all(windows, feature = "media-engine"))]
+    #[serde(skip)]
+    gateway_ack_stalls: (u64, u32, u32),
     #[cfg(feature = "media-engine")]
     #[serde(skip)]
     fixed_gateway: (u64, u64),
@@ -373,6 +376,12 @@ impl Session {
             .gateway_socket
             .as_ref()
             .map(|(_, line)| line.clone())
+    }
+
+    #[cfg(all(windows, feature = "media-engine"))]
+    #[allow(dead_code)]
+    pub(crate) fn gateway_ack_stalls(&self) -> (u64, u32, u32) {
+        self.stats.lock().unwrap().gateway_ack_stalls
     }
 
     #[cfg(feature = "media-engine")]
@@ -905,7 +914,10 @@ impl Session {
         let sr = socket_observer::Observed::new(sr, self.media_trace.as_ref());
         #[cfg(all(windows, feature = "media-engine"))]
         let sr = if gateway {
-            sr.watch_gateway(&active.progress)
+            sr.watch_gateway(
+                &active.progress,
+                matches!(trial, Some((_, TrialPath::OuterGateway))),
+            )
         } else {
             sr
         };
@@ -995,8 +1007,19 @@ impl Session {
             #[cfg(feature = "media-engine")]
             let gateway_gap = matches!(trial, Some((_, TrialPath::EligibleGateway)))
                 && stats.gateway_gaps.0 != previous;
-            drop(stats);
             let timed_out = error == Some(io::ErrorKind::TimedOut);
+            #[cfg(all(windows, feature = "media-engine"))]
+            let ack_timeout = if let Some((bytes, extra)) =
+                p.ack_stall.filter(|_| timed_out && p.server_failed)
+            {
+                stats.gateway_ack_stalls = (stats.gateway_ack_stalls.0 + 1, bytes, extra);
+                true
+            } else {
+                false
+            };
+            #[cfg(not(all(windows, feature = "media-engine")))]
+            let ack_timeout = false;
+            drop(stats);
             let outcome = p.outcome(timed_out);
             // A complete short response may be a normal HTTP reply. Two
             // such EOFs must not retire a concurrent gateway's ticket.
@@ -1018,10 +1041,11 @@ impl Session {
                 && p.replied
                 && (p.failed_eof()
                     || (p.server_failed
-                        && ((fixed
-                            && timed_out
-                            && p.read_gap_expired
-                            && p.downstream.truncated())
+                        && (ack_timeout
+                            || (fixed
+                                && timed_out
+                                && p.read_gap_expired
+                                && p.downstream.truncated())
                             || error == Some(io::ErrorKind::ConnectionReset))));
             #[cfg(feature = "media-engine")]
             if fixed && keep_peer_failure {
@@ -1247,6 +1271,8 @@ struct Progress {
     partial_upload: Option<(usize, Instant)>,
     #[cfg(all(windows, feature = "media-engine"))]
     quiet: Option<String>,
+    #[cfg(all(windows, feature = "media-engine"))]
+    ack_stall: Option<(u32, u32)>,
     waiting: Option<Instant>,
     replied: bool,
     client_done: bool,
@@ -1275,6 +1301,8 @@ impl Default for Progress {
             partial_upload: None,
             #[cfg(all(windows, feature = "media-engine"))]
             quiet: None,
+            #[cfg(all(windows, feature = "media-engine"))]
+            ack_stall: None,
             waiting: None,
             replied: false,
             client_done: false,

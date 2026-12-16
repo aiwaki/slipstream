@@ -2,31 +2,19 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[136](ROUTING_RESEARCH.md#x64-discord-136) repeated the media passes,
-but Discord connected for 25 s without READY. One upstream gateway reset
-19.186 s after the last full write. The disabled adapter outlasted the
-deadline. Independent check clear at 06:15:23. Settings unchanged.
-[Windows CI 30279b81f](https://github.com/aiwaki/slipstream/actions/runs/49689826078)
-passed. In 137–138 the private gateway counts interrupted upload
-prefixes and can replace a stale TCP sample on a second pause.
-Trial 138 is running with less frequent independent polling
-after both IP bindings disappear. No change to system removal checks.
+[Physical 138](ROUTING_RESEARCH.md#x64-outstanding-138) passed 58/58
+images through Browser Preview, 27 native transfers and two catalogs
+without zapret or Geph. Failed. No READY. One gateway stalled with
+139 bytes outstanding, four times that retransmitted and zero queued.
+The down link outlasted the deadline. Independent check clear at 06:22:19.
+[Windows CI 6c8279535](https://github.com/aiwaki/slipstream/actions/runs/49691408025)
+passed 118 browser, 23 relay and 200 system tests and driver cleanup.
 
-[Physical 134](ROUTING_RESEARCH.md#x64-discord-134) without zapret or
-Geph passed 58/58 Browser Preview images, 27 native transfers and two
-catalogs. Session failed. Discord CONNECTED then CLOSED in 20 s.
-One of two gateway sockets reset at 20,312 complete bytes after
-19.196 s without progress. Client input was still open. Check outstanding
-upstream data during that silence without changing relay deadlines.
-The disabled link outlasted both IP bindings by at least 186 s.
-Independent IP Helper check clear at 06:04:59. Settings unchanged.
-
-[Windows CI 74d62be91](https://github.com/aiwaki/slipstream/actions/runs/49688447447)
-passed. In 135 all ten related fixtures consume the entire test flight.
-22 media relay cases passed on x64. Across 14 sessions with two successful
-galleries, only one recorded Discord readiness. The installed chat UI,
-voice and streams remain unverified. Keep the adapter preflight and
-strict removal deadline.
+In 140, limited startup recovery only after two matching TCP observations.
+15 tests passed on physical x64. Next, check the same private session.
+Routing and exit deadlines unchanged. Installed chat UI, voice and streams
+still require separate evidence. [Prior trials](ROUTING_RESEARCH.md#x64-discord-134)
+explain why public image success alone does not certify chat.
 
 [Physical 126 and 128](ROUTING_RESEARCH.md#x64-link-126) measured
 82.6 s and 131.55 s from loss of IPv4 state to link disappearance.

@@ -174,6 +174,35 @@ Eight adapter checks, including missing identity, passed on Windows.
 See `prefix137before.log`, `prefix137after.log`, `gateway137final.log`,
 `gateway138updated.log` and `system136test.log`.
 
+<a id="x64-outstanding-138"></a>
+**138, physical x64 without zapret or Geph.** System `79af6aeb1` and
+Browser Preview `54763760a`. The two galleries, 27 native transfers and
+both catalogs passed again. One read reset on the gateway. All 59
+connections local. CONNECTED 06:18:02, CLOSED 06:18:28, no READY.
+Two gateway connections including the public control. No attribution
+to a specific process based on those times.
+
+The relay delivered 21,711 bytes of complete inbound records, then
+completed another upstream write 6,388 ms later. At +3,012 ms after
+that write Windows reported 21,711 inbound bytes, zero queued,
+1,497 reordered, 4,828 sent, 139 unacknowledged, 556 retransmitted
+and one retransmission timeout episode. The reset occurred +19,221 ms
+after the write with client input open. See [Microsoft TCP_INFO_v0](https://learn.microsoft.com/en-us/windows/win32/api/mstcpip/ns-mstcpip-tcp_info_v0)
+for the counter definitions. This locates a stalled upload. It cannot
+identify the cause of the earlier pause in replies or who reset TCP.
+Prior [90 and 91](#x64-gateway-controls) also left 139 bytes outstanding.
+On this PC the total includes retransmissions. For example the 1,497-byte
+first write in `continuity/compare-9.log` and `compare-10.log` produced
+totals of 6,709 and 7,049 with 5,212 and 5,552 retransmitted respectively.
+
+Slowing only the independent observer from 100 to 1,500 ms when the
+link was down with both IP bindings absent did not restore timely removal.
+IP state cleared at +95,404 ms, the row outlived the observer (+283,028 ms).
+Nine staging files matched before cleanup, unchanged settings, independent
+check clear at 06:22:19. Overall failure. Evidence under `continuity/` in
+`compare-origins138.log`, `presence138.log`, `gateway138.log`,
+`cleanup-origins138.log`, `post138.log` and `after138.log`.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 

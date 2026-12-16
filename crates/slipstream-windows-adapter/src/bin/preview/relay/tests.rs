@@ -2052,7 +2052,7 @@ async fn gateway_diagnostics_only_discard_old_samples_and_skip_incomplete_record
     let (mut socket, _peer) = pair().await;
     let progress = Mutex::new(Progress::default());
     let mut reader =
-        socket_observer::Observed::new(socket.split().0, None).watch_gateway(&progress);
+        socket_observer::Observed::new(socket.split().0, None).watch_gateway(&progress, true);
     let mut buf = [0; 1];
     for n in 0..4 {
         {

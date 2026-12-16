@@ -205,6 +205,13 @@ and timeouts are cumulative. A zero at one instant cannot rule out
 later loss. An absent line means there is no matching observation.
 The client was still sending or able to send at sample time. A later
 FIN can leave the last observation in a report with `client_done=true`.
+In the private Windows session, `Discord gateway ack stalls` counts
+locally ended startup connections with two matching measurements of
+an outstanding upload. The two following numbers describe the last
+such connection. These failures also count toward `other` timeouts.
+Do not add them to the relay error total again or label them remote
+resets. A zero here does not prove the client was ready.
+
 A short public gateway response and successful image checks together
 still cannot establish readiness of the desktop client.
 `client_done=true` means client input had already ended. Always check

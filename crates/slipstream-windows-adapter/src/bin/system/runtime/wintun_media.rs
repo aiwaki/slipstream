@@ -403,6 +403,8 @@ pub(super) async fn desktop(
                     let _ = writeln!(io::stderr(), "Discord gateway reset {} {}", r.bytes, line);
                 }
             }
+            let (stalls, pending, extra) = gateway.session.gateway_ack_stalls();
+            let _ = writeln!(io::stderr(),"Discord gateway ack stalls {stalls} last outstanding {pending} additional retransmitted {extra}");
             let (cancelled, largest, complete) = gateway.session.gateway_cancelled();
             let _ = writeln!(
                 io::stderr(),

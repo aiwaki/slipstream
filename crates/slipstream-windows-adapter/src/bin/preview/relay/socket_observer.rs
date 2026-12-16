@@ -141,13 +141,153 @@ struct Trace<'a> {
     output: &'a OnceLock<Report>,
 }
 
+// The first part of a desktop gateway response can end on a perfectly
+// valid TLS boundary while an outstanding write is repeatedly retransmitted.
+// These are connection counters, never packet or application contents.
+#[cfg(feature = "media-engine")]
+#[derive(Clone, Copy, Debug)]
+struct Outstanding {
+    sent: u64,
+    reordered: u32,
+    bytes: u32,
+    retransmitted: u32,
+    at: tokio::time::Instant,
+}
+
+#[cfg(feature = "media-engine")]
+impl Outstanding {
+    fn from_snapshot(p: &super::Progress, sample: &Snapshot) -> Option<Self> {
+        let info = sample.validated_info()?;
+        if sample.queued != Ok(0)
+            || info.State != windows_sys::Win32::Networking::WinSock::TCPSTATE_ESTABLISHED
+            || info.SndWnd == 0
+            || info.RcvWnd == 0
+            || info.TimeoutEpisodes == 0
+            || info.BytesInFlight == 0
+            || info.BytesRetrans < info.BytesInFlight
+            || info.BytesIn != p.read_bytes
+            || p.read_bytes != p.downstream.bytes
+            || !(16384..32768).contains(&p.read_bytes)
+            || p.partial_upload.is_some()
+            || p.last <= p.last_reply
+        {
+            return None;
+        }
+        Some(Self {
+            sent: info.BytesOut,
+            reordered: info.BytesReordered,
+            bytes: info.BytesInFlight,
+            retransmitted: info.BytesRetrans,
+            at: tokio::time::Instant::now(),
+        })
+    }
+    fn confirms(self, next: Self) -> bool {
+        // On Windows the total sent includes repeated transmissions.
+        // A new byte in either direction makes the comparison inconclusive.
+        let extra = next.retransmitted.saturating_sub(self.retransmitted);
+        next.at >= self.at + super::DISCORD_PROGRESS_GAP
+            && extra >= self.bytes
+            && next.sent.checked_sub(self.sent) == Some(u64::from(extra))
+            && next.reordered == self.reordered
+            && next.bytes == self.bytes
+    }
+}
+
+#[cfg(feature = "media-engine")]
+struct GatewayWatch<'a> {
+    progress: &'a std::sync::Mutex<super::Progress>,
+    remaining: u8,
+    // Only an outer gateway in the private x64 desktop session can
+    // end an upload early. Keep normal gateway reporting passive.
+    until: Option<tokio::time::Instant>,
+    pending: Option<Outstanding>,
+    timer: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+#[cfg(feature = "media-engine")]
+impl GatewayWatch<'_> {
+    fn sample(&mut self, p: &mut super::Progress, sample: &Snapshot) -> bool {
+        let check = self
+            .until
+            .is_some_and(|end| tokio::time::Instant::now() < end);
+        let next = check
+            .then(|| Outstanding::from_snapshot(p, sample))
+            .flatten();
+        if p.quiet.is_none() {
+            self.remaining -= 1;
+            self.pending = next;
+            p.quiet = Some(sample.report("quiet"));
+        } else if let Some(first) = self.pending.take() {
+            if let Some(last) = next.filter(|last| first.confirms(*last)) {
+                p.ack_stall = Some((first.bytes, last.retransmitted - first.retransmitted));
+                return true;
+            }
+        }
+        false
+    }
+
+    fn poll(&mut self, cx: &mut Context<'_>, reader: &ReadHalf<'_>) -> bool {
+        use std::future::Future;
+        let mut p = self.progress.lock().unwrap();
+        if p.client_done
+            || p.upload_failed
+            || p.delivering
+            || p.downstream.bytes < 16 * 1024
+            || p.downstream.progress_bytes() != p.downstream.bytes
+        {
+            self.pending = None;
+            self.timer = None;
+            return false;
+        }
+        // New inbound bytes or an accepted upload invalidate the comparison.
+        if p.quiet.is_none() {
+            self.pending = None;
+        }
+        if self.remaining == 0 && self.pending.is_none() {
+            self.timer = None;
+            return false;
+        }
+        let interval = std::time::Duration::from_secs(3);
+        let last = p.last_transfer();
+        let due = last + interval;
+        let timer = self
+            .timer
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep_until(due)));
+        if p.quiet.is_none() && timer.deadline() != due {
+            timer.as_mut().reset(due);
+        }
+        if timer.as_mut().poll(cx).is_pending() {
+            return false;
+        }
+        if p.quiet.is_none() || self.pending.is_some() {
+            let sample = Snapshot::sample(last.into_std(), reader);
+            if self.sample(&mut p, &sample) {
+                return true;
+            }
+        }
+        // Wake to notice a later upload even if the read is still pending.
+        // At most one extra sample per outstanding candidate. Never sample
+        // again on an unchanged idle connection.
+        if self.remaining != 0 || self.pending.is_some() {
+            let wake = self.pending.map_or_else(
+                || tokio::time::Instant::now() + interval,
+                |first| first.at + super::DISCORD_PROGRESS_GAP,
+            );
+            let timer = self.timer.as_mut().unwrap();
+            timer.as_mut().reset(wake);
+            let _ = timer.as_mut().poll(cx);
+        } else {
+            self.timer = None;
+        }
+        false
+    }
+}
+
 pub(super) struct Observed<'a> {
     reader: ReadHalf<'a>,
     trace: Option<Box<Trace<'a>>>,
     #[cfg(feature = "media-engine")]
-    gateway: Option<(&'a std::sync::Mutex<super::Progress>, u8)>,
-    #[cfg(feature = "media-engine")]
-    timer: Option<Pin<Box<tokio::time::Sleep>>>,
+    gateway: Option<Box<GatewayWatch<'a>>>,
 }
 
 impl<'a> Observed<'a> {
@@ -156,8 +296,6 @@ impl<'a> Observed<'a> {
             reader,
             #[cfg(feature = "media-engine")]
             gateway: None,
-            #[cfg(feature = "media-engine")]
-            timer: None,
             trace: output.map(|output| {
                 Box::new(Trace {
                     start: Instant::now(),
@@ -171,58 +309,19 @@ impl<'a> Observed<'a> {
     }
 
     #[cfg(feature = "media-engine")]
-    pub(super) fn watch_gateway(mut self, progress: &'a std::sync::Mutex<super::Progress>) -> Self {
-        self.gateway = Some((progress, 2));
+    pub(super) fn watch_gateway(
+        mut self,
+        progress: &'a std::sync::Mutex<super::Progress>,
+        outer: bool,
+    ) -> Self {
+        self.gateway = Some(Box::new(GatewayWatch {
+            progress,
+            remaining: 2,
+            until: outer.then(|| tokio::time::Instant::now() + super::IO_TIMEOUT),
+            pending: None,
+            timer: None,
+        }));
         self
-    }
-
-    // Poll the real read first, even when both wakers fire together. This
-    // observation never completes a read or starts a second socket read.
-    #[cfg(feature = "media-engine")]
-    fn pending_gateway(&mut self, cx: &mut Context<'_>) {
-        use std::future::Future;
-        let Some((progress, remaining)) = self.gateway else {
-            return;
-        };
-        let mut p = progress.lock().unwrap();
-        if p.client_done
-            || p.upload_failed
-            || p.delivering
-            || p.downstream.bytes < 16 * 1024
-            || p.downstream.progress_bytes() != p.downstream.bytes
-        {
-            self.timer = None;
-            return;
-        }
-        // An accepted upload prefix can move this observation back. No
-        // changes to the relay's own idle or partial record deadlines.
-        let last = p.last_transfer();
-        let interval = std::time::Duration::from_secs(3);
-        let due = last + interval;
-        let timer = self
-            .timer
-            .get_or_insert_with(|| Box::pin(tokio::time::sleep_until(due)));
-        if p.quiet.is_none() && timer.deadline() != due {
-            timer.as_mut().reset(due);
-        }
-        if timer.as_mut().poll(cx).is_pending() {
-            return;
-        }
-        if p.quiet.is_none() {
-            let sample = Snapshot::sample(last.into_std(), &self.reader);
-            p.quiet = Some(sample.report("quiet"));
-            if remaining == 1 {
-                self.gateway = None;
-                self.timer = None;
-                return;
-            }
-            self.gateway = Some((progress, remaining - 1));
-        }
-        // A later upload can invalidate the first sample without causing
-        // the pending read to wake. Recheck the clock, never the socket,
-        // while the sample still describes this pause.
-        timer.as_mut().reset(tokio::time::Instant::now() + interval);
-        let _ = timer.as_mut().poll(cx);
     }
 }
 
@@ -250,8 +349,14 @@ impl AsyncRead for Observed<'_> {
             }
         }
         #[cfg(feature = "media-engine")]
-        if result.is_pending() {
-            this.pending_gateway(cx);
+        if result.is_pending()
+            && this
+                .gateway
+                .as_mut()
+                .is_some_and(|watch| watch.poll(cx, reader))
+        {
+            // A real byte, EOF or socket error always wins. No second read.
+            return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
         }
         result
     }
@@ -312,6 +417,123 @@ mod tests {
             ("TimedOut".into(), Some(kind))
         );
         assert_eq!(ReadEnd::Unobserved.describe(), ("unobserved".into(), None));
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[test]
+    fn gateway_diagnostics_only_expire_repeated_stalled_uploads() {
+        use super::super::{Progress, DISCORD_PROGRESS_GAP};
+        let snapshot = || Snapshot {
+            at_ms: 3012,
+            queued: Ok(0),
+            info: TCP_INFO_v0 {
+                State: windows_sys::Win32::Networking::WinSock::TCPSTATE_ESTABLISHED,
+                SndWnd: 65535,
+                RcvWnd: 65535,
+                BytesReordered: 1497,
+                BytesIn: 21711,
+                BytesOut: 4828,
+                BytesInFlight: 139,
+                BytesRetrans: 556,
+                TimeoutEpisodes: 1,
+                ..Default::default()
+            },
+            error: 0,
+            returned: size_of::<TCP_INFO_v0>() as u32,
+        };
+        let mut p = Progress {
+            read_bytes: 21711,
+            ..Default::default()
+        };
+        p.downstream.record(&[23, 3, 3, 64, 0]);
+        p.downstream.record(&[1; 16384]);
+        p.downstream.record(&[23, 3, 3, 20, 197]);
+        p.downstream.record(&[1; 5317]);
+        assert_eq!(p.downstream.progress_bytes(), 21711);
+        p.record(true);
+        assert!(Outstanding::from_snapshot(&p, &snapshot()).is_none());
+        p.last_reply -= DISCORD_PROGRESS_GAP;
+        for reject in [
+            |s: &mut Snapshot| s.queued = Err(10045),
+            |s: &mut Snapshot| s.queued = Ok(1),
+            |s: &mut Snapshot| s.returned = 0,
+            |s: &mut Snapshot| s.error = 10045,
+            |s: &mut Snapshot| s.info.State = 0,
+            |s: &mut Snapshot| s.info.SndWnd = 0,
+            |s: &mut Snapshot| s.info.RcvWnd = 0,
+            |s: &mut Snapshot| s.info.TimeoutEpisodes = 0,
+            |s: &mut Snapshot| s.info.BytesInFlight = 0,
+            |s: &mut Snapshot| s.info.BytesRetrans = 138,
+            |s: &mut Snapshot| s.info.BytesIn += 1,
+        ] {
+            let mut s = snapshot();
+            reject(&mut s);
+            assert!(Outstanding::from_snapshot(&p, &s).is_none());
+        }
+        let first = Outstanding::from_snapshot(&p, &snapshot()).unwrap();
+        let repeated = Outstanding {
+            at: first.at + DISCORD_PROGRESS_GAP,
+            retransmitted: 695,
+            sent: 4967,
+            ..first
+        };
+        assert!(first.confirms(repeated));
+        assert!(!first.confirms(Outstanding {
+            sent: first.sent,
+            ..repeated
+        }));
+        assert!(!first.confirms(Outstanding {
+            sent: first.sent - 1,
+            ..repeated
+        }));
+        assert!(!first.confirms(Outstanding {
+            reordered: 2994,
+            ..repeated
+        }));
+        assert!(!first.confirms(Outstanding {
+            at: first.at,
+            ..repeated
+        }));
+        assert!(!first.confirms(Outstanding {
+            sent: repeated.sent + 1,
+            ..repeated
+        }));
+        assert!(!first.confirms(Outstanding {
+            bytes: first.bytes - 1,
+            ..repeated
+        }));
+        assert!(!first.confirms(Outstanding {
+            retransmitted: 694,
+            ..repeated
+        }));
+        assert!(!first.confirms(Outstanding {
+            retransmitted: 0,
+            ..repeated
+        }));
+        let progress = std::sync::Mutex::new(p);
+        let mut watch = GatewayWatch {
+            progress: &progress,
+            remaining: 3,
+            until: None,
+            pending: None,
+            timer: None,
+        };
+        let mut p = progress.lock().unwrap();
+        assert!(!watch.sample(&mut p, &snapshot()));
+        assert!(watch.pending.is_none());
+        p.record(false);
+        watch.until = Some(tokio::time::Instant::now() - DISCORD_PROGRESS_GAP);
+        assert!(!watch.sample(&mut p, &snapshot()));
+        assert!(watch.pending.is_none());
+        p.record(false);
+        watch.until = Some(tokio::time::Instant::now() + DISCORD_PROGRESS_GAP);
+        assert!(!watch.sample(&mut p, &snapshot()));
+        watch.pending.as_mut().unwrap().at -= DISCORD_PROGRESS_GAP;
+        let mut retry = snapshot();
+        retry.info.BytesRetrans += 139;
+        retry.info.BytesOut += 139;
+        assert!(watch.sample(&mut p, &retry));
+        assert_eq!(p.ack_stall, Some((139, 139)));
     }
 
     #[test]

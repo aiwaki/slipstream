@@ -1,5 +1,31 @@
 # Decisions
 
+### 2026-12-16 — Bound an outstanding Windows gateway write during startup
+
+[Session 138](ROUTING_RESEARCH.md#x64-outstanding-138) reproduced a
+stalled outbound write between complete inbound records. Only in the
+first 30 s of an outer gateway socket in the private 90 s x64 session,
+check for a second outstanding write sample five seconds after a
+qualifying sample. This is the only exception to passive observation
+below. A single sample never changes the connection.
+
+Require 16 to less than 32 KiB of complete delivered records, a completed
+upload since the last delivery, no pending upload prefix, an established
+socket, open windows, an empty receive queue and agreement on total
+incoming bytes. The first sample must already show a retransmission
+timeout and at least the outstanding amount retransmitted. The second
+must still have the same unacknowledged amount, unchanged reordering
+and at least that many additional retransmitted bytes. Require the entire
+growth in total sent bytes to be explained by retransmission. No action
+on a missing counter, FIN, partial record, new data or silence alone.
+Poll a real read first. Never generate traffic to test a connection.
+
+End that relay as a timeout. Report the count separately and retain
+the failure. Advance only its independent strategy history on a new
+client connection, as for a fixed gateway reset. No address change,
+automatic retry, replay, new route, ordinary browser or installed change.
+
+
 ### 2026-12-16 — Passive sample during Windows gateway silence
 
 For a private 90 s Discord session gateway only, the upstream reader
