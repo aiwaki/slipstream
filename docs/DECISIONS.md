@@ -38,6 +38,14 @@ owns a separate per-user directory and refuses to replace a busy copy.
 Only explicitly requested tray startup writes the matching HKCU Run value.
 The public browser installer still excludes the private desktop components.
 
+The private installer's Finish page offers to open only the tray. Skip
+this handoff for a silent or elevated install. Check the installed files
+again before releasing the installer lock and opening the tray. The
+diagnostic snapshot shows the current mode, elapsed time and build
+identifiers. The last session result stays in memory. Preserve any
+available Discord failure on shutdown without waiting for a running
+user client to close. Report both startup and cleanup errors.
+
 ### 2026-12-16 — Handle incomplete Gateway replies in the private voice trial
 
 In [230](ROUTING_RESEARCH.md#x64-gateway-230), reuse two response rules

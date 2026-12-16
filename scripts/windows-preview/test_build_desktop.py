@@ -1,5 +1,6 @@
 """Private desktop installer inputs and NSIS payload. Never execute a packaged binary."""
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -106,6 +107,39 @@ class DesktopTests(unittest.TestCase):
             desktop.build(self.source, self.archive, self.out)
         self.assertEqual(list(self.out.iterdir()), [output])
         self.assertEqual(output.read_bytes(), b"previous")
+
+    @unittest.skipUnless(shutil.which("makensis"), "requires NSIS")
+    def test_expanded_finish_page_only_hands_off_to_the_tray(self):
+        # Check the code actually emitted by the installed Modern UI macros.
+        # The Windows runner exercises /S and verifies no tray or Run entry.
+        prefix = "/" if os.name == "nt" else "-"
+        options = ["NOCONFIG", "PPO", "DVERSION=0.1.8", "INPUTCHARSET"]
+        raw = subprocess.check_output(
+            ["makensis", *(prefix + opt for opt in options), "UTF8", "desktop.nsi"],
+            cwd=desktop.HERE)
+        script = raw.decode("utf-16" if raw.startswith(b"\xff\xfe") else "ascii", errors="replace")
+
+        def body(name):
+            return script.split("Function " + name, 1)[1].split("FunctionEnd", 1)[0]
+
+        # A single callback gated by the stock checkbox, including on upgrade.
+        page = body('"mui.FinishPage.Leave')
+        self.assertIn("SendMessage $mui.FinishPage.Run", page)
+        self.assertIn('Call "LaunchTray"', page)
+        self.assertEqual(script.count('Call "LaunchTray"'), 1)
+        self.assertIn('Call "PrepareFinish"', script)
+        self.assertIn('ShowWindow $mui.FinishPage.Run 0', body("PrepareFinish"))
+        self.assertIn('StrCpy $SetupMutex $0', body("Check"))
+        launch = body("LaunchTray")
+        args = f"Exec '\"$INSTDIR\\{desktop.TRAY}\"'"
+        self.assertEqual([line for line in script.splitlines() if line.startswith("Exec")], [args])
+        # Holding the mutex through Exec makes the child silently exit.
+        actions = ["IfSilent done", 'StrCmp $InstalledID "" done', "IsUserAnAdmin()",
+                   "StrCmp $0 0 0 failed", "StrCmp $FilesID $InstalledID 0 failed",
+                   "StrCpy $0 $SetupMutex", "CloseHandle(p r0) i.r1", "StrCmp $1 1 0 failed",
+                   args, "IfErrors failed done", "$(LaunchFailed)"]
+        positions = [launch.index(action) for action in actions]
+        self.assertEqual(positions, sorted(positions))
 
     @unittest.skipUnless(shutil.which("makensis"), "requires NSIS")
     def test_compile_setup_and_inspect_exact_payload(self):

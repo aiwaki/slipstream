@@ -30,16 +30,27 @@ VIAddVersionKey "FileVersion" "${VERSION}"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TEXT "$(Complete)"
+!define MUI_FINISHPAGE_NOREBOOTSUPPORT
+!define MUI_FINISHPAGE_RUN "$INSTDIR\${CLIENT}"
+!define MUI_FINISHPAGE_RUN_TEXT "$(OpenTray)"
+!define MUI_FINISHPAGE_RUN_FUNCTION LaunchTray
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW PrepareFinish
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "Russian"
 
-LangString Welcome ${LANG_ENGLISH} "Setup installs Slipstream for your account and leaves network settings unchanged.$\r$\n$\r$\nBoth tray modes temporarily change IPv4 routing for the whole PC. Windows will ask for administrator approval when you start either mode.$\r$\n$\r$\nClose Slipstream before updating."
-LangString Welcome ${LANG_RUSSIAN} "Slipstream установится для твоей учётной записи. Сеть останется без изменений.$\r$\n$\r$\nОба режима в трее временно меняют маршруты IPv4 на всём ПК. При запуске каждого из них Windows запросит подтверждение администратора.$\r$\n$\r$\nПеред обновлением закрой Slipstream."
-LangString Complete ${LANG_ENGLISH} "Open ${PRODUCT} from Start. Click the tray icon to enable system mode on its own or launch Discord with it.$\r$\n$\r$\nFor the Discord option, quit Discord from the tray first."
-LangString Complete ${LANG_RUSSIAN} "Открой ${PRODUCT} в меню «Пуск». Нажми значок в трее и выбери «Включить системный режим» или «Запустить Discord и включить системный режим».$\r$\n$\r$\nДля второго варианта сначала выйди из Discord через трей."
+LangString Welcome ${LANG_ENGLISH} "Setup installs Slipstream for your account and leaves network settings unchanged.$\r$\n$\r$\nBoth tray modes temporarily change IPv4 routing for the whole PC. Windows will ask for administrator approval when you start either mode.$\r$\n$\r$\nClose Slipstream before updating. To launch Discord from Slipstream, quit Discord from the tray first."
+LangString Welcome ${LANG_RUSSIAN} "Slipstream установится для твоей учётной записи. Сеть останется без изменений.$\r$\n$\r$\nОба режима в трее временно меняют маршруты IPv4 на всём ПК. При запуске каждого из них Windows запросит подтверждение администратора.$\r$\n$\r$\nПеред обновлением закрой Slipstream. Для запуска Discord через Slipstream сначала выйди из Discord через трей."
+LangString Complete ${LANG_ENGLISH} "Open Slipstream now or from Start. Use the tray icon to enable system mode with or without Discord."
+LangString Complete ${LANG_RUSSIAN} "Открой Slipstream сейчас или через «Пуск». В трее можно включить системный режим отдельно или вместе с Discord."
+LangString OpenTray ${LANG_ENGLISH} "Open Slipstream in the system tray"
+LangString OpenTray ${LANG_RUSSIAN} "Открыть Slipstream в трее"
+LangString StartManually ${LANG_ENGLISH} "Open ${PRODUCT} from Start as a regular user. Choose a mode from the tray icon."
+LangString StartManually ${LANG_RUSSIAN} "Открой ${PRODUCT} через «Пуск» от обычного пользователя. Выбери режим в меню значка в трее."
+LangString LaunchFailed ${LANG_ENGLISH} "Slipstream is installed, but the tray icon could not start.$\r$\n$\r$\n$(StartManually)"
+LangString LaunchFailed ${LANG_RUSSIAN} "Slipstream установлен, но открыть значок в трее не удалось.$\r$\n$\r$\n$(StartManually)"
 LangString WrongCPU ${LANG_ENGLISH} "This installer requires Windows on ${ARCH}."
 LangString WrongCPU ${LANG_RUSSIAN} "Эта сборка предназначена для Windows на ${ARCH}."
 LangString Conflict ${LANG_ENGLISH} "Cannot confirm ownership of the installation folder, files, Start menu shortcut or uninstall entry. Check $INSTDIR before trying again."
@@ -53,6 +64,8 @@ Var Existing
 Var LinkID
 Var FilesID
 Var CreatedLink
+Var SetupMutex
+Var InstalledID
 
 !macro Stop reason
   MessageBox MB_ICONSTOP|MB_OK "$(${reason})" /SD IDOK
@@ -143,6 +156,8 @@ Function ${prefix}Check
     !insertmacro Stop Busy
   ${EndIf}
 
+  StrCpy $SetupMutex $0
+
   ; Distinguish a missing key from an unreadable or unrelated one.
   System::Call 'advapi32::RegOpenKeyExW(p 0x80000001, w "${KEY}", i 0, i 0x20119, *p .r1) i.r0'
   ${If} $0 == 2
@@ -200,6 +215,42 @@ FunctionEnd
 !macroend
 !insertmacro Common ""
 !insertmacro Common "un."
+
+Function PrepareFinish
+  ; An inherited elevated token is unsuitable for a per-user tray.
+  StrCpy $0 1
+  System::Call 'shell32::IsUserAnAdmin() i.r0'
+  StrCmp $0 0 done
+  ${NSD_Uncheck} $mui.FinishPage.Run
+  ShowWindow $mui.FinishPage.Run ${SW_HIDE}
+  ${NSD_SetText} $mui.FinishPage.Text "$(StartManually)"
+  ${NSD_SetFocus} $mui.Button.Next
+done:
+FunctionEnd
+
+Function LaunchTray
+  ; Called only for a checked box on Finish. Recheck the installed files
+  ; in case the wizard was left open, then hand the mutex to the tray.
+  IfSilent done
+  StrCmp $InstalledID "" done
+  StrCpy $0 1
+  System::Call 'shell32::IsUserAnAdmin() i.r0'
+  StrCmp $0 0 0 failed
+  !insertmacro CheckFiles "" "$INSTDIR" failed
+  StrCmp $FilesID $InstalledID 0 failed
+  StrCpy $0 $SetupMutex
+  System::Call 'kernel32::CloseHandle(p r0) i.r1'
+  StrCpy $SetupMutex ""
+  StrCmp $1 1 0 failed
+  ClearErrors
+  Exec '"$INSTDIR\${CLIENT}"'
+  IfErrors failed done
+failed:
+  ; Opening the tray is optional. Leave the accepted installation intact.
+  MessageBox MB_ICONEXCLAMATION|MB_OK "$(LaunchFailed)" /SD IDOK
+  ClearErrors
+done:
+FunctionEnd
 
 Function .onInit
   ${IfNot} ${IsNativeAMD64}
@@ -329,6 +380,7 @@ Section
     !insertmacro Files DiscardOld
   ${EndIf}
   RMDir "${STAGE}"
+  StrCpy $InstalledID $FilesID
   Goto done
 
 undo_registration:

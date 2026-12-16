@@ -279,6 +279,50 @@ async fn stop_gallery(child: &mut std::process::Child) -> std::io::Result<()> {
     Ok(())
 }
 
+// The system helper can observe Discord's exit and trigger a stop before
+// our next poll. Preserve an already available failure without waiting for
+// or closing a client that is still running.
+#[cfg(any(test, all(windows, feature = "media-engine", target_arch = "x86_64")))]
+fn desktop_stop_result(child: &mut std::process::Child) -> std::io::Result<()> {
+    if child.try_wait()?.is_some_and(|exit| !exit.success()) {
+        return Err(std::io::Error::other("Discord exited unexpectedly."));
+    }
+    Ok(())
+}
+
+#[test]
+fn desktop_key_stop_preserves_a_failed_exit_and_leaves_a_live_client_alone() {
+    use std::{
+        io::{Read, Write},
+        process::{Command, Stdio},
+    };
+
+    // A real process stays alive until the parent chooses its exit code.
+    const CHILD: &str = "SLIPSTREAM_TEST_DESKTOP_STOP_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let mut code = [0];
+        std::io::stdin().read_exact(&mut code).unwrap();
+        std::process::exit(i32::from(code[0]));
+    }
+    for code in [0u8, 31] {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "desktop_key_stop_preserves_a_failed_exit_and_leaves_a_live_client_alone",
+            ])
+            .env(CHILD, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        desktop_stop_result(&mut child).unwrap();
+        assert!(child.try_wait().unwrap().is_none());
+        child.stdin.as_mut().unwrap().write_all(&[code]).unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(i32::from(code)));
+        assert_eq!(desktop_stop_result(&mut child).is_err(), code != 0);
+    }
+}
+
 #[cfg(windows)]
 async fn run(options: Options) -> std::io::Result<()> {
     use std::{io, net::Ipv4Addr, sync::Arc, time::Duration};
@@ -358,7 +402,7 @@ async fn run(options: Options) -> std::io::Result<()> {
                         // The running Discord client belongs to the user.
                         drop(listener);
                         tasks.shutdown().await;
-                        return Ok(());
+                        return desktop_stop_result(&mut browser.child);
                     }
                 }
                 let status = match browser.child.try_wait()? {

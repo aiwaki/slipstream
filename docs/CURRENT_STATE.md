@@ -2,7 +2,22 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-**232, private Desktop x64.** [Two tray modes](DECISIONS.md#windows-desktop-session).
+**233, private Desktop x64.** [Two tray modes](DECISIONS.md#windows-desktop-session).
+The interactive installer can open the tray on Finish. The diagnostics
+dialog retains the last session outcome in memory. An observed Discord
+failure is preserved even if the system helper initiates shutdown first.
+All nine extracted files matched on the physical PC. The read-only
+preflight and idle checks, 11 tray and 3 client tests passed there, as
+did 7 local packaging tests. The system executable is identical to 232.
+Receipts in `engine-native/continuity/desktop233` include `package.log` and
+`native-tray.log`. Before starting, a fresh Edge profile without system
+routing decoded 0/3 avatars and neither public sticker
+(`desktop232/edge-before.log`). Next check hosted setup, the interactive
+installer and UAC, then verify routes, public sites, Discord, operation
+beyond 300 s and cleanup. The SSH profile differs from the interactive
+profile. No public release.
+
+**232, private Desktop x64.**
 Public IPv4 can now run independently of the paired Discord launcher.
 On the physical PC, nine native tray tests and five system tests passed,
 including marker lifetimes, cancellation, package checks and refusal with a
@@ -11,9 +26,6 @@ Receipts in `engine-native/continuity/desktop232` include `native-tray.log`,
 `native-system.log` and `package.log`. Six local packaging tests passed.
 [Hosted 231](https://github.com/aiwaki/slipstream/actions/runs/49863649644)
 passed install, busy refusal, reinstall and cleanup on a disposable runner.
-Next check the 232 workflow and actual installed tray in the user's session,
-UAC, public sites, operation beyond 300 s, cleanup and Discord cold starts.
-The SSH profile differs from the interactive profile. No public release.
 
 [Discord screen share on the physical PC](ROUTING_RESEARCH.md#x64-share-dec16)
 reached RTC_CONNECTED for about 20 s between the measured 229 and 230

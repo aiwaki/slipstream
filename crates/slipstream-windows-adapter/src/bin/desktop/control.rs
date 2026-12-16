@@ -274,7 +274,9 @@ impl Owner {
             return Err(io::Error::last_os_error());
         }
         if code != 0 {
-            return Err(io::Error::other("Системный компонент завершился с ошибкой. Проверь подключение и отсутствие другого сетевого режима."));
+            return Err(io::Error::other(format!(
+                "Системный компонент завершился с кодом {code}. Проверь подключение и наличие другого сетевого режима."
+            )));
         }
         Ok(())
     }
@@ -309,8 +311,13 @@ fn supervise(
             marker,
         ) {
             Step::Launch => {
-                if stop.cancelled() || owner.ended()? || !owner.marker("VoiceReady")? {
+                if stop.cancelled() {
                     return Ok(());
+                }
+                if owner.ended()? || !owner.marker("VoiceReady")? {
+                    return Err(io::Error::other(
+                        "Системный режим остановился до запуска Discord.",
+                    ));
                 }
                 *client = Some(
                     Command::new(bundle.dir.join(CLIENT))
@@ -366,24 +373,45 @@ fn worker(mode: Mode, stop: Arc<Stop>, tx: Sender<&'static str>) -> io::Result<(
     if stop.cancelled() {
         return Ok(());
     }
+    let _ = tx.send("Ожидание подтверждения Windows");
     let owner = Owner::launch(&bundle.dir, &stop.key, mode)?;
+    let _ = tx.send("Подготовка маршрутов IPv4");
     let mut client = None;
     let outcome = supervise(mode, &bundle, &owner, &mut client, &stop, &tx);
     let _ = tx.send(STOPPING);
     stop.signal();
     let cleanup = owner.finish();
-    let proxy = client.map(|mut child| child.wait()).transpose()?;
-    cleanup.and(outcome)?;
-    if proxy.is_some_and(|exit| !exit.success()) {
-        return Err(io::Error::other(
-            "Локальный прокси Discord завершился с ошибкой. Потребуется перезапустить Discord.",
-        ));
-    }
-    Ok(())
+    let proxy = match client.map(|mut child| child.wait()).transpose() {
+        Ok(Some(exit)) if !exit.success() => Err(io::Error::other(format!(
+            "Локальный прокси Discord завершился с ошибкой ({exit}). Перезапусти Discord."
+        ))),
+        Ok(_) => Ok(()),
+        Err(e) => Err(e),
+    };
+    finish_session(outcome, cleanup, proxy)
+}
+
+// Keep the first failure and any errors observed while releasing the
+// helpers. A generic process exit must not hide a launch deadline.
+fn finish_session(
+    outcome: io::Result<()>,
+    cleanup: io::Result<()>,
+    proxy: io::Result<()>,
+) -> io::Result<()> {
+    let mut failures = [outcome, cleanup, proxy]
+        .into_iter()
+        .filter_map(Result::err);
+    let Some(first) = failures.next() else {
+        return Ok(());
+    };
+    Err(failures.fold(first, |first, next| {
+        io::Error::new(first.kind(), format!("{first}\n{next}"))
+    }))
 }
 
 struct Running {
     mode: Mode,
+    started: Instant,
     stop: Arc<Stop>,
     job: JoinHandle<io::Result<()>>,
     changes: Receiver<&'static str>,
@@ -400,6 +428,16 @@ impl Drop for App {
 pub(super) struct App {
     running: Option<Running>,
     error: Option<String>,
+    last_session: Option<String>,
+}
+
+fn description(mode: Mode, elapsed: Duration) -> String {
+    let mode = match mode {
+        Mode::System => "Системный режим IPv4",
+        Mode::Discord => "Системный режим IPv4 с Discord",
+    };
+    let seconds = elapsed.as_secs();
+    format!("{mode} · {} мин {} с", seconds / 60, seconds % 60)
 }
 
 impl App {
@@ -427,6 +465,7 @@ impl App {
             .spawn(move || worker(mode, cancel, tx))?;
         self.running = Some(Running {
             mode,
+            started: Instant::now(),
             stop,
             job,
             changes,
@@ -445,6 +484,28 @@ impl App {
     }
     pub(super) fn status(&self) -> &'static str {
         self.running.as_ref().map_or(IDLE, |r| r.status)
+    }
+    pub(super) fn diagnostics(&self) -> String {
+        let version = env!("CARGO_PKG_VERSION");
+        let mut text = format!("Slipstream Desktop {version} · x64\n{}", self.status());
+        if let Some(r) = &self.running {
+            text.push_str(&format!("\n{}", description(r.mode, r.started.elapsed())));
+            if r.mode == Mode::Discord {
+                text.push_str("\nПосле остановки Slipstream перезапусти Discord.");
+            }
+        } else if let Some(last) = &self.last_session {
+            text.push_str(&format!("\n\nПоследний сеанс\n{last}"));
+        }
+        text.push_str("\n\nIPv6 остаётся у Windows. Geph в этой сборке не используется.");
+        if let (Some(system), Some(client)) = (
+            option_env!("SLIPSTREAM_DESKTOP_SYSTEM_SHA256"),
+            option_env!("SLIPSTREAM_DESKTOP_PREVIEW_SHA256"),
+        ) {
+            text.push_str(&format!(
+                "\nКомпоненты IPv4 и Discord · {system:.10} / {client:.10}"
+            ));
+        }
+        text
     }
     pub(super) fn take_error(&mut self) -> Option<String> {
         self.error.take()
@@ -472,6 +533,59 @@ impl App {
                 ))
             });
             self.error = result.err().map(|err| err.to_string());
+            self.last_session = Some(format!(
+                "{}\n{}",
+                description(running.mode, running.started.elapsed()),
+                self.error.as_deref().unwrap_or("Сеанс завершён.")
+            ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_reports_launch_and_cleanup_errors_in_order() {
+        let timeout = io::Error::new(io::ErrorKind::TimedOut, "deadline");
+        let result = finish_session(
+            Err(timeout),
+            Err(io::Error::other("system")),
+            Err(io::Error::other("client")),
+        )
+        .unwrap_err();
+        assert_eq!(result.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(result.to_string(), "deadline\nsystem\nclient");
+        assert!(finish_session(Ok(()), Ok(()), Ok(())).is_ok());
+        assert!(finish_session(Ok(()), Ok(()), Err(io::Error::other("client"))).is_err());
+    }
+
+    #[test]
+    fn desktop_diagnostics_remember_the_failure_after_dismissing_the_dialog() {
+        let mut app = App::default();
+        let stop = Arc::new(Stop::new().unwrap());
+        let (tx, changes) = channel();
+        let job = thread::spawn(move || {
+            tx.send("starting").unwrap();
+            Err(io::Error::other("fixture failure"))
+        });
+        app.running = Some(Running {
+            mode: Mode::System,
+            started: Instant::now(),
+            stop,
+            job,
+            changes,
+            status: PREPARE,
+        });
+        assert!(app.diagnostics().contains("Системный режим IPv4"));
+        let start = Instant::now();
+        while !app.idle() && start.elapsed() < Duration::from_secs(3) {
+            app.tick();
+            thread::yield_now();
+        }
+        assert_eq!(app.take_error().as_deref(), Some("fixture failure"));
+        assert!(app.take_error().is_none());
+        assert!(app.diagnostics().contains("fixture failure"));
     }
 }

@@ -25,6 +25,7 @@ const STOP: usize = 2;
 const LOGIN: usize = 3;
 const QUIT: usize = 4;
 const START_SYSTEM: usize = 5;
+const DIAGNOSTICS: usize = 6;
 const KEY_SELECT: u32 = NIN_SELECT | NINF_KEY;
 
 thread_local! {
@@ -35,7 +36,7 @@ thread_local! {
     static MODAL: Cell<Option<App>> = const { Cell::new(None) };
 }
 
-// Popup menus and error dialogs pump their own messages. Move the app into
+// Popup menus and dialogs pump their own messages. Move the app into
 // the timer's slot while they are open so startup and cleanup keep advancing.
 // No app pointer or borrow crosses into the window procedure.
 fn modal<T>(app: App, show: impl FnOnce() -> T) -> (App, T) {
@@ -231,7 +232,8 @@ impl Menu {
         if has_discord {
             self.add(0, MF_GRAYED, "После остановки перезапусти Discord")?;
         }
-        Ok(())
+        self.add(0, MF_SEPARATOR, "")?;
+        self.add(DIAGNOSTICS, MF_STRING, "Состояние и &диагностика…")
     }
 
     fn new(app: &App, login: Option<bool>) -> io::Result<Self> {
@@ -239,7 +241,6 @@ impl Menu {
         menu.add(0, MF_GRAYED, &format!("Slipstream — {}", app.status()))?;
         menu.add(0, MF_SEPARATOR, "")?;
         menu.session(app.can_start(), app.can_stop(), app.has_discord())?;
-        menu.add(0, MF_SEPARATOR, "")?;
         let flags = match login {
             Some(true) => MF_CHECKED,
             Some(false) => MF_STRING,
@@ -363,6 +364,20 @@ pub(super) fn run(mut app: App) -> io::Result<()> {
                 START_SYSTEM if app.can_start() => error = app.start_system().err(),
                 START_DISCORD if app.can_start() => error = app.start().err(),
                 STOP if app.can_stop() => app.stop(),
+                DIAGNOSTICS => {
+                    let text: Vec<u16> = app.diagnostics().encode_utf16().chain([0]).collect();
+                    // SAFETY: the snapshot outlives the dialog, even if a tick
+                    // completes startup or cleanup while the user reads it.
+                    (app, error) = modal(app, || unsafe {
+                        let result = MessageBoxW(
+                            hwnd,
+                            text.as_ptr(),
+                            w!("Slipstream — Состояние и диагностика"),
+                            MB_ICONINFORMATION | MB_OK,
+                        );
+                        (result == 0).then(io::Error::last_os_error)
+                    });
+                }
                 LOGIN => {
                     if let Some(old) = login {
                         error = app.set_autostart(!old).err();
@@ -396,7 +411,7 @@ mod tests {
             // changing startup settings or launching any processes.
             unsafe {
                 let menu = popup.0;
-                assert_eq!(GetMenuItemCount(menu), 8);
+                assert_eq!(GetMenuItemCount(menu), 9);
                 assert_eq!(GetMenuItemID(menu, 2), START_SYSTEM as u32);
                 assert_eq!(GetMenuItemID(menu, 3), START_DISCORD as u32);
                 for (id, label, enabled) in [
@@ -411,6 +426,7 @@ mod tests {
                         true,
                     ),
                     (STOP, "&Остановить Slipstream", false),
+                    (DIAGNOSTICS, "Состояние и &диагностика…", true),
                     (
                         LOGIN,
                         "&Показывать значок при входе в Windows",
@@ -449,15 +465,15 @@ mod tests {
                 menu.session(false, can_stop, discord).unwrap();
                 // SAFETY: inspect the native popup before it is destroyed on this thread.
                 unsafe {
-                    for id in [START_SYSTEM, START_DISCORD, STOP] {
+                    for id in [START_SYSTEM, START_DISCORD, STOP, DIAGNOSTICS] {
                         let state = GetMenuState(menu.0, id as u32, MF_BYCOMMAND);
                         assert_ne!(state, u32::MAX);
                         assert_eq!(
                             state & (MF_DISABLED | MF_GRAYED) == 0,
-                            id == STOP && can_stop
+                            id == DIAGNOSTICS || (id == STOP && can_stop)
                         );
                     }
-                    assert_eq!(GetMenuItemCount(menu.0), if discord { 4 } else { 3 });
+                    assert_eq!(GetMenuItemCount(menu.0), if discord { 6 } else { 5 });
                     if discord {
                         let mut buf = [0; 128];
                         let n = GetMenuStringW(
