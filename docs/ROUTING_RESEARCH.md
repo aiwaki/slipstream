@@ -8,7 +8,8 @@
 
 **Для звонка сейчас важны два пробела.** В [проверке 207](#x64-voice-207)
 адрес голосового сервера UDP не вошёл в набор маршрутов Wintun.
-Обработчик Slipstream эти пакеты не получил.
+[Замер двух портов](#x64-voice-217) подтвердил прямой выход через Wi-Fi.
+Обработчик Wintun эти пакеты не получил.
 Кроме того, у Windows-версии нет отдельного набора стратегий установления
 голосовой связи. Даже если доставить пакеты в существующий обработчик,
 его единственное действие при молчании сервера — сменить локальный порт.
@@ -128,6 +129,48 @@ Wintun в комплекте 206 → фильтр адресов → очере�
 [Таблица UDP Windows](https://learn.microsoft.com/en-us/windows/win32/api/udpmib/ns-udpmib-mib_udprow_owner_module)
 содержит локальную привязку. Для решения нужны согласованные наблюдения
 о владельце и потоке.
+
+<a id="x64-voice-217"></a>
+## Windows · Both voice sockets on the same retry, December 16
+
+**215–217.** Physical x64, unchanged [206 kit](#x64-voice-206), same
+channel, no winws. The [signed-tree observer](#x64-voice-213) ran beside
+the client. Between 18:36:34 and 18:37:35 local time the client recorded
+five starts, five resolutions with no change of destination, 15 echo send
+events and five timeouts. The next start at 18:37:43 is excluded.
+
+| Retry start | Wi-Fi Tx, lower / higher local port | Wi-Fi Rx | Slipstream Tunnel Tx / Rx | Scope |
+| --- | --- | --- | --- | --- |
+| 18:36:46 | 3 / 3 | 0 / 0 | 0 / 0 | Voice endpoint, from before both binds through 18:36:50.601. |
+| 18:36:57 | 2 / 2 | 0 / 0 | 0 / 0 | Separate local port filters in one session, 18:36:57.411–18:37:01.592. Missed the start. |
+| 18:37:27 | 3 / 3 | 0 / 0 | 0 / 0 | Voice endpoint, from before both binds through 18:37:34.089, past the 18:37:33 timeout. |
+
+Both sockets appeared in the same child process. The final pair sent
+at 18:37:27.379, 18:37:28.379 and 18:37:30.390 on each port. Thus three
+client echo events coincided with six packets on Wi-Fi. The selected
+route before and after each window was Wi-Fi. The Wintun component
+was present with explicit zero counters. These packets did not reach
+the [tunnel receive loop](../crates/slipstream-windows-adapter/src/bin/system/runtime.rs).
+This does not locate a loss beyond the observation point or identify
+the protocol. A remote reply, audio and video remain unconfirmed.
+
+**Method.** Compare [Packet Monitor](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/pktmon-start)
+metadata with adapter counters including zero rows. The calibration
+found missing events in a small circular log. Use multi-file mode and
+require identical totals per direction and component. For 215 and 217,
+match the current voice peer and group events by local port and bind
+time. Each window included four other outgoing packets outside the new
+pair. Exclude these from the per-attempt table. For 216, split events by
+filter ID. Recheck PID, bind times, unique port ownership and peer before
+timeout. The separate observer saw both binds disappear after timeout.
+No packet payload was logged. Temporary traces and the test executable
+were removed. Packet Monitor stopped and its filter list was empty.
+
+Local receipts alongside [213](#x64-voice-213) include `live215.log`
+through `live217.log`, `timed215.log`, `timed217.log`, `summary215.txt`,
+`events215.txt` and `clean215.log`. This was an external measurement.
+[Step 2](ROADMAP.md#windows-voice-plan) still needs an integrated
+observer and concurrent media checks.
 
 <a id="x64-voice-214"></a>
 ## Windows · Two UDP sockets during live Discord retries, December 16

@@ -2,21 +2,21 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[214, live Discord call on physical x64](ROUTING_RESEARCH.md#x64-voice-214).
-Eight completed attempts to one destination timed out. On two retries the
-[213 observer](ROUTING_RESEARCH.md#x64-voice-213) saw two child-owned UDP
-bindings disappear after each timeout. Wi-Fi counters for one port on
-the last retry showed two outgoing packets and no replies in 4.2 s.
-The [206 kit](ROUTING_RESEARCH.md#x64-voice-206) stayed active. The new
-`81c8c64b9` kit is staged separately. Both matched all 17 files.
+[215–217, simultaneous Discord UDP counts](ROUTING_RESEARCH.md#x64-voice-217).
+Physical x64, [206 kit](ROUTING_RESEARCH.md#x64-voice-206) active without
+winws. Five completed attempts to one destination timed out. On the last
+retry each verified child socket sent three packets over Wi-Fi. Zero
+replies through timeout. Wintun reported zero in both directions. The
+`81c8c64b9` kit remains separate. Monitor stopped and filters cleared.
 The [last CI](https://github.com/aiwaki/slipstream/actions/runs/49791326229)
 covers earlier diagnostics only.
 
-[Step 1 verified](ROADMAP.md#windows-voice-plan). Next compare both ports
-on the physical adapter and Wintun during one attempt, then classify
-Discovery, STUN or unknown. Keep the network and voice region unchanged.
-The loss location, recovery, audio and streams remain unverified.
-Use the [existing components](ROADMAP.md#windows-reuse).
+[Step 2, diagnostic result](ROADMAP.md#windows-voice-plan). The current
+Wintun relay never received these packets. Next reuse the Windows
+[ownership check](ROUTING_RESEARCH.md#x64-voice-213) for a bounded,
+read-only observation of the actual path. Distinguish Discovery, STUN
+or unknown before selecting any action. Integrated observation alongside
+stickers, loss location, recovery, audio and streams remain unverified.
 
 [204, desktop alone](ROUTING_RESEARCH.md#x64-media-204).
 Same x64 kit. READY, attachment, three game icons, Scream and all
