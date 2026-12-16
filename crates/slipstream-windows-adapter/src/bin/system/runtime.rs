@@ -117,8 +117,17 @@ struct Gateway {
     desktop: Option<Desktop>,
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     voice_start: bool,
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    controller: Option<crate::lease::Monitor>,
 }
 impl Gateway {
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    fn controller_active(&self) -> io::Result<bool> {
+        self.controller
+            .as_ref()
+            .map_or(Ok(true), crate::lease::Monitor::active)
+    }
+
     async fn order_uplink(&self, p: &RoutePolicyResult, peers: &mut [SocketAddr]) -> Option<u64> {
         let uplink = self.uplink;
         self.session
@@ -792,9 +801,16 @@ async fn pump_packets(
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let mut voice_ready = None;
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let mut discord_attached = None;
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     if gateway.voice_start {
-        if stop.is_none() || gateway.geph || gateway.desktop.is_some() {
-            return Err(io::Error::other("Unexpected voice trial scope"));
+        // The trial always has its fixed deadline. The desktop lifetime
+        // requires both a live controller and the same verified pair.
+        if stop.is_some() == gateway.controller.is_some()
+            || gateway.geph
+            || gateway.desktop.is_some()
+        {
+            return Err(io::Error::other("Unexpected voice session scope"));
         }
         paired = Some(Monitor::waiting(Instant::now()));
     }
@@ -807,21 +823,30 @@ async fn pump_packets(
             base.unchanged(Some(tun.index()))?;
             #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
             if gateway.voice_start {
-                if !paired
-                    .as_mut()
-                    .ok_or_else(|| io::Error::other("Missing voice owner"))?
-                    .voice_launch(now, &mut udp.voice_start)?
+                if !gateway.controller_active()?
+                    || !paired
+                        .as_mut()
+                        .ok_or_else(|| io::Error::other("Missing voice owner"))?
+                        .voice_launch(now, &mut udp.voice_start)?
                 {
                     break;
                 }
                 // Don't release the waiting launcher before the first
                 // route and monitor checks or while shutting down.
                 if voice_ready.is_none() {
-                    writeln!(io::stdout(), "Voice routing ready. Waiting up to 90 s for Discord. Voice trial ends after 300 s or on exit.")?;
-                    if done(stop) {
+                    if gateway.controller.is_none() {
+                        writeln!(io::stdout(), "Voice routing ready. Waiting up to 90 s for Discord. Voice trial ends after 300 s or on exit.")?;
+                    }
+                    if done(stop) || !gateway.controller_active()? {
                         break;
                     }
                     voice_ready = Some(crate::wintun::voice_ready()?);
+                }
+                if gateway.controller.is_some()
+                    && udp.voice_start.is_some()
+                    && discord_attached.is_none()
+                {
+                    discord_attached = Some(crate::wintun::discord_attached()?);
                 }
             } else if let Some(link) = gateway.desktop.as_ref().and_then(|d| d.link.as_ref()) {
                 link.check()?;
@@ -1191,8 +1216,20 @@ async fn timeout_media(gateway: &Gateway, image: &crate::media_save::Image) -> i
 pub(super) fn run(opts: Options) -> io::Result<()> {
     let native = crate::wintun::check_architecture(&opts.mode)?;
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    if (opts.mode.origin_trial() == crate::OriginTrial::Foreground
-        || opts.mode == Mode::TrialDiscordVoiceStart)
+    let controller = opts
+        .mode
+        .desktop_key()
+        .map(crate::lease::Monitor::open)
+        .transpose()?;
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    if let Some(owner) = &controller {
+        if !owner.active()? {
+            return Ok(());
+        }
+        let _ = writeln!(io::stdout(), "SLIPSTREAM_DESKTOP_SYSTEM_V1");
+    }
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    if (opts.mode.origin_trial() == crate::OriginTrial::Foreground || opts.mode.voice_start())
         && !crate::owner::discord_stopped()?
     {
         return Err(io::Error::other(
@@ -1261,7 +1298,9 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
         desktop: None,
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-        voice_start: opts.mode == Mode::TrialDiscordVoiceStart,
+        voice_start: opts.mode.voice_start(),
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        controller,
         geph: geph.is_some(),
         uplink: base.uplink,
         count: Count::default(),
@@ -1436,7 +1475,10 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     };
     // A diagnostic must never fall through into normal system routing.
     let trial_seconds = opts.mode.system_trial_seconds();
-    if trial_peer.is_none() && opts.mode != Mode::Start && trial_seconds.is_none() {
+    let general = opts.mode == Mode::Start || trial_seconds.is_some();
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let general = general || (gateway.voice_start && gateway.controller.is_some());
+    if trial_peer.is_none() && !general {
         return Err(io::Error::other("Unscoped system diagnostic"));
     }
     // SAFETY: static handler, installed once for this foreground process.
@@ -1444,7 +1486,14 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    let (gateway, lease, reservation) = if adaptive {
+    let (gateway, lease, reservation) = if gateway.controller.is_some() {
+        let instance = Tun::exclusive_check()?;
+        Tun::check_session_idle(crate::driver::absent)?;
+        if !gateway.controller_active()? {
+            return Ok(());
+        }
+        (gateway, None, Some(instance))
+    } else if adaptive {
         let instance = Tun::exclusive_check()?;
         if opts.mode.discord_session() {
             Tun::check_session_link()?;
@@ -1540,6 +1589,10 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
                 }
                 for &crate::routes::Net(ip, len) in &base.prefixes {
                     if done(stop) {
+                        return Ok(());
+                    }
+                    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+                    if !gateway.controller_active()? {
                         return Ok(());
                     }
                     tun.add_route(ip, len)?;

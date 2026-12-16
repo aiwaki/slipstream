@@ -2508,13 +2508,9 @@ fn exercise_voice_joins<const N: usize>(offsets: [Duration; N]) -> io::Result<()
         })?;
         let n = i + 1;
         let stats = relay.voice_start.as_ref().unwrap().counts;
-        assert_eq!(
-            usize::from(stats.admitted),
-            2 * n,
-            "attempt {n} at +{offset:?}"
-        );
-        assert_eq!(usize::from(stats.sent), 12 * n);
-        assert_eq!(usize::from(stats.prepared), n);
+        assert_eq!(stats.admitted, 2 * n, "attempt {n} at +{offset:?}");
+        assert_eq!(stats.sent, 12 * n);
+        assert_eq!(stats.prepared, n);
         assert_eq!(stats.limited_sockets, 0);
         let mut counts = std::collections::HashMap::new();
         for _ in 0..14 {

@@ -9,6 +9,14 @@ on:
       - "crates/slipstream-windows-adapter/build.rs"
       - "crates/slipstream-windows-adapter/src/bin/system/**"
       - "crates/slipstream-windows-adapter/src/bin/preview/**"
+      - "crates/slipstream-windows-adapter/src/bin/desktop/**"
+      - "scripts/windows-preview/desktop.nsi"
+      - "scripts/windows-preview/build_desktop.py"
+      - "scripts/windows-preview/test_build_desktop.py"
+      - "scripts/windows-preview/smoke_desktop_install.ps1"
+      - "scripts/windows-preview/test_build_system.py"
+      - "app-tauri/src-tauri/icons/32x32.png"
+      - "app-tauri/src-tauri/icons/icon.ico"
       - "scripts/windows-preview/build.py"
       - "scripts/windows-preview/build_system.py"
       - "scripts/windows-preview/discord_voice.cmd"
@@ -58,7 +66,7 @@ jobs:
         working-directory: crates/slipstream-windows-adapter
         run: >-
           cargo test --release --locked --features media-engine --bin slipstream-windows-preview --
-          scoped_gallery discord_client gallery_check_is_exclusive
+          scoped_gallery discord_client gallery_check_is_exclusive desktop_key
           fixed_gateway_does_not gateway_open_failure_skips trial_relay_counts_a_partial_record_timeout
           discord_read_errors original_login_ gateway_diagnostics_ voice_gateway_ login_diagnostics_only
           gateway_clean_short gateway_client_reset_after_reply media_retransmission_limit_is_per_socket
@@ -68,3 +76,29 @@ jobs:
           MEDIA_RUNNER: ${{ runner.environment }}
           SLIPSTREAM_WINDOWS_DISPOSABLE_CI: "1"
         run: ./scripts/windows-preview/test_media_engine_lifecycle.ps1
+      - name: Test native tray and private installer packaging
+        shell: pwsh
+        run: |
+          $env:PATH += ";${env:ProgramFiles(x86)}\NSIS;$env:ProgramFiles\NSIS"
+          Get-Command makensis.exe -ErrorAction Stop | Out-Null
+          python -B scripts/windows-preview/test_build_desktop.py
+          if ($LASTEXITCODE) { throw 'Private installer packaging tests failed' }
+          cargo test --release --locked --manifest-path crates/slipstream-windows-adapter/Cargo.toml --features desktop --bin slipstream-windows-desktop -- --test-threads=1
+      - name: Verify private desktop install, controller stop, busy refusal, upgrade and removal
+        shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $env:PATH += ";${env:ProgramFiles(x86)}\NSIS;$env:ProgramFiles\NSIS"
+          $adapter = 'crates/slipstream-windows-adapter'
+          $bin = "$adapter/target/release"
+          cargo build --locked --release --manifest-path "$adapter/Cargo.toml" --features media-engine --bin slipstream-windows-preview
+          if ($LASTEXITCODE) { throw 'Discord client build failed' }
+          $env:SLIPSTREAM_DESKTOP_SYSTEM_SHA256 = (Get-FileHash "$bin/slipstream-windows-system.exe").Hash.ToLowerInvariant()
+          $env:SLIPSTREAM_DESKTOP_PREVIEW_SHA256 = (Get-FileHash "$bin/slipstream-windows-preview.exe").Hash.ToLowerInvariant()
+          cargo build --locked --release --manifest-path "$adapter/Cargo.toml" --features desktop --bin slipstream-windows-desktop
+          if ($LASTEXITCODE) { throw 'Tray build failed' }
+          $out = Join-Path $env:RUNNER_TEMP 'desktop-setup'
+          python -B scripts/windows-preview/build_desktop.py --bin-dir $bin --wintun $env:DESKTOP_WINTUN_ARCHIVE --out $out
+          if ($LASTEXITCODE) { throw 'Private installer build failed' }
+          ./scripts/windows-preview/smoke_desktop_install.ps1 -Installer (Join-Path $out 'Slipstream-Desktop-Private-x64-setup.exe')

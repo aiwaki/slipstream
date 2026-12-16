@@ -171,6 +171,15 @@ pub(super) fn voice_ready() -> io::Result<OwnedHandle> {
     ))
 }
 
+// Exact paired client observed. This does not imply a call, audio or video.
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+pub(super) fn discord_attached() -> io::Result<OwnedHandle> {
+    acquire(&format!(
+        r"Local\Slipstream-DiscordAttached-{}",
+        std::process::id()
+    ))
+}
+
 // The private trial's elevated console is not visible from a separate
 // SSH session. Publish only sticky, best-effort progress indicators.
 // These never authorize traffic or control the owner. No addresses, file
@@ -572,6 +581,14 @@ mod tests {
     fn voice_ready_is_per_process_and_released_on_exit() {
         let marker = voice_ready().unwrap();
         let name = format!(r"Local\Slipstream-VoiceReady-{}", std::process::id());
+        let attached = discord_attached().unwrap();
+        let pairing = format!(r"Local\Slipstream-DiscordAttached-{}", std::process::id());
+        assert_eq!(
+            acquire(&pairing).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        drop(attached);
+        drop(acquire(&pairing).unwrap());
         assert_eq!(
             acquire(&name).unwrap_err().kind(),
             io::ErrorKind::AlreadyExists

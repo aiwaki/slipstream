@@ -355,12 +355,19 @@ mod native {
         }
     }
 
-    pub(crate) fn launch(port: u16, token: &str, pages: crate::Pages) -> io::Result<Browser> {
+    pub(crate) fn launch(
+        port: u16,
+        token: &str,
+        pages: crate::Pages,
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))] controller: Option<
+            &crate::lease::Monitor,
+        >,
+    ) -> io::Result<Browser> {
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
         if pages == crate::Pages::DiscordClient {
             let root = known_folder(&FOLDERID_LocalAppData)?.join("Discord");
             return Ok(Browser {
-                child: super::discord::launch(&root, port)?,
+                child: super::discord::launch(&root, port, controller)?,
                 profile: None,
             });
         }

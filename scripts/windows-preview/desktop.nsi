@@ -1,0 +1,402 @@
+Unicode true
+RequestExecutionLevel user
+ManifestDPIAware true
+SetCompressor /SOLID lzma
+CRCCheck force
+
+!include "MUI2.nsh"
+!include "x64.nsh"
+
+!define PRODUCT "Slipstream Desktop Private"
+!define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\SlipstreamDesktopPrivate"
+!define CLIENT "slipstream-windows-desktop.exe"
+!define ARCH "x64"
+!define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
+!define REMOVE "Uninstall.exe"
+!define LINK "$SMPROGRAMS\${PRODUCT}.lnk"
+!define STAGE "$INSTDIR\.setup"
+
+Name "${PRODUCT}"
+OutFile "Slipstream-Desktop-Private-${ARCH}-setup.exe"
+VIProductVersion "${VERSION}.0"
+VIAddVersionKey "ProductName" "${PRODUCT}"
+VIAddVersionKey "FileDescription" "${PRODUCT} (${ARCH})"
+VIAddVersionKey "LegalCopyright" "Slipstream contributors"
+VIAddVersionKey "FileVersion" "${VERSION}"
+
+!define MUI_ICON "icon.ico"
+!define MUI_UNICON "icon.ico"
+!define MUI_WELCOMEPAGE_TEXT "$(Welcome)"
+!insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_TEXT "$(Complete)"
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "Russian"
+
+LangString Welcome ${LANG_ENGLISH} "Install Slipstream for your account. Setup leaves network settings alone. Starting Discord from the tray will prompt you for permission to temporarily change IPv4 routing for the whole PC.$\r$\n$\r$\nClose Slipstream before updating."
+LangString Welcome ${LANG_RUSSIAN} "Slipstream установится для твоей учётной записи. Сеть останется без изменений. При запуске Discord через значок в трее Windows запросит разрешение временно изменить маршруты IPv4 на всём ПК.$\r$\n$\r$\nПеред обновлением закрой Slipstream."
+LangString Complete ${LANG_ENGLISH} "Open ${PRODUCT} from Start. Quit Discord first, then use the Slipstream tray icon to start Discord."
+LangString Complete ${LANG_RUSSIAN} "Открой ${PRODUCT} в меню «Пуск». Выйди из Discord, если он запущен, и открой его через значок Slipstream в трее."
+LangString WrongCPU ${LANG_ENGLISH} "This installer requires Windows on ${ARCH}."
+LangString WrongCPU ${LANG_RUSSIAN} "Эта сборка предназначена для Windows на ${ARCH}."
+LangString Conflict ${LANG_ENGLISH} "Cannot confirm ownership of the installation folder, files, Start menu shortcut or uninstall entry. Check $INSTDIR before trying again."
+LangString Conflict ${LANG_RUSSIAN} "Не удалось подтвердить, что папка, файлы, ярлык или запись удаления принадлежат приложению. Проверь $INSTDIR перед повторной попыткой."
+LangString Busy ${LANG_ENGLISH} "Files are in use or unavailable. Close ${PRODUCT} and other copies of this installer, then try again."
+LangString Busy ${LANG_RUSSIAN} "Файлы заняты или недоступны. Закрой ${PRODUCT} и другие копии установщика, затем повтори попытку."
+LangString Failed ${LANG_ENGLISH} "Could not finish writing files or the uninstall entry. Check access to $INSTDIR and free disk space."
+LangString Failed ${LANG_RUSSIAN} "Не удалось записать файлы или сведения об удалении. Проверь доступ к $INSTDIR и свободное место на диске."
+
+Var Existing
+Var LinkID
+Var FilesID
+Var CreatedLink
+
+!macro Stop reason
+  MessageBox MB_ICONSTOP|MB_OK "$(${reason})" /SD IDOK
+  SetErrorLevel 2
+  Abort
+!macroend
+
+; Only these private files are owned. Keep the startable app last so
+; its dependencies are installed before the executable becomes visible.
+!macro Files action
+  !insertmacro ${action} "slipstream-windows-system.exe" 1
+  !insertmacro ${action} "slipstream-windows-preview.exe" 2
+  !insertmacro ${action} "wintun.dll" 3
+  !insertmacro ${action} "wintun-0.14.1.zip" 4
+  !insertmacro ${action} "LICENSE.txt" 5
+  !insertmacro ${action} "SLIPSTREAM-LICENSE.txt" 6
+  !insertmacro ${action} "THIRD_PARTY_NOTICES.md" 7
+  !insertmacro ${action} "zapret-LICENSE.txt" 8
+  !insertmacro ${action} "${REMOVE}" 9
+  !insertmacro ${action} "${CLIENT}" 10
+!macroend
+
+!macro AddIdentity name index
+  Push "$R0\${name}"
+  Call ${ID_PREFIX}Identity
+  IfErrors ${ID_FAIL}
+  StrCpy $FilesID "$FilesID|$0"
+!macroend
+
+!macro CheckFiles prefix dir fail
+  StrCpy $R0 "${dir}"
+  StrCpy $FilesID ""
+  !define ID_PREFIX "${prefix}"
+  !define ID_FAIL "${fail}"
+  !insertmacro Files AddIdentity
+  !undef ID_PREFIX
+  !undef ID_FAIL
+!macroend
+
+; Check file identity and exclusive write/delete access without changing the file.
+; The caller passes a filename on the stack and receives an identity in $0.
+!macro Common prefix
+Function ${prefix}Identity
+  Pop $0
+  ; OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT. A running image denies write access.
+  System::Call 'kernel32::CreateFileW(w r0, i 0xC0010000, i 0, p 0, i 3, i 0x200000, p 0) p.r1'
+  ${If} $1 == -1
+    Goto unavailable
+  ${EndIf}
+  System::Alloc 52
+  Pop $2
+  System::Call 'kernel32::GetFileInformationByHandle(p r1, p r2) i.r3'
+  System::Call 'kernel32::CloseHandle(p r1)'
+  ${If} $3 == 0
+    System::Free $2
+    Goto unavailable
+  ${EndIf}
+  ; BY_HANDLE_FILE_INFORMATION: attributes, skip creation/access, last write,
+  ; volume serial, size, link count and file index. Never follow a reparse point.
+  System::Call '*$2(i.r1, &v16, i.r3, i.r4, i.r5, i.r6, i.r7, i.r8, i.r9, i.r0)'
+  System::Free $2
+  IntOp $1 $1 & 0x410
+  ${If} $1 != 0
+  ${OrIf} $8 != 1
+    Goto unavailable
+  ${EndIf}
+  StrCpy $0 "$5:$9:$0:$3:$4:$6:$7"
+  ClearErrors
+  Return
+unavailable:
+  SetErrors
+FunctionEnd
+
+Function ${prefix}Check
+  ; Override /D= and _?=. Never obtain a destination from the registry.
+  SetShellVarContext current
+  SetRegView 64
+  StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCT}"
+  ${If} $LOCALAPPDATA == ""
+  ${OrIf} $SMPROGRAMS == ""
+    !insertmacro Stop Failed
+  ${EndIf}
+  ; The tray, setup and uninstaller share the same per-session mutex.
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\Slipstream-Desktop-x64") p.r0 ?e'
+  Pop $1
+  ${If} $0 == 0
+  ${OrIf} $1 == 183
+    !insertmacro Stop Busy
+  ${EndIf}
+
+  ; Distinguish a missing key from an unreadable or unrelated one.
+  System::Call 'advapi32::RegOpenKeyExW(p 0x80000001, w "${KEY}", i 0, i 0x20119, *p .r1) i.r0'
+  ${If} $0 == 2
+    StrCpy $Existing 0
+  ${ElseIf} $0 == 0
+    System::Call 'advapi32::RegCloseKey(p r1)'
+    StrCpy $Existing 1
+    ReadRegStr $0 HKCU "${KEY}" "InstallLocation"
+    ReadRegStr $1 HKCU "${KEY}" "DisplayName"
+    ReadRegStr $2 HKCU "${KEY}" "UninstallString"
+    ${If} $0 != $INSTDIR
+    ${OrIf} $1 != "${PRODUCT}"
+    ${OrIf} $2 != '"$INSTDIR\${REMOVE}"'
+      !insertmacro Stop Conflict
+    ${EndIf}
+    StrCpy $0 $INSTDIR
+    System::Call 'kernel32::GetFileAttributesW(w r0) i.r0'
+    IntOp $0 $0 & 0x410
+    ; LogicLib != compares strings. IntOp renders FILE_ATTRIBUTE_DIRECTORY as 16.
+    ${IfNot} $0 = 0x10
+      !insertmacro Stop Conflict
+    ${EndIf}
+    !insertmacro CheckFiles "${prefix}" "$INSTDIR" busy
+    ReadRegStr $0 HKCU "${KEY}" "FilesID"
+    ${If} $0 != $FilesID
+      !insertmacro Stop Conflict
+    ${EndIf}
+  ${Else}
+    !insertmacro Stop Conflict
+  ${EndIf}
+
+  StrCpy $LinkID ""
+  StrCpy $0 "${LINK}"
+  System::Call 'kernel32::GetFileAttributesW(w r0) i.r1 ?e'
+  Pop $2
+  ${If} $1 != -1
+    ${If} $Existing == 0
+      !insertmacro Stop Conflict
+    ${EndIf}
+    Push "$0"
+    Call ${prefix}Identity
+    IfErrors busy
+    ReadRegStr $LinkID HKCU "${KEY}" "LinkID"
+    ${If} $0 != $LinkID
+      !insertmacro Stop Conflict
+    ${EndIf}
+  ${ElseIf} $2 != 2
+  ${AndIf} $2 != 3
+    !insertmacro Stop Conflict
+  ${EndIf}
+  Return
+busy:
+  !insertmacro Stop Busy
+FunctionEnd
+!macroend
+!insertmacro Common ""
+!insertmacro Common "un."
+
+Function .onInit
+  ${IfNot} ${IsNativeAMD64}
+    !insertmacro Stop WrongCPU
+  ${EndIf}
+FunctionEnd
+
+Function un.onInit
+  SetShellVarContext current
+  StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCT}"
+FunctionEnd
+
+!macro RemoveRegistration
+  DeleteRegValue HKCU "${KEY}" "DisplayName"
+  DeleteRegValue HKCU "${KEY}" "DisplayVersion"
+  DeleteRegValue HKCU "${KEY}" "InstallLocation"
+  DeleteRegValue HKCU "${KEY}" "UninstallString"
+  DeleteRegValue HKCU "${KEY}" "QuietUninstallString"
+  DeleteRegValue HKCU "${KEY}" "DisplayIcon"
+  DeleteRegValue HKCU "${KEY}" "NoModify"
+  DeleteRegValue HKCU "${KEY}" "NoRepair"
+  DeleteRegValue HKCU "${KEY}" "LinkID"
+  DeleteRegValue HKCU "${KEY}" "FilesID"
+  DeleteRegKey /ifempty HKCU "${KEY}"
+!macroend
+
+!macro Extract name index
+  !if "${name}" == "${REMOVE}"
+    WriteUninstaller "${STAGE}\${name}"
+  !else
+    File "${name}"
+  !endif
+  IfErrors cleanup
+!macroend
+
+!macro Backup name index
+  Rename "$INSTDIR\${name}" "${STAGE}\old-${name}"
+  IfErrors restore
+!macroend
+
+Var Moved
+Var PreviousVersion
+Var PreviousLink
+
+!macro Place name index
+  Rename "${STAGE}\${name}" "$INSTDIR\${name}"
+  IfErrors undo
+  StrCpy $Moved ${index}
+!macroend
+
+!macro Undo name index
+  ${If} $Moved >= ${index}
+    Rename "$INSTDIR\${name}" "${STAGE}\${name}"
+  ${EndIf}
+!macroend
+
+!macro Restore name index
+  ; A failed rename leaves the backup intact for recovery.
+  Rename "${STAGE}\old-${name}" "$INSTDIR\${name}"
+!macroend
+
+!macro DiscardOld name index
+  Delete "${STAGE}\old-${name}"
+!macroend
+
+!macro DiscardNew name index
+  Delete "${STAGE}\${name}"
+!macroend
+
+Section
+  Call Check
+  ${If} $Existing == 0
+    ; Atomic creation refuses even an empty foreign directory or junction.
+    StrCpy $0 "$INSTDIR"
+    System::Call 'kernel32::CreateDirectoryW(w r0, p 0) i.r1'
+    ${If} $1 == 0
+      !insertmacro Stop Conflict
+    ${EndIf}
+  ${EndIf}
+  StrCpy $0 "${STAGE}"
+  System::Call 'kernel32::CreateDirectoryW(w r0, p 0) i.r1'
+  StrCmp $1 0 failed
+  ClearErrors
+  SetOutPath "${STAGE}"
+  IfErrors cleanup
+  SetOverwrite off
+  !insertmacro Files Extract
+  !insertmacro CheckFiles "" "${STAGE}" cleanup
+  SetOutPath "$INSTDIR"
+  IfErrors cleanup
+  StrCpy $Moved 0
+  ${If} $Existing == 1
+    ReadRegStr $PreviousVersion HKCU "${KEY}" "DisplayVersion"
+    ReadRegStr $PreviousLink HKCU "${KEY}" "LinkID"
+    ClearErrors
+    !insertmacro Files Backup
+  ${EndIf}
+  !insertmacro Files Place
+  ${If} $LinkID == ""
+    CreateShortcut "${LINK}" "$INSTDIR\${CLIENT}" "" "$INSTDIR\${REMOVE}" 0 SW_SHOWNORMAL "" "${PRODUCT}"
+    IfErrors undo
+    StrCpy $CreatedLink 1
+    Push "${LINK}"
+    Call Identity
+    IfErrors undo_link
+    StrCpy $LinkID $0
+  ${EndIf}
+
+  ClearErrors
+  ${If} $Existing == 0
+    WriteRegStr HKCU "${KEY}" "DisplayName" "${PRODUCT}"
+    WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
+    WriteRegStr HKCU "${KEY}" "DisplayIcon" '"$INSTDIR\${REMOVE}",0'
+    WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\${REMOVE}"'
+    WriteRegStr HKCU "${KEY}" "QuietUninstallString" '"$INSTDIR\${REMOVE}" /S'
+    WriteRegDWORD HKCU "${KEY}" "NoModify" 1
+    WriteRegDWORD HKCU "${KEY}" "NoRepair" 1
+  ${EndIf}
+  ${If} $CreatedLink == 1
+    WriteRegStr HKCU "${KEY}" "LinkID" "$LinkID"
+  ${EndIf}
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "${VERSION} (${ARCH})"
+  IfErrors undo_registration
+  WriteRegStr HKCU "${KEY}" "FilesID" "$FilesID"
+  IfErrors undo_registration
+  ${If} $Existing == 1
+    !insertmacro Files DiscardOld
+  ${EndIf}
+  RMDir "${STAGE}"
+  Goto done
+
+undo_registration:
+  ${If} $Existing == 0
+    !insertmacro RemoveRegistration
+  ${Else}
+    WriteRegStr HKCU "${KEY}" "DisplayVersion" "$PreviousVersion"
+    WriteRegStr HKCU "${KEY}" "LinkID" "$PreviousLink"
+  ${EndIf}
+undo_link:
+  ${If} $CreatedLink == 1
+    Delete "${LINK}"
+  ${EndIf}
+undo:
+  !insertmacro Files Undo
+restore:
+  ${If} $Existing == 1
+    !insertmacro Files Restore
+  ${EndIf}
+cleanup:
+  SetOutPath "$LOCALAPPDATA"
+  !insertmacro Files DiscardNew
+  RMDir "${STAGE}"
+failed:
+  ${If} $Existing == 0
+    RMDir "$INSTDIR"
+  ${EndIf}
+  !insertmacro Stop Failed
+done:
+SectionEnd
+
+Section "Uninstall"
+  Call un.Check
+  ${If} $Existing != 1
+    !insertmacro Stop Conflict
+  ${EndIf}
+  SetOutPath "$LOCALAPPDATA"
+  StrCpy $0 "${STAGE}"
+  System::Call 'kernel32::CreateDirectoryW(w r0, p 0) i.r1'
+  StrCmp $1 0 busy
+  ClearErrors
+  !insertmacro Files Backup
+  ${If} $LinkID != ""
+    Delete "${LINK}"
+    IfErrors restore
+  ${EndIf}
+  ; An unrelated value with the same name must survive uninstallation.
+  ReadRegStr $0 HKCU "${RUN_KEY}" "SlipstreamDesktop"
+  StrCmpS $0 '"$INSTDIR\${CLIENT}" --login' 0 keep_login
+  DeleteRegValue HKCU "${RUN_KEY}" "SlipstreamDesktop"
+keep_login:
+  !insertmacro RemoveRegistration
+  ClearErrors
+  !insertmacro Files DiscardOld
+  IfErrors busy
+  RMDir "${STAGE}"
+  RMDir "$INSTDIR"
+  ClearErrors
+  ReadRegStr $0 HKCU "${KEY}" "InstallLocation"
+  ${If} $0 != ""
+    !insertmacro Stop Failed
+  ${EndIf}
+  ClearErrors
+  Goto done
+restore:
+  !insertmacro Files Restore
+  RMDir "${STAGE}"
+busy:
+  !insertmacro Stop Busy
+done:
+SectionEnd

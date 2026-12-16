@@ -1,0 +1,454 @@
+//! One hidden top-level window receives Explorer's TaskbarCreated broadcast.
+//! The icon is passive until the user chooses a command from the native menu.
+use super::App;
+use std::{
+    cell::Cell,
+    io,
+    mem::size_of,
+    ptr::{null, null_mut},
+    time::{Duration, Instant},
+};
+use windows_sys::{
+    core::w,
+    Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{Shell::*, WindowsAndMessaging::*},
+    },
+};
+
+const CALLBACK: u32 = WM_APP + 1;
+const ICON: u32 = 1;
+const TIMER: usize = 1;
+const START: usize = 1;
+const STOP: usize = 2;
+const LOGIN: usize = 3;
+const QUIT: usize = 4;
+const KEY_SELECT: u32 = NIN_SELECT | NINF_KEY;
+
+thread_local! {
+    static CREATED: Cell<u32> = const { Cell::new(0) };
+    static REFRESH: Cell<bool> = const { Cell::new(false) };
+    static OPEN: Cell<Option<WPARAM>> = const { Cell::new(None) };
+    static EXIT: Cell<bool> = const { Cell::new(false) };
+    static MODAL: Cell<Option<App>> = const { Cell::new(None) };
+}
+
+// Popup menus and error dialogs pump their own messages. Move the app into
+// the timer's slot while they are open so startup and cleanup keep advancing.
+// No app pointer or borrow crosses into the window procedure.
+fn modal<T>(app: App, show: impl FnOnce() -> T) -> (App, T) {
+    MODAL.set(Some(app));
+    let result = show();
+    OPEN.set(None);
+    (MODAL.take().expect("modal timer returned the app"), result)
+}
+
+unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_TIMER if w == TIMER => {
+            if let Some(mut app) = MODAL.take() {
+                app.tick();
+                MODAL.set(Some(app));
+            }
+        }
+        WM_CLOSE | WM_ENDSESSION if msg == WM_CLOSE || w != 0 => {
+            EXIT.set(true);
+            // SAFETY: cancel our thread's popup if shutdown interrupted it.
+            unsafe { EndMenu() };
+        }
+        CALLBACK => {
+            let code = l as u32 & 0xffff;
+            if l as u32 >> 16 == ICON && matches!(code, NIN_SELECT | KEY_SELECT | WM_CONTEXTMENU) {
+                OPEN.set(Some(w));
+            }
+        }
+        _ if msg == CREATED.get() => REFRESH.set(true),
+        // SAFETY: pass the original window procedure arguments through unchanged.
+        _ => return unsafe { DefWindowProcW(hwnd, msg, w, l) },
+    }
+    0
+}
+
+struct Tray(NOTIFYICONDATAW);
+
+impl Tray {
+    fn new() -> io::Result<Self> {
+        // SAFETY: the class, title and callback are static. A message-only
+        // window would miss the shell broadcast when Explorer restarts.
+        let hwnd = unsafe {
+            let created = RegisterWindowMessageW(w!("TaskbarCreated"));
+            if created == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            CREATED.set(created);
+            let instance = GetModuleHandleW(null());
+            if instance.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let class = WNDCLASSW {
+                hInstance: instance,
+                lpszClassName: w!("Slipstream.Desktop.Tray"),
+                lpfnWndProc: Some(window),
+                ..Default::default()
+            };
+            if RegisterClassW(&class) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                class.lpszClassName,
+                w!("Slipstream"),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                null_mut(),
+                null_mut(),
+                instance,
+                null(),
+            )
+        };
+        if hwnd.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let mut tray = Self(NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: ICON,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP,
+            uCallbackMessage: CALLBACK,
+            Anonymous: NOTIFYICONDATAW_0 {
+                uVersion: NOTIFYICON_VERSION_4,
+            },
+            ..Default::default()
+        });
+        #[repr(align(4))]
+        struct Logo<const N: usize>([u8; N]);
+        let png = Logo(*include_bytes!(
+            "../../../../../app-tauri/src-tauri/icons/32x32.png"
+        ));
+        // SAFETY: DWORD-aligned, embedded PNG. We own the icon and the
+        // window until the message loop ends, including early errors.
+        unsafe {
+            tray.0.hIcon =
+                CreateIconFromResourceEx(png.0.as_ptr(), png.0.len() as u32, 1, 0x30000, 0, 0, 0);
+            if tray.0.hIcon.is_null() || SetTimer(hwnd, TIMER, 300, None) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(tray)
+    }
+
+    fn update(
+        &mut self,
+        status: &str,
+        adding: bool,
+        mut notify: impl FnMut(u32, &NOTIFYICONDATAW) -> bool,
+    ) -> bool {
+        self.0.szTip.fill(0);
+        for (c, slot) in format!("Slipstream — {status}")
+            .encode_utf16()
+            .zip(&mut self.0.szTip[..127])
+        {
+            *slot = c;
+        }
+        // Explorer can disappear between a status update and its broadcast.
+        // Conversely, a DPI change can broadcast TaskbarCreated with the
+        // original icon still present. Try the other operation in both cases.
+        if !adding && notify(NIM_MODIFY, &self.0) {
+            return true;
+        }
+        if !(notify(NIM_ADD, &self.0) || adding && notify(NIM_MODIFY, &self.0)) {
+            return false;
+        }
+        if !notify(NIM_SETVERSION, &self.0) {
+            notify(NIM_DELETE, &self.0);
+            return false;
+        }
+        true
+    }
+}
+
+impl Drop for Tray {
+    fn drop(&mut self) {
+        // SAFETY: only this thread owns these handles. Delete the shell
+        // entry first, even if a partial startup left no visible icon.
+        unsafe {
+            KillTimer(self.0.hWnd, TIMER);
+            Shell_NotifyIconW(NIM_DELETE, &self.0);
+            if !self.0.hIcon.is_null() {
+                DestroyIcon(self.0.hIcon);
+            }
+            DestroyWindow(self.0.hWnd);
+        }
+    }
+}
+
+struct Menu(HMENU);
+
+impl Drop for Menu {
+    fn drop(&mut self) {
+        // SAFETY: the popup was created by this object and never attached.
+        unsafe { DestroyMenu(self.0) };
+    }
+}
+
+impl Menu {
+    fn add(&self, id: usize, flags: u32, label: &str) -> io::Result<()> {
+        let text: Vec<u16> = label.encode_utf16().chain([0]).collect();
+        // SAFETY: AppendMenuW copies the terminated label during the call.
+        if unsafe { AppendMenuW(self.0, flags, id, text.as_ptr()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn new(app: &App, login: Option<bool>) -> io::Result<Self> {
+        // SAFETY: no parameters; the handle is scoped to one menu.
+        let raw = unsafe { CreatePopupMenu() };
+        if raw.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let menu = Self(raw);
+        let enabled = |yes| if yes { MF_STRING } else { MF_GRAYED };
+        menu.add(0, MF_GRAYED, &format!("Slipstream — {}", app.status()))?;
+        menu.add(0, MF_SEPARATOR, "")?;
+        menu.add(
+            START,
+            enabled(app.can_start()),
+            "&Запустить Discord со Slipstream",
+        )?;
+        menu.add(STOP, enabled(app.can_stop()), "&Остановить Slipstream")?;
+        if !app.idle() {
+            menu.add(0, MF_GRAYED, "После остановки перезапусти Discord")?;
+        }
+        menu.add(0, MF_SEPARATOR, "")?;
+        let flags = match login {
+            Some(true) => MF_CHECKED,
+            Some(false) => MF_STRING,
+            None => MF_GRAYED,
+        };
+        menu.add(LOGIN, flags, "&Показывать значок при входе в Windows")?;
+        menu.add(
+            QUIT,
+            MF_STRING,
+            if app.idle() {
+                "&Выйти"
+            } else {
+                "Остановить и &выйти"
+            },
+        )?;
+        Ok(menu)
+    }
+
+    fn choose(&self, hwnd: HWND, point: WPARAM) -> usize {
+        // Version 4 passes signed screen coordinates for both keyboard and mouse.
+        let x = point as i16 as i32;
+        let y = (point >> 16) as i16 as i32;
+        // SAFETY: synchronous menu on its owning thread. The return value
+        // selects the command; WM_COMMAND never triggers app actions.
+        unsafe {
+            SetForegroundWindow(hwnd);
+            let id = TrackPopupMenu(
+                self.0,
+                TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_RIGHTALIGN,
+                x,
+                y,
+                0,
+                hwnd,
+                null(),
+            );
+            PostMessageW(hwnd, WM_NULL, 0, 0);
+            id as usize
+        }
+    }
+}
+
+pub(super) fn run(mut app: App) -> io::Result<()> {
+    let mut tray = Tray::new()?;
+    let hwnd = tray.0.hWnd;
+    let mut last = None;
+    let mut missing = None;
+    let mut quitting = None;
+    loop {
+        if EXIT.get() && quitting.is_none() {
+            app.stop();
+            quitting = Some(Instant::now());
+        }
+        if let Some(started) = quitting {
+            if app.idle() {
+                return app
+                    .take_error()
+                    .map_or(Ok(()), |e| Err(io::Error::other(e)));
+            }
+            if started.elapsed() >= Duration::from_secs(15) {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Не удалось подтвердить остановку Slipstream за 15 секунд.",
+                ));
+            }
+        }
+        let status = if quitting.is_some() {
+            "Завершение работы…"
+        } else {
+            app.status()
+        };
+        let adding = REFRESH.replace(false) || last.is_none();
+        if adding || last != Some(status) {
+            // SAFETY: synchronous shell calls with our live window and icon.
+            if tray.update(status, adding, |op, data| unsafe {
+                Shell_NotifyIconW(op, data) != 0
+            }) {
+                last = Some(status);
+                missing = None;
+            } else {
+                // Login can run before Explorer. Retry on the regular timer.
+                last = None;
+                if missing.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(30) {
+                    return Err(io::Error::other("Не удалось показать значок Slipstream."));
+                }
+            }
+        }
+
+        let mut msg = MSG::default();
+        // SAFETY: MSG is writable and DispatchMessageW receives the same
+        // message. The window stays alive until this loop returns.
+        unsafe {
+            match GetMessageW(&mut msg, null_mut(), 0, 0) {
+                -1 => return Err(io::Error::last_os_error()),
+                0 => return Ok(()),
+                _ => {
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+        if msg.message == WM_TIMER && msg.wParam == TIMER {
+            app.tick();
+        }
+        if EXIT.get() {
+            continue;
+        }
+        let mut error = None;
+        if let Some(point) = OPEN.take() {
+            let login = app.autostart().ok();
+            let popup = Menu::new(&app, login)?;
+            let id;
+            (app, id) = modal(app, || popup.choose(hwnd, point));
+            if EXIT.get() {
+                continue;
+            }
+            // The state may have changed while the menu was open.
+            match id {
+                0 => {
+                    // SAFETY: restore keyboard focus after menu cancellation.
+                    unsafe { Shell_NotifyIconW(NIM_SETFOCUS, &tray.0) };
+                }
+                START if app.can_start() => error = app.start().err(),
+                STOP if app.can_stop() => app.stop(),
+                LOGIN => {
+                    if let Some(old) = login {
+                        error = app.set_autostart(!old).err();
+                    }
+                }
+                QUIT => EXIT.set(true),
+                _ => {}
+            }
+        }
+        if let Some(message) = error.map(|e| e.to_string()).or_else(|| app.take_error()) {
+            let text: Vec<u16> = message.encode_utf16().chain([0]).collect();
+            // SAFETY: both strings outlive the synchronous dialog.
+            (app, _) = modal(app, || unsafe {
+                MessageBoxW(hwnd, text.as_ptr(), w!("Slipstream"), MB_ICONERROR | MB_OK)
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_native_popup_is_idle_and_reflects_login_setting() {
+        let app = App::default();
+        for login in [Some(false), Some(true), None] {
+            let popup = Menu::new(&app, login).unwrap();
+            let disabled = MF_DISABLED | MF_GRAYED;
+            // SAFETY: query this thread's real popup without showing it,
+            // changing startup settings or launching any processes.
+            unsafe {
+                let menu = popup.0;
+                assert_eq!(GetMenuItemCount(menu), 7);
+                for (id, label, enabled) in [
+                    (START, "&Запустить Discord со Slipstream", true),
+                    (STOP, "&Остановить Slipstream", false),
+                    (
+                        LOGIN,
+                        "&Показывать значок при входе в Windows",
+                        login.is_some(),
+                    ),
+                    (QUIT, "&Выйти", true),
+                ] {
+                    let mut buf = [0; 128];
+                    let n = GetMenuStringW(
+                        menu,
+                        id as u32,
+                        buf.as_mut_ptr(),
+                        buf.len() as i32,
+                        MF_BYCOMMAND,
+                    );
+                    assert!(n > 0);
+                    assert_eq!(String::from_utf16_lossy(&buf[..n as usize]), label);
+                    let state = GetMenuState(menu, id as u32, MF_BYCOMMAND);
+                    assert_ne!(state, u32::MAX);
+                    assert_eq!(state & disabled == 0, enabled);
+                    assert_eq!(state & MF_CHECKED != 0, id == LOGIN && login == Some(true));
+                }
+                for index in [1, 4] {
+                    assert_ne!(GetMenuState(menu, index, MF_BYPOSITION) & MF_SEPARATOR, 0);
+                }
+                assert_ne!(GetMenuState(menu, 0, MF_BYPOSITION) & disabled, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_explorer_recreation_reinstalls_the_versioned_callback() {
+        let mut tray = Tray::new().unwrap();
+        let mut calls = Vec::new();
+        // SAFETY: deliver the shell restart message only to our hidden
+        // window. No visible tray entry and no interaction with Explorer.
+        unsafe {
+            SendMessageW(
+                tray.0.hWnd,
+                RegisterWindowMessageW(w!("TaskbarCreated")),
+                0,
+                0,
+            )
+        };
+        let adding = REFRESH.replace(false);
+        assert!(adding);
+        for event in [NIN_SELECT, KEY_SELECT, WM_CONTEXTMENU] {
+            // SAFETY: this window is ours. A callback queues a position, not a command.
+            unsafe {
+                SendMessageW(tray.0.hWnd, CALLBACK, 42, ((ICON << 16) | event) as LPARAM);
+            }
+            assert_eq!(OPEN.take(), Some(42));
+        }
+        assert!(tray.update("Готов", adding, |op, data| {
+            assert_eq!(data.uCallbackMessage, CALLBACK);
+            assert!(!data.hIcon.is_null());
+            calls.push(op);
+            true
+        }));
+        assert_eq!(calls, [NIM_ADD, NIM_SETVERSION]);
+        calls.clear();
+        assert!(!tray.update("Запуск", false, |op, _| {
+            calls.push(op);
+            op != NIM_MODIFY && op != NIM_SETVERSION
+        }));
+        assert_eq!(calls, [NIM_MODIFY, NIM_ADD, NIM_SETVERSION, NIM_DELETE]);
+    }
+}

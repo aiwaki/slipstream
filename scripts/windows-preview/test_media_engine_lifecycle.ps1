@@ -105,5 +105,8 @@ $exe = Join-Path $package 'slipstream-windows-system.exe'
 Invoke-MediaLifecycle -Exe $exe
 Invoke-MediaLifecycle -Exe $exe -Terminate
 
+# Reuse this run's pinned archive. Desktop packaging verifies it again.
+if ($env:GITHUB_ENV) { "DESKTOP_WINTUN_ARCHIVE=$wintun" >> $env:GITHUB_ENV }
+
 # GitHub's pwsh wrapper otherwise propagates the expected sc.exe error 1060.
 exit 0

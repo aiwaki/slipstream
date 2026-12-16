@@ -22,7 +22,11 @@ fn version(name: &str) -> Option<[u32; 3]> {
     parts.next().is_none().then_some(result)
 }
 
-pub(super) fn launch(root: &Path, port: u16) -> io::Result<Child> {
+pub(super) fn launch(
+    root: &Path,
+    port: u16,
+    controller: Option<&crate::lease::Monitor>,
+) -> io::Result<Child> {
     // The Wintun owner runs separately. Never let it start a per-user app
     // with an administrator token.
     if unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() } != 0 {
@@ -57,13 +61,20 @@ pub(super) fn launch(root: &Path, port: u16) -> io::Result<Child> {
             "Quit Discord from the tray before starting the media check.",
         ));
     }
-    Command::new(exe)
+    let mut command = Command::new(exe);
+    command
         .current_dir(dir)
         .arg(super::proxy_arg(port, super::Scope::DiscordClient))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+        .stderr(Stdio::null());
+    // Directory checks and signature verification can outlast the session.
+    if let Some(monitor) = controller {
+        if !monitor.active()? {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+    }
+    command.spawn()
 }
 
 #[test]

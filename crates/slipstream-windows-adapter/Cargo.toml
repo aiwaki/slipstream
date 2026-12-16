@@ -10,6 +10,12 @@ publish = false
 [features]
 # Local qualification only. No driver or third-party engine in either preview.
 media-engine = ["system-preview", "windows-sys/Win32_System_Pipes"]
+desktop = [
+  "dep:getrandom",
+  "windows-sys/Win32_Graphics_Gdi",
+  "windows-sys/Win32_System_Registry",
+  "windows-sys/Win32_System_Diagnostics_ToolHelp",
+]
 packet-check = ["system-preview", "windows-sys/Win32_System_Pipes"]
 system-preview = [
   "browser-preview",
@@ -30,6 +36,12 @@ browser-preview = [
 ]
 disposable-windows-service-fixture = []
 disposable-windows-packet-fixture = []
+
+[[bin]]
+name = "slipstream-windows-desktop"
+path = "src/bin/desktop/main.rs"
+required-features = ["desktop"]
+bench = false
 
 [[bin]]
 name = "slipstream-windows-service"

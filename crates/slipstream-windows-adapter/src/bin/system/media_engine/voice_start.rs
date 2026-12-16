@@ -12,6 +12,8 @@ const WAIT: Duration = Duration::from_millis(125);
 const BURST: u32 = 3;
 const PERIOD: Duration = Duration::from_secs(5);
 const HISTORY: usize = 3;
+// Includes every possible admission in one five-minute trial.
+const TRACKED_PAIRS: usize = 183;
 const PRELUDE: usize = 6;
 
 #[derive(Clone, Copy)]
@@ -48,17 +50,17 @@ pub(crate) struct Counts {
     pub(crate) decisions: [Decision; HISTORY],
     pub(crate) expired_single: u32,
     pub(crate) limited_sockets: u32,
-    pub(crate) checked: u16,
-    pub(crate) admitted: u16,
-    pub(crate) prepared: u16,
+    pub(crate) checked: usize,
+    pub(crate) admitted: usize,
+    pub(crate) prepared: usize,
     pub(crate) expired: u32,
-    pub(crate) sent: u16,
-    pub(crate) failed: u16,
+    pub(crate) sent: usize,
+    pub(crate) failed: usize,
 }
 
 impl Counts {
     fn slot(&self) -> usize {
-        usize::from(self.checked).min(HISTORY) - 1
+        self.checked.min(HISTORY) - 1
     }
 }
 
@@ -66,10 +68,11 @@ impl Counts {
 struct Admission {
     last_charge: Option<Instant>,
     debt: Duration,
-    // At most 183 checks including both endpoints of a five-minute trial.
-    // Keep admitted bindings across refills
-    // so even a nonconsecutive A -> B -> A cannot repeat preparation.
-    used: Vec<Window>,
+    // Keep admitted bindings across refills. For longer desktop sessions
+    // reject either bind at or before the latest evicted creation time,
+    // even if the Windows wall clock moves backwards.
+    used: std::collections::VecDeque<Window>,
+    retired_through: u64,
 }
 
 impl Admission {
@@ -92,10 +95,22 @@ impl Admission {
     }
 
     fn admit(&mut self, window: Window, clock: u64) -> bool {
-        if !window.can_start(clock) || self.used.iter().any(|w| w.shares_binding(window)) {
+        let (first, _) = window.creation_range();
+        if !window.can_start(clock)
+            || first <= self.retired_through
+            || self.used.iter().any(|w| w.shares_binding(window))
+        {
             return false;
         }
-        self.used.push(window);
+        if self.used.len() == TRACKED_PAIRS {
+            let (_, last) = self.used[0].creation_range();
+            if first <= last {
+                return false;
+            }
+            self.retired_through = self.retired_through.max(last);
+            self.used.pop_front();
+        }
+        self.used.push_back(window);
         true
     }
 }
@@ -208,7 +223,7 @@ impl Gate {
         // Charge before attribution, including failed checks. One shared
         // monotonic bucket per launch, independent of destination or port.
         self.budget.charge(now);
-        if usize::from(self.counts.checked) >= HISTORY {
+        if self.counts.checked >= HISTORY {
             self.counts.decisions.rotate_left(1);
         }
         self.counts.checked += 1;
@@ -489,6 +504,41 @@ mod tests {
     }
 
     #[test]
+    fn desktop_history_is_bounded_and_clock_rollback_cannot_replay_an_evicted_binding() {
+        use super::super::voice::window::fixture;
+        let mut budget = Admission::default();
+        // A backwards adjustment can make the second eviction older than
+        // the first. Forgetting the first timestamp could admit it again.
+        assert!(budget.admit(fixture([40001, 40002], 150), 160));
+        assert!(budget.admit(fixture([40003, 40004], 120), 130));
+        for i in 2..TRACKED_PAIRS + 2 {
+            let created = 200 + i as u64;
+            assert!(budget.admit(fixture([40001, 40002], created), created));
+        }
+        assert_eq!(budget.used.len(), TRACKED_PAIRS);
+        assert_eq!(budget.retired_through, 150);
+        assert!(!budget.admit(fixture([40001, 40006], 150), 151));
+        assert!(!budget.admit(fixture([40007, 40004], 120), 121));
+        for i in 0..(TRACKED_PAIRS * 4) as u64 {
+            let created = 1000 + i;
+            assert!(budget.admit(fixture([40001, 40002], created), created));
+        }
+        assert_eq!(budget.used.len(), TRACKED_PAIRS);
+        assert!(!budget.admit(fixture([40001, 40009], 1200), 1201));
+    }
+
+    #[test]
+    fn desktop_check_count_outgrows_the_old_trial_counter() {
+        let now = Instant::now();
+        let mut gate = Gate::fixture([47001, 47002]);
+        gate.counts.checked = usize::from(u16::MAX);
+        pair(&mut gate, now);
+        assert!(gate.poll(now).is_some());
+        assert_eq!(gate.counts.checked, 65536);
+        assert_eq!(gate.counts.slot(), HISTORY - 1);
+    }
+
+    #[test]
     fn refill_preserves_fractional_credit_and_caps_idle_bursts() {
         let start = Instant::now();
         let mut budget = Admission::default();
@@ -498,7 +548,7 @@ mod tests {
             while !budget.limited(t) {
                 budget.charge(t);
                 checked += 1;
-                assert!(checked <= 183);
+                assert!(checked <= TRACKED_PAIRS as u64);
             }
             assert_eq!(checked, 3 + ms * 3 / 5000);
         }

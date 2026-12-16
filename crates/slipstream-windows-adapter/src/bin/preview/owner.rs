@@ -4,18 +4,14 @@ use std::mem::{offset_of, size_of};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
-use windows_sys::Win32::Foundation::{
-    GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_FILES, ERROR_SUCCESS, FILETIME,
-    INVALID_HANDLE_VALUE,
-};
+use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FILETIME};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, MIB_TCP_STATE_ESTAB,
     MIB_TCP_STATE_LISTEN, TCP_TABLE_OWNER_PID_CONNECTIONS, TCP_TABLE_OWNER_PID_LISTENER,
 };
 use windows_sys::Win32::Networking::WinSock::AF_INET;
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
-};
+#[cfg(all(test, feature = "media-engine", target_arch = "x86_64"))]
+use windows_sys::Win32::System::Diagnostics::ToolHelp::PROCESSENTRY32W;
 use windows_sys::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -128,18 +124,14 @@ fn match_listener(rows: &[MIB_TCPROW_OWNER_PID], port: u16) -> Option<u32> {
         .then_some(row.dwOwningPid)
 }
 
+#[path = "processes.rs"]
+mod processes;
 #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-pub(crate) fn named(entry: &PROCESSENTRY32W, expected: &str) -> bool {
-    let name = &entry.szExeFile;
-    name.get(expected.len()) == Some(&0)
-        && name
-            .iter()
-            .zip(expected.bytes())
-            .all(|(&wide, byte)| u8::try_from(wide).is_ok_and(|c| c.eq_ignore_ascii_case(&byte)))
-}
+pub(crate) use processes::named;
+pub(crate) use processes::parents;
 
 #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-pub(super) fn discord_stopped() -> std::io::Result<bool> {
+pub(crate) fn discord_stopped() -> std::io::Result<bool> {
     let mut stopped = true;
     parents(|entry| {
         if named(entry, "Discord.exe") {
@@ -148,36 +140,6 @@ pub(super) fn discord_stopped() -> std::io::Result<bool> {
     })
     .ok_or_else(|| std::io::Error::other("Could not check running processes for Discord."))?;
     Ok(stopped)
-}
-
-pub(super) fn parents(mut visit: impl FnMut(&PROCESSENTRY32W)) -> Option<HashMap<u32, u32>> {
-    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    if raw == INVALID_HANDLE_VALUE || raw.is_null() {
-        return None;
-    }
-    // Own and close the snapshot even on an incomplete enumeration.
-    let snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
-    let mut entry = PROCESSENTRY32W {
-        dwSize: size_of::<PROCESSENTRY32W>() as u32,
-        ..Default::default()
-    };
-    if unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) } == 0 {
-        return None;
-    }
-    let mut map = HashMap::new();
-    loop {
-        visit(&entry);
-        if map.len() >= 16_384
-            || map
-                .insert(entry.th32ProcessID, entry.th32ParentProcessID)
-                .is_some()
-        {
-            return None;
-        }
-        if unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } == 0 {
-            return (unsafe { GetLastError() } == ERROR_NO_MORE_FILES).then_some(map);
-        }
-    }
 }
 
 // A parent PID can outlive its process and be reassigned. Reject a broken

@@ -1,5 +1,33 @@
 # Decisions
 
+<a id="windows-desktop-session"></a>
+### 2026-12-16 — Own one Discord session from the private x64 tray
+
+Keep the 300 s voice trials unchanged. Add a separate, opt-in desktop
+session for the private Windows installer. Installation and login only
+provide a tray entry. Starting a session requires the user's command.
+The tray checks the adjacent binaries against SHA-256 values embedded at
+build time, holds the files and requests Windows elevation only for the
+system helper. Wait up to 60 s for its readiness before launching the
+regular-user proxy and signed Discord child. Preserve the 90 s limit
+to observe the paired client. A connected client has no wall-clock limit.
+
+The [controller](../crates/slipstream-windows-adapter/src/bin/desktop/control.rs)
+creates a fresh stop event for every run. Each helper holds that event
+and a handle to the original controller. Both stop on cancellation or
+controller death. Session lifetime and UI indicators confer no permission
+to use an endpoint. Only the verified Discord pair can enable the existing
+voice logic. Bound the used-pair history at 183 pairs and retain a creation
+time cutoff so eviction cannot readmit an old binding. No extra driver,
+Geph, changes to external DNS, new destinations or retry strategies.
+
+The controller waits for both helpers on ordinary stop. Never terminate
+Discord or alter its saved settings. Its launch-specific proxy disappears
+on stop, so restart Discord before using it independently. The installer
+owns a separate per-user directory and refuses to replace a busy copy.
+Only explicitly requested tray startup writes the matching HKCU Run value.
+The public browser installer still excludes the private desktop components.
+
 ### 2026-12-16 — Handle incomplete Gateway replies in the private voice trial
 
 In [230](ROUTING_RESEARCH.md#x64-gateway-230), reuse two response rules

@@ -108,12 +108,17 @@ impl Window {
                 .all(|r| r.created.saturating_sub(launch) >= LOGIN)
     }
 
-    fn elapsed(self, now: u64) -> Option<u64> {
+    pub(in crate::media_engine) fn creation_range(self) -> (u64, u64) {
         let [a, b] = self.0;
-        if now < a.created.max(b.created) {
+        (a.created.min(b.created), a.created.max(b.created))
+    }
+
+    fn elapsed(self, now: u64) -> Option<u64> {
+        let (first, last) = self.creation_range();
+        if now < last {
             return None;
         }
-        Some((now - a.created.min(b.created)) / TICKS_PER_MS)
+        Some((now - first) / TICKS_PER_MS)
     }
 
     pub(in crate::media_engine) fn can_start(self, now: u64) -> bool {

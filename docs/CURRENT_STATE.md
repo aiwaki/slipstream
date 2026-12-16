@@ -2,6 +2,16 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+**231, private Desktop x64.** [Installer and paired session](DECISIONS.md#windows-desktop-session).
+Built the native tray and per-user setup locally. On the physical PC the
+seven native tests, read-only package check and missing-helper rejection
+passed over SSH. No interactive tray or routing change in that check.
+Local receipts in `engine-native/continuity/desktop231` include
+`native-tray.log`, `package.log` and `packaging-test.log`. Next verify the
+hosted installation cycle, then the actual installed tray in the user's
+session, UAC, startup, operation beyond 300 s and cleanup. The SSH
+profile differs from the interactive profile. No public release.
+
 [Discord screen share on the physical PC](ROUTING_RESEARCH.md#x64-share-dec16)
 reached RTC_CONNECTED for about 20 s between the measured 229 and 230
 runs. Build attribution, outgoing frames and viewer playback remain open.
@@ -20,8 +30,9 @@ No voice attempt in this run. No public release.
 The [Windows workflow](../.github/workflows/windows-media-engine.yml)
 now includes both missed 230 tests and watches the voice launcher template.
 Local test selection rose from 41 to 43 with no removals. Both added tests,
-the launcher packaging check and actionlint passed. Hosted CI is pending
-the branch push. Next verify cold starts, then two-way audio, recovery
+the launcher packaging check and actionlint passed. [Hosted CI passed
+for 4298e2dcd](https://github.com/aiwaki/slipstream/actions/runs/49861349120).
+Next verify cold starts, then two-way audio, recovery
 after silence and remote playback when a second participant is available.
 
 [229, private Windows x64 voice trial](ROUTING_RESEARCH.md#x64-voice-229).

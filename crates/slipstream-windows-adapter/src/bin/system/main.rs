@@ -15,6 +15,9 @@ mod driver;
     any(feature = "packet-check", all(feature = "media-engine", not(test)))
 ))]
 mod driver_stage;
+#[cfg(all(feature = "media-engine", target_arch = "x86_64", any(windows, test)))]
+#[path = "../desktop/lease.rs"]
+mod lease;
 #[cfg(any(windows, test))]
 mod media_check;
 #[cfg(all(
@@ -164,6 +167,8 @@ enum Mode {
         any(test, all(windows, target_arch = "x86_64"))
     ))]
     TrialDiscordVoiceStart,
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    DesktopDiscordSystem(lease::Key),
     Trial,
     Start,
 }
@@ -202,6 +207,19 @@ pub(crate) enum OriginTrial {
     any(test, all(windows, target_arch = "x86_64"))
 ))]
 impl Mode {
+    #[cfg(target_arch = "x86_64")]
+    fn desktop_key(&self) -> Option<lease::Key> {
+        match self {
+            Self::DesktopDiscordSystem(key) => Some(*key),
+            _ => None,
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn voice_start(&self) -> bool {
+        *self == Self::TrialDiscordVoiceStart || self.desktop_key().is_some()
+    }
+
     pub(crate) fn discord_session(&self) -> bool {
         matches!(self, Self::TrialDiscordSession(_))
     }
@@ -376,6 +394,13 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
             any(test, all(windows, target_arch = "x86_64"))
         ))]
         Some(Some("--trial-discord-voice-start")) => Mode::TrialDiscordVoiceStart,
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        Some(Some("--desktop-discord-system")) => Mode::DesktopDiscordSystem(
+            args.next()
+                .as_deref()
+                .and_then(lease::Key::parse)
+                .ok_or_else(usage)?,
+        ),
         Some(Some("--start")) => Mode::Start,
         _ => return Err(usage()),
     };
@@ -425,6 +450,42 @@ fn preflight_distinguishes_native_x64_from_emulation() {
     assert!(emulated.contains("Emulated x64 on Windows ARM64"));
     assert!(!emulated.contains("Preflight passed"));
     assert!(!preflight_label(false, "aarch64").contains("Preflight passed"));
+}
+
+#[cfg(test)]
+#[test]
+fn desktop_discord_requires_a_single_controller_lease_and_no_other_options() {
+    let parse = |s: &str| options(s.split_whitespace().map(Into::into));
+    let launch = "--desktop-discord-system 1234-0123456789abcdef0123456789abcdef";
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    {
+        let desktop = parse(launch).unwrap();
+        assert!(desktop.geph.is_none());
+        assert!(desktop.mode.desktop_key().is_some());
+        assert!(desktop.mode.voice_start());
+        assert!(desktop.mode.system_trial_seconds().is_none());
+        assert!(!desktop.mode.discord_session());
+        assert!(desktop.mode.desktop_sites().is_none());
+        assert!(Mode::TrialDiscordVoiceStart.voice_start());
+        assert!(Mode::TrialDiscordVoiceStart.desktop_key().is_none());
+        assert!(!Mode::Start.voice_start());
+        assert!(!Mode::TrialSystemVoice.voice_start());
+    }
+    #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
+    assert!(parse(launch).is_err());
+    assert!(parse("--desktop-discord-system").is_err());
+    assert!(parse("--desktop-discord-system 1234").is_err());
+    assert!(parse("--desktop-discord-system --start").is_err());
+    for extra in [
+        "--start",
+        "--trial 90",
+        "--trial-discord-voice-start",
+        "--geph-exe C:\\test.exe --geph-socks-port 8080",
+        launch,
+    ] {
+        assert!(parse(&format!("{launch} {extra}")).is_err());
+        assert!(parse(&format!("{extra} {launch}")).is_err());
+    }
 }
 
 #[cfg(test)]

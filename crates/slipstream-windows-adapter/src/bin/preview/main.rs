@@ -11,6 +11,9 @@ mod connect;
 mod dns_tcp;
 #[cfg(any(windows, test))]
 mod geph;
+#[cfg(all(feature = "media-engine", target_arch = "x86_64", any(windows, test)))]
+#[path = "../desktop/lease.rs"]
+mod lease;
 #[cfg(windows)]
 mod managed;
 #[cfg(windows)]
@@ -64,6 +67,8 @@ impl Pages {
 struct Options {
     pages: Pages,
     geph: Option<(u16, std::path::PathBuf, Option<std::path::PathBuf>)>,
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    desktop: Option<lease::Key>,
 }
 
 #[cfg(any(windows, test))]
@@ -78,6 +83,26 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
         )
     };
     while let Some(key) = args.next() {
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        if key == "--desktop-discord-client" {
+            let lease = args.next().and_then(|value| lease::Key::parse(&value));
+            if pages != Pages::Dashboard
+                || port.is_some()
+                || path.is_some()
+                || config.is_some()
+                || lease.is_none()
+                || args.next().is_some()
+            {
+                return Err(std::io::Error::other(
+                    "SLIPSTREAM_DESKTOP_CLIENT_V1 requires one session",
+                ));
+            }
+            return Ok(Options {
+                pages: Pages::DiscordClient,
+                geph: None,
+                desktop: lease,
+            });
+        }
         if let Some(private) = Pages::private_mode(&key) {
             if pages != Pages::Dashboard
                 || port.is_some()
@@ -90,6 +115,8 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
             return Ok(Options {
                 pages: private,
                 geph: None,
+                #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+                desktop: None,
             });
         }
         match key.to_str() {
@@ -118,7 +145,12 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
         }
         _ => return Err(usage()),
     };
-    Ok(Options { pages, geph })
+    Ok(Options {
+        pages,
+        geph,
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        desktop: None,
+    })
 }
 
 #[cfg(test)]
@@ -139,6 +171,40 @@ fn opt_in_requires_both_geph_options() {
     ] {
         assert!(parse(bad).is_err());
     }
+}
+
+#[test]
+fn desktop_discord_client_requires_exact_lease_without_extra_options() {
+    let parse = |s: &str| options(s.split_whitespace().map(Into::into));
+    let cmd = "--desktop-discord-client 1234-0123456789abcdef0123456789abcdef";
+    for bad in [
+        "--desktop-discord-client",
+        "--desktop-discord-client 1234",
+        "--desktop-discord-client --discord-client",
+    ] {
+        assert!(parse(bad).is_err());
+    }
+    for other in [
+        "--discord-client",
+        "--sites",
+        "--media",
+        "--geph-socks-port 8080",
+        "--geph-exe foo",
+        "--check-discord-gallery",
+        cmd,
+    ] {
+        assert!(parse(&format!("{cmd} {other}")).is_err());
+        assert!(parse(&format!("{other} {cmd}")).is_err());
+    }
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    {
+        let opts = parse(cmd).unwrap();
+        assert_eq!(opts.pages, Pages::DiscordClient);
+        assert!(opts.desktop.is_some() && opts.geph.is_none());
+        assert!(parse("--discord-client").unwrap().desktop.is_none());
+    }
+    #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
+    assert!(parse(cmd).is_err());
 }
 
 #[test]
@@ -221,7 +287,15 @@ async fn run(options: Options) -> std::io::Result<()> {
         task::JoinSet,
         time::{interval, timeout},
     };
-    let Options { pages, geph } = options;
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let desktop = options.desktop.map(lease::Monitor::open).transpose()?;
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    if let Some(monitor) = &desktop {
+        if !monitor.active()? {
+            return Ok(());
+        }
+    }
+    let Options { pages, geph, .. } = options;
     let (geph, _managed) = match geph {
         Some((port, exe, Some(cfg))) => {
             let (client, child) = managed::start(&exe, &cfg, port)?;
@@ -240,7 +314,17 @@ async fn run(options: Options) -> std::io::Result<()> {
         _ => relay::Session::new(local, &token, geph),
     });
     let mut gallery_job = pages.is_gallery().then(managed::job).transpose()?;
-    let mut browser = browser::launch(local.port(), &token, pages)?;
+    let mut browser = match browser::launch(
+        local.port(),
+        &token,
+        pages,
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        desktop.as_ref(),
+    ) {
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        Err(e) if e.kind() == io::ErrorKind::Interrupted && desktop.is_some() => return Ok(()),
+        result => result?,
+    };
     let pid = browser.child.id();
     // Drain the pipe while the owned browser runs. No DOM or child logs
     // leave this process. A normal interactive window has no deadline.
@@ -267,6 +351,16 @@ async fn run(options: Options) -> std::io::Result<()> {
     loop {
         tokio::select! {
             _ = check.tick() => {
+                #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+                if let Some(monitor) = &desktop {
+                    if !monitor.active()? {
+                        // Release only this session's listener and relays.
+                        // The running Discord client belongs to the user.
+                        drop(listener);
+                        tasks.shutdown().await;
+                        return Ok(());
+                    }
+                }
                 let status = match browser.child.try_wait()? {
                     Some(exit) => exit.success(),
                     None if deadline.is_some_and(|t| tokio::time::Instant::now() >= t) => {
@@ -341,7 +435,11 @@ fn main() {
             result
         });
     if let Err(error) = result {
-        if check {
+        if check
+            || std::env::args_os()
+                .nth(1)
+                .is_some_and(|s| s == "--desktop-discord-client")
+        {
             // A machine-readable check must never wait for a modal dialog.
             std::process::exit(1);
         }
