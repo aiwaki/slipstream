@@ -2,15 +2,17 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 17
 
-**235, paired desktop check.** The previous Edge check used only the CDN.
+**235, paired desktop check.** [Windows PowerShell and PowerShell 7](https://github.com/aiwaki/slipstream/actions/runs/49879719855)
+passed the offline diagnostics at `312326a43`. The previous Edge check used only the CDN.
 On the physical PC, Edge decoded both local copies of the public sticker
 and rejected a copy cut to 24,474 bytes while the other still passed.
 This exercised the browser and the verdict without network requests for
 the fixtures. See `engine-native/continuity/desktop235/qualification/`
-(`offline-pc.log`, `edge-verdict.log`, `ps-tests.log`). The installer is
-unchanged. At 00:03 the interactive install was still pending. A separate
-Geph client was observed earlier (`baseline-owner.log`). Its route is
-unknown. Leave it untouched and recheck isolation before live tests.
+(`offline-pc.log`, `edge-verdict.log`, `ps-tests.log`, `hosted.log`).
+At 00:05 the installer still matched. Neither setup nor the app was running.
+The app was absent from the interactive profile. A Geph client was
+running (`desktop-state.log`). Its route is unknown. Leave it
+untouched and recheck isolation before live tests.
 
 **235, private Desktop x64.** [Windows CI](https://github.com/aiwaki/slipstream/actions/runs/49876273256)
 passed at `8f44c686b`. The hosted runner built its own installer and
@@ -34,15 +36,15 @@ See `engine-native/continuity/desktop235/native-tray.log`.
 and the separate optional `Slipstream-Geph-Windows-x64.zip`. Both copies
 matched the local files (`desktop235/stage.log`, `stage-geph.log`).
 Routes, DNS, adapter count and the SSH user's proxy matched the previous
-baseline (`desktop235/after.log`). At 23:53 local time the desktop app
-was not installed (`desktop235/status.log`). The SSH and desktop users
-have different profiles.
+baseline (`desktop235/after.log`). The SSH and desktop users have
+different profiles.
 
 Next verify interactive setup, the Discord tray action and Windows approval.
 Run [existing-session checks](TROUBLESHOOTING.md#private-windows-x64-desktop)
 with `-DiscordPair` for both media hosts, Edge decoding, public sites,
-operation beyond 300 s and cleanup. Keep execution policy intact. Two-way audio and viewer
-playback are deferred until a second participant is available.
+operation beyond 300 s and cleanup. Keep execution policy intact.
+Two-way audio and viewer playback are deferred until a second participant
+is available.
 Separately verify [Geph setup](TROUBLESHOOTING.md#windows-desktop-geph-setup)
 and a reviewed page with a real account.
 
