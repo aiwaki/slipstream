@@ -2,14 +2,27 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[182, delivered kit on physical x64](ROUTING_RESEARCH.md#x64-desktop-182).
-No gallery clients. Discord READY at 12:25:56. Real UI showed icons,
-avatars and the mandatory terms update again. No consent or chat action.
-CDN 51,888 bytes, Mirror 0. Two unclassified outer ECH resets. Exit 1.
-Original routes verified. First post-exit snapshot still saw the down
-link. No conflict at 12:29:51. All 13 hashes and network settings
-matched. Wait for the user's decision on the notice before the next
-desktop trial. Do not retry on the same screen.
+[187–192, Discord on physical x64](ROUTING_RESEARCH.md#x64-desktop-189).
+Standard launch missed Scream and pack icons. Two private client launches
+showed them, an attachment and moving stickers. Reopened the channel,
+then watched all 12 Hammy Ham placeholders fill. No zapret or Geph path.
+Neither session met the two-host traffic and relay checks. The down
+adapter persisted at 150 s even in the closed-client control (0 packets).
+Fresh checks clear. Routes and settings matched. EndSession experiment
+reverted. No installer change.
+
+192 after launcher diagnostics: 22 focused Windows tests and 9 packaging
+tests passed. Both fresh Edge profiles decoded their galleries. The
+owner saw 70 TCP connections, including 28 empty ones, against 42 local
+handoffs. Strict comparison failed. Adapter removed, routes verified.
+Keep that failure and identify the extra opens before promotion.
+
+[183–186, physical x64](ROUTING_RESEARCH.md#x64-desktop-185).
+After [182](ROUTING_RESEARCH.md#x64-desktop-182) the user accepted
+the notice. Installed Discord reached READY on the first cold start.
+Channel image visible after teardown, cache status unknown. Sticker
+motion unverified. Mirror 1,425,158 bytes, CDN 0. Down link at 150 s,
+fresh check clean. Seven diagnostic tests passed on the PC.
 
 [180–181, private kit](ROUTING_RESEARCH.md#x64-desktop-180).
 Physical x64 `Downloads\Slipstream-Discord\Discord-90s.cmd` uses
@@ -29,9 +42,9 @@ without routes or address. Exit 1. Fresh post-exit check clean.
 passed. [Ordinary Edge on 174](ROUTING_RESEARCH.md#x64-desktop-174)
 passed Mirror 13/13, CDN 0/16. Do not retry unchanged sessions.
 
-Next verify first and repeat in-chat image and sticker rendering once
-the user has addressed the legal notice seen in 172 and 182. Then verify calls
-and streams. The two-flow UDP test in 177 covers simulated timing only.
+The desktop result uses an opt-in launcher. Regular launch, reliable
+teardown, voice and streams remain open. The two-flow UDP test covers
+simulated timing.
 
 [161–163, updater](ROUTING_RESEARCH.md#x64-updater-163).
 Private x64 trial only. The desktop started after four failed manifest

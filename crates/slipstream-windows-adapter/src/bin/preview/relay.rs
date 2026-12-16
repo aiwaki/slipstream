@@ -101,6 +101,8 @@ struct Stats {
     local: u64,
     #[serde(skip)]
     system_media: u64,
+    #[serde(skip)]
+    media_hosts: [bool; 2],
     switches: u64,
     #[serde(skip)]
     media_revocations: u64,
@@ -312,6 +314,7 @@ pub(super) struct Session {
     origin: String,
     prefix: String,
     tables: RoutingPolicyTables,
+    media_only: bool,
     stats: Mutex<Stats>,
     // Only the single public sticker check owns this slot.
     #[cfg(all(windows, feature = "system-preview"))]
@@ -402,6 +405,7 @@ impl Session {
             .lock()
             .map_err(|_| std::io::Error::other("No gallery counters"))?;
         let (system, local, geph) = (stats.system_media, stats.local, stats.geph);
+        let decoded = decoded && (!self.media_only || stats.media_hosts == [true, true]);
         drop(stats);
         writeln!(output, "paired_gallery={decoded} system_media={system} local={local} geph={geph} exit_ok={exited}")?;
         if decoded && exited && system >= 2 && system == local && geph == 0 {
@@ -507,11 +511,19 @@ impl Session {
         self.media_trace.as_ref()?.get()?.read_error
     }
 
+    pub(super) fn media_only(local: SocketAddr, token: &str) -> Self {
+        Self {
+            media_only: true,
+            ..Self::new(local, token, None)
+        }
+    }
+
     pub(super) fn new(local: SocketAddr, token: &str, geph: Option<Geph>) -> Self {
         Self {
             origin: local.to_string(),
             prefix: format!("/{token}/"),
             tables: bundled_policy_v1(),
+            media_only: false,
             stats: Mutex::new(Stats {
                 geph_enabled: geph.is_some(),
                 ..Stats::default()
@@ -620,6 +632,9 @@ impl Session {
     }
 
     fn rejection(&self, policy: &RoutePolicyResult) -> Option<&'static str> {
+        if self.media_only && !discord_asset(policy) {
+            return Some("policy");
+        }
         let protected = policy.service_group.is_protected_local_bypass();
         match (policy.route_class, policy.strategy_set) {
             (RouteClass::GeoExit, StrategySet::Geph) if !protected => {
@@ -992,6 +1007,13 @@ impl Session {
             } else if local {
                 stats.local += 1;
                 stats.system_media += u64::from(system);
+                if system && self.media_only {
+                    match policy.host.as_str() {
+                        "cdn.discordapp.com" => stats.media_hosts[0] = true,
+                        "media.discordapp.net" => stats.media_hosts[1] = true,
+                        _ => {}
+                    }
+                }
             }
         }
         let started = handoff.unwrap_or_else(Instant::now);

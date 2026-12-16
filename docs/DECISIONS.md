@@ -1,5 +1,33 @@
 # Decisions
 
+<a id="windows-discord-media-client"></a>
+### 2026-12-16 — Give the private Discord client its own two-host rule
+
+[Installed Discord on x64](ROUTING_RESEARCH.md#x64-desktop-189)
+could reach READY with missing stickers. A system route can select a peer
+without revealing which host on that peer the client requested. Never
+infer a hidden name from an address or assign an unmatched failure to
+a particular image.
+
+Keep the private `--discord-client` launch separate from the elevated
+[desktop session](#windows-desktop-174). Require a regular user, a
+closed stable client and a verified Discord publisher on the latest
+numeric installation under the user's local Discord directory. Do not
+take an executable path or forward extra arguments. Do not change
+shortcuts, profiles or Windows settings.
+
+Supply a process-local rule for HTTPS on `cdn.discordapp.com` and
+`media.discordapp.net`. Accept only these two CONNECT authorities on
+443 from the launched process tree. Use the existing local transport,
+including system handoff when present. No Geph path. All other origins
+use DIRECT in this rule and retain their existing system routes.
+
+The system trial still ends at 90 s. The separate user relay lives
+until the client exits, including time in the tray. Never terminate
+an interactive client to finish a test. Keep the two-host traffic
+threshold, origin checks, relay errors, cleanup and in-app observations
+separate. A scoped Edge check must record a system handoff for each host.
+
 <a id="windows-desktop-174"></a>
 ### 2026-12-16 — Check Discord login and gateway delivery separately on x64
 

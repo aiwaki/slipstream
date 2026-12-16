@@ -206,7 +206,26 @@ later loss. An absent line means there is no matching observation.
 The client was still sending or able to send at sample time. A later
 FIN can leave the last observation in a report with `client_done=true`.
 
-For a desktop-only check, prepare the private x64 directory with
+If the desktop reaches READY but stickers or pack icons are missing,
+use the [opt-in client](DECISIONS.md#windows-discord-media-client).
+Prepare the private x64 kit with `--discord-desktop-launcher --discord-client`,
+`--preview-exe` and its independent `--preview-sha256`. Quit Discord
+from the tray. Run `Discord-90s.cmd` as administrator. At the start
+prompt open `Open-Discord.cmd` from Explorer as the regular user.
+Only that launch receives the two-host rule. Keep both windows open.
+Check a channel attachment, reopen the channel and switch to a new pack.
+Look for progress from placeholders to rendered and moving stickers.
+At the end quit Discord from the tray, wait for cleanup and reopen it
+normally. Closing the window alone can leave Discord and its relay alive.
+
+A small reply from one origin, even with megabytes from the other, can
+fail the per-host check (471,047 bytes each). A clean later idle check
+does not change an earlier failure. To isolate rendering with public
+assets, use `-ScopedGallery` with `-BothSites -PreviewGallery -RepeatPreview`
+and `-ExpectedPreviewSha256` outside a Discord session. Record both hosts'
+system handoffs separately from the real client's results.
+
+For the original session check, prepare the private x64 directory with
 `--discord-launcher`. Quit Discord from the tray and close other trials
 before starting `Discord-90s.cmd` as administrator. Wait for the system
 process to print `Open Discord now`. Start Discord and open a channel with

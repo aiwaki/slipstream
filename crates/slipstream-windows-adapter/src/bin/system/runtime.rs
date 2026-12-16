@@ -1054,8 +1054,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     if opts.mode == Mode::CheckDiscordIdle {
         let _instance = Tun::exclusive_check()?;
-        Tun::check_session_idle()?;
-        crate::driver::absent()?;
+        Tun::check_session_idle(crate::driver::absent)?;
         return writeln!(
             io::stdout(),
             "Snapshot: no preview link, trial IPv4 address or active WinDivert conflict detected."

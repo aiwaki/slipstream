@@ -40,7 +40,7 @@ exit /b %result%
 """.replace("\n", "\r\n").encode("ascii")
 
 
-def discord_desktop_session_launcher(client: bytes) -> bytes:
+def discord_desktop_session_launcher(client: bytes, *, discord_client: bool = False) -> bytes:
     # Require the new mode's retained diagnostic as well as the shared
     # session prompts. The CLI literal itself can be optimized away.
     if not all(tag in client for tag in (b"Open Discord now.", b"Discord session fresh proofs",
@@ -48,12 +48,16 @@ def discord_desktop_session_launcher(client: bytes) -> bytes:
                                           b"Discord origin handoff bytes login ",
                                           b"Snapshot: no preview link,")):
         raise ValueError("Expected the private Discord desktop session build")
+    prompt = ("echo At the prompt, open Open-Discord.cmd as a regular user in Explorer.\n"
+              if discord_client else "")
+    finish = ("echo Quit Discord from the tray to stop the media relay. Then start Discord normally.\n"
+              if discord_client else "")
     return f"""@echo off
 setlocal EnableExtensions DisableDelayedExpansion
 set "errorlevel="
 echo Slipstream - temporary Discord desktop check, 90 seconds. Run as administrator.
 echo Keep Discord closed until the start prompt. Wait for cleanup before closing this window.
-"%~dp0{CLIENT}" --trial-discord-desktop
+{prompt}"%~dp0{CLIENT}" --trial-discord-desktop
 set "result=%errorlevel%"
 echo.
 echo System check exit code: %result%
@@ -62,9 +66,27 @@ echo Checking current adapter state. The original check still failed.
 "%~dp0{CLIENT}" --check-discord-idle
 if not "%errorlevel%"=="0" echo Could not confirm idle state. Do not start a second copy.
 :finished
-echo Network counters cannot confirm what appeared in your chat.
+{finish}echo Network counters cannot confirm what appeared in your chat.
 pause
 exit /b %result%
+""".replace("\n", "\r\n").encode("ascii")
+
+
+def discord_client_launcher(preview: bytes) -> bytes:
+    # Check the same pinned GUI image that will be written to the bundle.
+    # A gallery-only build cannot launch Discord or reject an elevated launch.
+    if not all(tag in preview for tag in (
+        b"--discord-client",
+        b"Open the Discord launcher as a regular user.",
+        b"Quit Discord from the tray before starting the media check.",
+    )):
+        raise ValueError("Expected Browser Preview with Discord client support")
+    # Run separately from the elevated system check. Do not forward arguments.
+    return f"""@echo off
+setlocal EnableExtensions DisableDelayedExpansion
+echo Keep this window open. Quit Discord from the tray to stop the media relay.
+start "" /wait "%~dp0{CLIENTS[0]}" --discord-client
+exit /b %errorlevel%
 """.replace("\n", "\r\n").encode("ascii")
 
 
@@ -100,9 +122,12 @@ def gallery_client(path: Path, expected: str) -> bytes:
 
 def prepare(exe: Path, wintun: Path, windivert: Path, out: Path,
             preview_exe: Path | None = None, preview_sha256: str | None = None,
-            *, discord_launcher: bool = False, discord_desktop_launcher: bool = False) -> None:
+            *, discord_launcher: bool = False, discord_desktop_launcher: bool = False,
+            discord_client: bool = False) -> None:
     if discord_launcher and discord_desktop_launcher:
         raise ValueError("Choose only one Discord launcher")
+    if discord_client and (not discord_desktop_launcher or preview_exe is None or preview_sha256 is None):
+        raise ValueError("--discord-client requires --discord-desktop-launcher, --preview-exe and --preview-sha256")
     cpu, machine = ARCHES["x64"]
     client = exe.read_bytes()
     if ENGINE_MARKER not in client or exe.name.lower() in ("winws.exe", "winws2.exe"):
@@ -118,9 +143,11 @@ def prepare(exe: Path, wintun: Path, windivert: Path, out: Path,
     if discord_launcher:
         files["Discord-90s.cmd"] = discord_session_launcher(client)
     elif discord_desktop_launcher:
-        files["Discord-90s.cmd"] = discord_desktop_session_launcher(client)
+        files["Discord-90s.cmd"] = discord_desktop_session_launcher(client, discord_client=discord_client)
     if preview_exe is not None and preview_sha256 is not None:
         files[CLIENTS[0]] = gallery_client(preview_exe, preview_sha256)
+        if discord_client:
+            files["Open-Discord.cmd"] = discord_client_launcher(files[CLIENTS[0]])
     files.update(wintun_files(wintun, cpu, machine))
     with ExitStack() as cleanup:
         out.mkdir(mode=0o700)
@@ -149,11 +176,14 @@ def main() -> None:
                           help="Include the interactive 90-second desktop check in a private x64 directory")
     launchers.add_argument("--discord-desktop-launcher", action="store_true",
                           help="Include the new temporary 90-second Discord desktop check in a private x64 directory")
+    parser.add_argument("--discord-client", action="store_true",
+                        help="Include Open-Discord.cmd to run as a regular user once Discord-90s.cmd is ready. "
+                             "Requires --discord-desktop-launcher, --preview-exe and --preview-sha256.")
     args = parser.parse_args()
     try:
         prepare(args.exe, args.wintun, args.windivert, args.out, args.preview_exe, args.preview_sha256,
                 discord_launcher=args.discord_launcher,
-                discord_desktop_launcher=args.discord_desktop_launcher)
+                discord_desktop_launcher=args.discord_desktop_launcher, discord_client=args.discord_client)
     except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
         parser.exit(1, f"Preparation failed: {exc}\n")
 

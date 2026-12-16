@@ -31,6 +31,48 @@ fn gallery_requires_complete_render_and_system_handoff() {
     }
 }
 
+#[test]
+fn scoped_gallery_accepts_only_the_two_media_authorities() {
+    let s = Session::media_only("127.0.0.1:41411".parse().unwrap(), "test");
+    for host in ["cdn.discordapp.com", "media.discordapp.net"] {
+        assert!(matches!(
+            s.route(&format!("{host}:443")),
+            Request::Connect(_)
+        ));
+    }
+    for target in [
+        "discord.com:443",
+        "gateway.discord.gg:443",
+        "example.org:443",
+        "media.discordapp.net.example.org:443",
+        "foo.cdn.discordapp.com:443",
+        "cdn.discordapp.com:80",
+        "127.0.0.1:443",
+        "chatgpt.com:443",
+    ] {
+        assert!(matches!(s.route(target), Request::Reject(_)), "{target}");
+    }
+}
+
+#[test]
+fn scoped_gallery_requires_system_handoffs_for_both_hosts() {
+    let s = Session::media_only("127.0.0.1:41411".parse().unwrap(), "test");
+    for hosts in [[false, false], [true, false], [false, true], [true, true]] {
+        *s.stats.lock().unwrap() = Stats {
+            system_media: 4,
+            local: 4,
+            media_hosts: hosts,
+            ..Stats::default()
+        };
+        let mut output = Vec::new();
+        let valid = s.report_gallery(true, true, &mut output).is_ok();
+        assert_eq!(valid, hosts == [true, true]);
+        assert!(String::from_utf8(output)
+            .unwrap()
+            .starts_with(&format!("paired_gallery={valid} ")));
+    }
+}
+
 fn session() -> Session {
     Session::new("127.0.0.1:41411".parse().unwrap(), "test", None)
 }

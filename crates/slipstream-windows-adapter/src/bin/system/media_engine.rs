@@ -119,6 +119,40 @@ impl DesktopReady {
     }
 }
 
+// Each pair is ordered [login, gateway]. Connections include ordinary
+// sockets, but only handoffs contribute to the reply byte counters.
+pub(super) struct OriginEvidence {
+    pub(super) trial: crate::OriginTrial,
+    pub(super) connections: [u64; 2],
+    pub(super) handoffs: [u64; 2],
+    pub(super) delivered: [u64; 2],
+}
+
+impl OriginEvidence {
+    // Report the first missing observation for each origin independently.
+    fn failures(self) -> [Option<&'static str>; 2] {
+        use crate::OriginTrial;
+        let [login, gateway] = self.connections;
+        let [login_handoffs, gateway_handoffs] = self.handoffs;
+        let [login_bytes, gateway_bytes] = self.delivered;
+        let login_failure = match self.trial {
+            _ if login == 0 => Some("Missing login connection."),
+            OriginTrial::Desktop if login_handoffs == 0 => Some("Missing login handoff."),
+            OriginTrial::Desktop if login_bytes == 0 => Some("No login handoff reply bytes."),
+            _ => None,
+        };
+        let gateway_failure = match self.trial {
+            _ if gateway == 0 => Some("Missing gateway connection."),
+            OriginTrial::Ordinary => None,
+            _ if gateway_handoffs == 0 => Some("Missing gateway handoff."),
+            _ if gateway_handoffs > 1 => Some("Multiple gateway handoffs."),
+            _ if gateway_bytes == 0 => Some("No gateway handoff reply bytes."),
+            _ => None,
+        };
+        [login_failure, gateway_failure]
+    }
+}
+
 // This verdict is produced only after the pump and any session worker
 // have stopped. A transport failure must still fail the trial, but it
 // cannot undo an independently verified shutdown.
@@ -128,11 +162,12 @@ impl DesktopVerdict {
     pub(super) fn from_counts(
         (delivery, enough): (String, bool),
         (tcp, local, discord, geo): (u64, u64, u64, u64),
-        origins_ok: bool,
+        origins: Option<OriginEvidence>,
         errors: u64,
     ) -> Self {
         let report = format!("{delivery}Adaptive desktop TCP {tcp} local {local} Discord {discord} Geph {geo} relay errors {errors}");
-        if !origins_ok
+        let failures = origins.map_or([None; 2], OriginEvidence::failures);
+        if failures != [None; 2]
             || discord == 0
             || local < discord
             || tcp < local
@@ -141,8 +176,9 @@ impl DesktopVerdict {
             || errors != 0
         {
             let mut reasons = String::new();
-            if !origins_ok {
-                reasons.push_str("Missing login or gateway connection. ");
+            for failure in failures.into_iter().flatten() {
+                reasons.push_str(failure);
+                reasons.push(' ');
             }
             if !enough {
                 reasons.push_str("Insufficient media traffic to verify both sites. ");
@@ -1385,11 +1421,88 @@ transfer details
     }
 
     #[test]
+    fn desktop_diagnostics_distinguish_connections_handoffs_and_reply_bytes() {
+        let failure = |connections, handoffs, delivered| {
+            let origins = OriginEvidence {
+                trial: crate::OriginTrial::Desktop,
+                connections,
+                handoffs,
+                delivered,
+            };
+            DesktopVerdict::from_counts((String::new(), true), (6, 6, 6, 0), Some(origins), 0)
+                .check()
+                .unwrap_err()
+                .to_string()
+        };
+        let totals = "Adaptive desktop TCP 6 local 6 Discord 6 Geph 0 relay errors 0";
+        assert_eq!(
+            failure([0, 1], [0, 0], [0, 0]),
+            format!("Missing login connection. Missing gateway handoff. {totals}")
+        );
+        assert_eq!(
+            failure([1, 0], [0, 0], [0, 0]),
+            format!("Missing login handoff. Missing gateway connection. {totals}")
+        );
+        assert_eq!(
+            failure([2, 1], [1, 1], [0, 1]),
+            format!("No login handoff reply bytes. {totals}")
+        );
+        assert_eq!(
+            failure([1, 2], [1, 1], [1, 0]),
+            format!("No gateway handoff reply bytes. {totals}")
+        );
+        assert_eq!(
+            failure([1, 2], [1, 2], [1, 1]),
+            format!("Multiple gateway handoffs. {totals}")
+        );
+    }
+
+    #[test]
+    fn desktop_origin_requirements_match_each_trial() {
+        use crate::OriginTrial::{Desktop, Gateway, Ordinary};
+        let passes = |trial, connections, handoffs, delivered| {
+            let origins = OriginEvidence {
+                trial,
+                connections,
+                handoffs,
+                delivered,
+            };
+            DesktopVerdict::from_counts((String::new(), true), (6, 6, 6, 0), Some(origins), 0)
+                .check()
+                .is_ok()
+        };
+        assert!(passes(Ordinary, [1, 1], [0, 0], [0, 0]));
+        assert!(!passes(Ordinary, [1, 0], [0, 0], [0, 0]));
+        assert!(passes(Gateway, [1, 1], [0, 1], [0, 1]));
+        assert!(!passes(Gateway, [0, 1], [0, 1], [0, 1]));
+        assert!(!passes(Gateway, [1, 1], [0, 0], [0, 0]));
+        assert!(!passes(Gateway, [1, 1], [0, 1], [0, 0]));
+        assert!(!passes(Gateway, [1, 2], [0, 2], [0, 1]));
+        assert!(passes(Desktop, [2, 1], [2, 1], [1, 1]));
+        assert!(
+            DesktopVerdict::from_counts((String::new(), true), (6, 6, 6, 0), None, 0)
+                .check()
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn completed_desktop_keeps_relay_and_delivery_failures_after_shutdown() {
         let complete = (68, 68, 68, 0);
-        let verdict = |counts, origins, enough, errors| {
-            DesktopVerdict::from_counts((String::from("test\n"), enough), counts, origins, errors)
-                .check()
+        let verdict = |counts, connected, enough, errors| {
+            let origins = OriginEvidence {
+                trial: crate::OriginTrial::Ordinary,
+                connections: [u64::from(connected), 1],
+                handoffs: [0; 2],
+                delivered: [0; 2],
+            };
+            DesktopVerdict::from_counts(
+                (String::from("test\n"), enough),
+                counts,
+                Some(origins),
+                errors,
+            )
+            .check()
         };
         assert!(verdict(complete, true, true, 0).is_ok());
         assert_eq!(
@@ -1400,7 +1513,7 @@ transfer details
             let message = verdict(complete, origins, enough, errors)
                 .unwrap_err()
                 .to_string();
-            assert_eq!(message.contains("Missing login or gateway"), !origins);
+            assert_eq!(message.contains("Missing login connection"), !origins);
             assert_eq!(message.contains("Insufficient media traffic"), !enough);
             assert!(message.ends_with(&format!("relay errors {errors}")));
         }

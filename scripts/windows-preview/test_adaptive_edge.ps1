@@ -3,7 +3,8 @@
 param(
     [switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles,
     [switch]$WindowsCurl, [switch]$WindowsGallery, [switch]$PreviewGallery, [string]$ExpectedPreviewSha256,
-    [switch]$RepeatPreview, [switch]$DiscordApplication, [switch]$DiscordSession, [switch]$SessionEdge, [switch]$DiscordDesktop
+    [switch]$RepeatPreview, [switch]$DiscordApplication, [switch]$DiscordSession, [switch]$SessionEdge, [switch]$DiscordDesktop,
+    [switch]$ScopedGallery
 )
 $ErrorActionPreference = 'Stop'
 
@@ -11,8 +12,12 @@ function Get-AdaptiveProfileCount {
     param(
         [switch]$PinCurrentAnswer, [switch]$MediaMirror, [switch]$BothSites, [switch]$TwoProfiles,
         [switch]$WindowsCurl, [switch]$WindowsGallery, [switch]$PreviewGallery, [string]$ExpectedPreviewSha256,
-        [switch]$RepeatPreview, [switch]$DiscordApplication, [switch]$DiscordSession, [switch]$SessionEdge, [switch]$DiscordDesktop
+        [switch]$RepeatPreview, [switch]$DiscordApplication, [switch]$DiscordSession, [switch]$SessionEdge, [switch]$DiscordDesktop,
+        [switch]$ScopedGallery
     )
+    if ($ScopedGallery -and (!$PreviewGallery -or $DiscordSession)) {
+        throw 'Use -ScopedGallery only with -PreviewGallery outside a Discord session.'
+    }
     if ($DiscordDesktop -and (!$DiscordSession -or $PinCurrentAnswer -or !($SessionEdge -xor $PreviewGallery))) {
         throw 'Use -DiscordDesktop with -DiscordSession, ordinary Windows DNS and exactly one of -SessionEdge or -PreviewGallery.'
     }
@@ -99,9 +104,10 @@ function Get-PreviewGalleryProof {
 }
 
 function New-PreviewGalleryStart {
-    param([string]$Bundle)
+    param([string]$Bundle, [switch]$ScopedGallery)
     $path = Join-Path $Bundle 'slipstream-windows-preview.exe'
-    $start = [Diagnostics.ProcessStartInfo]::new($path, '--check-discord-gallery')
+    $argument = if ($ScopedGallery) { '--check-discord-scoped-gallery' } else { '--check-discord-gallery' }
+    $start = [Diagnostics.ProcessStartInfo]::new($path, $argument)
     $start.WorkingDirectory = $Bundle
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
@@ -913,7 +919,7 @@ try {
     if ($PreviewGallery) {
         # The release binary is fixed beside the owner. Hold the same file
         # open read-only from verification until the trial has finished.
-        $previewStart = New-PreviewGalleryStart $exe.DirectoryName
+        $previewStart = New-PreviewGalleryStart $exe.DirectoryName -ScopedGallery:$ScopedGallery
         $preview = Get-Item -LiteralPath $previewStart.FileName
         if ($preview.PSIsContainer -or ($preview.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             throw 'Expected a regular slipstream-windows-preview.exe in the bundle.'

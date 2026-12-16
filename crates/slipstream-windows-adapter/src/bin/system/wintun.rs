@@ -182,9 +182,8 @@ impl Tun {
     }
 
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    pub(super) fn check_session_idle() -> io::Result<()> {
-        Self::check_session_link()?;
-        interface::check_address()
+    pub(super) fn check_session_idle(driver: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        idle_snapshot(Self::check_session_link, interface::check_address, driver)
     }
 
     // Preflight performs signature and hash checks without loading a DLL,
@@ -347,6 +346,32 @@ impl Tun {
     }
 }
 
+// A lingering link does not tell us whether the address or driver is still
+// present. Run all three read-only checks under the caller's reservation.
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+fn idle_snapshot(
+    link: impl FnOnce() -> io::Result<()>,
+    address: impl FnOnce() -> io::Result<()>,
+    driver: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let checks = [
+        ("Preview link", link()),
+        ("Trial IPv4 address", address()),
+        ("WinDivert", driver()),
+    ];
+    let Some(first) = checks.iter().find_map(|(_, check)| check.as_ref().err()) else {
+        return Ok(());
+    };
+    let details = checks.each_ref().map(|(label, check)| match check {
+        Ok(()) => format!("{label} clear"),
+        Err(error) => format!("{label}: {error}"),
+    });
+    Err(io::Error::new(
+        first.kind(),
+        format!("Snapshot: {}", details.join(". ")),
+    ))
+}
+
 fn close_and_verify(
     luid: u64,
     close: impl FnOnce(),
@@ -383,6 +408,51 @@ fn for_adapter(bytes: &[u8], offset: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    #[test]
+    fn idle_snapshot_reports_address_and_driver_even_when_link_remains() {
+        let error = idle_snapshot(
+            || Err(io::Error::new(io::ErrorKind::AlreadyExists, "still listed")),
+            || Ok(()),
+            || Err(io::Error::other("external device active")),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            error.to_string(),
+            "Snapshot: Preview link: still listed. Trial IPv4 address clear. WinDivert: external device active"
+        );
+    }
+
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    #[test]
+    fn idle_snapshot_requires_three_clear_checks_and_keeps_read_errors() {
+        for failures in 0u8..8 {
+            let checked = std::cell::Cell::new(0u8);
+            let check = |bit: u8| {
+                checked.set(checked.get() | bit);
+                if failures & bit == 0 {
+                    Ok(())
+                } else {
+                    Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "read denied",
+                    ))
+                }
+            };
+            let result = idle_snapshot(|| check(1), || check(2), || check(4));
+            assert_eq!(checked.get(), 7);
+            assert_eq!(result.is_ok(), failures == 0);
+            if let Err(error) = result {
+                assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+                assert_eq!(
+                    error.to_string().matches("read denied").count(),
+                    failures.count_ones() as usize
+                );
+            }
+        }
+    }
 
     #[test]
     fn removal_closes_before_checking_identity_and_requires_proof() {

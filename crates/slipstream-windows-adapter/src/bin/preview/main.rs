@@ -28,6 +28,35 @@ enum Pages {
     Examples,
     Media,
     Gallery,
+    ScopedGallery,
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    DiscordClient,
+}
+
+#[cfg(any(windows, test))]
+impl Pages {
+    fn private_mode(arg: &std::ffi::OsStr) -> Option<Self> {
+        match arg.to_str()? {
+            "--check-discord-gallery" => Some(Self::Gallery),
+            "--check-discord-scoped-gallery" => Some(Self::ScopedGallery),
+            #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+            "--discord-client" => Some(Self::DiscordClient),
+            _ => None,
+        }
+    }
+
+    fn media_only(self) -> bool {
+        match self {
+            Self::ScopedGallery => true,
+            #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+            Self::DiscordClient => true,
+            _ => false,
+        }
+    }
+
+    fn is_gallery(self) -> bool {
+        matches!(self, Self::Gallery | Self::ScopedGallery)
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -45,11 +74,11 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
     let mut config = None;
     let usage = || {
         std::io::Error::other(
-            "Expected --check-discord-gallery or [--sites | --media] [--geph-exe ABSOLUTE_PATH --geph-socks-port PORT [--geph-config ABSOLUTE_PATH]]",
+            "Expected --check-discord-gallery, --check-discord-scoped-gallery or [--sites | --media] [--geph-exe ABSOLUTE_PATH --geph-socks-port PORT [--geph-config ABSOLUTE_PATH]]",
         )
     };
     while let Some(key) = args.next() {
-        if key == "--check-discord-gallery" {
+        if let Some(private) = Pages::private_mode(&key) {
             if pages != Pages::Dashboard
                 || port.is_some()
                 || path.is_some()
@@ -59,7 +88,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
                 return Err(usage());
             }
             return Ok(Options {
-                pages: Pages::Gallery,
+                pages: private,
                 geph: None,
             });
         }
@@ -115,16 +144,43 @@ fn opt_in_requires_both_geph_options() {
 #[test]
 fn gallery_check_is_exclusive() {
     let parse = |s: &str| options(s.split_whitespace().map(Into::into));
-    assert!(parse("--check-discord-gallery").unwrap().geph.is_none());
-    for extra in [
-        "--sites",
-        "--media",
-        "--check-discord-gallery",
-        "example.com",
-        "--geph-exe a.exe --geph-socks-port 9909",
+    for check in ["--check-discord-gallery", "--check-discord-scoped-gallery"] {
+        let opts = parse(check).unwrap();
+        assert!(opts.pages.is_gallery() && opts.geph.is_none());
+        for extra in [
+            "--sites",
+            "--media",
+            "--check-discord-gallery",
+            "--check-discord-scoped-gallery",
+            "example.com",
+            "--geph-exe a.exe --geph-socks-port 9909",
+        ] {
+            assert!(parse(&format!("{check} {extra}")).is_err());
+            assert!(parse(&format!("{extra} {check}")).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn discord_client_is_private_exclusive_and_never_a_gallery_job() {
+    let parse = |s: &str| options(s.split_whitespace().map(Into::into));
+    for args in [
+        "--discord-client --media",
+        "--sites --discord-client",
+        "--discord-client --geph-exe foo",
+        "--discord-client --check-discord-scoped-gallery",
+        "--discord-client C:\\other.exe",
+        "--geph-socks-port 8080 --discord-client",
     ] {
-        assert!(parse(&format!("--check-discord-gallery {extra}")).is_err());
-        assert!(parse(&format!("{extra} --check-discord-gallery")).is_err());
+        assert!(parse(args).is_err());
+    }
+    let opts = parse("--discord-client");
+    if cfg!(all(feature = "media-engine", target_arch = "x86_64")) {
+        let opts = opts.unwrap();
+        assert!(opts.pages.media_only() && !opts.pages.is_gallery() && opts.geph.is_none());
+    } else {
+        assert!(opts.is_err());
     }
 }
 
@@ -177,8 +233,12 @@ async fn run(options: Options) -> std::io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let local = listener.local_addr()?;
     let token = random_id()?;
-    let session = Arc::new(relay::Session::new(local, &token, geph));
-    let mut gallery_job = (pages == Pages::Gallery).then(managed::job).transpose()?;
+    let session = Arc::new(if pages.media_only() {
+        relay::Session::media_only(local, &token)
+    } else {
+        relay::Session::new(local, &token, geph)
+    });
+    let mut gallery_job = pages.is_gallery().then(managed::job).transpose()?;
     let mut browser = browser::launch(local.port(), &token, pages)?;
     let pid = browser.child.id();
     // Drain the pipe while the owned browser runs. No DOM or child logs
@@ -224,7 +284,13 @@ async fn run(options: Options) -> std::io::Result<()> {
                     let verified = matches!(timeout(Duration::from_secs(1), read).await, Ok(Ok(Ok(true))));
                     return session.report_gallery(verified, status, io::stdout().lock());
                 }
-                return if status {Ok(())} else {Err(io::Error::other("The preview browser exited unexpectedly."))};
+                return if status {
+                    Ok(())
+                } else if pages.media_only() {
+                    Err(io::Error::other("Discord exited unexpectedly."))
+                } else {
+                    Err(io::Error::other("The preview browser exited unexpectedly."))
+                };
             }
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
             incoming = listener.accept() => {
@@ -262,7 +328,7 @@ fn main() {
 
     let check = std::env::args_os()
         .skip(1)
-        .any(|a| a == "--check-discord-gallery");
+        .any(|a| Pages::private_mode(&a).is_some_and(Pages::is_gallery));
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .max_blocking_threads(connect::BLOCKING_WORKERS)
@@ -278,7 +344,17 @@ fn main() {
             // A machine-readable check must never wait for a modal dialog.
             std::process::exit(1);
         }
-        let title: Vec<_> = "Slipstream Browser Preview\0".encode_utf16().collect();
+        let title: Vec<_> = if std::env::args_os()
+            .nth(1)
+            .and_then(|a| Pages::private_mode(&a))
+            .is_some_and(Pages::media_only)
+        {
+            "Slipstream Discord Preview\0"
+        } else {
+            "Slipstream Browser Preview\0"
+        }
+        .encode_utf16()
+        .collect();
         let message: Vec<_> = format!("{error}\0").encode_utf16().collect();
         // Both UTF-16 buffers live through this synchronous dialog.
         unsafe {

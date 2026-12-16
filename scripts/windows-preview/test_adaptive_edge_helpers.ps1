@@ -166,6 +166,12 @@ $digest = 'ab' * 32
 $previewArgs = @{ BothSites = $true; PreviewGallery = $true; ExpectedPreviewSha256 = $digest }
 if ((Get-AdaptiveProfileCount @previewArgs) -ne 1) { throw 'Wrong preview gallery delivery threshold.' }
 if ((Get-AdaptiveProfileCount @previewArgs -RepeatPreview) -ne 2) { throw 'Expected two complete gallery transfers per site.' }
+if ((Get-AdaptiveProfileCount @previewArgs -ScopedGallery) -ne 1 -or
+    (Get-AdaptiveProfileCount @previewArgs -ScopedGallery -RepeatPreview) -ne 2) {
+    throw 'Scoped preview requires one full transfer per site and profile.'
+}
+Assert-Rejected { Get-AdaptiveProfileCount -BothSites -ScopedGallery } 'Use -ScopedGallery*'
+Assert-Rejected { Get-AdaptiveProfileCount -BothSites -PreviewGallery -ScopedGallery } '*requires -ExpectedPreviewSha256*'
 Assert-Rejected { Get-AdaptiveProfileCount -BothSites -RepeatPreview } '*requires -PreviewGallery*'
 Assert-Rejected { Get-AdaptiveProfileCount -PreviewGallery -RepeatPreview } 'Use -PreviewGallery*'
 Assert-Rejected { Get-AdaptiveProfileCount -BothSites -PreviewGallery -RepeatPreview } '*requires -ExpectedPreviewSha256*'
@@ -180,11 +186,14 @@ foreach ($option in 'PinCurrentAnswer', 'MediaMirror', 'TwoProfiles', 'WindowsCu
     $conflict[$option] = $true
     Assert-Rejected { Get-AdaptiveProfileCount @conflict } 'Use -PreviewGallery*'
     Assert-Rejected { Get-AdaptiveProfileCount @conflict -RepeatPreview } 'Use -PreviewGallery*'
+    Assert-Rejected { Get-AdaptiveProfileCount @conflict -ScopedGallery } 'Use -PreviewGallery*'
 }
 $previewSession = $previewArgs.Clone()
 $previewSession.WindowsCurl = $true
 $previewSession.DiscordApplication = $true
 $previewSession.DiscordSession = $true
+Assert-Rejected { Get-AdaptiveProfileCount @previewSession -ScopedGallery } 'Use -ScopedGallery*'
+Assert-Rejected { Get-AdaptiveProfileCount @previewSession -ScopedGallery -DiscordDesktop } 'Use -ScopedGallery*'
 if ((Get-AdaptiveProfileCount @previewSession) -ne 7) { throw 'Expected five native pairs and two client galleries.' }
 if ((Get-AdaptiveProfileCount @previewSession -DiscordDesktop) -ne 7 -or
     (Get-AdaptiveProfileCount @desktopArgs -BothSites -WindowsCurl) -ne 7) {
@@ -229,6 +238,13 @@ if ($previewStart.FileName -cne (Join-Path $PSScriptRoot 'slipstream-windows-pre
     $previewStart.UseShellExecute -or !$previewStart.CreateNoWindow -or
     !$previewStart.RedirectStandardOutput -or !$previewStart.RedirectStandardError) {
     throw 'Expected the isolated release gallery check with both pipes redirected.'
+}
+$scopedStart = New-PreviewGalleryStart $PSScriptRoot -ScopedGallery
+if ($scopedStart.Arguments -cne '--check-discord-scoped-gallery' -or
+    $scopedStart.FileName -cne $previewStart.FileName -or $scopedStart.WorkingDirectory -cne $PSScriptRoot -or
+    $scopedStart.UseShellExecute -or !$scopedStart.CreateNoWindow -or
+    !$scopedStart.RedirectStandardOutput -or !$scopedStart.RedirectStandardError) {
+    throw 'Expected the scoped gallery check with the same executable and isolation.'
 }
 $summary = 'paired_gallery=true system_media=14 local=14 geph=0 exit_ok=true'
 foreach ($ending in '', "`n", "`r`n") {

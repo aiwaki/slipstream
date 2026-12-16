@@ -1015,6 +1015,80 @@ launcher interaction was redirecting stdin to NUL for the final pause.
 
 See `continuity/{cold182,gateway182,presence182,fresh182}.log`.
 
+<a id="x64-desktop-185"></a>
+### Installed Discord after acceptance, physical x64, 183–186
+
+- 183. The installed client reached READY at 12:34:33. Avatars were
+  visible. The trial reported 5,099 bytes from CDN and none from Mirror.
+  Routes restored. A down link outlasted the deadline. The independent
+  check at 12:38:37 was clear.
+- 184. The reconnecting client kept the destinations busy. Preflight
+  ended before activation. Settings matched.
+- 185. Closed the client from its tray first. Opened it once during the
+  trial. CONNECTED at 12:43:16, READY one second later. Mirror delivered
+  1,425,158 bytes, CDN zero. 18 unclassified connections with outer ECH
+  names reset before any reply. Their inner destinations are unknown.
+  A channel image was visible after teardown. No proof of a fresh load
+  or a moving sticker during the window. The independent observer ended
+  at 65 s. The owner still saw a down link at 150 s and exited 1.
+  Routes restored. Idle check clear at 12:47:40. All 13 delivered files
+  and the network settings digest matched. Local evidence includes
+  `continuity/console185.log`, `gateway185.log` and `fresh185.log`.
+- 186. No new desktop trial. Seven tests passed on the PC for separate
+  origin, handoff and response counters and the full idle snapshot.
+
+<a id="x64-desktop-189"></a>
+### December 16 — Discord media in the installed desktop client
+
+* 187. Two fresh Edge profiles with the per-process rule each decoded
+  29/29 items and checked 25 animation frames. Both media hosts reached
+  the system trial, 14 local connections per profile, no Geph. Clean exit.
+* 188. Standard launch with the delivered trial. READY at 13:19:28.
+  The server sticker was visible, but Scream and multiple pack icons
+  failed. CDN 0, Mirror 60,894 bytes. Of 32 unmatched outer names,
+  21 reset before a reply. Their destinations are unknown.
+* 189. Same PC and connection, no zapret or Geph path. Started the
+  signed client from a regular user session with the two-host relay.
+  READY at 13:46:54. Saw Scream, pack icons, the server sticker, multiple
+  animation frames in Mallow The Rascal and an in-channel attachment.
+  No messages sent. Two relay TLS connections seen concurrently. CDN
+  1,384,783 bytes, Mirror 0. Four unmatched resets before reply. The UI
+  cannot establish whether a particular attachment was cached.
+
+* 190. A second cold launch of the same installed client with the
+  [opt-in launcher](DECISIONS.md#windows-discord-media-client).
+  READY at 13:59:03. Reopened the channel, saw the attachment, Scream,
+  a server sticker and icons again. All 12 Hammy Ham placeholders
+  filled, and the animations advanced. Two relay TLS connections seen.
+  CDN 14,816 bytes, Mirror 3,903,088. Six unmatched resets. No messages
+  or stickers sent. Exited from the tray. Later process check clear.
+* 191. Same 90 s owner with Discord closed. No traffic through the
+  adapter, no relay errors. The expected missing-login and delivery
+  failures were separate from the same delayed removal. No need for
+  Discord or real chat traffic to reproduce this symptom.
+
+188–191 returned 1. No run met the requirement for 471,047 bytes
+from **each** media host. Original IPv4 routes verified. The interface
+was still down without address or routes at 150 s and absent in a new
+process. Settings matched. Ending the Wintun session before address
+removal in 189–191 did not help and was reverted. Observer output
+`ClientRelays=1` alone is ambiguous because PowerShell can wrap a null
+process ID as a single entry. Only actual TLS counts are used here.
+
+* 192. Rebuilt without that experiment, with separate client exit
+  diagnostics and launcher instructions. The physical PC passed 3
+  library, 13 system and 6 client tests. The package passed 9 tests.
+  Two fresh scoped Edge processes reported `paired_gallery=true` and
+  `exit_ok=true` with 14 and 28 system connections. The system owner
+  saw 42 local Discord connections, 0 Geph, 0 relay errors, plus 28
+  unknown empty connections. Total 70. This **failed** strict equality
+  despite successful rendering. Adapter removal and original routes
+  verified. The source of the extra connections is not yet established.
+
+Private receipts in `continuity/compare187.log`, `cold188.log`,
+`cold189.log`, `cold190.log`, `cold191.log`, matching presence, gateway
+and fresh check logs, `compare192.log` and `*192test.log`.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 

@@ -40,7 +40,7 @@ pub(super) fn belongs_to_browser(
     if pid == browser_pid {
         return true;
     }
-    parents().is_some_and(|map| has_ancestor(pid, browser_pid, &map, created_at))
+    parents(|_| {}).is_some_and(|map| has_ancestor(pid, browser_pid, &map, created_at))
 }
 
 pub(super) fn connection_owner(client: u16, listener: u16) -> Option<u32> {
@@ -128,7 +128,24 @@ fn match_listener(rows: &[MIB_TCPROW_OWNER_PID], port: u16) -> Option<u32> {
         .then_some(row.dwOwningPid)
 }
 
-fn parents() -> Option<HashMap<u32, u32>> {
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+pub(super) fn discord_stopped() -> std::io::Result<bool> {
+    let mut stopped = true;
+    parents(|entry| {
+        let end = entry
+            .szExeFile
+            .iter()
+            .position(|&n| n == 0)
+            .unwrap_or(entry.szExeFile.len());
+        if String::from_utf16_lossy(&entry.szExeFile[..end]).eq_ignore_ascii_case("Discord.exe") {
+            stopped = false;
+        }
+    })
+    .ok_or_else(|| std::io::Error::other("Could not check running processes for Discord."))?;
+    Ok(stopped)
+}
+
+fn parents(mut visit: impl FnMut(&PROCESSENTRY32W)) -> Option<HashMap<u32, u32>> {
     let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if raw == INVALID_HANDLE_VALUE || raw.is_null() {
         return None;
@@ -144,6 +161,7 @@ fn parents() -> Option<HashMap<u32, u32>> {
     }
     let mut map = HashMap::new();
     loop {
+        visit(&entry);
         if map.len() >= 16_384
             || map
                 .insert(entry.th32ProcessID, entry.th32ParentProcessID)

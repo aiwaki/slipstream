@@ -26,6 +26,10 @@ def digest(data):
 
 
 class PrepareTests(unittest.TestCase):
+    desktop_tags = (b"Open Discord now.", b"Discord session fresh proofs",
+                    b"Discord login diagnostic handoffs ", b"Discord origin handoff bytes login ",
+                    b"Snapshot: no preview link,")
+
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.exe = root / "input.exe"
@@ -93,9 +97,7 @@ class PrepareTests(unittest.TestCase):
 
     def test_desktop_launcher_requires_the_new_build_and_uses_only_its_adjacent_mode(self):
         base = self.exe.read_bytes()
-        tags = (b"Open Discord now.", b"Discord session fresh proofs",
-                b"Discord login diagnostic handoffs ", b"Discord origin handoff bytes login ",
-                b"Snapshot: no preview link,")
+        tags = self.desktop_tags
         for missing in range(len(tags)):
             self.exe.write_bytes(base + b" ".join(tag for index, tag in enumerate(tags)
                                                 if index != missing)
@@ -145,13 +147,58 @@ class PrepareTests(unittest.TestCase):
                 engine.main()
                 prepare.assert_called_once_with(
                     self.exe, self.wt, self.wd, self.out, None, None,
-                    discord_launcher=expected[0], discord_desktop_launcher=expected[1])
+                    discord_launcher=expected[0], discord_desktop_launcher=expected[1], discord_client=False)
         with patch.object(sys, "argv", argv + ["--discord-launcher", "--discord-desktop-launcher"]), \
                 patch.object(engine, "prepare") as prepare, redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit) as raised:
                 engine.main()
             self.assertEqual(raised.exception.code, 2)
             prepare.assert_not_called()
+
+    def test_discord_client_requires_the_desktop_check_and_pinned_supported_preview(self):
+        self.exe.write_bytes(self.exe.read_bytes() + b" ".join(self.desktop_tags))
+        path = self.exe.parent / "preview.exe"
+        gui = (pe().ljust(64 + 24 + 68, b"\0") + struct.pack("<H", 2)
+               + b"--check-discord-gallery paired_gallery=")
+        tags = (b"--discord-client", b"Open the Discord launcher as a regular user.",
+                b"Quit Discord from the tray before starting the media check.")
+        supported = gui + b" ".join(tags)
+        path.write_bytes(supported)
+        for desktop, binary, pin in ((False, path, digest(supported)), (True, None, None),
+                                     (True, path, None), (True, None, digest(supported)),
+                                     (True, path, digest(gui))):
+            with self.subTest(desktop=desktop, binary=binary, pin=pin):
+                with self.assertRaisesRegex(ValueError, "requires|SHA-256 mismatch"):
+                    engine.prepare(self.exe, self.wt, self.wd, self.out, binary, pin,
+                                   discord_desktop_launcher=desktop, discord_client=True)
+                self.assertFalse(self.out.exists())
+        for missing in tags:
+            data = supported.replace(missing, b"")
+            path.write_bytes(data)
+            with self.subTest(missing=missing):
+                with self.assertRaisesRegex(ValueError, "Discord client support"):
+                    engine.prepare(self.exe, self.wt, self.wd, self.out, path, digest(data),
+                                   discord_desktop_launcher=True, discord_client=True)
+                self.assertFalse(self.out.exists())
+        path.write_bytes(supported)
+        argv = ["prepare_media_engine.py", "--exe", str(self.exe), "--wintun", str(self.wt),
+                "--windivert", str(self.wd), "--out", str(self.out), "--discord-desktop-launcher",
+                "--preview-exe", str(path), "--preview-sha256", digest(supported), "--discord-client"]
+        with patch.object(sys, "argv", argv):
+            engine.main()
+        self.assertEqual((self.out / "slipstream-windows-preview.exe").read_bytes(), supported)
+        command = (self.out / "Open-Discord.cmd").read_bytes().decode("ascii")
+        owner = (self.out / "Discord-90s.cmd").read_bytes().decode("ascii")
+        self.assertEqual([line for line in command.splitlines() if "--" in line], [
+            'start "" /wait "%~dp0slipstream-windows-preview.exe" --discord-client'])
+        self.assertNotIn("%*", command)
+        self.assertIn("Quit Discord from the tray", command)
+        self.assertIn("Quit Discord from the tray", owner)
+        self.assertIn("Open-Discord.cmd as a regular user", owner)
+        self.assertNotIn("--discord-client", owner)
+        self.assertNotIn("Open-Discord.cmd", engine.discord_desktop_session_launcher(
+            self.exe.read_bytes()).decode("ascii"))
+        self.assertEqual(len([p for p in self.out.rglob("*") if p.is_file()]), 10)
 
     def test_rejects_wrong_clients_without_leaving_output(self):
         good = self.exe.read_bytes()

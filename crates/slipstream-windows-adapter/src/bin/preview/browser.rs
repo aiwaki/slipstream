@@ -1,11 +1,35 @@
-//! A user-visible, disposable browser session. No default browser, PATH lookup,
-//! remote debugging, system proxy changes or process enumeration.
+//! Disposable browser sessions or an explicit launch of installed Discord.
+//! No default browser, PATH lookup, remote debugging or system proxy changes.
 use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 use std::process::Command;
 
 fn browser_command(exe: &Path, profile: &Path, port: u16, token: &str) -> io::Result<Command> {
+    launch_command(exe, profile, port, token, false)
+}
+
+// The PAC is local to this process. No server, file, system proxy or DNS
+// setting is needed to convey the two HTTPS authorities to the relay.
+fn media_proxy_arg(port: u16) -> String {
+    use std::fmt::Write;
+    let script = format!(
+        "function FindProxyForURL(url,host){{if(url.indexOf('https://')===0&&(host==='cdn.discordapp.com'||host==='media.discordapp.net'))return 'PROXY 127.0.0.1:{port}';return 'DIRECT';}}"
+    );
+    let mut arg = String::from("--proxy-pac-url=data:application/x-ns-proxy-autoconfig,");
+    for byte in script.bytes() {
+        write!(arg, "%{byte:02X}").unwrap();
+    }
+    arg
+}
+
+fn launch_command(
+    exe: &Path,
+    profile: &Path,
+    port: u16,
+    token: &str,
+    media_only: bool,
+) -> io::Result<Command> {
     if port == 0
         || !(1..=128).contains(&token.len())
         || !token
@@ -22,7 +46,11 @@ fn browser_command(exe: &Path, profile: &Path, port: u16, token: &str) -> io::Re
     let mut command = Command::new(exe);
     command
         .arg(user_data)
-        .arg(format!("--proxy-server=http://127.0.0.1:{port}"))
+        .arg(if media_only {
+            media_proxy_arg(port)
+        } else {
+            format!("--proxy-server=http://127.0.0.1:{port}")
+        })
         .args([
             "--no-first-run",
             "--no-default-browser-check",
@@ -92,6 +120,10 @@ fn sticker_page_has_twelve_distinct_thumbnails_without_success_markers() {
     assert_eq!(page.matches("<img alt='pending'").count(), 12);
     assert!(!page.contains("160x160"));
 }
+#[cfg(all(windows, feature = "media-engine", target_arch = "x86_64"))]
+#[path = "browser/discord.rs"]
+mod discord;
+
 #[cfg(windows)]
 pub(super) use native::launch;
 
@@ -257,7 +289,8 @@ mod native {
 
     pub(crate) struct Browser {
         pub(crate) child: Child,
-        profile: Profile,
+        // A real Discord user profile is never managed by this preview.
+        profile: Option<Profile>,
     }
 
     impl Browser {
@@ -269,23 +302,37 @@ mod native {
                     "browser is still running",
                 ));
             }
-            self.profile.remove()
+            self.profile.map_or(Ok(()), Profile::remove)
         }
     }
 
     pub(crate) fn launch(port: u16, token: &str, pages: crate::Pages) -> io::Result<Browser> {
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        if pages == crate::Pages::DiscordClient {
+            let root = known_folder(&FOLDERID_LocalAppData)?.join("Discord");
+            return Ok(Browser {
+                child: super::discord::launch(&root, port)?,
+                profile: None,
+            });
+        }
         let exe = installed_browser()?;
         let path = known_folder(&FOLDERID_LocalAppData)?
             .join(format!("Slipstream-Preview-{}", super::super::random_id()?));
-        if pages == crate::Pages::Gallery {
-            return render(&exe, path, port, |command, root| {
-                // WebCrypto and ImageDecoder need a secure context. Use wall
-                // time while both independent HTTPS transfers are active.
-                let file = root.join("discord-gallery.html");
-                fs::write(&file, super::gallery::page())?;
-                command.arg("--timeout=13000").arg(file);
-                Ok(())
-            });
+        if pages.is_gallery() {
+            return render(
+                &exe,
+                path,
+                port,
+                pages == crate::Pages::ScopedGallery,
+                |command, root| {
+                    // WebCrypto and ImageDecoder need a secure context. Use wall
+                    // time while both independent HTTPS transfers are active.
+                    let file = root.join("discord-gallery.html");
+                    fs::write(&file, super::gallery::page())?;
+                    command.arg("--timeout=13000").arg(file);
+                    Ok(())
+                },
+            );
         }
         let mut command = browser_command(&exe, &path, port, token)?;
         if pages == crate::Pages::Examples {
@@ -299,7 +346,10 @@ mod native {
         }
         let profile = Profile::create(path)?;
         match command.spawn() {
-            Ok(child) => Ok(Browser { child, profile }),
+            Ok(child) => Ok(Browser {
+                child,
+                profile: Some(profile),
+            }),
             Err(error) => {
                 profile.remove()?;
                 Err(error)
@@ -312,7 +362,7 @@ mod native {
         let exe = installed_browser()?;
         let path = known_folder(&FOLDERID_LocalAppData)?
             .join(format!("Slipstream-Preview-{}", crate::random_id()?));
-        render(&exe, path, port, |command, _| {
+        render(&exe, path, port, false, |command, _| {
             let stickers = super::sticker_page();
             command.args(["--virtual-time-budget=12000", "--timeout=24000"]).arg(
                 match page {
@@ -338,9 +388,10 @@ mod native {
         exe: &Path,
         path: PathBuf,
         port: u16,
+        media_only: bool,
         configure: impl FnOnce(&mut std::process::Command, &Path) -> io::Result<()>,
     ) -> io::Result<Browser> {
-        let normal = browser_command(exe, &path, port, "unused")?;
+        let normal = super::launch_command(exe, &path, port, "unused", media_only)?;
         let mut command = std::process::Command::new(exe);
         command
             .args(normal.get_args().take_while(|v| *v != "--new-window"))
@@ -355,7 +406,10 @@ mod native {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
         match command.spawn() {
-            Ok(child) => Ok(Browser { child, profile }),
+            Ok(child) => Ok(Browser {
+                child,
+                profile: Some(profile),
+            }),
             Err(error) => {
                 profile.remove()?;
                 Err(error)
@@ -395,6 +449,37 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_gallery_uses_one_inline_rule_and_no_general_proxy() {
+        let cmd = launch_command(
+            Path::new("msedge.exe"),
+            Path::new("isolated"),
+            31415,
+            "unused",
+            true,
+        )
+        .unwrap();
+        let args: Vec<_> = cmd.get_args().map(|arg| arg.to_str().unwrap()).collect();
+        let proxy: Vec<_> = args.iter().filter(|a| a.starts_with("--proxy-")).collect();
+        assert_eq!(proxy.len(), 1);
+        let encoded = proxy[0]
+            .strip_prefix("--proxy-pac-url=data:application/x-ns-proxy-autoconfig,")
+            .unwrap();
+        let script: String = encoded
+            .split('%')
+            .skip(1)
+            .map(|pair| char::from(u8::from_str_radix(pair, 16).unwrap()))
+            .collect();
+        assert_eq!(
+            script,
+            concat!(
+                "function FindProxyForURL(url,host){if(url.indexOf('https://')===0&&",
+                "(host==='cdn.discordapp.com'||host==='media.discordapp.net'))",
+                "return 'PROXY 127.0.0.1:31415';return 'DIRECT';}"
+            )
+        );
+    }
 
     #[test]
     fn command_opens_only_the_local_start_page_in_an_isolated_browser() {

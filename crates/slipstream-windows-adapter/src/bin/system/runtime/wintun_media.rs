@@ -413,7 +413,7 @@ pub(super) async fn desktop(
             "Discord login diagnostic handoffs {login_handoffs} upstream failures {login_failures}"
         );
     }
-    let origins_ok = if desktop.origins.enabled() {
+    let origins = if desktop.origins.enabled() {
         let (gaps, largest, complete) = gateway.session.gateway_gaps();
         let _ = writeln!(
             io::stderr(),
@@ -532,12 +532,14 @@ pub(super) async fn desktop(
                 desktop.login_fallback.load(Relaxed)
             );
         }
-        login > 0
-            && gateway > 0
-            && (!gateway_trial || (handoffs == 1 && gateway_bytes > 0))
-            && (!login_trial || (login_handoffs > 0 && login_bytes > 0))
+        Some(crate::media_engine::OriginEvidence {
+            trial: origin_trial,
+            connections: [login, gateway],
+            handoffs: [login_handoffs, handoffs],
+            delivered: [login_bytes, gateway_bytes],
+        })
     } else {
-        true
+        None
     };
     let [exact, other_ech, other_name, unknown] =
         desktop.hellos.each_ref().map(|n| n.load(Relaxed));
@@ -568,7 +570,7 @@ pub(super) async fn desktop(
     Ok(crate::media_engine::DesktopVerdict::from_counts(
         (delivery, enough),
         (tcp, local, discord, geo),
-        origins_ok,
+        origins,
         errors,
     ))
 }

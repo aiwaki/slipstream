@@ -338,6 +338,59 @@ pub fn open_lab_dependency(path: &Path, length: u64, digest: &str) -> std::io::R
     Ok(artifact.file)
 }
 
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+fn discord_client_path(path: &Path) -> bool {
+    let Some(version) = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix("app-"))
+    else {
+        return false;
+    };
+    path.file_name().is_some_and(|name| name == "Discord.exe")
+        && version.split('.').count() == 3
+        && version
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+fn trusted_discord_signer(status: WindowsPacketAdapterSignatureStatus, publisher: &str) -> bool {
+    status == WindowsPacketAdapterSignatureStatus::Valid && publisher == "Discord Inc."
+}
+
+/// The caller checks the installation root and keeps this read handle
+/// open through process creation. Verify the same file that we hold.
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+pub fn open_signed_discord_client(path: &Path) -> std::io::Result<File> {
+    const MAX_CLIENT_BYTES: u64 = 512 * 1024 * 1024;
+    let error = |e: WindowsPacketAdapterCollectorError| {
+        std::io::Error::other(format!("Discord client: {}", e.as_str()))
+    };
+    if !discord_client_path(path) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let mut artifact = open_artifact(
+        WindowsPacketAdapterArtifactKind::Dll,
+        path,
+        MAX_CLIENT_BYTES,
+    )
+    .map_err(error)?;
+    if !discord_client_path(&artifact.path) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let signature = verify_authenticode(&artifact.file, &artifact.path).map_err(error)?;
+    if !trusted_discord_signer(signature.status, &signature.publisher) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Untrusted Discord client signature",
+        ));
+    }
+    artifact.file.rewind()?;
+    Ok(artifact.file)
+}
+
 fn verify_authenticode(
     file: &File,
     path: &Path,
@@ -578,6 +631,44 @@ fn map_file_error(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    #[test]
+    fn discord_client_requires_exact_name_and_three_numeric_version_parts() {
+        assert!(discord_client_path(Path::new("app-1.0.1234/Discord.exe")));
+        for path in [
+            "Discord.exe",
+            "app-1.0.1234/Update.exe",
+            "app-1.0.1234/Discord.exe.bak",
+            "app-1.0.1234/bin/Discord.exe",
+            "app-1.0/Discord.exe",
+            "app-1..2/Discord.exe",
+            "app-1.2.3.4/Discord.exe",
+            "app-1.2.3-beta/Discord.exe",
+            "app-1.+2.3/Discord.exe",
+        ] {
+            assert!(!discord_client_path(Path::new(path)), "{path}");
+        }
+    }
+
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    #[test]
+    fn discord_client_requires_valid_signature_and_exact_publisher() {
+        use WindowsPacketAdapterSignatureStatus::{Invalid, Unknown, Untrusted, Valid};
+        assert!(trusted_discord_signer(Valid, "Discord Inc."));
+        for status in [Invalid, Unknown, Untrusted] {
+            assert!(!trusted_discord_signer(status, "Discord Inc."));
+        }
+        for publisher in [
+            "",
+            "Discord Inc",
+            "discord inc.",
+            "Discord Inc. ",
+            "Other Inc.",
+        ] {
+            assert!(!trusted_discord_signer(Valid, publisher));
+        }
+    }
 
     fn required_path(name: &str) -> PathBuf {
         std::env::var_os(name)
