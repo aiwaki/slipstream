@@ -2,6 +2,20 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+**235, private Desktop x64.** [Geph startup](DECISIONS.md#windows-desktop-geph)
+is a separate tray action for system mode. The V3 installer does not
+include Geph or credentials. Discord and YouTube stay local. The physical
+PC ran 7 system, 14 preview and 20 tray checks from the private build.
+The installed-file probe exercised a hidden window, menus, timer and close
+in a temporary extraction. A separate test process served 96 KiB over
+loopback with the real process/port checks. Cancellation and abrupt
+controller exit both released the test port. An unrelated listener
+stayed up. No active routes, real account or
+exit were involved. See `engine-native/continuity/desktop235/native-tray.log`.
+Next verify hosted Windows install and cleanup, then the interactive
+session. [Kit setup](TROUBLESHOOTING.md#windows-desktop-geph-setup) and
+a successful reviewed page are required for live Geph qualification.
+
 **234, private Desktop x64.** [Windows CI](https://github.com/aiwaki/slipstream/actions/runs/49870561994)
 passed at `638d35949`, including install, busy refusal, startup ownership,
 rollback and removal. [Incomplete HTTPS replies](ROUTING_RESEARCH.md#desktop-234)

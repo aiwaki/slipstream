@@ -263,7 +263,14 @@ impl Gateway {
         Some((peer, Preference::Gateway(choice)))
     }
 
-    async fn relay(&self, mut client: DuplexStream, original: SocketAddrV4) -> io::Result<()> {
+    async fn relay(
+        &self,
+        mut client: DuplexStream,
+        original: SocketAddrV4,
+        source: Option<SocketAddrV4>,
+    ) -> io::Result<()> {
+        #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
+        let _ = source;
         if self
             .media_scope
             .as_ref()
@@ -532,6 +539,19 @@ impl Gateway {
         if let Some(p) = policy.as_ref() {
             let protected = p.service_group.is_protected_local_bypass();
             let geo = self.geph && !protected && p.route_class == RouteClass::GeoExit;
+            // The original client tuple belongs to the captured Windows
+            // socket. Never send Geph's own transport back into its SOCKS
+            // listener. Only a verified self-match uses the unchanged
+            // destination and interface-bound uplink below.
+            #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+            let geo = if geo && self.controller.is_some() {
+                !crate::owner::desktop_geph_transport(source, original, |pid| {
+                    self.session.geph_transport(pid)
+                })
+                .await?
+            } else {
+                geo
+            };
             if geo
                 || (p.service_group == ServiceGroup::Discord
                     && preconnected.is_none()
@@ -971,8 +991,9 @@ async fn pump_packets(
             }
             let gw = gateway.clone();
             let task = async move {
+                let source = flow.source;
                 if flow
-                    .run(async |client, dest| gw.relay(client, dest).await)
+                    .run(async |client, dest| gw.relay(client, dest, Some(source)).await)
                     .await
                     .is_err()
                 {
@@ -1038,7 +1059,10 @@ async fn media_request<T>(
     dest: SocketAddrV4,
     fetch: impl AsyncFnOnce(DuplexStream) -> io::Result<T>,
 ) -> io::Result<T> {
-    media_exchange(fetch, async |stream| gateway.relay(stream, dest).await).await
+    media_exchange(fetch, async |stream| {
+        gateway.relay(stream, dest, None).await
+    })
+    .await
 }
 
 // Only the local request uses the session. A closed duplex stream can look
@@ -1258,7 +1282,9 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         if !owner.active()? {
             return Ok(());
         }
-        if opts.mode.voice_start() {
+        if matches!(opts.mode, Mode::DesktopGephSystem(_, _)) {
+            let _ = writeln!(io::stdout(), "SLIPSTREAM_DESKTOP_SYSTEM_V3");
+        } else if opts.mode.voice_start() {
             let _ = writeln!(io::stdout(), "SLIPSTREAM_DESKTOP_SYSTEM_V1");
         } else {
             let _ = writeln!(io::stdout(), "SLIPSTREAM_DESKTOP_SYSTEM_V2");
@@ -1317,6 +1343,20 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         .geph
         .map(|(port, exe)| Geph::verify(port, &exe))
         .transpose()?;
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let geph = if let Mode::DesktopGephSystem(key, pid) = opts.mode {
+        // The helper never starts a program or opens a user config. Only
+        // accept the child of this live controller, before any route edits.
+        use crate::companion;
+        if geph.is_some() {
+            return Err(io::Error::other("Unexpected external Geph"));
+        }
+        let pinned = Geph::verify(companion::PORT, &companion::executable(dir)?)?;
+        pinned.check_child(pid, key.controller_pid())?;
+        Some(pinned)
+    } else {
+        geph
+    };
     let status = crate::preflight_label(native, std::env::consts::ARCH);
     let _ = writeln!(
         io::stdout(),

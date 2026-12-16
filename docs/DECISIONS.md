@@ -1,5 +1,37 @@
 # Decisions
 
+<a id="windows-desktop-geph"></a>
+### 2026-12-16 — Optional Geph for a private Windows x64 system session
+
+The [desktop controller](../crates/slipstream-windows-adapter/src/bin/desktop/control.rs)
+offers a third, explicit start command. Setup, login, regular system mode
+and paired Discord still leave Geph off. The installer contains neither
+Geph nor a configuration. The user can prepare a separate matching private
+[kit](TROUBLESHOOTING.md#windows-desktop-geph-setup). Only the regular-user
+controller launches the pinned client. Only Geph reads its config.
+Use the [Windows job list](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute)
+at process creation for both the browser and the desktop. If assignment
+fails, refuse startup. Never attach a running client after creation.
+The controller retains all file pins through teardown. Stop can close
+the job while the worker is waiting for UAC or route cleanup. Declining
+elevation also releases that job. Never adopt a pre-existing listener.
+
+The elevated component gets a controller lease and a child PID. It derives
+the image path from its own location and verifies the parent, process
+handle, image and loopback listener on port 9954 before adding routes.
+Check the owner of the connected socket again before sending any bytes.
+Keep the existing reviewed GeoExit policy for visible HTTPS names and
+require an address match. For each such candidate, check the exact original
+IPv4 connection owner. Geph's own transport uses the original destination
+via the physical uplink. Reject ambiguous ownership and dead clients.
+Keep this selection on failure to avoid direct retries or adoption of a
+replacement process. Restart the session to select a new client.
+
+No Geph route for Discord, YouTube, unknown destinations or UDP.
+The tray reports process/listener status. A real external page is still
+required to qualify a working exit. The V3 installer checks the tray and
+system helper revisions together and retains the V1 Discord companion.
+
 <a id="windows-desktop-direct"></a>
 ### 2026-12-16 — Detect incomplete HTTPS replies in both private desktop modes
 

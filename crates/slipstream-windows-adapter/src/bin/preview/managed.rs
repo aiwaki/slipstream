@@ -1,132 +1,40 @@
-//! Optional, user-selected Geph child. All standard streams are closed.
-//! Only the client reads its configuration. The preview gets a loopback port.
-use super::{geph::Geph, owner::listener_owner};
-use std::io;
-use std::os::windows::{
-    io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    process::CommandExt,
-};
-use std::path::{Component, Path, Prefix};
-use std::process::{Child, Command, Stdio};
-use std::ptr::null;
-use std::time::{Duration, Instant};
-use windows_sys::Win32::System::{JobObjects::*, Threading::CREATE_NO_WINDOW};
+//! Browser-specific Geph selection. The desktop uses the same child lifetime.
+use super::geph::Geph;
+use std::{io, path::Path};
+#[path = "managed_child.rs"]
+mod child;
+pub(super) use child::{attach, job};
 
-pub(super) struct Managed {
-    child: Child,
-    job: Option<OwnedHandle>,
+#[cfg(test)]
+pub(super) fn test_child(
+    command: &mut std::process::Command,
+    port: u16,
+) -> io::Result<child::Managed> {
+    child::launch(command, port, || false)
 }
 
-impl Drop for Managed {
-    fn drop(&mut self) {
-        // Only this process holds the unnamed job. Never stop a client
-        // selected by listener, by image name, or by a recycled PID.
-        drop(self.job.take());
-        let _ = self.child.wait();
+pub(super) fn start(exe: &Path, config: &Path, port: u16) -> io::Result<(Geph, child::Managed)> {
+    if !Geph::valid_target(port, exe) {
+        return Err(io::ErrorKind::InvalidInput.into());
     }
-}
-
-fn local_file(path: &Path) -> bool {
-    path.is_absolute()
-        && matches!(path.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)))
-        && path.is_file()
-}
-
-pub(super) fn job() -> io::Result<OwnedHandle> {
-    // A non-inheritable handle gives the child the lifetime of the preview,
-    // including termination of the preview without running Rust destructors.
-    let raw = unsafe { CreateJobObjectW(null(), null()) };
-    if raw.is_null() {
-        return Err(io::Error::last_os_error());
+    let guard = child::start(exe, config, port, || false)?;
+    let geph = Geph::verify(port, exe)?;
+    if !guard.listening(port)? {
+        return Err(io::Error::other("Geph changed during startup."));
     }
-    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
-    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if unsafe {
-        SetInformationJobObject(
-            raw,
-            JobObjectExtendedLimitInformation,
-            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-            std::mem::size_of_val(&limits) as u32,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(handle)
-}
-
-pub(super) fn attach(handle: &OwnedHandle, child: &Child) -> io::Result<()> {
-    if unsafe { AssignProcessToJobObject(handle.as_raw_handle(), child.as_raw_handle()) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-pub(super) fn start(exe: &Path, config: &Path, port: u16) -> io::Result<(Geph, Managed)> {
-    if !Geph::valid_target(port, exe) || !local_file(exe) || !local_file(config) {
-        return Err(io::Error::other(
-            "Choose a local Geph executable, configuration file and SOCKS port.",
-        ));
-    }
-    // A port conflict must not be interpreted as permission to adopt a peer.
-    drop(std::net::TcpListener::bind((
-        std::net::Ipv4Addr::LOCALHOST,
-        port,
-    ))?);
-    let handle = job()?;
-    let mut child = Command::new(exe)
-        .arg("--config")
-        .arg(config)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .env("RUST_LOG", "off")
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()?;
-    if let Err(error) = attach(&handle, &child) {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(error);
-    }
-    let mut guard = Managed {
-        child,
-        job: Some(handle),
-    };
-    let deadline = Instant::now() + Duration::from_secs(12);
-    while Instant::now() < deadline {
-        if guard.child.try_wait()?.is_some() {
-            return Err(io::Error::other(
-                "Geph exited before opening SOCKS. Check the client configuration.",
-            ));
-        }
-        if let Some(pid) = listener_owner(port) {
-            if pid != guard.child.id() {
-                return Err(io::Error::other(
-                    "Another process owns the requested Geph port.",
-                ));
-            }
-            let geph = Geph::verify(port, exe)?;
-            if guard.child.try_wait()?.is_some() || listener_owner(port) != Some(pid) {
-                return Err(io::Error::other("Geph changed during startup."));
-            }
-            return Ok((geph, guard));
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    Err(io::Error::other(
-        "Geph did not open the requested loopback SOCKS port in time.",
-    ))
+    Ok((geph, guard))
 }
 
 #[cfg(test)]
 #[test]
 #[ignore = "requires a caller-selected real Geph executable. Only talks to an ephemeral loopback echo server"]
 fn real_client_lifetime_and_local_echo() {
+    use crate::owner::listener_owner;
     use std::{
         fs,
         io::{Read, Write},
         net::{Ipv4Addr, TcpListener, TcpStream},
+        time::Duration,
     };
     let exe = std::env::var_os("SLIPSTREAM_PREVIEW_GEPH_EXE").unwrap();
     let exe = Path::new(&exe);
@@ -178,7 +86,7 @@ fn real_client_lifetime_and_local_echo() {
     peer.write_all(b"pong").unwrap();
     client.read_exact(&mut buf).unwrap();
     assert_eq!(&buf, b"pong");
-    assert_eq!(listener_owner(port), Some(guard.child.id()));
+    assert_eq!(listener_owner(port), Some(guard.id()));
     drop((client, peer, geph, guard));
     assert_eq!(listener_owner(port), None);
 }

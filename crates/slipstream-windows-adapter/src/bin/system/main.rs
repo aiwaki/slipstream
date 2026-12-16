@@ -1,5 +1,8 @@
 //! Foreground system preview. No persistence, system proxy or DNS edits.
 //! Separate internal x64 checks can temporarily own a signed driver.
+#[cfg(all(windows, not(test), feature = "media-engine", target_arch = "x86_64"))]
+#[path = "../desktop/companion.rs"]
+mod companion;
 #[cfg(any(windows, test))]
 mod datagrams;
 #[cfg(all(
@@ -170,6 +173,8 @@ enum Mode {
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     DesktopSystem(lease::Key),
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    DesktopGephSystem(lease::Key, u32),
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     DesktopDiscordSystem(lease::Key),
     Trial,
     Start,
@@ -212,7 +217,9 @@ impl Mode {
     #[cfg(target_arch = "x86_64")]
     fn desktop_key(&self) -> Option<lease::Key> {
         match self {
-            Self::DesktopSystem(key) | Self::DesktopDiscordSystem(key) => Some(*key),
+            Self::DesktopSystem(key)
+            | Self::DesktopDiscordSystem(key)
+            | Self::DesktopGephSystem(key, _) => Some(*key),
             _ => None,
         }
     }
@@ -400,7 +407,9 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
         ))]
         Some(Some("--trial-discord-voice-start")) => Mode::TrialDiscordVoiceStart,
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-        Some(Some(flag @ ("--desktop-system" | "--desktop-discord-system"))) => {
+        Some(Some(
+            flag @ ("--desktop-system" | "--desktop-discord-system" | "--desktop-geph-system"),
+        )) => {
             let key = args
                 .next()
                 .as_deref()
@@ -408,6 +417,14 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
                 .ok_or_else(usage)?;
             if flag == "--desktop-system" {
                 Mode::DesktopSystem(key)
+            } else if flag == "--desktop-geph-system" {
+                let pid = args.next().ok_or_else(usage)?;
+                let pid = pid.to_str().ok_or_else(usage)?;
+                let id = pid.parse::<u32>().map_err(|_| usage())?;
+                if id == 0 || pid != id.to_string() {
+                    return Err(usage());
+                }
+                Mode::DesktopGephSystem(key, id)
             } else {
                 Mode::DesktopDiscordSystem(key)
             }
@@ -500,6 +517,41 @@ fn check_desktop_launch(flag: &str) {
         assert!(parse(&format!("{launch} {extra}")).is_err());
         assert!(parse(&format!("{extra} {launch}")).is_err());
     }
+}
+
+#[test]
+fn desktop_geph_requires_one_lease_and_canonical_child_pid_only() {
+    let parse = |s: &str| options(s.split_whitespace().map(Into::into));
+    let command = "--desktop-geph-system 1234-0123456789abcdef0123456789abcdef";
+    let launch = format!("{command} 9876");
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    {
+        let desktop = parse(&launch).unwrap();
+        let key = desktop.mode.desktop_key().unwrap();
+        assert_eq!(desktop.mode, Mode::DesktopGephSystem(key, 9876));
+        assert!(desktop.geph.is_none());
+        assert!(!desktop.mode.voice_start() && !desktop.mode.discord_session());
+        assert!(desktop.mode.desktop_sites().is_none());
+        assert!(desktop.mode.system_trial_seconds().is_none());
+    }
+    #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
+    assert!(parse(&launch).is_err());
+    for pid in [
+        "",
+        "+1",
+        "0",
+        "0123",
+        "-1",
+        "4294967296",
+        "5 --start",
+        "42 9954",
+        "1 --geph-exe C:\\geph5-client.exe --geph-socks-port 9954",
+    ] {
+        assert!(parse(&format!("{command} {pid}")).is_err());
+    }
+    assert!(parse("--desktop-geph-system 9876").is_err());
+    assert!(parse(&launch.replace("-geph-", "-")).is_err());
+    assert!(parse(&launch.replace("-geph-", "-discord-")).is_err());
 }
 
 #[test]

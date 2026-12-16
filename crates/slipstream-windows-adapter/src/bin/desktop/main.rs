@@ -3,6 +3,8 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod companion;
+#[cfg(windows)]
 mod control;
 #[cfg(windows)]
 #[path = "../system/wintun/directories.rs"]
@@ -11,6 +13,13 @@ mod directories;
 mod lease;
 #[cfg(windows)]
 mod login;
+#[cfg(windows)]
+#[path = "../preview/managed_child.rs"]
+mod managed_child;
+#[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../preview/tcp_owners.rs"]
+mod owner;
 #[cfg(windows)]
 #[path = "../preview/processes.rs"]
 mod processes;
@@ -37,7 +46,11 @@ fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.as_slice() == [OsStr::new("--check-desktop")] {
         // Read-only package test. No UAC, startup changes, Discord or routes.
-        std::process::exit(if control::check().is_ok() { 0 } else { 1 });
+        std::process::exit(if control::check().and_then(|_| tray::check()).is_ok() {
+            0
+        } else {
+            1
+        });
     }
     let interactive = args.is_empty();
     let result = (|| -> io::Result<()> {

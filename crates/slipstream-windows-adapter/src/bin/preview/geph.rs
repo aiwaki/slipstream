@@ -1,5 +1,5 @@
 //! Explicitly selected, already-running Geph. No client discovery, DNS or
-//! direct retry. Only the browser speaks TLS on a successfully opened tunnel.
+//! direct retry. Only the calling application speaks TLS on the tunnel.
 use slipstream_core::routing_policy::{
     classify_route_policy, RouteClass, RoutingPolicyTables, StrategySet,
 };
@@ -13,11 +13,38 @@ use tokio::{
 
 pub(super) struct Geph {
     port: u16,
+    #[cfg(windows)]
+    live_pid: Arc<dyn Fn() -> Option<u32> + Send + Sync>,
     // Checks the server side of the established loopback connection.
     owns_peer: Arc<dyn Fn(u16, u16) -> bool + Send + Sync>,
 }
 
 impl Geph {
+    /// Only the originally pinned process can be the transport. A dead
+    /// handle cannot authorize a replacement with the same PID.
+    #[cfg(windows)]
+    #[allow(dead_code)]
+    pub(super) fn transport(&self, pid: u32) -> Option<bool> {
+        let owner = (self.live_pid)()?;
+        (pid != 0 && owner != 0).then_some(pid == owner)
+    }
+
+    #[cfg(windows)]
+    #[allow(dead_code)]
+    pub(super) fn check_child(&self, pid: u32, controller: u32) -> io::Result<()> {
+        // Check the held process on both sides of the snapshot. A reused
+        // PID cannot inherit the original listener's admission.
+        if controller == 0
+            || pid == controller
+            || self.transport(pid) != Some(true)
+            || super::owner::parents(|_| {}).and_then(|p| p.get(&pid).copied()) != Some(controller)
+            || self.transport(pid) != Some(true)
+        {
+            return Err(io::Error::other("Unexpected Geph child"));
+        }
+        Ok(())
+    }
+
     pub(super) fn valid_target(port: u16, exe: &Path) -> bool {
         let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or_default();
         port != 0
@@ -93,10 +120,12 @@ impl Geph {
         {
             return Err(denied());
         }
+        let live_pid = Arc::new(move || alive().then_some(pid));
         Ok(Self {
             port,
+            live_pid: live_pid.clone(),
             owns_peer: Arc::new(move |server, client| {
-                connection_owner(server, client) == Some(pid) && alive()
+                connection_owner(server, client) == Some(pid) && live_pid() == Some(pid)
             }),
         })
     }
@@ -166,6 +195,27 @@ impl Geph {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn desktop_geph_transport_ends_with_the_original_process() {
+        let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let status = alive.clone();
+        let client = Geph {
+            port: 9954,
+            live_pid: Arc::new(move || {
+                status
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    .then_some(51)
+            }),
+            owns_peer: Arc::new(|_, _| unreachable!()),
+        };
+        assert_eq!(client.transport(51), Some(true));
+        assert_eq!(client.transport(52), Some(false));
+        assert_eq!(client.transport(0), None);
+        alive.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(client.transport(51), None);
+        assert_eq!(client.transport(52), None);
+    }
     use slipstream_core::routing_policy::{bundled_policy_v1, ServiceGroup};
     use tokio::net::TcpListener;
 
@@ -174,6 +224,69 @@ mod tests {
             .await
             .unwrap()
             .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn desktop_geph_checks_actual_child_and_tunnel_lifetime() {
+        const PORT_KEY: &str = "SLIPSTREAM_TEST_GEPH_SOCKS_PORT";
+        const SIZE: usize = 96 * 1024;
+        if let Ok(value) = std::env::var(PORT_KEY) {
+            // A test-only SOCKS peer. It never dials the requested domain.
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, value.parse::<u16>().unwrap()))
+                .await
+                .unwrap();
+            let (mut socket, _) = accept(&listener).await;
+            let mut hello = [0; 3];
+            socket.read_exact(&mut hello).await.unwrap();
+            assert_eq!(hello, [5, 1, 0]);
+            socket.write_all(&[5, 0]).await.unwrap();
+            let mut request = [0; 18];
+            socket.read_exact(&mut request).await.unwrap();
+            assert_eq!(&request, b"\x05\x01\x00\x03\x0bchatgpt.com\x01\xbb");
+            socket
+                .write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80])
+                .await
+                .unwrap();
+            socket.write_all(&vec![0x5a; SIZE]).await.unwrap();
+            // Leave this process alive until its owner closes the job.
+            let _ = timeout(Duration::from_secs(10), socket.read_u8()).await;
+            return;
+        }
+        let port = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let exe = std::env::current_exe().unwrap();
+        let guard = crate::managed::test_child(
+            std::process::Command::new(&exe)
+                .arg("desktop_geph_checks_actual_child_and_tunnel_lifetime")
+                .env(PORT_KEY, port.to_string()),
+            port,
+        )
+        .unwrap();
+        let client = Geph::pin_listener(port, &exe).unwrap();
+        let pid = guard.id();
+        let controller = std::process::id();
+        assert!(client.check_child(pid, u32::MAX).is_err());
+        assert!(client.check_child(controller, pid).is_err());
+        client.check_child(pid, controller).unwrap();
+        let tables = bundled_policy_v1();
+        for host in ["discord.com", "youtube.com", "unknown.example"] {
+            assert_eq!(client.connect(host, &tables).await.unwrap_err(), "policy");
+        }
+        let mut tunnel = client.connect("chatgpt.com", &tables).await.unwrap();
+        let mut body = vec![0; SIZE];
+        timeout(Duration::from_secs(5), tunnel.read_exact(&mut body))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(body.iter().all(|byte| *byte == 0x5a));
+        drop(guard);
+        assert_eq!(client.transport(pid), None);
+        assert!(client.check_child(pid, controller).is_err());
+        assert_eq!(crate::owner::listener_owner(port), None);
     }
 
     #[test]
@@ -188,6 +301,8 @@ mod tests {
     async fn policy_denies_before_dial() {
         let client = Geph {
             port: 0,
+            #[cfg(windows)]
+            live_pid: Arc::new(|| None),
             owns_peer: Arc::new(|_, _| unreachable!()),
         };
         let mut tables = bundled_policy_v1();
@@ -225,6 +340,8 @@ mod tests {
         let checked = observed.clone();
         let client = Geph {
             port,
+            #[cfg(windows)]
+            live_pid: Arc::new(|| None),
             owns_peer: Arc::new(move |server, peer| {
                 checked.set((server, peer)).unwrap();
                 false

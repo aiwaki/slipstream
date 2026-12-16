@@ -16,7 +16,9 @@ and shortcut. Leave unrelated startup entries in place.
 
 * For websites, choose **Включить системный режим**. This changes public
   IPv4 routes temporarily for the PC. Windows still handles IPv6 and more
-  specific routes. This build does not use Geph.
+  specific routes. This command leaves Geph off.
+* For selected HTTPS destinations on private build 235 and later, use
+  the separate [Geph option](#windows-desktop-geph-setup).
 * For Discord, quit the previous Discord from its tray icon first. Choose
   **Запустить Discord и включить системный режим**. Wait for the channel
   list. A client launch alone cannot establish that calls or streaming work.
@@ -41,6 +43,28 @@ The check requires access to the paths of both running components.
 It rejects a session change during measurement. Check the HTTPS and UDP
 results alongside the decoded images. A successful public fixture does
 not verify delivery inside an authenticated Discord window.
+
+<a id="windows-desktop-geph-setup"></a>
+### Optional Geph in the private Windows tray
+
+1. Extract the matching private `Slipstream-Geph-Windows-x64.zip` to
+   `%LOCALAPPDATA%\Slipstream Geph Private` beside the desktop installation.
+   The folder should contain `geph5-client.exe` and `geph.example.yaml`.
+2. Make your private `geph.yaml` in that folder from the sample. Keep SOCKS
+   on `127.0.0.1:9954` and use the in-memory cache. Disable LAN access, direct
+   access and other listeners. Only edit credentials locally. Do not share
+   the configuration or add it to a support report.
+3. Stop the previous Slipstream session. Choose **Включить системный режим с Geph…**
+   in the tray. Windows asks to start the system component. If port 9954
+   is busy or verification fails, the tray leaves the other client alone.
+4. Verify a reviewed site in the browser. The tray checks that the original
+   client is listening. It cannot confirm account access or page delivery.
+   If Geph exits, stop this session and start it again. Other sites continue
+   using their original policy.
+
+Discord and YouTube stay local in all modes. For Discord voice, select the
+separate Discord action. Removing the desktop app leaves the private Geph
+folder and its configuration under your control.
 
 ### Discord shows chats and images but stays on Connecting
 

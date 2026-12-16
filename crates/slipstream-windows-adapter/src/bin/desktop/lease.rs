@@ -9,6 +9,12 @@ pub(crate) struct Key {
 }
 
 impl Key {
+    #[cfg(all(windows, feature = "media-engine", target_arch = "x86_64", not(test)))]
+    #[allow(dead_code)]
+    pub(crate) fn controller_pid(self) -> u32 {
+        self.pid
+    }
+
     pub(crate) fn parse(text: &OsStr) -> Option<Self> {
         let (pid, nonce) = text.to_str()?.split_once('-')?;
         if pid.starts_with('0')

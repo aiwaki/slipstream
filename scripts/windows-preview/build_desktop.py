@@ -20,11 +20,11 @@ TRAY = "slipstream-windows-desktop.exe"
 PREVIEW = CLIENTS[0]
 OUTPUT = "Slipstream-Desktop-Private-x64-setup.exe"
 # The desktop build reuses the media-enabled clients. Package no optional
-# driver, trial launcher, service binary or other adjacent build output.
+# driver, trial launcher, Geph client/configuration or adjacent build output.
 COMPONENTS = {
-    SYSTEM: (3, b"SLIPSTREAM_DESKTOP_SYSTEM_V2"),
+    SYSTEM: (3, b"SLIPSTREAM_DESKTOP_SYSTEM_V3"),
     PREVIEW: (2, b"SLIPSTREAM_DESKTOP_CLIENT_V1"),
-    TRAY: (2, b"SLIPSTREAM_DESKTOP_X64_V2"),
+    TRAY: (2, b"SLIPSTREAM_DESKTOP_X64_V3"),
 }
 NOTICES = {
     "SLIPSTREAM-LICENSE.txt": ROOT / "LICENSE",

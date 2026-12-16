@@ -148,6 +148,7 @@ struct UploadTail {
 }
 
 pub(super) struct TcpRelay {
+    pub(super) source: SocketAddrV4,
     destination: SocketAddrV4,
     stream: DuplexStream,
     closed: oneshot::Receiver<Option<UploadTail>>,
@@ -543,7 +544,7 @@ impl Stack {
             Clock::from_micros(now.saturating_duration_since(self.start).as_micros() as i64);
         self.ingress(clock, now);
         self.drain_udp(now);
-        for (&(_, destination), flow) in &mut self.tcp {
+        for (&(source, destination), flow) in &mut self.tcp {
             let socket = self.sockets.get_mut::<tcp::Socket>(flow.handle);
             if socket.may_send() && flow.pipe.is_none() {
                 if self.opened.len() >= TCP_LIMIT {
@@ -554,6 +555,7 @@ impl Stack {
                 let (sender, closed) = oneshot::channel();
                 flow.pipe = Some((local, sender));
                 self.opened.push(TcpRelay {
+                    source,
                     destination,
                     stream: remote,
                     closed,

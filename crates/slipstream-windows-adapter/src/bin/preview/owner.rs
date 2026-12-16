@@ -1,15 +1,9 @@
-//! Restrict preview connections to the browser instance started by this run.
+//! Verify the owners of browser, Discord and managed Geph connections.
 use std::collections::HashMap;
-use std::mem::{offset_of, size_of};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
-use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FILETIME};
-use windows_sys::Win32::NetworkManagement::IpHelper::{
-    GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, MIB_TCP_STATE_ESTAB,
-    MIB_TCP_STATE_LISTEN, TCP_TABLE_OWNER_PID_CONNECTIONS, TCP_TABLE_OWNER_PID_LISTENER,
-};
-use windows_sys::Win32::Networking::WinSock::AF_INET;
+use windows_sys::Win32::Foundation::FILETIME;
 #[cfg(all(test, feature = "media-engine", target_arch = "x86_64"))]
 use windows_sys::Win32::System::Diagnostics::ToolHelp::PROCESSENTRY32W;
 use windows_sys::Win32::System::Threading::{
@@ -39,89 +33,32 @@ pub(super) fn belongs_to_browser(
     parents(|_| {}).is_some_and(|map| has_ancestor(pid, browser_pid, &map, created_at))
 }
 
-pub(super) fn connection_owner(client: u16, listener: u16) -> Option<u32> {
-    tcp_owner(client, Some(listener))
-}
+#[path = "tcp_owners.rs"]
+mod tcp_owners;
+pub(crate) use tcp_owners::{connection_owner, listener_owner};
 
-pub(super) fn listener_owner(port: u16) -> Option<u32> {
-    tcp_owner(port, None)
-}
-
-fn tcp_owner(local: u16, remote: Option<u16>) -> Option<u32> {
-    // Keep the common case to one call. The table may grow between retries.
-    let mut bytes = 16 * 1024u32;
-    for _ in 0..3 {
-        if !(4..=4 * 1024 * 1024).contains(&bytes) {
-            return None;
-        }
-        let mut buffer = vec![0u32; (bytes as usize).div_ceil(size_of::<u32>())];
-        let mut size = bytes;
-        // Both IPv4 OWNER_PID table classes return MIB_TCPTABLE_OWNER_PID.
-        let result = unsafe {
-            GetExtendedTcpTable(
-                buffer.as_mut_ptr().cast(),
-                &mut size,
-                0,
-                AF_INET.into(),
-                if remote.is_some() {
-                    TCP_TABLE_OWNER_PID_CONNECTIONS
-                } else {
-                    TCP_TABLE_OWNER_PID_LISTENER
-                },
-                0,
-            )
-        };
-        match result {
-            ERROR_INSUFFICIENT_BUFFER if size > bytes => bytes = size,
-            ERROR_SUCCESS if size <= bytes => {
-                let rows = table_rows(&buffer, size as usize)?;
-                return match remote {
-                    Some(port) => match_owner(rows, local, port),
-                    None => match_listener(rows, local),
-                };
-            }
-            _ => return None,
-        }
-    }
-    None
-}
-
-fn table_rows(buffer: &[u32], size: usize) -> Option<&[MIB_TCPROW_OWNER_PID]> {
-    const START: usize = offset_of!(MIB_TCPTABLE_OWNER_PID, table);
-    let count = *buffer.first()? as usize;
-    let length = count.checked_mul(size_of::<MIB_TCPROW_OWNER_PID>())?;
-    if size > std::mem::size_of_val(buffer) || START.checked_add(length)? > size {
-        return None;
-    }
-    // The C table is a DWORD count followed by a variable number of DWORD-only
-    // rows. The slice borrows the aligned buffer, never the nominal one-row array.
-    const _: () = assert!(align_of::<MIB_TCPROW_OWNER_PID>() == align_of::<u32>());
-    Some(unsafe { std::slice::from_raw_parts(buffer.as_ptr().byte_add(START).cast(), count) })
-}
-
-fn match_owner(rows: &[MIB_TCPROW_OWNER_PID], client: u16, listener: u16) -> Option<u32> {
-    let localhost = u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets());
-    let mut matches = rows.iter().filter(|row| {
-        row.dwState == MIB_TCP_STATE_ESTAB as u32
-            && row.dwLocalAddr == localhost
-            && row.dwRemoteAddr == localhost
-            && u16::from_be(row.dwLocalPort as u16) == client
-            && u16::from_be(row.dwRemotePort as u16) == listener
-    });
-    let pid = matches.next()?.dwOwningPid;
-    (pid != 0 && matches.next().is_none()).then_some(pid)
-}
-
-fn match_listener(rows: &[MIB_TCPROW_OWNER_PID], port: u16) -> Option<u32> {
-    let mut matches = rows.iter().filter(|row| {
-        row.dwState == MIB_TCP_STATE_LISTEN as u32
-            && u16::from_be(row.dwLocalPort as u16) == port
-            && (row.dwLocalAddr == 0
-                || row.dwLocalAddr == u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets()))
-    });
-    let row = matches.next()?;
-    (port != 0 && row.dwOwningPid != 0 && row.dwLocalAddr != 0 && matches.next().is_none())
-        .then_some(row.dwOwningPid)
+// Only the desktop system helper needs to separate the pinned client's
+// own transport from application requests to the same geo-exit host.
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) async fn desktop_geph_transport(
+    source: Option<std::net::SocketAddrV4>,
+    destination: std::net::SocketAddrV4,
+    pinned: impl FnOnce(u32) -> Option<bool>,
+) -> std::io::Result<bool> {
+    use std::{io, time::Duration};
+    let unknown = || io::Error::other("Cannot verify desktop TCP owner or Geph process");
+    let source = source.ok_or_else(unknown)?;
+    // Keep table enumeration off the adapter thread. No direct or SOCKS
+    // fallback when a flow disappeared or the selected process died.
+    let owner = tokio::time::timeout(
+        Duration::from_millis(500),
+        tokio::task::spawn_blocking(move || tcp_owners::established_owner(source, destination)),
+    )
+    .await
+    .map_err(|_| io::ErrorKind::TimedOut)?
+    .map_err(io::Error::other)?;
+    owner.and_then(pinned).ok_or_else(unknown)
 }
 
 #[path = "processes.rs"]
@@ -221,54 +158,32 @@ mod tests {
         assert!(!belongs_to_browser(peer, local, 0));
     }
 
-    #[test]
-    fn exact_established_client_only() {
-        let addr = u32::from_ne_bytes([127, 0, 0, 1]);
-        let row = MIB_TCPROW_OWNER_PID {
-            dwState: MIB_TCP_STATE_ESTAB as u32,
-            dwLocalAddr: addr,
-            dwLocalPort: 41234u16.to_be().into(),
-            dwRemoteAddr: addr,
-            dwRemotePort: 3128u16.to_be().into(),
-            dwOwningPid: 91,
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    #[tokio::test]
+    async fn desktop_key_geph_transport_distinguishes_self_other_and_unknown() {
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let SocketAddr::V4(remote) = listener.local_addr().unwrap() else {
+            unreachable!()
         };
-        let server = MIB_TCPROW_OWNER_PID {
-            dwLocalPort: row.dwRemotePort,
-            dwRemotePort: row.dwLocalPort,
-            dwOwningPid: 29,
-            ..row
+        let client = TcpStream::connect(remote).unwrap();
+        let (_accepted, _) = listener.accept().unwrap();
+        let SocketAddr::V4(source) = client.local_addr().unwrap() else {
+            unreachable!()
         };
-        assert_eq!(match_owner(&[server, row], 41234, 3128), Some(91));
-        assert_eq!(match_owner(&[row, row], 41234, 3128), None);
-        for invalid in [
-            server,
-            MIB_TCPROW_OWNER_PID { dwState: 0, ..row },
-            MIB_TCPROW_OWNER_PID {
-                dwOwningPid: 0,
-                ..row
-            },
-            MIB_TCPROW_OWNER_PID {
-                dwRemoteAddr: 0,
-                ..row
-            },
-            MIB_TCPROW_OWNER_PID {
-                dwLocalAddr: 0,
-                ..row
-            },
-        ] {
-            assert_eq!(match_owner(&[invalid], 41234, 3128), None);
+        for expected in [Some(true), Some(false), None] {
+            let result = desktop_geph_transport(Some(source), remote, |pid| {
+                assert_eq!(pid, std::process::id());
+                expected
+            })
+            .await;
+            assert_eq!(result.ok(), expected);
         }
-    }
-
-    #[test]
-    fn truncated_tables_are_rejected() {
-        assert!(table_rows(&[u32::MAX], 4).is_none());
-        assert!(table_rows(&[0], 5).is_none());
-        assert!(table_rows(&[1, 0, 0, 0, 0, 0, 0], 27).is_none());
-        assert_eq!(
-            table_rows(&[1, 0, 0, 0, 0, 0, 51], 28).unwrap()[0].dwOwningPid,
-            51
-        );
+        for absent in [None, Some(remote)] {
+            assert!(desktop_geph_transport(absent, remote, |_| unreachable!())
+                .await
+                .is_err());
+        }
     }
 
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]

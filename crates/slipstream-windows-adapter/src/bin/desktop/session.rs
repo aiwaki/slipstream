@@ -5,6 +5,7 @@ use std::time::Duration;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Mode {
     System,
+    Geph,
     Discord,
 }
 
@@ -12,13 +13,14 @@ impl Mode {
     pub(super) fn argument(self) -> &'static str {
         match self {
             Self::System => "--desktop-system",
+            Self::Geph => "--desktop-geph-system",
             Self::Discord => "--desktop-discord-system",
         }
     }
 
     pub(super) fn ready_marker(self) -> &'static str {
         match self {
-            Self::System => "SystemReady",
+            Self::System | Self::Geph => "SystemReady",
             Self::Discord => "VoiceReady",
         }
     }
@@ -61,7 +63,7 @@ impl Phase {
             WaitingForRoutes(_) if age >= Duration::from_secs(60) => {
                 Step::Failed("Slipstream не успел подготовить сеть за 60 секунд.")
             }
-            WaitingForRoutes(Mode::System) if marker => Step::Attached,
+            WaitingForRoutes(Mode::System | Mode::Geph) if marker => Step::Attached,
             WaitingForRoutes(Mode::Discord) if marker => Step::Launch,
             WaitingForDiscord if !client_alive => Step::Failed("Discord закрылся до подключения. Проверь установку Discord и запусти его снова через Slipstream."),
             WaitingForDiscord if age >= Duration::from_secs(90) => {
@@ -84,6 +86,8 @@ mod tests {
     fn stop_and_death_win_over_readiness() {
         for phase in [
             WaitingForRoutes(Mode::System),
+            WaitingForRoutes(Mode::Geph),
+            Attached(Mode::Geph),
             WaitingForRoutes(Mode::Discord),
             WaitingForDiscord,
             Attached(Mode::Discord),
@@ -106,6 +110,24 @@ mod tests {
             Stop
         );
     }
+    #[test]
+    fn desktop_geph_waits_for_system_routes_and_never_starts_discord() {
+        let mode = Mode::Geph;
+        assert_eq!(mode.argument(), "--desktop-geph-system");
+        assert_eq!(mode.ready_marker(), "SystemReady");
+        let wait = WaitingForRoutes(mode);
+        assert_eq!(wait.step(ZERO, false, true, false, false), Wait);
+        assert_eq!(wait.step(ZERO, false, true, false, true), Step::Attached);
+        assert!(matches!(
+            wait.step(Duration::from_secs(60), false, true, false, true),
+            Failed(_)
+        ));
+        assert_eq!(
+            Attached(mode).step(Duration::from_secs(3600), false, true, false, true),
+            Wait
+        );
+    }
+
     #[test]
     fn desktop_system_stays_active_without_a_discord_child() {
         let mode = Mode::System;

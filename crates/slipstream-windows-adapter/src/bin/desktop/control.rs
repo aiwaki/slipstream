@@ -2,7 +2,7 @@
 //! executable can request elevation. Neither helper receives a command
 //! or executable path from another process.
 use super::{
-    directories, lease, processes,
+    companion, directories, lease, managed_child, processes,
     session::{Mode, Phase, Step},
 };
 use sha2::{Digest, Sha256};
@@ -21,7 +21,7 @@ use std::{
     ptr,
     sync::{
         mpsc::{channel, Receiver, Sender},
-        Arc,
+        Arc, OnceLock,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -91,7 +91,7 @@ pub(super) fn instance() -> io::Result<Option<OwnedHandle>> {
 
 struct Bundle {
     dir: PathBuf,
-    _pins: Vec<File>,
+    pins: Vec<File>,
 }
 
 impl Bundle {
@@ -110,34 +110,105 @@ impl Bundle {
                     "Файл {name} не соответствует сборке Slipstream. Переустанови приложение."
                 ))
             };
-            // Hold the original image, denying writers and delete/rename,
-            // through launch and cleanup of the privileged child.
-            let mut file = OpenOptions::new()
-                .read(true)
-                .share_mode(FILE_SHARE_READ)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(dir.join(name))?;
-            let metadata = file.metadata()?;
-            if !metadata.is_file()
-                || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-                || metadata.len() > 64 * 1024 * 1024
-            {
-                return Err(mismatch());
-            }
-            let mut hash = Sha256::new();
-            io::copy(&mut file, &mut hash)?;
-            if format!("{:x}", hash.finalize()) != expected.ok_or_else(mismatch)? {
-                return Err(mismatch());
-            }
-            pins.push(file);
+            pins.push(
+                pin_image(&dir.join(name), expected.ok_or_else(mismatch)?)
+                    .map_err(|_| mismatch())?,
+            );
         }
-        Ok(Self { dir, _pins: pins })
+        Ok(Self { dir, pins })
+    }
+}
+
+// Deny writers and replacement throughout launch and route cleanup.
+fn pin_image(path: &Path, expected: &str) -> io::Result<File> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || metadata.len() > 64 * 1024 * 1024
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut hash = Sha256::new();
+    io::copy(&mut file, &mut hash)?;
+    if format!("{:x}", hash.finalize()) != expected {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(file)
+}
+
+const GEPH_READY: &str = "Системный режим включён · клиент Geph запущен";
+const GEPH_LOST: &str = "Geph недоступен · останови режим и включи его снова";
+
+// Private x64 experimental build, separate from the desktop installer.
+const GEPH_SHA256: &str = "5221f92821eb1136dc82a2deff2b8b286292f7fc21da44941ae631c039b69a98";
+
+fn prepare_geph(app_dir: &Path) -> io::Result<(PathBuf, PathBuf, Vec<File>)> {
+    let exe = companion::executable(app_dir)?;
+    let dir = exe.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let missing = || {
+        io::Error::other(
+            r"Для Geph распакуй отдельный комплект Slipstream-Geph-Windows-x64.zip в %LOCALAPPDATA%\Slipstream Geph Private.",
+        )
+    };
+    let mut pins = directories::pin_directories(dir).map_err(|_| missing())?;
+    pins.push(pin_image(&exe, GEPH_SHA256).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            missing()
+        } else {
+            io::Error::other("Не удалось проверить версию geph5-client.exe. Используй комплект Geph для этой сборки.")
+        }
+    })?);
+    let config = dir.join("geph.yaml");
+    // Only the child reads the config. Reject links and hold the original
+    // file against replacement. No config contents in memory or diagnostics.
+    let bad_config = || {
+        io::Error::other("Подготовь личный файл geph.yaml рядом с geph5-client.exe по образцу geph.example.yaml. Оставь SOCKS на 127.0.0.1:9954.")
+    };
+    let handle = OpenOptions::new()
+        .access_mode(windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&config)
+        .map_err(|_| bad_config())?;
+    let metadata = handle.metadata().map_err(|_| bad_config())?;
+    if !metadata.is_file()
+        || metadata.len() == 0
+        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    {
+        return Err(bad_config());
+    }
+    pins.push(handle);
+    Ok((exe, config, pins))
+}
+
+impl Bundle {
+    fn start_geph(&mut self, stop: &Stop) -> io::Result<managed_child::Managed> {
+        regular_user()?;
+        let (exe, config, pins) = prepare_geph(&self.dir)?;
+        self.pins.extend(pins);
+        managed_child::start(&exe, &config, companion::PORT, || stop.cancelled()).map_err(|e| {
+            match e.kind() {
+                io::ErrorKind::AddrInUse => {
+                    io::Error::other("Порт Geph 9954 занят. Отдельный клиент останется запущенным.")
+                }
+                io::ErrorKind::Interrupted => e,
+                _ => io::Error::other(
+                    "Не удалось запустить Geph. Проверь geph.yaml и локальный порт 9954.",
+                ),
+            }
+        })
     }
 }
 
 struct Stop {
     key: String,
     event: OwnedHandle,
+    geph: OnceLock<managed_child::Shutdown>,
 }
 
 impl Stop {
@@ -160,12 +231,21 @@ impl Stop {
         if error == ERROR_ALREADY_EXISTS {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        Ok(Self { key, event })
+        Ok(Self {
+            key,
+            event,
+            geph: OnceLock::new(),
+        })
     }
     fn signal(&self) {
         // A crash is independently detected by the controller process handle.
         unsafe {
             SetEvent(self.event.as_raw_handle());
+        }
+        // The worker might still be waiting for Windows elevation or
+        // route cleanup. Do not leave our SOCKS listener tied to that wait.
+        if let Some(child) = self.geph.get() {
+            child.signal();
         }
     }
     fn cancelled(&self) -> bool {
@@ -185,7 +265,7 @@ pub(super) fn check() -> io::Result<()> {
     stop.signal();
     if first.active()? || second.active()? || lease::Monitor::open(id)?.active()? {
         return Err(io::Error::other(
-            "SLIPSTREAM_DESKTOP_X64_V2 stop check failed",
+            "SLIPSTREAM_DESKTOP_X64_V2 SLIPSTREAM_DESKTOP_X64_V3 stop check failed",
         ));
     }
     Ok(())
@@ -197,9 +277,19 @@ struct Owner {
 }
 
 impl Owner {
-    fn launch(dir: &Path, key: &str, mode: Mode) -> io::Result<Self> {
+    fn launch(
+        dir: &Path,
+        key: &str,
+        mode: Mode,
+        child: Option<&managed_child::Managed>,
+    ) -> io::Result<Self> {
         let path = wide(dir.join(SYSTEM).as_os_str());
-        let params = wide(OsStr::new(&format!("{} {key}", mode.argument())));
+        let args = match (mode, child) {
+            (Mode::Geph, Some(child)) => format!("{} {key} {}", mode.argument(), child.id()),
+            (Mode::Discord | Mode::System, None) => format!("{} {key}", mode.argument()),
+            _ => return Err(io::ErrorKind::InvalidInput.into()),
+        };
+        let params = wide(OsStr::new(&args));
         let folder = wide(dir.as_os_str());
         let mut request = SHELLEXECUTEINFOW {
             cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -287,11 +377,14 @@ fn supervise(
     bundle: &Bundle,
     owner: &Owner,
     client: &mut Option<Child>,
+    geph: Option<&managed_child::Managed>,
     stop: &Stop,
     tx: &Sender<&'static str>,
 ) -> io::Result<()> {
     let mut phase = Phase::WaitingForRoutes(mode);
     let mut since = Instant::now();
+    let mut next_health = since;
+    let mut available = true;
     loop {
         let routes = owner.marker(mode.ready_marker())?;
         let marker = match phase {
@@ -303,13 +396,31 @@ fn supervise(
             None => false,
             Some(child) => child.try_wait()?.is_none(),
         };
-        match phase.step(
+        let step = phase.step(
             since.elapsed(),
             stop.cancelled(),
             !owner.ended()? && (matches!(phase, Phase::WaitingForRoutes(_)) || routes),
             client_alive,
             marker,
-        ) {
+        );
+        if let Some(child) = geph.filter(|_| {
+            step == Step::Attached || (step == Step::Wait && Instant::now() >= next_health)
+        }) {
+            next_health = Instant::now() + Duration::from_secs(2);
+            let healthy = child.listening(companion::PORT).unwrap_or(false);
+            if !healthy && !matches!(phase, Phase::Attached(_)) {
+                return Err(io::Error::other(
+                    "Geph остановился до включения системного режима.",
+                ));
+            }
+            // Keep the original route policy on failure. Never revoke the
+            // system session or silently replace a failed client.
+            if available != healthy {
+                let _ = tx.send(if healthy { GEPH_READY } else { GEPH_LOST });
+                available = healthy;
+            }
+        }
+        match step {
             Step::Launch => {
                 if stop.cancelled() {
                     return Ok(());
@@ -333,6 +444,7 @@ fn supervise(
                 phase = Phase::Attached(mode);
                 let _ = tx.send(match mode {
                     Mode::System => "Системный режим включён (IPv4)",
+                    Mode::Geph => GEPH_READY,
                     Mode::Discord => "Discord запущен, системный режим включён",
                 });
             }
@@ -369,15 +481,38 @@ fn worker(mode: Mode, stop: Arc<Stop>, tx: Sender<&'static str>) -> io::Result<(
             "Сначала закрой предыдущую копию тестового режима Slipstream.",
         ));
     }
-    let bundle = Bundle::verify()?;
+    let mut bundle = Bundle::verify()?;
+    let geph = if mode == Mode::Geph && !stop.cancelled() {
+        let _ = tx.send("Запускается Geph");
+        match bundle.start_geph(&stop) {
+            Ok(child) => {
+                stop.geph
+                    .set(child.shutdown.clone())
+                    .map_err(|_| io::ErrorKind::AlreadyExists)?;
+                Some(child)
+            }
+            Err(_) if stop.cancelled() => return Ok(()),
+            Err(error) => return Err(error),
+        }
+    } else {
+        None
+    };
     if stop.cancelled() {
         return Ok(());
     }
     let _ = tx.send("Ожидание подтверждения Windows");
-    let owner = Owner::launch(&bundle.dir, &stop.key, mode)?;
+    let owner = Owner::launch(&bundle.dir, &stop.key, mode, geph.as_ref())?;
     let _ = tx.send("Подготовка маршрутов IPv4");
     let mut client = None;
-    let outcome = supervise(mode, &bundle, &owner, &mut client, &stop, &tx);
+    let outcome = supervise(
+        mode,
+        &bundle,
+        &owner,
+        &mut client,
+        geph.as_ref(),
+        &stop,
+        &tx,
+    );
     let _ = tx.send(STOPPING);
     stop.signal();
     let cleanup = owner.finish();
@@ -434,6 +569,7 @@ pub(super) struct App {
 fn description(mode: Mode, elapsed: Duration) -> String {
     let mode = match mode {
         Mode::System => "Системный режим IPv4",
+        Mode::Geph => "Системный режим IPv4 с Geph",
         Mode::Discord => "Системный режим IPv4 с Discord",
     };
     let seconds = elapsed.as_secs();
@@ -446,6 +582,9 @@ impl App {
     }
     pub(super) fn start_system(&mut self) -> io::Result<()> {
         self.start_mode(Mode::System)
+    }
+    pub(super) fn start_geph(&mut self) -> io::Result<()> {
+        self.start_mode(Mode::Geph)
     }
     pub(super) fn has_discord(&self) -> bool {
         self.running
@@ -496,7 +635,14 @@ impl App {
         } else if let Some(last) = &self.last_session {
             text.push_str(&format!("\n\nПоследний сеанс\n{last}"));
         }
-        text.push_str("\n\nIPv6 остаётся у Windows. Geph в этой сборке не используется.");
+        text.push_str("\n\nIPv6 остаётся у Windows.");
+        if self.running.as_ref().is_some_and(|r| r.mode == Mode::Geph) {
+            text.push_str("\nGeph выбран для отдельных сайтов HTTPS. Discord и YouTube идут локально. Доступность сайтов проверяется отдельно.");
+        } else {
+            text.push_str(
+                "\nGeph выключен. Для него нужен отдельный комплект Geph для Windows x64.",
+            );
+        }
         if let (Some(system), Some(client)) = (
             option_env!("SLIPSTREAM_DESKTOP_SYSTEM_SHA256"),
             option_env!("SLIPSTREAM_DESKTOP_PREVIEW_SHA256"),
@@ -545,6 +691,38 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_geph_requires_a_matching_private_kit_before_elevation() {
+        let id = Stop::new().unwrap();
+        let parent = std::env::temp_dir().join(format!("slipstream-desktop-test-{}", id.key));
+        let dir = parent.join("Slipstream Desktop Private");
+        let exe = companion::executable(&dir).unwrap();
+        assert_eq!(
+            exe,
+            parent.join(r"Slipstream Geph Private\geph5-client.exe")
+        );
+        assert_eq!(companion::PORT, 9954);
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        let missing = prepare_geph(&dir).unwrap_err();
+        assert!(missing
+            .to_string()
+            .contains("Slipstream-Geph-Windows-x64.zip"));
+        std::fs::create_dir(exe.parent().unwrap()).unwrap();
+        let dummy = b"fixture only";
+        std::fs::write(&exe, dummy).unwrap();
+        let hash = format!("{:x}", Sha256::digest(dummy));
+        let pin = pin_image(&exe, &hash).unwrap();
+        assert!(std::fs::write(&exe, b"cannot replace pinned image").is_err());
+        drop(pin);
+        let mismatch = prepare_geph(&dir).unwrap_err();
+        assert!(mismatch.to_string().contains("geph5-client.exe"));
+        std::fs::remove_file(&exe).unwrap();
+        std::fs::remove_dir(exe.parent().unwrap()).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        std::fs::remove_dir(parent).unwrap();
+    }
 
     #[test]
     fn desktop_reports_launch_and_cleanup_errors_in_order() {

@@ -104,6 +104,7 @@ fn handshake_relay() -> (Client, Stack, SocketHandle, TcpRelay) {
     let mut opened = server.take_open();
     assert_eq!(opened.len(), 1);
     let relay = opened.pop().unwrap();
+    assert_eq!(relay.source, SocketAddrV4::new(SOURCE, 31000));
     assert_eq!(relay.destination, REMOTE);
     (client, server, handle, relay)
 }
@@ -232,6 +233,7 @@ async fn concurrent_same_peer_syns_keep_separate_streams() {
     }
     let mut seen = Vec::new();
     for TcpRelay {
+        source,
         destination,
         mut stream,
         ..
@@ -242,6 +244,7 @@ async fn concurrent_same_peer_syns_keep_separate_streams() {
             .await
             .unwrap()
             .unwrap();
+        assert_eq!(source, SocketAddrV4::new(SOURCE, 31000 + u16::from(id)));
         seen.push(id);
         stream.write_all(&[id + 20]).await.unwrap();
     }

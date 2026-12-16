@@ -13,10 +13,27 @@ import build_desktop as desktop
 import test_build_system as system_tests
 
 
-def image(name, machine=0x8664, subsystem=None):
-    kind, marker = desktop.COMPONENTS[name]
+def image(name, machine=0x8664, subsystem=None, revision=3):
+    kind, _ = desktop.COMPONENTS[name]
+    # Keep these independent from the packager's required marker. The real
+    # tray and system executables retain their previous revisions as well.
+    if name == desktop.PREVIEW:
+        markers = b"SLIPSTREAM_DESKTOP_CLIENT_V1"
+    else:
+        role = {desktop.TRAY: "X64", desktop.SYSTEM: "SYSTEM"}[name]
+        markers = b"\0".join(f"SLIPSTREAM_DESKTOP_{role}_V{i}".encode("ascii")
+                             for i in range(1, revision + 1))
     return (system_tests.pe(machine) + bytes(66) + struct.pack("<H", subsystem or kind)
-            + marker)
+            + markers)
+
+
+def clients(tray=3, system=3):
+    files = {desktop.TRAY: image(desktop.TRAY, revision=tray),
+             desktop.SYSTEM: image(desktop.SYSTEM, revision=system),
+             desktop.PREVIEW: image(desktop.PREVIEW)}
+    for name in (desktop.SYSTEM, desktop.PREVIEW):
+        files[desktop.TRAY] += hashlib.sha256(files[name]).hexdigest().encode("ascii")
+    return files
 
 
 class DesktopTests(unittest.TestCase):
@@ -33,12 +50,12 @@ class DesktopTests(unittest.TestCase):
         self.out = self.root / "setup"
         self.stage = self.root / "stage"
         self.stage.mkdir()
-        self.files = {name: image(name) for name in desktop.COMPONENTS}
-        for name in (desktop.SYSTEM, desktop.PREVIEW):
-            self.files[desktop.TRAY] += hashlib.sha256(self.files[name]).hexdigest().encode("ascii")
+        self.files = clients()
         for name, data in self.files.items():
             (self.source / name).write_bytes(data)
-        for other in ("Open-Discord.cmd", "WinDivert.dll", "config.json", "other.exe"):
+        for other in ("Open-Discord.cmd", "WinDivert.dll", "config.json", "other.exe",
+                      "geph5-client.exe", "geph5_client.exe", "Slipstream-Geph-Windows-x64.zip",
+                      "geph.yaml", "geph.example.yaml", "geph.json"):
             (self.source / other).write_bytes(b"unrelated file")
         self.files.update({
             "wintun.dll": fixture.dlls["x86_64"],
@@ -51,6 +68,7 @@ class DesktopTests(unittest.TestCase):
 
     def test_only_selected_clients_notices_and_pinned_wintun_are_staged(self):
         desktop.stage_files(self.source, self.archive, self.stage)
+        self.assertEqual(len(self.files), 9)
         self.assertEqual({p.name: p.read_bytes() for p in self.stage.iterdir()}, self.files)
 
     def test_rejects_wrong_architecture_subsystem_or_missing_marker(self):
@@ -66,25 +84,15 @@ class DesktopTests(unittest.TestCase):
                     self.assertFalse(any(self.out.iterdir()))
             path.write_bytes(self.files[name])
 
-    def test_rejects_discord_only_components_even_with_matching_pins(self):
-        # The preview still launches Discord. Only the system owner and tray
-        # gained the independent IPv4 mode.
-        self.assertIn(b"SLIPSTREAM_DESKTOP_CLIENT_V1", self.files[desktop.PREVIEW])
-        for name, marker in ((desktop.SYSTEM, b"SLIPSTREAM_DESKTOP_SYSTEM_V2"),
-                             (desktop.TRAY, b"SLIPSTREAM_DESKTOP_X64_V2")):
-            with self.subTest(name=name):
-                current = self.files[name]
-                self.assertIn(marker, current)
-                stale = current.replace(marker, marker[:-1] + b"1")
-                (self.source / name).write_bytes(stale)
-                if name == desktop.SYSTEM:
-                    pinned = self.files[desktop.TRAY].replace(
-                        system_tests.sha(current).encode("ascii"), system_tests.sha(stale).encode("ascii"))
-                    (self.source / desktop.TRAY).write_bytes(pinned)
-                with self.assertRaisesRegex(ValueError, "private x64 desktop build"):
+    def test_rejects_old_or_mixed_components_even_with_matching_pins(self):
+        for tray, system in ((3, 2), (2, 3), (2, 2), (3, 1), (1, 3), (1, 1)):
+            with self.subTest(tray=tray, system=system):
+                for name, data in clients(tray, system).items():
+                    (self.source / name).write_bytes(data)
+                stale = desktop.SYSTEM if system < 3 else desktop.TRAY
+                with self.assertRaises(ValueError) as failure:
                     desktop.stage_files(self.source, self.archive, self.stage)
-                (self.source / name).write_bytes(current)
-                (self.source / desktop.TRAY).write_bytes(self.files[desktop.TRAY])
+                self.assertEqual(str(failure.exception), f"Expected the private x64 desktop build of {stale}")
 
     def test_both_sha256_pins_must_match(self):
         for name in (desktop.SYSTEM, desktop.PREVIEW):
@@ -189,6 +197,7 @@ class DesktopTests(unittest.TestCase):
                                stdout=subprocess.DEVNULL)
                 stage = Path(temp) / ".setup"
                 payload = {p.name: p.read_bytes() for p in stage.iterdir()}
+                self.assertEqual(len(payload), 10)
                 self.assertEqual(payload.pop("Uninstall.exe")[:2], b"MZ")
                 self.assertEqual(payload, self.files)
 

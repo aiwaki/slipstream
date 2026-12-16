@@ -816,6 +816,12 @@ impl Session {
         }
     }
 
+    #[cfg(all(windows, feature = "media-engine", target_arch = "x86_64"))]
+    #[allow(dead_code)]
+    pub(crate) fn geph_transport(&self, pid: u32) -> Option<bool> {
+        self.geph.as_ref()?.transport(pid)
+    }
+
     /// Only the selected Geph client can open a reviewed geo-exit route.
     /// Geph::connect verifies the exact route policy and socket ownership.
     pub(crate) async fn geo_stream(&self, host: &str) -> Result<TcpStream, &'static str> {
