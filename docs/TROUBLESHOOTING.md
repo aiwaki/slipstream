@@ -57,6 +57,15 @@ first sightings. It can miss short-lived sockets and reuse of a port.
 Background traffic can add a port without a call. A snapshot provides
 no remote peer and must never be used to configure a route.
 
+For one chronological log, add `-Summary` to `select_discord_voice.ps1`.
+`DestinationChanges` counts transitions between consecutive valid IPv4
+destination and port pairs. With fewer than two `UDP_ADDRESS_RESOLVED`
+events there is no comparison. Rejoining a channel can change local
+ports while keeping the same server, as in [209](ROUTING_RESEARCH.md#x64-voice-209).
+For a different-server control, use the [Discord region setting](https://support.discord.com/hc/en-us/articles/115001310031-Voice-Connection-Errors)
+only in your own private call or test channel. Include both attempts
+in one window. A change of endpoint does not establish a change of region.
+
 ### Windows opens Discord but fails to load stickers
 
 In the private x64 kit, quit Discord from the tray. Start

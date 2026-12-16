@@ -2,15 +2,15 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[205–208, desktop RTC](ROUTING_RESEARCH.md#x64-voice-207).
-[db67cef52 CI](https://github.com/aiwaki/slipstream/actions/runs/49787190292)
-passed. Private `Downloads\Slipstream-Discord-Voice` on physical x64
-verified 17/17 files. Keep the paired launcher. Voice Hello and Ready
-now work. Native UDP had 28 starts, 26 explicit timeouts, zero successes.
-A 24 s Wi-Fi sample counted 8 outbound and no inbound packets for one peer.
-A separate STUN control passed on Wi-Fi. Next correlate
-[port samples](TROUBLESHOOTING.md#discord-shows-chats-and-images-but-stays-on-connecting)
-with a live RTC attempt before considering a retry. Two-way audio and
+[209, live desktop RTC](ROUTING_RESEARCH.md#x64-voice-209).
+Keep `Downloads\Slipstream-Discord-Voice` from [206](ROUTING_RESEARCH.md#x64-voice-206)
+on physical x64. [Diagnostic CI](https://github.com/aiwaki/slipstream/actions/runs/49791326229)
+passed. Voice Ready worked. 21 attempts at one UDP destination, 21 timeouts.
+Fresh local ports between attempts. No inbound packet in either sampled
+port check. Independent STUN response on Wi-Fi. Monitor stopped and filters
+removed. Next compare a genuinely different voice destination in the client
+using the [summary](TROUBLESHOOTING.md#discord-shows-chats-and-images-but-stays-on-connecting).
+Do not repeat the same endpoint test or infer a port fix. Two-way audio and
 moving video remain open.
 
 [204, desktop alone](ROUTING_RESEARCH.md#x64-media-204).

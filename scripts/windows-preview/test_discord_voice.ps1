@@ -66,6 +66,42 @@ foreach ($from in @('2026-12-16 00:00:03', '2026-02-30 00:00:00')) {
     catch { $rejected = $_.Exception.Message -match '^(End precedes start|Expected local dates)' }
     if (!$rejected) { throw 'An inverted or invalid interval must be rejected.' }
 }
+# Different local sockets and stream identifiers may still retry the
+# same server. Only a valid resolved IP:port can change the destination.
+$retry = @(
+    "$before (udp_socket.cpp:116): $attempt"
+    "$after (udp_socket.cpp:913): $resolve"
+    $echoLine
+    $echoLine
+    $echoLine
+    "$after (udp_socket.cpp:447): $timeout"
+    "$after (socket_client.cpp:368): OnConnectionComplete, succeeded: 0"
+)
+$series = $retry * 21
+$counts = $series | & $filter -FromLocal $start -ThroughLocal $end -Summary
+if ($counts.UDP_TRY_CONNECT -ne 21 -or $counts.UDP_ADDRESS_RESOLVED -ne 21 -or
+    $counts.UDP_SENDING_ECHO -ne 63 -or $counts.UDP_TIMEOUT -ne 21 -or
+    $counts.SOCKET_FAILED -ne 21 -or $counts.SOCKET_SUCCEEDED -ne 0 -or
+    $counts.DestinationChanges -ne 0) { throw 'Wrong repeated-server summary.' }
+
+$changes = @(
+    "$after (udp_socket.cpp:913): $resolve"
+    "$after (udp_socket.cpp:913): [OnAddressIPResolved]: 192.0.2.23:50013"
+    "$after (udp_socket.cpp:913): [OnAddressIPResolved]: 192.0.2.24:50013"
+    "$after (udp_socket.cpp:913): $resolve"
+    "$after (socket_client.cpp:368): OnConnectionComplete, succeeded: 1"
+)
+$counts = ($bad + $changes) | & $filter -FromLocal $start -ThroughLocal $end -Summary
+if ($counts.DestinationChanges -ne 3 -or $counts.UDP_ADDRESS_RESOLVED -ne 4 -or
+    $counts.SOCKET_SUCCEEDED -ne 1 -or $counts.UDP_TIMEOUT -ne 0 -or
+    ($counts | ConvertTo-Json -Compress) -match '192[.]|5001[23]|private') {
+    throw 'Wrong destination transitions or unexpected private output.'
+}
+$empty = $bad | & $filter -FromLocal $start -ThroughLocal $end -Summary
+if ($empty.UDP_ADDRESS_RESOLVED -ne 0 -or $empty.DestinationChanges -ne 0) {
+    throw 'Missing events are not evidence of a stable server.'
+}
+
 # Shadow process discovery to test the idle guard even on a developer PC.
 & {
     function Get-Process { [CmdletBinding()]param([string]$Name) }

@@ -1,5 +1,35 @@
 # Routing Research Notes
 
+<a id="x64-voice-209"></a>
+## Windows · New client ports, unchanged voice destination, December 16
+
+**209.** During a user-initiated call on the physical x64 PC, both parts
+of the [paired kit](#x64-voice-206) were active without winws. The voice
+control socket reached Hello and Ready. From 17:32:45 through 17:38:23
+local time the native log showed 21 UDP starts, 21 resolutions of one
+IP and port, 63 echo sends, 21 timeouts and 21 failed socket completions.
+Zero successful completions. A second reading using `-Summary` on the PC
+matched the individual event counts. The destination stayed on Wi-Fi.
+
+| Interval (local) | Evidence |
+| --- | --- |
+| 17:33:27–17:34:20 | 98 process socket snapshots, six distinct ports, peak two. New pairs at 17:33:33, 17:33:49 and 17:34:06 coincided with three attempts. |
+| 17:33:38–17:34:02 | NIC counters restricted to the voice destination showed 6 outbound packets and 0 inbound. |
+| 17:35:28–17:35:32 | The lower of two fresh local ports, filtered together with the remote IP and port, showed 2 outbound packets and 0 inbound. |
+| 17:35:44–17:35:49 | The higher port of a **new** pair to the same destination also showed 2 outbound packets and 0 inbound. |
+| 17:36:44–17:37:12 | The checked-in sampler saw four distinct local ports in 50 samples. Both pairs appeared in the seconds of new UDP attempts. |
+| 17:37:29 | The separate STUN control on the original Wi-Fi uplink completed in 59 ms. |
+
+The two port-specific samples cover different attempts. Never add their
+counts to the client's echo events or infer which packet corresponds
+to which echo. Packet Monitor ran in counters-only mode. Verified idle
+status and no filters remaining. A wrapper with a 35 s timeout cut off
+one 45 s sampler before it could report. The later 28 s run used a 65 s
+wrapper deadline. The measured result does not locate the loss or prove
+that a particular server region is broken. Local port turnover alone
+did not restore voice. An extra Wintun route on the same uplink is not
+a demonstrated remedy. No change to external settings or routing.
+
 <a id="x64-voice-207"></a>
 ## Windows · Voice reaches Ready and stalls on RTC, December 16
 
