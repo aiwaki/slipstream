@@ -4,16 +4,19 @@ This page keeps operational checks short and current.
 
 ### Discord shows chats and images but stays on Connecting
 
-For the **private Windows x64 voice trial** use the folder containing
-`Discord-Voice.cmd`. Quit Discord from the tray first. Run that launcher
-as administrator. At “Open Discord now.” double-click `Open-Discord.cmd`
-as a regular user in Explorer within 90 seconds. Wait for “Discord attached”
-and join the channel. The trial temporarily changes system IPv4 routes
-for at most five minutes and tests up to three socket pairs. Quit Discord
-from the tray to end the proxy, even if the trial timed out. Check for
-“Adapter removed. Original IPv4 routes verified.” before another run.
-No SSH controller is required. Build this kit with
-`prepare_media_engine.py --discord-voice-launcher --discord-client`
+For the **private Windows x64 voice trial** (226 onward), quit Discord
+from the tray. Double-click `Open-Discord.cmd` as a regular user.
+Windows asks to elevate only the Slipstream system component. Keep both
+windows open. The launcher waits for the routes before starting Discord.
+Wait for “Discord attached” and the channel list before joining. If an
+update replaces the client process, let cleanup finish, exit Discord
+from the tray and use the launcher again.
+
+The trial changes system IPv4 routes for at most five minutes and tests
+up to three socket pairs. Quit Discord from the tray to end the proxy,
+even if the trial timed out. Check for “Adapter removed. Original IPv4
+routes verified.” before another run. No SSH controller is required.
+Build with `prepare_media_engine.py --discord-voice-launcher --discord-client`
 and the pinned private x64 inputs.
 
 For the separate **media check**, use the
@@ -31,7 +34,7 @@ cargo test --locked --features media-engine --bin slipstream-windows-preview -- 
 A greeting confirms only the first WebSocket exchange. Check the real
 client for voice Ready and address discovery separately. If it gets that
 far, verify both audio directions and a moving stream with a participant.
-The client launcher alone leaves UDP on its existing route. In the
+In the old
 [225 startup trial](ROUTING_RESEARCH.md#x64-voice-225), the system
 process must report `Discord attached` before joining. If that process
 already printed `Adapter removed`, opening the client later cannot
@@ -43,7 +46,9 @@ counts candidate pairs before ownership verification. `sockets` counts
 admissions before the first send. Two admissions, twelve `warmup` sends
 and zero `errors` indicate one complete preparation on both sockets.
 `UDP sent` excludes these extra sends. A rejected or expired pair cannot
-establish whether preparation would have worked.
+establish whether preparation would have worked. A lone request can
+also expire without ever forming a pair. Totals cannot assign a timeout
+to the first or second connection.
 
 Compare counters from the **same attempt**. `Discord UDP setup` covers
 short observation windows on the physical interface in the private

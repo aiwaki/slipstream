@@ -59,24 +59,6 @@ def discord_desktop_session_launcher(client: bytes, *, discord_client: bool = Fa
         mode = "--trial-discord-desktop"
         notice = ("echo This temporary check ends after 90 seconds even if Discord stays open.\n"
                   "echo New stickers and images may then stop loading.")
-    return _system_launcher(mode, notice, discord_client)
-
-
-def discord_voice_session_launcher(client: bytes) -> bytes:
-    # Optimized PE images can store the switch as overlapping comparisons.
-    # Require the dedicated mode's prompt and counters, not a CLI substring.
-    if not all(tag in client for tag in (
-        b"Open Discord now.", b"Voice trial ends after 300 s or on exit.",
-        b"Discord voice start | checked ", b"Snapshot: no preview link,",
-    )):
-        raise ValueError("Expected the private Discord voice startup build")
-    notice = ("echo This voice trial changes IPv4 routing for up to 5 minutes.\n"
-              "echo Start Discord within 90 seconds of the prompt. Test up to three joins.\n"
-              "echo Wait for Discord attached before joining. Quit Discord from the tray to finish.")
-    return _system_launcher("--trial-discord-voice-start", notice, True)
-
-
-def _system_launcher(mode: str, notice: str, discord_client: bool) -> bytes:
     prompt = ("echo At the prompt, run Open-Discord.cmd as a regular user in Explorer.\n"
               "echo Closing the Discord window may leave it running. Quit Discord from the tray when done.\n"
               if discord_client else "")
@@ -106,18 +88,32 @@ exit /b %result%
 VOICE_GUIDE = """Slipstream · Проверка звонков Discord на Windows x64
 
 1. Полностью выйди из Discord через значок в трее.
-2. Запусти Discord-Voice.cmd от имени администратора. Оставь окно открытым.
-3. Когда появится «Open Discord now.», в течение 90 секунд открой Open-Discord.cmd
-   обычным двойным щелчком в Проводнике. Discord запускается без прав администратора.
-4. Дождись «Discord attached» в первом окне и зайди в голосовой канал.
+2. Открой Open-Discord.cmd обычным двойным щелчком. Подтверди системный
+   запрос Windows для Slipstream. Сам Discord запустится без прав администратора,
+   когда Slipstream подготовит сеть для проверки обновлений.
+3. Оставь оба окна открытыми. Дождись «Discord attached» и появления каналов.
    Проверь, слышите ли вы друг друга. Для проверки доступны до трёх пар сокетов.
 
 Режим временно меняет маршруты IPv4 на всём ПК. Он завершится через 5 минут
 после запуска либо раньше, если выйти из Discord через трей или нажать Ctrl+C
-в первом окне. Дождись сообщения о восстановлении маршрутов. Если время вышло,
-всё равно закрой Discord через трей, чтобы остановить локальный прокси.
-Не запускай второй экземпляр, пока первый не закончит работу.
+в окне системного режима. Если время вышло, всё равно закрой Discord через трей,
+чтобы остановить локальный прокси. Дождись завершения первого запуска перед повторным.
 """.replace("\n", "\r\n").encode("utf-8-sig")
+
+
+def discord_voice_session_launcher(system: bytes, preview: bytes) -> bytes:
+    # Discord's native updater runs outside the client proxy. Start only
+    # the pinned system executable elevated. Wait for its per-process
+    # marker before handing off to the existing, unelevated launcher.
+    if not all(tag in system for tag in (
+        b"Voice routing ready.", b"Voice trial ends after 300 s or on exit.",
+        b"Discord voice start | checked ", b"Local\\Slipstream-VoiceReady-",
+    )):
+        raise ValueError("Expected the private Discord voice startup build")
+    template = Path(__file__).with_name("discord_voice.cmd").read_text(encoding="ascii")
+    preflight = (template.replace("@SYSTEM_SHA256@", hashlib.sha256(system).hexdigest())
+                 .replace("@PREVIEW_SHA256@", hashlib.sha256(preview).hexdigest()))
+    return preflight.replace("\n", "\r\n").encode("ascii") + discord_client_launcher(preview)
 
 
 DISCORD_GUIDE = """Slipstream для Discord · Windows x64
@@ -223,11 +219,12 @@ def prepare(exe: Path, wintun: Path, windivert: Path, out: Path,
     if preview_exe is not None and preview_sha256 is not None:
         files[CLIENTS[0]] = gallery_client(preview_exe, preview_sha256)
         if discord_client:
-            files["Open-Discord.cmd"] = discord_client_launcher(files[CLIENTS[0]])
             if discord_voice_launcher:
-                files["Discord-Voice.cmd"] = discord_voice_session_launcher(client)
+                files["Open-Discord.cmd"] = discord_voice_session_launcher(client, files[CLIENTS[0]])
                 files["Discord-RU.txt"] = VOICE_GUIDE
-            elif discord_foreground:
+            else:
+                files["Open-Discord.cmd"] = discord_client_launcher(files[CLIENTS[0]])
+            if discord_foreground:
                 files["Discord-Desktop.cmd"] = discord_desktop_session_launcher(
                     client, discord_client=True, foreground=True)
                 files["Discord-RU.txt"] = DISCORD_GUIDE

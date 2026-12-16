@@ -2,17 +2,19 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[225, Windows x64 Discord voice startup](ROUTING_RESEARCH.md#x64-voice-225).
-Three consecutive same-channel joins confirmed by the user and Discord
-on the physical PC with `83cba7ceb`. Both Discovery replies per join,
-zero rebinds, Geph off, no winws. Three other sends had no match. Gateway
-needed three connections. Adapter removal, routes, settings and idle
-snapshot checked. Client proxy exited with Discord from the tray.
-27 focused tests passed on each of macOS and x64, 11 packaging tests passed.
-Standalone private kit `Downloads\Slipstream-Voice-Standalone-225` verified
-16/16 and preflight only. Next [run it locally](TROUBLESHOOTING.md#discord-shows-chats-and-images-but-stays-on-connecting)
-with a participant for two-way speech, resume after silence and stream.
-Keep the five-minute trial distinct from default routing and the installer.
+[226, Windows x64 private voice trial](ROUTING_RESEARCH.md#x64-voice-226).
+One regular double-click on `Open-Discord.cmd` starts the system owner
+before the signed client. On the physical PC the first update check
+succeeded and Gateway reached READY in four seconds. The first call
+timed out, the second connected on the same endpoint. One pair prepared
+across two checks. A separate expiration cannot identify the failed
+attempt. System trial ended, settings matched, idle preflight passed.
+Next separate missed pair decisions and check a cold join, two-way
+speech, resume after silence and stream. Private kit only, no installer.
+
+[225](ROUTING_RESEARCH.md#x64-voice-225) connected three times on the
+physical PC with a coordinated launch. Its client-only shortcut did not
+start system routing. Use the [new launcher](TROUBLESHOOTING.md#discord-shows-chats-and-images-but-stays-on-connecting).
 
 [224, retry reasons](ROUTING_RESEARCH.md#x64-voice-224). Recreated
 the two-socket cadence on loopback. Identical repeats changed all 18

@@ -130,6 +130,43 @@ Flowseal, скрипты службы и тестов. Это статическ
 содержит локальную привязку. Для решения нужны согласованные наблюдения
 о владельце и потоке.
 
+<a id="x64-voice-226"></a>
+## Windows · Starting the updater and the call separately, December 16
+
+**226.** With only the 225 client shortcut running on physical Windows
+x64, five update checks failed between 21:01:30 and 21:03:35. The client
+launcher handles media and voice control. It does not activate the system
+route for the native updater. After the system trial started at 21:03:18,
+the next fresh check at 21:03:40 returned `up to date` in the same client.
+
+[One local launcher](TROUBLESHOOTING.md#discord-shows-chats-and-images-but-stays-on-connecting)
+now waits for the system component. All 14 staged files matched. System
+SHA-256 `81f96898ce7ffb1786812da74e0df6839566b3f15631a36def3e41a4c68505b7`.
+Nine physical x64 focused tests, seven launcher fixtures and 11 packaging
+tests passed. The system owner started at 21:09:34.291, the client launcher
+at 21:09:34.827. First manifest check at 21:09:35 returned `up to date`.
+Gateway reached READY at 21:09:38. This did not test a client replacement.
+
+| PC time | Discord events |
+|---|---|
+| 21:09:44–50 | Three echo attempts, timeout, SOCKET_FAILED |
+| 21:09:52 | Same endpoint, first echo, SOCKET_SUCCEEDED |
+
+The user confirmed the second join. The two screenshots show one
+cumulative state. Two pairs checked, two sockets prepared, twelve
+preparation sends, no send error, one expiration. Nine Discovery
+requests sent, two replies matched and queued, zero rebinds. Only
+one pair received preparation. Neither the order nor the reason for
+the missed pair can be read from these totals. A lone request can
+expire too. No audio or stream acceptance. No winws. The trial used
+no Geph. After expiry the separate idle snapshot found no trial
+adapter/address or driver conflict, and settings matched. The client
+proxy and Discord were still running.
+
+Local evidence under `engine-native/continuity` includes `system226.log`,
+`evidence226.log`, `events226.txt`, `summary226.json`, `scope226.log`,
+`fixture226.log`, `voice226test.log` and `idle226.log`.
+
 <a id="x64-voice-225"></a>
 ## Windows · Trial of the Discord startup profile, December 16
 
@@ -187,9 +224,8 @@ Local receipts in the private media build's `engine-native/continuity`
 directory are `trial225.log`, `trial225b.log`, `events225.txt`,
 `gw225.log`, `verify_local225.log` and `verify_after_quit225.log`. The standalone kit retains the same
 two executable hashes and replaces the temporary SSH coordination
-with [two local launchers](TROUBLESHOOTING.md#discord-shows-chats-and-images-but-stays-on-connecting).
-The staged kit passed 16 file checks and read-only preflight. The
-local launch sequence itself still needs an interactive run.
+with two local launchers. The staged kit passed 16 file checks and
+read-only preflight. [226](#x64-voice-226) supersedes this launch sequence.
 
 <a id="x64-voice-224"></a>
 ## Windows · Why a silent socket can keep its port, December 16

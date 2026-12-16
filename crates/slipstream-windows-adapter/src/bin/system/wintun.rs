@@ -160,6 +160,17 @@ fn acquire(name: &str) -> io::Result<OwnedHandle> {
     Ok(handle)
 }
 
+// A short-lived readiness notification only. Neither this object nor its
+// name grants permission to use a socket. The foreground monitor still
+// verifies the paired launcher, signed Discord image and process lifetime.
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+pub(super) fn voice_ready() -> io::Result<OwnedHandle> {
+    acquire(&format!(
+        r"Local\Slipstream-VoiceReady-{}",
+        std::process::id()
+    ))
+}
+
 #[cfg(not(test))]
 pub(super) struct Tun {
     api: Api,
@@ -519,6 +530,19 @@ mod tests {
         // Make sure this target can also query the actual OS.
         check_architecture(&Mode::CheckDiscordMedia).unwrap();
     }
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    #[test]
+    fn voice_ready_is_per_process_and_released_on_exit() {
+        let marker = voice_ready().unwrap();
+        let name = format!(r"Local\Slipstream-VoiceReady-{}", std::process::id());
+        assert_eq!(
+            acquire(&name).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        drop(marker);
+        drop(acquire(&name).unwrap());
+    }
+
     #[test]
     fn refuses_concurrent_preview_until_owner_exits() {
         let name = format!(r"Local\Slipstream-Test-{:016x}", getrandom::u64().unwrap());

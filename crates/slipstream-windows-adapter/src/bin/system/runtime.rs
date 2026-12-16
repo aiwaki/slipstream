@@ -728,13 +728,19 @@ async fn pump_packets(
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let mut paired: Option<Monitor> = None;
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    if gateway.voice_start {
+    let _voice_ready = if gateway.voice_start {
         if stop.is_none() || gateway.geph || gateway.desktop.is_some() {
             return Err(io::Error::other("Unexpected voice trial scope"));
         }
-        writeln!(io::stdout(), "Open Discord now. Use Open-Discord.cmd in this folder within 90 s. Voice trial ends after 300 s or on exit.")?;
+        // Publish only after the routes are in place and the launch
+        // monitor is armed. The relay owns the marker through loop exit.
         paired = Some(Monitor::waiting(Instant::now()));
-    }
+        let ready = crate::wintun::voice_ready()?;
+        writeln!(io::stdout(), "Voice routing ready. Waiting up to 90 s for Discord. Voice trial ends after 300 s or on exit.")?;
+        Some(ready)
+    } else {
+        None
+    };
     let mut print = check;
     let (mut packets, mut flow_drops) = (0u64, 0u64);
     let (mut ring_waits, mut ring_drops) = (0u64, 0u64);

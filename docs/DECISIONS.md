@@ -1,5 +1,15 @@
 # Decisions
 
+### 2026-12-16 — Wait for the voice trial before starting Discord
+
+Use one regular-user launcher in the private x64 voice kit. Verify both
+executable hashes, elevate only the system owner with fixed arguments,
+and wait up to 60 seconds for its per-process readiness marker. A denied
+prompt, dead owner or missing marker must not launch Discord. The marker
+coordinates startup only. It never grants socket ownership. Keep the
+signed client check, 90-second attachment limit, 300-second owner limit
+and separate media-only launcher.
+
 ### 2026-12-16 — Separate private x64 Discord voice startup trial
 
 Following [223](ROUTING_RESEARCH.md#x64-voice-223) and the request to

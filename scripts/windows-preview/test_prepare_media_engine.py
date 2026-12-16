@@ -163,8 +163,8 @@ class PrepareTests(unittest.TestCase):
                + b"Open the Discord launcher as a regular user. "
                + b"Quit Discord from the tray before starting the media check.")
         path.write_bytes(gui)
-        markers = (b"Open Discord now.", b"Voice trial ends after 300 s or on exit.",
-                   b"Discord voice start | checked ", b"Snapshot: no preview link,")
+        markers = (b"Voice routing ready.", b"Voice trial ends after 300 s or on exit.",
+                   b"Discord voice start | checked ", b"Local\\Slipstream-VoiceReady-")
         system = self.exe.read_bytes() + b" ".join(markers)
         args = (self.exe, self.wt, self.wd, self.out, path, digest(gui))
         self.exe.write_bytes(system)
@@ -183,18 +183,27 @@ class PrepareTests(unittest.TestCase):
             engine.prepare(*args[:-1], digest(system), discord_voice_launcher=True, discord_client=True)
         self.assertFalse(self.out.exists())
         engine.prepare(*args, discord_voice_launcher=True, discord_client=True)
-        self.assertEqual(sorted(p.name for p in self.out.glob("*.cmd")), ["Discord-Voice.cmd", "Open-Discord.cmd"])
-        self.assertEqual((self.out / "Open-Discord.cmd").read_bytes(), engine.discord_client_launcher(gui))
-        owner = (self.out / "Discord-Voice.cmd").read_bytes()
+        self.assertEqual([p.name for p in self.out.glob("*.cmd")], ["Open-Discord.cmd"])
+        owner = (self.out / "Open-Discord.cmd").read_bytes()
         self.assertNotIn(b"\n", owner.replace(b"\r\n", b""))
         self.assertNotIn(b"%*", owner)
-        self.assertEqual([line for line in owner.decode("ascii").splitlines() if "--" in line], [
-            '"%~dp0slipstream-windows-system.exe" --trial-discord-voice-start',
-            '"%~dp0slipstream-windows-system.exe" --check-discord-idle'])
-        for text in (b"Open-Discord.cmd as a regular user", b"90 seconds", b"5 minutes", b"three joins"):
-            self.assertIn(text, owner)
+        self.assertTrue(owner.endswith(engine.discord_client_launcher(gui)))
+        script = owner.decode("ascii")
+        self.assertLess(len(script), 8000)
+        self.assertEqual(script.count("-Verb RunAs"), 1)
+        self.assertEqual(script.count("Start-Process"), 1)
+        self.assertEqual(script.count("--discord-client"), 1)
+        order = ["IsInRole", "Get-Process Discord", digest(system), digest(gui),
+                 "Start-Process -FilePath $system -ArgumentList '--trial-discord-voice-start'",
+                 r"Local\Slipstream-VoiceReady-'+$owner.Id", "!$owner.HasExited",
+                 "Mutex]::OpenExisting", "if(!$owner.HasExited){exit 0}",
+                 'if not "%errorlevel%"=="0"', "exit /b 1",
+                 'start "" /wait "%~dp0slipstream-windows-preview.exe" --discord-client']
+        positions = [script.index(fragment) for fragment in order]
+        self.assertEqual(positions, sorted(positions))
         guide = (self.out / "Discord-RU.txt").read_text(encoding="utf-8-sig")
-        for text in ("Discord-Voice.cmd", "Open-Discord.cmd", "Discord attached", "5 минут", "через трей"):
+        self.assertNotIn("Discord-Voice.cmd", guide)
+        for text in ("Open-Discord.cmd", "Discord attached", "5 минут", "через трей"):
             self.assertIn(text, guide)
 
     def test_discord_client_requires_the_desktop_check_and_pinned_supported_preview(self):
