@@ -2,21 +2,26 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[172–174, private Discord desktop](ROUTING_RESEARCH.md#x64-desktop-174).
+[176, private comparison](ROUTING_RESEARCH.md#x64-desktop-176).
+Two Browser Preview galleries passed 58/58, both catalogs passed,
+Discord READY. Two unmatched connections reset. Down link at 150 s
+despite targeted polling. Fresh post-exit check clean. Exit 1.
+Keep the ordinary Edge and desktop results separate. Do not retry
+unchanged sessions. No installer change.
+
+[172–175, private Discord desktop](ROUTING_RESEARCH.md#x64-desktop-174).
 Physical Windows x64, no zapret or Geph route. 60 tests passed.
 READY three times, client window and a mandatory legal notice observed.
 174 delivered login and gateway replies, native 17/17 and four complete
 animations. Ordinary Edge passed Mirror 13/13, CDN 0/16. Nine unmatched
 outer ECH resets. Exit 1, Wintun still listed a down row without address
 or routes at 150 s. Settings matched after exit. Temporary kit removed.
-Next, isolate ordinary Edge and the down row independently. Verify chat
-media on first open and reopen once past the notice, then calls and
-streams. No installer change.
 
-[169](ROUTING_RESEARCH.md#x64-gateway-169) reached READY with login
-errors. [Windows CI](https://github.com/aiwaki/slipstream/actions/runs/49730489691)
-passed for `600f6d834`. The [older private kit](ROUTING_RESEARCH.md#x64-gateway-164)
-in `Downloads\Slipstream-Discord` uses `d063bde6b`.
+175 replaced only the private kit in `Downloads\Slipstream-Discord` with
+`135a39c12`. All 13 hashes matched, staging removed. [CI](https://github.com/aiwaki/slipstream/actions/runs/49735715595)
+passed. Not a permanent installation. Keep ordinary Edge open as a
+separate problem. Verify chat media on first open and reopen once
+past the notice, then calls and streams.
 
 [161–163, updater](ROUTING_RESEARCH.md#x64-updater-163).
 Private x64 trial only. The desktop started after four failed manifest

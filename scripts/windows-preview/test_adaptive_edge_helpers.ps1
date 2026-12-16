@@ -186,6 +186,19 @@ $previewSession.WindowsCurl = $true
 $previewSession.DiscordApplication = $true
 $previewSession.DiscordSession = $true
 if ((Get-AdaptiveProfileCount @previewSession) -ne 7) { throw 'Expected five native pairs and two client galleries.' }
+if ((Get-AdaptiveProfileCount @previewSession -DiscordDesktop) -ne 7 -or
+    (Get-AdaptiveProfileCount @desktopArgs -BothSites -WindowsCurl) -ne 7) {
+    throw 'Desktop check requires five native pairs and two fresh galleries.'
+}
+Assert-Rejected { Get-AdaptiveProfileCount @previewArgs -DiscordDesktop } 'Use -DiscordDesktop*'
+Assert-Rejected { Get-AdaptiveProfileCount @previewSession -DiscordDesktop -PinCurrentAnswer } 'Use -DiscordDesktop*'
+Assert-Rejected { Get-AdaptiveProfileCount @previewSession -DiscordDesktop -SessionEdge } 'Use -DiscordDesktop*'
+Assert-Rejected { Get-AdaptiveProfileCount @previewSession -DiscordDesktop -RepeatPreview } 'Use -PreviewGallery*'
+foreach ($hash in '', ('z' * 64)) {
+    $invalid = $previewSession.Clone()
+    $invalid.ExpectedPreviewSha256 = $hash
+    Assert-Rejected { Get-AdaptiveProfileCount @invalid -DiscordDesktop } '*requires -ExpectedPreviewSha256*'
+}
 foreach ($option in 'PinCurrentAnswer', 'MediaMirror', 'TwoProfiles', 'WindowsGallery', 'SessionEdge', 'RepeatPreview') {
     $conflict = $previewSession.Clone()
     $conflict[$option] = $true
@@ -198,6 +211,14 @@ Assert-Rejected { Assert-WindowsCurlOwner $report $diagnostics @sessionArgs -Pre
 Assert-Rejected { Assert-WindowsCurlOwner $report $diagnostics @sessionArgs -PreviewConnections 3 } 'Invalid preview*'
 Assert-Rejected { Assert-WindowsCurlOwner $report $diagnostics -PreviewConnections 26 } 'Invalid preview*'
 Assert-Rejected { Assert-WindowsCurlOwner $report $diagnostics @sessionArgs -PreviewConnections 26 -SessionEdge } 'Invalid preview*'
+# Nine non-media connections, twelve native media and 14 + 12 from the two preview processes.
+$desktopPreviewTotals = $desktopTotals.Replace('23','47')
+Assert-WindowsCurlOwner $desktopPreviewTotals $desktopProof @sessionArgs -DiscordDesktop -PreviewConnections 26
+Assert-Rejected { Assert-WindowsCurlOwner $desktopPreviewTotals $desktopProof @sessionArgs -DiscordDesktop } 'Desktop check requires*'
+Assert-Rejected { Assert-WindowsCurlOwner $desktopPreviewTotals $desktopProof @desktopArgs -PreviewConnections 26 } 'Invalid preview*'
+Assert-Rejected { Assert-WindowsCurlOwner $desktopPreviewTotals $desktopProof @sessionArgs -DiscordDesktop -PreviewConnections 3 } 'Invalid preview*'
+Assert-Rejected { Assert-WindowsCurlOwner $desktopPreviewTotals.Replace('47','46') $desktopProof @sessionArgs -DiscordDesktop -PreviewConnections 26 } 'Expected all preview*'
+Assert-Rejected { Assert-WindowsCurlOwner $desktopPreviewTotals $desktopProof.Replace('gateway 853','gateway 0') @sessionArgs -DiscordDesktop -PreviewConnections 26 } 'Expected response bytes*'
 Assert-PreviewHash $digest $digest.ToUpperInvariant()
 Assert-Rejected { Assert-PreviewHash $digest ('ac' * 32) } 'Unexpected * SHA-256.'
 Assert-Rejected { Assert-PreviewHash '' '' } 'Unexpected * SHA-256.'

@@ -13,8 +13,8 @@ function Get-AdaptiveProfileCount {
         [switch]$WindowsCurl, [switch]$WindowsGallery, [switch]$PreviewGallery, [string]$ExpectedPreviewSha256,
         [switch]$RepeatPreview, [switch]$DiscordApplication, [switch]$DiscordSession, [switch]$SessionEdge, [switch]$DiscordDesktop
     )
-    if ($DiscordDesktop -and (!$SessionEdge -or $PinCurrentAnswer)) {
-        throw 'Use -DiscordDesktop only with -SessionEdge and ordinary Windows DNS.'
+    if ($DiscordDesktop -and (!$DiscordSession -or $PinCurrentAnswer -or !($SessionEdge -xor $PreviewGallery))) {
+        throw 'Use -DiscordDesktop with -DiscordSession, ordinary Windows DNS and exactly one of -SessionEdge or -PreviewGallery.'
     }
     if ($SessionEdge -and !$DiscordSession) { throw 'Use -SessionEdge only with -DiscordSession.' }
     if ($DiscordSession -and (!$BothSites -or !$WindowsCurl -or !$DiscordApplication)) {
@@ -497,9 +497,11 @@ function Invoke-DiscordSessionRepeat {
 function Assert-WindowsCurlOwner {
     param([string]$Report, [string]$Diagnostics, [switch]$DiscordApplication, [switch]$DiscordSession,
         [switch]$SessionEdge, [switch]$DiscordDesktop, [uint64]$PreviewConnections)
-    if ($DiscordDesktop -and !$SessionEdge) { throw 'Desktop check requires both Edge profiles.' }
-    if ($PSBoundParameters.ContainsKey('PreviewConnections') -and
-        (!$DiscordSession -or $SessionEdge -or $PreviewConnections -lt 4)) {
+    $hasPreview = $PSBoundParameters.ContainsKey('PreviewConnections')
+    if ($DiscordDesktop -and !$SessionEdge -and !$hasPreview) {
+        throw 'Desktop check requires both Edge profiles or both preview galleries.'
+    }
+    if ($hasPreview -and (!$DiscordSession -or $SessionEdge -or $PreviewConnections -lt 4)) {
         throw 'Invalid preview connection count or mode.'
     }
     if ($SessionEdge -and !$DiscordSession) { throw 'Edge comparison requires the session.' }

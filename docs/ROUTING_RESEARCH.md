@@ -885,6 +885,42 @@ See `continuity/{preview174test,system174test,compare174,gateway174,presence174,
 Compare [the same-window control](#x64-media-same-window). A passing
 native hash alone cannot qualify another client.
 
+**175, private kit.** Replaced the earlier 90-second test in
+`Downloads\Slipstream-Discord` with `135a39c12`. Checked the previous
+13 files before replacement and the new ones after moving the folder.
+The exe is identical to 174. The command file selects the desktop
+trial. Archive SHA-256
+`5b6c291a9c4cbd3301aae809d8ba8604a201cd34474c85682a32214b2093ab76`.
+Removed staging, kept the earlier archive locally. The installed app
+was not replaced. See `continuity/{archive175,delivery175}.log`.
+
+<a id="x64-desktop-176"></a>
+**176, process-scoped browser comparison.** Physical x64, same network,
+no zapret, pins or Geph path. Private system SHA-256
+`3a21558526eeb722964da0b09bf06b8b9fa14ebf0d44ef7b0fceded288aab81a`
+with the same Browser Preview binary as 148. Kept desktop login,
+gateway and the 90 s limit. Tested targeted IP Helper polling during
+the passive wait instead of enumerating all interfaces at every tick.
+
+- At +7.276 s and +46.455 s the two independent browser processes
+  passed 29/29 each. Each used 14 local system media connections.
+  The native gallery passed 17/17, both Wave formats, both catalogs
+  and all four sequential animation pairs passed. Five fresh proofs
+  per site. Compare the ordinary Edge failure in [174](#x64-desktop-174).
+- Discord reported READY at 11:41:05 and CLOSED at 11:41:53. Login
+  delivered 11,785 bytes, gateway 33,364. Two other outer ECH flows
+  reset before a reply. 63 of 65 TCP flows classified as Discord.
+  No claim about the two encrypted destinations or the chat UI.
+- Last observed active TCP and UDP endpoints at 11:41:53, last
+  TIME_WAIT at 11:43:23. A disabled link still appeared in the
+  full table at 150 s with no address or routes. Exit 1. This rules
+  out a full interface scan at each intermediate tick as a necessary
+  condition for the timeout. A fresh process at 11:45:31 found no
+  preview link. All nine hashes and network settings matched. Removed
+  the test directory and verified the temporary driver was absent.
+
+Receipts in `continuity/{system176test,compare176,gateway176,presence176,fresh-at-end176,clean176}.log`.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 

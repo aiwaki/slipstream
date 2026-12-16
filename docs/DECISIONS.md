@@ -190,6 +190,13 @@ original down link, with a known matching index, unknown media state,
 unchanged byte counters, no IPv4 address and no routes. Stop waiting
 on cancellation, a read failure or a change during the extra interval.
 Only a final snapshot with all three rows absent proves removal.
+During the extra interval only, a successful [GetIfEntry2](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-getifentry2)
+on the creation LUID can show that the row is still present. Recheck
+identity, status and traffic. Keep checking both IPv4 tables on every
+poll. Any missing row requires the full interface table check too.
+Use the full table unconditionally at the deadline. No targeted
+lookup can grant success. [Trial 176](ROUTING_RESEARCH.md#x64-desktop-176)
+avoided repeated enumeration of unrelated links but still timed out.
 An unsuccessful transfer still fails the trial independently. A worker,
 pump or driver cleanup error keeps the shorter limit. No extra packet
 processing, deletion request or driver time.

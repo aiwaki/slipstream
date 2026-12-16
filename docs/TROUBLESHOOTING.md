@@ -320,7 +320,12 @@ The [desktop check](DECISIONS.md#windows-desktop-174) requires a kit
 built with `--discord-desktop-launcher`. Confirm that `Discord-90s.cmd`
 calls `--trial-discord-desktop`. For a simultaneous Edge and Windows
 curl check use `-BothSites -WindowsCurl -DiscordApplication -DiscordSession -SessionEdge -DiscordDesktop`
-with ordinary Windows resolution. Check `Discord origin handoff bytes`
+with ordinary Windows resolution. To isolate the client, replace
+`-SessionEdge` with `-PreviewGallery -ExpectedPreviewSha256 <sha256>`
+and supply the matching release Browser Preview executable. The two
+checks are mutually exclusive. Neither accepts address pins in desktop
+mode. Record both public gallery results separately. Check
+`Discord origin handoff bytes`
 for positive login and gateway totals. The updater, public catalog
 and gallery cannot supply these counts. Check for zero upstream
 failures, exactly one gateway handoff and one to eight login handoffs.

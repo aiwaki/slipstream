@@ -12,7 +12,7 @@ use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     ConvertInterfaceIndexToLuid, ConvertInterfaceLuidToIndex, CreateIpForwardEntry2,
     CreateUnicastIpAddressEntry, DeleteIpForwardEntry2, DeleteUnicastIpAddressEntry, FreeMibTable,
-    GetIfTable2, GetIpForwardEntry2, GetIpForwardTable2, GetIpInterfaceEntry,
+    GetIfEntry2, GetIfTable2, GetIpForwardEntry2, GetIpForwardTable2, GetIpInterfaceEntry,
     GetUnicastIpAddressEntry, GetUnicastIpAddressTable, InitializeIpForwardEntry,
     InitializeUnicastIpAddressEntry, SetIpInterfaceEntry, MIB_IPINTERFACE_ROW,
     MIB_UNICASTIPADDRESS_ROW,
@@ -221,10 +221,24 @@ impl AdapterSamples {
     }
 }
 
+// Avoid enumerating every network adapter on each observation of a
+// stable, disabled session link. An individual lookup can only veto
+// removal. Missing entries always require the original table proof.
+fn link_present(
+    targeted: bool,
+    lookup: impl FnOnce() -> io::Result<bool>,
+    table: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<bool> {
+    if targeted && lookup()? {
+        return Ok(true);
+    }
+    table()
+}
+
 fn poll_removal(
     remaining: impl Fn(Duration) -> Duration,
     may_wait: impl Fn() -> bool,
-    mut snapshot: impl FnMut(&mut AdapterSamples) -> io::Result<[bool; 3]>,
+    mut snapshot: impl FnMut(&mut AdapterSamples, bool) -> io::Result<[bool; 3]>,
     lookup_status: impl Fn() -> u32,
     mut ip_status: impl FnMut() -> [u32; 2],
     mut sleep: impl FnMut(Duration),
@@ -237,7 +251,7 @@ fn poll_removal(
         // A table read can straddle the deadline. A pending row in a
         // pre-deadline snapshot must not become the final observation.
         let mut expired = remaining(limit).is_zero();
-        let present = snapshot(&mut samples)?;
+        let present = snapshot(&mut samples, limit == DOWN_LINK_LIMIT && !expired)?;
         // No grace for a changed index, activity, an ambiguous state or
         // any IPv4 rows. Never accept a link still present as removed.
         stable &= present == [true, false, false]
@@ -298,11 +312,34 @@ pub(super) fn wait_for_removal(
     let result = poll_removal(
         |limit| limit.saturating_sub(started.elapsed()),
         &may_wait,
-        |samples| {
-            // Check the final state independently. A successful delete request is
-            // not proof that pending interface and route changes have settled.
-            let adapter = table_any!(GetIfTable2(), |row: &MIB_IF_ROW2| samples
-                .observe(row, luid, index));
+        |samples, targeted| {
+            let mut row = MIB_IF_ROW2 {
+                InterfaceLuid: luid,
+                ..Default::default()
+            };
+            let mut sampled = false;
+            let adapter = link_present(
+                targeted,
+                || {
+                    // SAFETY: the creation LUID selects a single stack-owned row.
+                    let code = unsafe { GetIfEntry2(&mut row) };
+                    if absent(code) {
+                        return Ok(false);
+                    }
+                    status("GetIfEntry2", code)?;
+                    sampled = true;
+                    Ok(true)
+                },
+                || {
+                    Ok(table_any!(GetIfTable2(), |entry: &MIB_IF_ROW2| samples
+                        .observe(entry, luid, index)))
+                },
+            )?;
+            if sampled && !samples.observe(&row, luid, index) {
+                return Err(io::Error::other(
+                    "Wintun observation returned another interface",
+                ));
+            }
             let routes = table_any!(
                 GetIpForwardTable2(AF_INET),
                 |row: &MIB_IPFORWARD_ROW2| unsafe { row.InterfaceLuid.Value == luid.Value }
@@ -706,7 +743,8 @@ mod tests {
             let error = poll_removal(
                 |_| left.get(),
                 || false,
-                |samples| {
+                |samples, targeted| {
+                    assert!(!targeted);
                     let first = left.get().as_millis() == 200;
                     // A transient index mismatch or change in bytes must survive the last read.
                     let middle = left.get().as_millis() == 100;
@@ -749,7 +787,8 @@ mod tests {
             let result = poll_removal(
                 |limit| limit.saturating_sub(elapsed.get()),
                 || false,
-                |_| {
+                |_, targeted| {
+                    assert!(!targeted);
                     reads += 1;
                     assert!(reads <= 51);
                     Ok([
@@ -781,6 +820,28 @@ mod tests {
                 assert_eq!(lookups.get(), 1);
             }
         }
+    }
+
+    #[test]
+    fn removal_targeted_lookup_never_proves_absence() {
+        for present in [true, false] {
+            assert_eq!(
+                link_present(false, || panic!("ordinary lookup"), || Ok(present)).unwrap(),
+                present
+            );
+            assert_eq!(
+                link_present(true, || Ok(false), || Ok(present)).unwrap(),
+                present
+            );
+        }
+        assert!(link_present(true, || Ok(true), || panic!("still present")).unwrap());
+        assert!(link_present(
+            true,
+            || Err(io::ErrorKind::Other.into()),
+            || panic!("unexpected failure")
+        )
+        .is_err());
+        assert!(link_present(true, || Ok(false), || Err(io::ErrorKind::Other.into())).is_err());
     }
 
     #[test]
@@ -828,7 +889,8 @@ mod tests {
             let result = poll_removal(
                 |limit| limit.saturating_sub(Duration::from_millis(now.get())),
                 || change != "ordinary" && (change != "cancel" || now.get() < at),
-                |samples| {
+                |samples, targeted| {
+                    assert_eq!(targeted, now.get() > 5_000 && now.get() < 150_000);
                     if now.get() >= clears {
                         return Ok([false; 3]);
                     }
@@ -905,7 +967,8 @@ mod tests {
             let result = poll_removal(
                 |_| left.get(),
                 || false,
-                |_| {
+                |_, targeted| {
+                    assert!(!targeted);
                     reads += 1;
                     left.set(Duration::ZERO);
                     Ok([reads == 1 || still_present, false, false])
