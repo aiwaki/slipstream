@@ -2,6 +2,10 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[Discord screen share on the physical PC](ROUTING_RESEARCH.md#x64-share-dec16)
+reached RTC_CONNECTED for about 20 s between the measured 229 and 230
+runs. Build attribution, outgoing frames and viewer playback remain open.
+
 [230, private Windows x64 Gateway start](ROUTING_RESEARCH.md#x64-gateway-230).
 Reproduced two relay defects on loopback. A delayed reply lost 6,421
 bytes and an incomplete EOF left the upstream open. Both tests now

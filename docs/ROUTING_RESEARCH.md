@@ -130,6 +130,22 @@ Flowseal, скрипты службы и тестов. Это статическ
 содержит локальную привязку. Для решения нужны согласованные наблюдения
 о владельце и потоке.
 
+<a id="x64-share-dec16"></a>
+## Windows · Discord screen share, December 16
+
+On the physical PC, Discord logged a screen source at 22:07:11 local
+time. The stream entered `RTC_CONNECTED` at 22:07:12 and left it at
+22:07:32. The user had no viewer to check playback. These events fall
+after the measured 229 run and before the 230 start at 22:14:30.
+Neither trial gets credit for this connection.
+
+The filtered renderer events show no confirmed count of transmitted
+frames. The local receipts are `screen230meta.log`, `screen230rtc.log`
+and `screen230frames.log` in `engine-native/continuity`. The filenames
+identify when the logs were reviewed. To verify playback, match an
+active Slipstream run to a second participant seeing a moving timer
+for at least a minute. Check two-way audio separately.
+
 <a id="x64-gateway-230"></a>
 ## Windows · Gateway before the first voice attempt, December 16
 
