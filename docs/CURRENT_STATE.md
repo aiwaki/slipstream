@@ -2,11 +2,17 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[225, private Discord voice startup](ROUTING_RESEARCH.md#x64-voice-225).
-27 focused tests passed on each of macOS and physical Windows x64.
-Private release built. Next run `--trial-discord-voice-start` before
-the paired launcher. Check the user-initiated same-channel call, both
-socket counters, filtered client events and cleanup. No live verdict yet.
+[225, Windows x64 Discord voice startup](ROUTING_RESEARCH.md#x64-voice-225).
+Three consecutive same-channel joins confirmed by the user and Discord
+on the physical PC with `83cba7ceb`. Both Discovery replies per join,
+zero rebinds, Geph off, no winws. Three other sends had no match. Gateway
+needed three connections. Adapter removal, routes, settings and idle
+snapshot checked. Client proxy exited with Discord from the tray.
+27 focused tests passed on each of macOS and x64, 11 packaging tests passed.
+Standalone private kit `Downloads\Slipstream-Voice-Standalone-225` verified
+16/16 and preflight only. Next [run it locally](TROUBLESHOOTING.md#discord-shows-chats-and-images-but-stays-on-connecting)
+with a participant for two-way speech, resume after silence and stream.
+Keep the five-minute trial distinct from default routing and the installer.
 
 [224, retry reasons](ROUTING_RESEARCH.md#x64-voice-224). Recreated
 the two-socket cadence on loopback. Identical repeats changed all 18

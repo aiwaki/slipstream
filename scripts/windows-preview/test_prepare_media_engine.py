@@ -137,24 +137,65 @@ class PrepareTests(unittest.TestCase):
     def test_cli_launcher_flags_are_optional_and_mutually_exclusive(self):
         argv = ["prepare_media_engine.py", "--exe", str(self.exe), "--wintun", str(self.wt),
                 "--windivert", str(self.wd), "--out", str(self.out)]
-        for flags, expected in [
-            ([], (False, False)),
-            (["--discord-launcher"], (True, False)),
-            (["--discord-desktop-launcher"], (False, True)),
-        ]:
-            with self.subTest(flags=flags), patch.object(sys, "argv", argv + flags), \
+        options = ["--discord-launcher", "--discord-desktop-launcher", "--discord-voice-launcher"]
+        for flag in [None, *options]:
+            args = argv + ([flag] if flag else [])
+            with self.subTest(flag=flag), patch.object(sys, "argv", args), \
                     patch.object(engine, "prepare") as prepare:
                 engine.main()
                 prepare.assert_called_once_with(
                     self.exe, self.wt, self.wd, self.out, None, None,
-                    discord_launcher=expected[0], discord_desktop_launcher=expected[1],
-                    discord_client=False, discord_foreground=False)
-        with patch.object(sys, "argv", argv + ["--discord-launcher", "--discord-desktop-launcher"]), \
-                patch.object(engine, "prepare") as prepare, redirect_stderr(io.StringIO()):
-            with self.assertRaises(SystemExit) as raised:
-                engine.main()
-            self.assertEqual(raised.exception.code, 2)
-            prepare.assert_not_called()
+                    discord_launcher=flag == options[0], discord_desktop_launcher=flag == options[1],
+                    discord_client=False, discord_foreground=False, discord_voice_launcher=flag == options[2])
+        for i, flag in enumerate(options):
+            for other in options[:i]:
+                with patch.object(sys, "argv", argv + [flag, other]), \
+                        patch.object(engine, "prepare") as prepare, redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as raised:
+                        engine.main()
+                    self.assertEqual(raised.exception.code, 2)
+                    prepare.assert_not_called()
+
+    def test_voice_trial_only_pairs_the_adjacent_verified_launchers(self):
+        path = self.exe.parent / "preview.exe"
+        gui = (pe().ljust(64 + 24 + 68, b"\0") + struct.pack("<H", 2)
+               + b"--check-discord-gallery paired_gallery= --discord-client "
+               + b"Open the Discord launcher as a regular user. "
+               + b"Quit Discord from the tray before starting the media check.")
+        path.write_bytes(gui)
+        markers = (b"Open Discord now.", b"Voice trial ends after 300 s or on exit.",
+                   b"Discord voice start | checked ", b"Snapshot: no preview link,")
+        system = self.exe.read_bytes() + b" ".join(markers)
+        args = (self.exe, self.wt, self.wd, self.out, path, digest(gui))
+        self.exe.write_bytes(system)
+        for kwargs in ({}, {"discord_client": True, "discord_foreground": True},
+                       {"discord_client": True, "discord_desktop_launcher": True}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                engine.prepare(*args, discord_voice_launcher=True, **kwargs)
+            self.assertFalse(self.out.exists())
+        for marker in markers:
+            self.exe.write_bytes(system.replace(marker, b"") + b"--trial-discord-voice-start")
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "voice startup"):
+                engine.prepare(*args, discord_voice_launcher=True, discord_client=True)
+            self.assertFalse(self.out.exists())
+        self.exe.write_bytes(system)
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+            engine.prepare(*args[:-1], digest(system), discord_voice_launcher=True, discord_client=True)
+        self.assertFalse(self.out.exists())
+        engine.prepare(*args, discord_voice_launcher=True, discord_client=True)
+        self.assertEqual(sorted(p.name for p in self.out.glob("*.cmd")), ["Discord-Voice.cmd", "Open-Discord.cmd"])
+        self.assertEqual((self.out / "Open-Discord.cmd").read_bytes(), engine.discord_client_launcher(gui))
+        owner = (self.out / "Discord-Voice.cmd").read_bytes()
+        self.assertNotIn(b"\n", owner.replace(b"\r\n", b""))
+        self.assertNotIn(b"%*", owner)
+        self.assertEqual([line for line in owner.decode("ascii").splitlines() if "--" in line], [
+            '"%~dp0slipstream-windows-system.exe" --trial-discord-voice-start',
+            '"%~dp0slipstream-windows-system.exe" --check-discord-idle'])
+        for text in (b"Open-Discord.cmd as a regular user", b"90 seconds", b"5 minutes", b"three joins"):
+            self.assertIn(text, owner)
+        guide = (self.out / "Discord-RU.txt").read_text(encoding="utf-8-sig")
+        for text in ("Discord-Voice.cmd", "Open-Discord.cmd", "Discord attached", "5 минут", "через трей"):
+            self.assertIn(text, guide)
 
     def test_discord_client_requires_the_desktop_check_and_pinned_supported_preview(self):
         self.exe.write_bytes(self.exe.read_bytes() + b" ".join(self.desktop_tags))

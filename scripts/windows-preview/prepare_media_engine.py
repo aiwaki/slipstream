@@ -59,6 +59,24 @@ def discord_desktop_session_launcher(client: bytes, *, discord_client: bool = Fa
         mode = "--trial-discord-desktop"
         notice = ("echo This temporary check ends after 90 seconds even if Discord stays open.\n"
                   "echo New stickers and images may then stop loading.")
+    return _system_launcher(mode, notice, discord_client)
+
+
+def discord_voice_session_launcher(client: bytes) -> bytes:
+    # Optimized PE images can store the switch as overlapping comparisons.
+    # Require the dedicated mode's prompt and counters, not a CLI substring.
+    if not all(tag in client for tag in (
+        b"Open Discord now.", b"Voice trial ends after 300 s or on exit.",
+        b"Discord voice start | checked ", b"Snapshot: no preview link,",
+    )):
+        raise ValueError("Expected the private Discord voice startup build")
+    notice = ("echo This voice trial changes IPv4 routing for up to 5 minutes.\n"
+              "echo Start Discord within 90 seconds of the prompt. Test up to three joins.\n"
+              "echo Wait for Discord attached before joining. Quit Discord from the tray to finish.")
+    return _system_launcher("--trial-discord-voice-start", notice, True)
+
+
+def _system_launcher(mode: str, notice: str, discord_client: bool) -> bytes:
     prompt = ("echo At the prompt, run Open-Discord.cmd as a regular user in Explorer.\n"
               "echo Closing the Discord window may leave it running. Quit Discord from the tray when done.\n"
               if discord_client else "")
@@ -83,6 +101,23 @@ if not "%errorlevel%"=="0" echo Could not confirm idle state. Do not start a sec
 pause
 exit /b %result%
 """.replace("\n", "\r\n").encode("ascii")
+
+
+VOICE_GUIDE = """Slipstream · Проверка звонков Discord на Windows x64
+
+1. Полностью выйди из Discord через значок в трее.
+2. Запусти Discord-Voice.cmd от имени администратора. Оставь окно открытым.
+3. Когда появится «Open Discord now.», в течение 90 секунд открой Open-Discord.cmd
+   обычным двойным щелчком в Проводнике. Discord запускается без прав администратора.
+4. Дождись «Discord attached» в первом окне и зайди в голосовой канал.
+   Проверь, слышите ли вы друг друга. Для проверки доступны до трёх пар сокетов.
+
+Режим временно меняет маршруты IPv4 на всём ПК. Он завершится через 5 минут
+после запуска либо раньше, если выйти из Discord через трей или нажать Ctrl+C
+в первом окне. Дождись сообщения о восстановлении маршрутов. Если время вышло,
+всё равно закрой Discord через трей, чтобы остановить локальный прокси.
+Не запускай второй экземпляр, пока первый не закончит работу.
+""".replace("\n", "\r\n").encode("utf-8-sig")
 
 
 DISCORD_GUIDE = """Slipstream для Discord · Windows x64
@@ -157,13 +192,18 @@ def gallery_client(path: Path, expected: str) -> bytes:
 def prepare(exe: Path, wintun: Path, windivert: Path, out: Path,
             preview_exe: Path | None = None, preview_sha256: str | None = None,
             *, discord_launcher: bool = False, discord_desktop_launcher: bool = False,
-            discord_client: bool = False, discord_foreground: bool = False) -> None:
-    if discord_launcher and discord_desktop_launcher:
+            discord_client: bool = False, discord_foreground: bool = False,
+            discord_voice_launcher: bool = False) -> None:
+    if sum((discord_launcher, discord_desktop_launcher, discord_voice_launcher)) > 1:
         raise ValueError("Choose only one Discord launcher")
+    if discord_voice_launcher:
+        if discord_foreground or not discord_client:
+            raise ValueError("--discord-voice-launcher requires --discord-client without --discord-foreground")
     if discord_foreground and not discord_client:
         raise ValueError("--discord-foreground requires --discord-client")
-    if discord_client and (not discord_desktop_launcher or preview_exe is None or preview_sha256 is None):
-        raise ValueError("--discord-client requires --discord-desktop-launcher, --preview-exe and --preview-sha256")
+    if discord_client and (not (discord_desktop_launcher or discord_voice_launcher)
+                           or preview_exe is None or preview_sha256 is None):
+        raise ValueError("--discord-client requires a desktop or voice launcher, --preview-exe and --preview-sha256")
     cpu, machine = ARCHES["x64"]
     client = exe.read_bytes()
     if ENGINE_MARKER not in client or exe.name.lower() in ("winws.exe", "winws2.exe"):
@@ -184,7 +224,10 @@ def prepare(exe: Path, wintun: Path, windivert: Path, out: Path,
         files[CLIENTS[0]] = gallery_client(preview_exe, preview_sha256)
         if discord_client:
             files["Open-Discord.cmd"] = discord_client_launcher(files[CLIENTS[0]])
-            if discord_foreground:
+            if discord_voice_launcher:
+                files["Discord-Voice.cmd"] = discord_voice_session_launcher(client)
+                files["Discord-RU.txt"] = VOICE_GUIDE
+            elif discord_foreground:
                 files["Discord-Desktop.cmd"] = discord_desktop_session_launcher(
                     client, discord_client=True, foreground=True)
                 files["Discord-RU.txt"] = DISCORD_GUIDE
@@ -216,9 +259,12 @@ def main() -> None:
                           help="Include the interactive 90-second desktop check in a private x64 directory")
     launchers.add_argument("--discord-desktop-launcher", action="store_true",
                           help="Include the new temporary 90-second Discord desktop check in a private x64 directory")
+    launchers.add_argument("--discord-voice-launcher", action="store_true",
+                           help="Include only the private five-minute voice trial and its paired client. "
+                                "Requires --discord-client.")
     parser.add_argument("--discord-client", action="store_true",
                         help="Include Open-Discord.cmd to run as a regular user once the system mode is ready. "
-                             "Requires --discord-desktop-launcher, --preview-exe and --preview-sha256.")
+                             "Requires a desktop or voice launcher, --preview-exe and --preview-sha256.")
     parser.add_argument("--discord-foreground", action="store_true",
                         help="Include Discord-Desktop.cmd to keep system routing active until Discord exits. "
                              "Requires --discord-client.")
@@ -227,7 +273,7 @@ def main() -> None:
         prepare(args.exe, args.wintun, args.windivert, args.out, args.preview_exe, args.preview_sha256,
                 discord_launcher=args.discord_launcher,
                 discord_desktop_launcher=args.discord_desktop_launcher, discord_client=args.discord_client,
-                discord_foreground=args.discord_foreground)
+                discord_foreground=args.discord_foreground, discord_voice_launcher=args.discord_voice_launcher)
     except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
         parser.exit(1, f"Preparation failed: {exc}\n")
 

@@ -81,7 +81,7 @@ Flowseal, скрипты службы и тестов. Это статическ
 | Состояние потока | [Учёт потоков](https://github.com/bol-van/zapret/blob/v72.9/nfq/conntrack.c) в обоих направлениях, сборка начала диалога, уточнение протокола по мере поступления данных. | **Частично.** [Стек](../crates/slipstream-windows-adapter/src/bin/system/stack.rs) и [очереди UDP](../crates/slipstream-windows-adapter/src/bin/system/datagrams.rs) ведут соединения внутри туннеля. Для голоса вне него нет привязки к попытке. | Один ограниченный сроком контекст на попытку. Разделить голос и видео. |
 | Голосовой канал управления | Готовые профили обычно отделяют TCP для `discord.media`. | **Есть в частной сборке.** [Правило запуска](../crates/slipstream-windows-adapter/src/bin/preview/browser.rs) и [проверка в прокси](../crates/slipstream-windows-adapter/src/bin/preview/relay.rs). В [206](#x64-voice-206) пять отдельных проверок получили Hello. В [207](#x64-voice-207) и [209](#x64-voice-209) сам клиент дошёл до Ready. | Оставить как контроль при изменении UDP. |
 | Начало звонка | Отдельные признаки [Discord и STUN в v1](https://github.com/bol-van/zapret/blob/v72.9/nfq/protocol.c#L1011-L1029) и [v2](https://github.com/bol-van/zapret2/blob/v1.0.9/nfq2/desync.c#L1738-L1748). В профилях предусмотрена отдельная обработка до начала медиапотока. | **Частично.** [Запрос и ответ Discord](../crates/slipstream-windows-adapter/src/bin/system/datagrams.rs) распознаются внутри Wintun. Общего обработчика STUN и выбора стратегии на реальном пути звонка нет. | Сначала доказать охват и отличить форматы. Затем испытывать действия раздельно. |
-| Действия над UDP | Есть дополнительные пакеты, изменение длины и другие раздельные действия для отдельных протоколов. | **Частично.** [Проверка 225](#x64-voice-225) добавляет служебные пакеты только перед первым запросом проверенной пары Discord. В обычном режиме остаётся [правило Windows](DECISIONS.md#windows-preview-udp-discovery). | Проверить ответ, подключение и звук отдельно. Не включать в общий подбор без подтверждения. |
+| Действия над UDP | Есть дополнительные пакеты, изменение длины и другие раздельные действия для отдельных протоколов. | **Частично.** [Проверка 225](#x64-voice-225) добавляет служебные пакеты только перед первым запросом проверенной пары Discord. В обычном режиме остаётся [правило Windows](DECISIONS.md#windows-preview-udp-discovery). | Три входа прошли. Проверить речь и стрим отдельно. Для общего подбора нужны сравнимые серии. |
 | HTTP и TCP/TLS | [tpws](https://github.com/bol-van/zapret/blob/v72.9/tpws/tamper.c) работает с потоком TCP. [Пакетный движок](https://github.com/bol-van/zapret/blob/v72.9/nfq/desync.h) также управляет разбиением, порядком, параметрами пакетов и первым обменом. | **Частично.** [Записи TLS](../crates/slipstream-windows-adapter/src/bin/preview/records.rs), [отдельный первый обмен x64](../crates/slipstream-windows-adapter/src/bin/system/media_engine/flight.rs) и [отбор по результату](../crates/slipstream-windows-adapter/src/bin/system/media_engine.rs) уже есть. Для обычного HTTP отдельной адаптации в [системном пути](../crates/slipstream-windows-adapter/src/bin/system/runtime.rs) нет. | Сохранить работающий TLS. Добавлять только проверяемые семейства действий с отдельной оценкой результата. |
 | QUIC и HTTP/3 | Понимают начало QUIC, собирают части рукопожатия и используют доступное имя. | **Нет аналога в системном пути Windows.** Обычная передача UDP не доказывает классификацию QUIC. | Отдельно проверять загрузку и продолжение видео в браузере. Оставить UDP/443 доступным. |
 | Другие протоколы | [Семь классов v1](https://github.com/bol-van/zapret/blob/v72.9/nfq/protocol.h#L10-L20) включают также WireGuard и DHT. [v2](https://github.com/bol-van/zapret2/blob/v1.0.9/nfq2/protocol.h#L8-L27) добавляет DTLS, XMPP, DNS, MTProto, BitTorrent и µTP. | **Нет общего аналога.** Разрешение имён в приложении и распознавание чужого DNS-трафика решают разные задачи. | DTLS рассмотреть при подтверждении в звонке. Другие протоколы отложить до конкретного случая. |
@@ -148,7 +148,48 @@ Portable and physical x64 focused suites each passed 27 tests
 unchanged application bytes, no repeated prelude, expired, missing or
 changed ownership and the scheduler wrap. Both feature sets passed x64
 Clippy. The ordinary parser rejects the new switch. The x64 private
-release built. A real Discord call is a separate check.
+release built.
+
+**Physical Windows x64, same channel.** The system executable from
+`83cba7ceb` had SHA-256
+`c59e2755839074eb520a9617465e1dad45a0aaff4b00eab586532270138f540e`.
+The first launcher arrived five seconds after the 90-second deadline.
+The relay had already removed its adapter. That run does not count
+as a voice attempt. A one-use launch handshake then waited for the
+desktop user and the relay's actual ready prompt before opening the
+client. Discord attached. Two Gateway connections closed before READY
+on the third connection. Voice startup and Gateway login are separate.
+
+| Local time | New admitted sockets | Preparation sends | Discovery sent / matched / queued | Native client |
+|---|---:|---:|---:|---|
+| 20:52:28 | 2 | 12 | 2 / 2 / 2 | SOCKET_SUCCEEDED |
+| 20:53:56 | 2 | 12 | 2 / 2 / 2 | SOCKET_SUCCEEDED |
+| 20:54:15 | 2 | 12 | 2 / 2 / 2 | SOCKET_SUCCEEDED |
+
+The user confirmed all three joins, including both rejoins without a
+restart or region change. No winws, Geph route, socket replacement,
+preparation error or native setup timeout. Audio was unavailable to
+test. No stream verdict. These are three joins within one session,
+not a randomized comparison with the previous build.
+
+Whole-trial totals were **9 sent, 6 matched, 6 queued**. Three isolated
+increments near the one-minute marks (20:53:29, 20:55:19, 20:56:19)
+had no new pair or native connection attempt and no matched response.
+The counters do not identify their purpose. Do not infer successful
+audio or a keepalive failure from them. The 300-second owner ended
+at 20:56:24 with exit 0. Adapter removal, original IPv4 routes, settings
+comparison and an independent idle snapshot passed. At that point
+the client proxy was still running. After the user's tray exit a second
+snapshot confirmed zero Discord, preview, system and winws processes.
+The one-use control folder was removed.
+
+Local receipts in the private media build's `engine-native/continuity`
+directory are `trial225.log`, `trial225b.log`, `events225.txt`,
+`gw225.log`, `verify_local225.log` and `verify_after_quit225.log`. The standalone kit retains the same
+two executable hashes and replaces the temporary SSH coordination
+with [two local launchers](TROUBLESHOOTING.md#discord-shows-chats-and-images-but-stays-on-connecting).
+The staged kit passed 16 file checks and read-only preflight. The
+local launch sequence itself still needs an interactive run.
 
 <a id="x64-voice-224"></a>
 ## Windows · Why a silent socket can keep its port, December 16
