@@ -2,6 +2,20 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[195–196, native UDP loopback](ROUTING_RESEARCH.md#x64-media-voice-196).
+Two 75 s runs on the PC. Voice packets in both directions resumed after
+60 s of silence. Continuous video traffic, no drops, same ports.
+No live call or screen share. Do not count this as Discord qualification.
+
+Physical PC, interactive profile `Downloads\Slipstream-Discord-Media`.
+[86c6ab144 CI](https://github.com/aiwaki/slipstream/actions/runs/49763773450)
+passed. Private archive SHA-256
+`225c82e14cfbef6a1dd131636149b000df3b9a39931d710ffa059d71d8d7a677`.
+All 15 files matched. The SSH user's previous 13 files still matched.
+Staging removed. Quit from tray before and after the
+[separate launch](TROUBLESHOOTING.md#windows-opens-discord-but-fails-to-load-stickers).
+No installer change.
+
 [187–194, real Windows x64](ROUTING_RESEARCH.md#x64-desktop-189).
 Standard Discord launch missed Scream and pack icons. Two private
 launches showed both, an attachment and moving stickers. Reopened
@@ -16,7 +30,7 @@ candidate counters. Two fresh scoped Edge runs on the PC passed with
 14 requests, candidates and system connections each. 0 relay errors.
 Adapter removed. Loopback reproduced two empty sockets from one delayed
 race. Keep the 192 failure. No retroactive attribution. 13 focused
-client tests and 17 gallery fixtures passed. No installer change.
+client tests and 17 gallery fixtures passed.
 
 [183–186, physical x64](ROUTING_RESEARCH.md#x64-desktop-185).
 After [182](ROUTING_RESEARCH.md#x64-desktop-182) the user accepted
@@ -44,8 +58,7 @@ passed. [Ordinary Edge on 174](ROUTING_RESEARCH.md#x64-desktop-174)
 passed Mirror 13/13, CDN 0/16. Do not retry unchanged sessions.
 
 The desktop result uses an opt-in launcher. Regular launch, reliable
-teardown, voice and streams remain open. The two-flow UDP test covers
-simulated timing.
+teardown, voice and streams remain open. Keep local UDP evidence separate.
 
 [161–163, updater](ROUTING_RESEARCH.md#x64-updater-163).
 Private x64 trial only. The desktop started after four failed manifest

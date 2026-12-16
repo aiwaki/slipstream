@@ -1,5 +1,29 @@
 # Routing Research Notes
 
+<a id="x64-media-voice-196"></a>
+## Windows · One minute of voice silence with a continuous second flow
+
+195–196 on the physical x64 PC used the
+[opt-in test](TROUBLESHOOTING.md#check-windows-voice-and-video-transport-locally).
+Two virtual client ports shared one peer. The Windows datagram pump
+mapped them to distinct connected loopback sockets. A 1,200-byte
+numbered datagram arrived every 20 ms nominally. The 160-byte stream
+ran in both directions before and after the silence. Checked packet
+contents, source ports, reply destination and absence of duplicate
+packets. No remote call, public media traffic or user profile access.
+
+| Run | Wall time | Silence | Longest video gap | Video packets | Voice each way | Drops |
+|---|---:|---:|---:|---:|---:|---:|
+| 195 | 75 s | 60,020 ms | 22 ms | 3,751 | 751 | 0 |
+| 196 | 75 s | 60,019 ms | 22 ms | 3,751 | 751 | 0 |
+
+196 also schedules the first resumed packet relative to the final
+pre-pause arrival, so a late wake cannot shorten the silence. See
+`continuity/system195test.log` and `system196test.log`. The test stops
+at the UDP transport. Wintun, a remote voice endpoint, sound and
+rendering need separate verification. The private media kit does not
+add a voice route.
+
 <a id="windows-udp-rounds"></a>
 ## Windows · Discord control connection and concurrent UDP, December 16
 
@@ -1103,6 +1127,17 @@ Private receipts in `continuity/compare187.log`, `cold188.log`,
 `cold189.log`, `cold190.log`, `cold191.log`, matching presence, gateway
 and fresh check logs, `compare192.log`, `compare193.log`, `*192test.log`
 and `client194test.log`.
+
+**Handoff, 194.** The private x64 kit from `86c6ab144` went to a new
+directory in the interactive user's Downloads. SSH uses a different
+profile. Checked all 15 files after the move and after cleanup. The 13
+files in the previous kit were unchanged. Removed the two-file staging
+launcher from the desktop and three temporary kit directories after
+digest checks. Neither client nor trial was running. The GUI observations
+above used 189–190. The final package has the same two-host behavior
+with revised error reporting and separate launch instructions. Only
+the earlier pair was observed in the real client. See `archive194.log`,
+`handoff194.log` and `cleanup194.log` under `continuity/`.
 
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16

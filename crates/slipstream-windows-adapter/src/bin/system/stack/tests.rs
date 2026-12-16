@@ -1217,6 +1217,122 @@ fn udp_shared_port_preserves_discovery_when_payload_bytes_run_low() -> io::Resul
     backpressured_discovery(49, 1337)
 }
 
+// Exercise the real socket lifetime on demand, separate from the fast
+// virtual-clock checks. No driver, public network, account or audio input.
+#[test]
+#[ignore = "75 seconds of wall-clock UDP loopback"]
+fn voice_resumes_after_silence_during_live_udp_stream() -> io::Result<()> {
+    use super::super::datagrams::Datagrams;
+    use std::net::UdpSocket;
+
+    let mut client = Client::new();
+    let mut stack = Stack::new(SOURCE);
+    let voice = client.udp(33022);
+    let video = client.udp(33023);
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let mut relay = Datagrams::default();
+    let remote = UdpSocket::bind("127.0.0.1:0")?;
+    remote.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut sockets = 0;
+    let mut open = |dst| {
+        assert_eq!(dst, peer);
+        sockets += 1;
+        let s = UdpSocket::bind("127.0.0.1:0")?;
+        s.connect(remote.local_addr()?)?;
+        s.set_nonblocking(true)?;
+        Ok(s)
+    };
+    client
+        .sockets
+        .get_mut::<udp::Socket>(video)
+        .send_slice(b"video", peer)
+        .unwrap();
+    client.step(&mut stack);
+    relay.pump(&mut stack, Instant::now(), &mut open)?;
+    let mut buf = [0; 256];
+    let (n, video_port) = remote.recv_from(&mut buf)?;
+    assert_eq!(&buf[..n], b"video");
+    let mut voice_port = None;
+    let mut voice_frames = 0;
+    let mut received = 0;
+    let start = Instant::now();
+    let mut last_voice = start;
+    let mut silence = Duration::ZERO;
+    let mut longest_gap = Duration::ZERO;
+    let mut last_frame = start;
+    for frame in 0..=3750u32 {
+        let mut due = start + Duration::from_millis(u64::from(frame) * 20);
+        // A late wake on the last pre-pause packet must not shorten the
+        // actual silence. Never infer the gap from the frame number alone.
+        if frame == 3250 {
+            due = due.max(last_voice + Duration::from_secs(60));
+        }
+        while let Some(left) = due.checked_duration_since(Instant::now()) {
+            std::thread::sleep(left);
+        }
+        let speaking = !(250..3250).contains(&frame);
+        let mut audio = [0x31; 160];
+        audio[..4].copy_from_slice(&frame.to_be_bytes());
+        if speaking {
+            client
+                .sockets
+                .get_mut::<udp::Socket>(voice)
+                .send_slice(&audio, peer)
+                .unwrap();
+        }
+        client.time = client.start.elapsed().as_millis() as u64;
+        client.step(&mut stack);
+        relay.pump(&mut stack, Instant::now(), &mut open)?;
+        if speaking {
+            let (n, port) = remote.recv_from(&mut buf)?;
+            assert_eq!(port, *voice_port.get_or_insert(port));
+            assert_ne!(port, video_port);
+            assert_eq!(&buf[..n], audio);
+            let arrived = Instant::now();
+            if frame == 3250 {
+                silence = arrived.duration_since(last_voice);
+            }
+            last_voice = arrived;
+            audio[4] = 0x72;
+            remote.send_to(&audio, port)?;
+            voice_frames += 1;
+            received += 1;
+        }
+        let mut picture = [0x43; 1200];
+        picture[..4].copy_from_slice(&frame.to_be_bytes());
+        remote.send_to(&picture, video_port)?;
+        received += 1;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while relay.received < received {
+            assert!(Instant::now() < deadline, "UDP stopped at frame {frame}");
+            relay.pump(&mut stack, Instant::now(), &mut open)?;
+            std::thread::yield_now();
+        }
+        for _ in 0..3 {
+            client.step(&mut stack);
+        }
+        for (handle, data) in [(video, picture.as_slice()), (voice, audio.as_slice())] {
+            let socket = client.sockets.get_mut::<udp::Socket>(handle);
+            if handle == video || speaking {
+                let (payload, meta) = socket.recv().unwrap();
+                assert_eq!(payload, data);
+                assert_eq!(meta.endpoint, peer.into());
+            }
+            assert!(!socket.can_recv());
+        }
+        longest_gap = longest_gap.max(last_frame.elapsed());
+        last_frame = Instant::now();
+    }
+    assert_eq!(sockets, 2);
+    assert_eq!(voice_frames, 751);
+    assert_eq!((relay.sent, relay.received, relay.dropped), (752, 4502, 0));
+    assert!(start.elapsed() >= Duration::from_secs(75));
+    assert!(silence >= Duration::from_secs(60));
+    eprintln!("UDP loopback: video=3751 voice_each_way={voice_frames} silence_ms={} max_frame_gap_ms={} drops=0",
+        silence.as_millis(), longest_gap.as_millis());
+    Ok(())
+}
+
 #[test]
 fn voice_retry_on_shared_peer_preserves_receive_only_stream() -> io::Result<()> {
     use super::super::datagrams::{Datagrams, Discovery};

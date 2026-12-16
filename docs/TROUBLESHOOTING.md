@@ -4,6 +4,12 @@ This page keeps operational checks short and current.
 
 ### Windows opens Discord but fails to load stickers
 
+If the private x64 kit has both `Discord-90s.cmd` and `Open-Discord.cmd`,
+quit Discord from the tray first. Start the former as administrator.
+At `Open Discord now` double-click the latter in Explorer without
+elevation. After the test quit Discord from the tray and wait for cleanup.
+See [how to distinguish the two checks](#verify-both-discord-media-hosts-in-a-single-windows-trial).
+
 From the extracted System Preview directory, run
 `./slipstream-windows-system.exe --check-discord-media`. It requests one
 public animation. No login, administrator access or route changes are
@@ -526,6 +532,24 @@ site. Keep that result separate from ordinary Edge. A gallery may render
 through unrelated or unattributed connections even if the owner reports
 zero verified CDN bytes. These checks do not exercise installed Discord
 or a user's own connection.
+
+### Check Windows voice and video transport locally
+
+From `crates/slipstream-windows-adapter` on Windows, run the opt-in
+75-second test when voice fails after a pause or while watching a stream.
+
+```powershell
+cargo test --locked --features media-engine --bin slipstream-windows-system -- --ignored --exact stack::tests::voice_resumes_after_silence_during_live_udp_stream --nocapture
+```
+
+It uses the production datagram pump and two real loopback sockets,
+with a virtual IPv4 client. It checks port continuity, sequence and
+payload in both directions across a full minute without voice data.
+The video flow must keep receiving throughout. No adapter, microphone,
+Discord account or public network traffic is needed by the test.
+Record the maximum observed frame gap. A passing result says nothing
+about the public path, a voice handshake, audio or decoded video.
+The private 90-second media check does not route arbitrary voice peers.
 
 ### DNS, partial pages and HTTP403 are different failure stages
 
