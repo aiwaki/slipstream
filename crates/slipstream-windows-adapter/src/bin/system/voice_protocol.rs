@@ -14,6 +14,12 @@ pub(super) struct DiscoveryKey {
     port_field: [u8; 2],
 }
 
+impl DiscoveryKey {
+    pub(super) fn same_ssrc(self, other: Self) -> bool {
+        self.ssrc == other.ssrc
+    }
+}
+
 pub(super) fn discovery_request(data: &[u8]) -> Option<DiscoveryKey> {
     if data.len() != 74 || data[..4] != [0, 1, 0, 70] {
         return None;

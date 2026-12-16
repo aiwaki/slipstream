@@ -667,6 +667,7 @@ async fn pump_packets(
     let mut stack = Stack::new(ADDRESS);
     let mut udp = Datagrams::default();
     let mut reported = udp.discovery;
+    let mut reported_skips = udp.retry_skips;
     let mut report_discovery = |udp: &Datagrams| {
         let d = udp.discovery;
         if d != reported {
@@ -682,6 +683,21 @@ async fn pump_packets(
                 d.restored
             );
             reported = d;
+        }
+        let skips = udp.retry_skips;
+        if skips != reported_skips {
+            let _ = writeln!(
+                io::stdout(),
+                "Discord Discovery retry skips | early {} invalid {} changed_id {} changed_port {} mixed {} queue_check {} open_failed {}",
+                skips.early,
+                skips.invalid,
+                skips.changed_id,
+                skips.changed_port,
+                skips.mixed,
+                skips.queue_check,
+                skips.open_failed
+            );
+            reported_skips = skips;
         }
     };
     let mut check = Instant::now();

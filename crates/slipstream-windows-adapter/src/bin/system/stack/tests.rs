@@ -1780,6 +1780,7 @@ fn discord_discovery_reply_arriving_during_rebind_returns_once_to_client() -> io
         }
     );
     assert_eq!((relay.sent, relay.received, relay.dropped), (3, 1, 0));
+    assert_eq!(relay.retry_skips.queue_check, 1);
     Ok(())
 }
 
@@ -2009,6 +2010,7 @@ fn discovery_batch(retries: usize, tail: &[u8], delay_ms: u64, rebind: bool) -> 
         assert_eq!(last, current);
     }
     assert_eq!(relay.discovery.rebound, u64::from(rebind));
+    assert_eq!(relay.retry_skips.mixed, u64::from(!rebind));
     Ok(())
 }
 
@@ -2030,6 +2032,71 @@ fn discord_discovery_overflow_preserves_port_for_mixed_traffic_only() -> io::Res
     discovery_batch(16, &request, 749, true)?;
     discovery_batch(16, b"client data", 750, false)?;
     discovery_batch(16, b"client data", 749, false)
+}
+
+#[test]
+fn silent_discovery_pairs_rebind_independently_at_client_cadence() -> io::Result<()> {
+    use super::super::datagrams::Datagrams;
+    use std::net::UdpSocket;
+
+    // Nine attempts from the physical trial. Recreate only the cadence
+    // and socket count. All identities and payloads here are synthetic.
+    let sink = UdpSocket::bind("127.0.0.1:0")?;
+    sink.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let start = Instant::now();
+    for change_key in [false, true] {
+        let mut stack = Stack::new(SOURCE);
+        let mut relay = Datagrams::default();
+        for (pair, offset) in [0, 9, 19, 34, 50, 67, 83, 100, 116].into_iter().enumerate() {
+            let mut last = [None; 2];
+            for delay in [0, 1, 3] {
+                let mut expected = Vec::new();
+                for slot in 0..2 {
+                    let port = 33000 + 2 * pair as u16 + slot;
+                    let (mut data, _) = discovery_packets();
+                    let field = port + u16::from(change_key && delay > 0) * 100;
+                    data[72..].copy_from_slice(&field.to_be_bytes());
+                    stack
+                        .datagrams
+                        .push((SocketAddrV4::new(SOURCE, port), peer, data.to_vec()));
+                    expected.push(data);
+                }
+                let at = start + Duration::from_secs(offset + delay);
+                relay.pump(&mut stack, at, |dst| {
+                    assert_eq!(dst, peer);
+                    let socket = UdpSocket::bind("127.0.0.1:0")?;
+                    socket.connect(sink.local_addr()?)?;
+                    socket.set_nonblocking(true)?;
+                    Ok(socket)
+                })?;
+                let mut seen = [false; 2];
+                for _ in 0..2 {
+                    let mut data = [0; 75];
+                    let (n, from) = sink.recv_from(&mut data)?;
+                    let slot = expected
+                        .iter()
+                        .position(|v| v[..] == data[..n])
+                        .expect("modified datagram");
+                    assert!(!seen[slot], "duplicate send");
+                    seen[slot] = true;
+                    if let Some(old) = last[slot].replace(from) {
+                        assert_eq!(old != from, delay == 1 && !change_key);
+                    }
+                }
+            }
+        }
+        assert_eq!((relay.sent, relay.received, relay.dropped), (54, 0, 0));
+        assert_eq!(relay.discovery.rebound, if change_key { 0 } else { 18 });
+        assert_eq!(
+            relay.retry_skips,
+            super::super::datagrams::RetrySkips {
+                changed_port: if change_key { 18 } else { 0 },
+                ..Default::default()
+            }
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -2112,6 +2179,18 @@ fn only_client_retransmission_of_unanswered_discovery_gets_one_new_mapping() {
         assert_eq!(observed[1] != observed[2], expect_open && !fail);
         assert_eq!(observed[2], observed[3]);
         assert_eq!(relay.discovery.rebound, u64::from(expect_open && !fail));
+        let skips = relay.retry_skips;
+        assert_eq!(skips.open_failed, u64::from(fail));
+        assert_eq!(
+            skips.early,
+            u64::from(!respond && (first == request || first == with_port))
+        );
+        assert_eq!(skips.changed_id, u64::from(retry == different));
+        assert_eq!(skips.changed_port, u64::from(first[72..] != retry[72..]));
+        assert_eq!(
+            skips.invalid,
+            u64::from(first == zero_id || first == nonempty || retry == nonempty)
+        );
         assert_eq!(relay.sent, 4);
     }
 }

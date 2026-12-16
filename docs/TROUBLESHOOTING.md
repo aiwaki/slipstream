@@ -43,6 +43,22 @@ Wi-Fi saw no matching return traffic. Do not treat unrelated UDP receives
 as voice replies or infer where the packets were lost. A zero `rebound`
 also means this trial did not exercise delayed replies on the old port.
 
+From [224](ROUTING_RESEARCH.md#x64-voice-224), check `Discord Discovery
+retry skips` when `rebound` stays at zero. Counts are cumulative. An
+early send may still be followed by a successful replacement.
+
+| Counter | What happened |
+|---|---|
+| `early` | An eligible repeat was sent less than 750 ms after the preceding send. |
+| `invalid` | The request had a nonempty address or zero identifier. |
+| `changed_id`, `changed_port` | The identifier changed, or the identifier stayed the same and the request port field changed. No values are logged. |
+| `mixed` | The queue contained different packets, or another payload followed the pending request. |
+| `queue_check` | The receive queue could not be confirmed empty before or after socket creation. |
+| `open_failed` | Opening the replacement failed. The relay kept the original socket. |
+
+These are selected reasons, not a count of lost datagrams. A flow that
+already received traffic or expired need not increment any of them.
+
 If Discord reaches Ready but stays on RTC Connecting, use the PC's
 local start and end times for one attempt. From the repository root
 in PowerShell, read only the native voice log on that PC.

@@ -34,6 +34,19 @@ pub(super) struct Discovery {
     pub(super) unmatched: u64,
 }
 
+// Aggregate reasons only. A mapping can send several early retries,
+// but can lose eligibility permanently only once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct RetrySkips {
+    pub(super) early: u64,
+    pub(super) invalid: u64,
+    pub(super) changed_id: u64,
+    pub(super) changed_port: u64,
+    pub(super) mixed: u64,
+    pub(super) queue_check: u64,
+    pub(super) open_failed: u64,
+}
+
 struct Previous {
     socket: UdpSocket,
     discovery: Exchange,
@@ -60,6 +73,7 @@ impl Flow {
         &mut self,
         now: Instant,
         open: impl FnOnce() -> io::Result<UdpSocket>,
+        skips: &mut RetrySkips,
     ) -> bool {
         if !self.may_rebind {
             return false;
@@ -68,6 +82,11 @@ impl Flow {
             return false;
         };
         let Some(key) = initial_request(data) else {
+            if discovery_request(data).is_some() {
+                skips.invalid = skips.invalid.saturating_add(1);
+            } else if self.discovery.pending().is_some() {
+                skips.mixed = skips.mixed.saturating_add(1);
+            }
             self.may_rebind = false;
             return false;
         };
@@ -75,6 +94,11 @@ impl Flow {
             return false;
         };
         if previous != key {
+            if previous.same_ssrc(key) {
+                skips.changed_port = skips.changed_port.saturating_add(1);
+            } else {
+                skips.changed_id = skips.changed_id.saturating_add(1);
+            }
             self.may_rebind = false;
             return false;
         }
@@ -85,14 +109,17 @@ impl Flow {
         // Never discard an already queued response. Keep the existing
         // mapping if allocation fails. No synthetic traffic or replay.
         if !self.receive_queue_empty() {
+            skips.queue_check = skips.queue_check.saturating_add(1);
             return false;
         }
         let Ok(next) = open() else {
+            skips.open_failed = skips.open_failed.saturating_add(1);
             return false;
         };
         // Route validation, bind and connect can take long enough for a
         // reply to arrive. Leave it on the original socket for pump().
         if !self.receive_queue_empty() {
+            skips.queue_check = skips.queue_check.saturating_add(1);
             return false;
         }
         self.previous = Some(Previous {
@@ -148,6 +175,7 @@ pub(super) struct Datagrams {
     pub(super) received: u64,
     pub(super) dropped: u64,
     pub(super) discovery: Discovery,
+    pub(super) retry_skips: RetrySkips,
 }
 
 impl Datagrams {
@@ -216,6 +244,15 @@ impl Datagrams {
             // different packet behind it rules out a silent mapping, even
             // if this packet won't fit. Check before sending the first one.
             if flow.may_rebind && flow.pending.front().is_some_and(|first| first != &data) {
+                if flow.discovery.pending().is_some()
+                    || flow
+                        .pending
+                        .front()
+                        .is_some_and(|first| discovery_request(first).is_some())
+                    || discovery_request(&data).is_some()
+                {
+                    self.retry_skips.mixed = self.retry_skips.mixed.saturating_add(1);
+                }
                 flow.may_rebind = false;
             }
             if flow.pending.len() >= PENDING {
@@ -232,7 +269,7 @@ impl Datagrams {
                 .get_mut(&pair)
                 .ok_or_else(|| io::Error::other("missing UDP flow"))?;
             for _ in 0..BURST {
-                if flow.retry_discovery(now, || open(pair.1)) {
+                if flow.retry_discovery(now, || open(pair.1), &mut self.retry_skips) {
                     self.discovery.rebound = self.discovery.rebound.saturating_add(1);
                 }
                 let Some(data) = flow.pending.front() else {
@@ -244,6 +281,12 @@ impl Datagrams {
                         flow.last = now;
                         self.sent = self.sent.saturating_add(1);
                         if let Some(key) = discovery_request(data) {
+                            // Only a too-early repeat retains both the pending
+                            // request and eligibility. Count after a full send
+                            // so a blocked socket cannot inflate the count.
+                            if flow.may_rebind && flow.discovery.pending().is_some() {
+                                self.retry_skips.early = self.retry_skips.early.saturating_add(1);
+                            }
                             flow.discovery.sent(key, now);
                             self.discovery.sent = self.discovery.sent.saturating_add(1);
                         }

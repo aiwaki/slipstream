@@ -130,6 +130,26 @@ Flowseal, скрипты службы и тестов. Это статическ
 содержит локальную привязку. Для решения нужны согласованные наблюдения
 о владельце и потоке.
 
+<a id="x64-voice-224"></a>
+## Windows · Why a silent socket can keep its port, December 16
+
+**224.** [223](#x64-voice-223) had no rebinds. Its totals alone cannot
+explain why. A loopback test uses nine new socket pairs and sends at
+0, 1 and 3 seconds on each socket. Only the timing and counts come from
+the trial. All request fields are synthetic. With identical requests,
+all 18 silent sockets changed ports once. Changing the opaque port field
+on the first retry kept all 18 original mappings. Both cases delivered
+all 54 datagrams unchanged to the local receiver.
+
+[Aggregate skip counters](TROUBLESHOOTING.md#discord-shows-chats-and-images-but-stays-on-connecting)
+distinguish changed requests, mixed traffic and local socket failures.
+The eligibility rules are unchanged. `discovery224.log` and
+`voice224test.log` each passed 16 focused tests, including open failure
+and a reply arriving during socket creation. The Windows test ran on
+the physical x64 PC over loopback. Its temporary executable was removed.
+The x64 system binary built and both configurations passed Clippy.
+These counters were absent in 223. No further live call was made.
+
 <a id="x64-voice-223"></a>
 ## Windows · Discord Discovery on Wintun and Wi-Fi, December 16
 
