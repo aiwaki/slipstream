@@ -88,15 +88,22 @@ pub(super) async fn connect_ranked<Dial>(
 where
     Dial: Future<Output = io::Result<TcpStream>> + Send + 'static,
 {
-    let hint = session.peer_order(policy, endpoints, &dial).await;
+    let (hint, burst) = match session.scoped_order(policy, endpoints) {
+        Some(order) => order,
+        None => (session.peer_order(policy, endpoints, &dial).await, None),
+    };
     let mut first = true;
     let counted_dial = |peer| {
         session.media_candidate(std::mem::take(&mut first));
         dial(peer)
     };
     race(endpoints, CONNECT_DEADLINE_MS, counted_dial, |peer| {
-        if let Some(id) = hint.filter(|_| Some(&peer) == endpoints.first()) {
-            session.preferred_open_failed(policy, peer, id);
+        if Some(&peer) == endpoints.first() {
+            if let Some(id) = hint {
+                session.preferred_open_failed(policy, peer, id);
+            } else if let Some(id) = burst {
+                session.release_burst(policy, id);
+            }
         }
     })
     .await

@@ -1,5 +1,21 @@
 # Decisions
 
+<a id="windows-discord-media-burst"></a>
+### 2026-12-16 — Share the first media address during a short burst
+
+In [200](ROUTING_RESEARCH.md#x64-media-200), parallel connections
+spread one request group over ten expired system measurements. For the
+private two-host Discord launcher and scoped gallery, keep the first
+speculative IPv4 choice per hostname for up to two seconds from the
+first selection. Do not extend that window on hits. Rank only a
+current, fully checked answer. Retain the remaining race candidates.
+
+A learned preference wins. Do not reuse a failed or missing address,
+change the rotation when all addresses failed, or promote a speculative
+choice to a learned one. A completed first TCP failure can release only
+its own selection. Keep the regular browser and system policy, per-peer
+measurement lifetimes and gallery deadline unchanged.
+
 <a id="windows-discord-foreground"></a>
 ### 2026-12-16 — Keep the private Windows media route with its Discord launch
 

@@ -2,16 +2,26 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[197–198, installed Discord](ROUTING_RESEARCH.md#x64-media-198).
-Both 90 s runs reached READY. Smug Shiba failed by the time the
-first window closed and loaded all 12 on the next launch during
-routing. Both failed strict traffic checks. Both removed Wintun and
-restored routes. [487446b6 CI](https://github.com/aiwaki/slipstream/actions/runs/49765682856) passed.
+[201, after idle](ROUTING_RESEARCH.md#x64-media-201). Two clean
+profiles passed 29/29 at +33 and +69 s on the physical PC. Two peer
+refreshes per burst, 56 local connections, no relay errors. No Discord
+launch, so login and gateway were missing (exit 1). Settings and
+teardown verified. 152 native tests and 43 selected on Windows passed.
+Next check the updated private client with installed Discord.
 
-199 adds a [paired foreground session](DECISIONS.md#windows-discord-foreground)
-in a separate private x64 kit. 36 targeted tests passed on the PC,
-10 packaging tests locally. Next check a new pack after 90 s, then
-exit from the tray and verify shutdown. No installer change.
+[199–200, installed Discord](ROUTING_RESEARCH.md#x64-media-200).
+[22428306c CI](https://github.com/aiwaki/slipstream/actions/runs/49771743194)
+passed, 36 PC tests and 10 packaging tests passed. Verified 17 files
+in `Downloads\Slipstream-Discord-Desktop`. A channel attachment and two
+animated packs (12/12 each) displayed. Both packs were checked past
+90 s. Tray exit stopped system mode after 9 min 37 s. Fresh snapshot
+clean. The strict transfer check failed. A separate fresh Edge profile
+after idle timed out on 29/29 with ten address refreshes.
+
+[197–198](ROUTING_RESEARCH.md#x64-media-198) explain the old 90 s limit.
+Only the [private paired kit](DECISIONS.md#windows-discord-foreground)
+keeps routing for the lifetime of Discord and its launcher. The normal
+installer is unchanged.
 
 [195–196, native UDP loopback](ROUTING_RESEARCH.md#x64-media-voice-196).
 Two 75 s runs on the PC. Voice packets in both directions resumed after

@@ -1167,6 +1167,63 @@ and stops flows. The regular-user relay in `preview/main.rs` stays
 open with Discord after the system routes disappear. Keep the 90 s
 check and test a separate [paired lifetime](DECISIONS.md#windows-discord-foreground).
 
+<a id="x64-media-200"></a>
+### 199–200 · Discord past the 90 s window, December 16
+
+Private foreground kit `22428306c`, SHA-256
+`0214086ab943bc5c7fd21c7d254bbf3dd9c9419ba349230feb0067d914ed9615`.
+All 17 files matched in the interactive account. Same physical x64 PC.
+No external zapret or Geph route. The system process ran over SSH.
+The ordinary launcher started from Explorer. The installed client
+attached at 15:13:39 and reached READY one second later. The channel
+image resolved. After 15:15:00 the picker showed Clyde Bot (5 then
+12 of 12) and Doggo Replies (8 then 12 of 12). Animation visible
+across frames. No sends. Cache contribution unknown.
+
+At 15:20:33 a separate scoped gallery started in a clean Edge profile.
+Both packs timed out (0/16 and 0/13), 28 system handoffs, 28 local,
+zero Geph. Only the run with captured child output is scored. Ten
+media addresses needed fresh verification. Six batches took 2918,
+1213, 876, 1323, 2815 and 1703 ms. The final one finished two seconds
+after the gallery process exited. Each measurement succeeded. No
+evidence that any particular unmatched reset broke a sticker.
+
+Quitting Discord from the tray stopped the system process at 15:22:54.
+Wintun removed, original IPv4 routes verified. Exit 1. CDN 341,252
+bytes, mirror 45,880, below 471,047 each. Sixteen unmatched outer-ECH
+resets before reply. The original settings digest matched and the
+separate 15:25:14 snapshot was clean. Private logs in `continuity/`
+include `cold200.log`, `gateway200.log`, `presence200.log`,
+`after-window200-verified.log` and `fresh200.log`.
+
+<a id="x64-media-201"></a>
+### 201 · Concurrent media after idle
+
+A deterministic regression first showed `Peers::recent` spreading
+simultaneous speculative opens even with the same two addresses.
+The [two-second window](DECISIONS.md#windows-discord-media-burst)
+is local to the two-host preview. The system binary was identical
+to 200. Preview SHA-256
+`fa6d02b5e8bf0bcc88101830b9f1bd3c30750517908e887a4be90f81a13dad76`.
+Ran the 90 s desktop trial without Discord to isolate the Edge check.
+Each invocation of `--check-discord-scoped-gallery` used its own fresh
+profile after the 26 s renewal threshold, with the original 12 s budget.
+
+| Delay after prompt | Decoded | Checks (ms) | Local requests / candidates | Process wall time |
+| --- | ---: | --- | ---: | ---: |
+| 33 s | 29/29 | 789, 715 | 28 / 28 | 7 s |
+| 69 s | 29/29 | 677, 700 | 28 / 28 | 6 s |
+
+56 exact TLS handoffs, CDN 1,221,536 bytes, mirror 1,207,397, zero
+Geph, zero relay errors. Both gallery exits 0. System exit 1 for the
+two absent login and gateway connections. Wintun removed, original
+routes and settings digest matched, separate snapshot clear at
+15:39:44. The temporary client directory was removed. Evidence in
+`continuity/red201.log`, `client201test.log`, `gallery201-33.log`,
+`gallery201-69.log`, `cold201.log` and `fresh201.log`. The foreground
+test in 200 also had an active client, so timing alone cannot isolate
+the difference between runs.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 

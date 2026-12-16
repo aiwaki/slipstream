@@ -14,6 +14,7 @@ const CAPACITY: usize = 256;
 const MEMORY: Duration = Duration::from_secs(300);
 const DIRECT_RECHECK: Duration = Duration::from_secs(60);
 const MAX_PEERS: usize = 16;
+const MEDIA_BURST: Duration = Duration::from_secs(2);
 
 pub(super) const DISCORD_ORIGIN: &str = "discord.com";
 
@@ -170,6 +171,7 @@ struct Peers {
     gateway_stalls: Vec<SocketAddr>,
     // A speculative selection must not reorder the evidence in failed.
     last_retry: Option<SocketAddr>,
+    burst: Option<(SocketAddr, Instant, u64)>,
     // Least recently selected first. A speculative CONNECT is not a
     // failure, but the next one needn't bet on that same unproven address.
     recent: Vec<SocketAddr>,
@@ -179,6 +181,7 @@ impl Peers {
     // Use one sequence for a cold sample and later progress, even on the
     // same peer. An outgoing open may still report the earlier sample.
     fn prefer(&mut self, peer: SocketAddr, counter: Option<&mut u64>) {
+        self.burst = None;
         self.good = Some(peer);
         self.hint_id = counter.map(|id| {
             *id = id.wrapping_add(1);
@@ -223,6 +226,26 @@ impl Peers {
         self.last_retry = Some(endpoints[0]);
     }
 
+    // Each distinct media IPv4 address can require a separate system
+    // measurement after idle. Coalesce only the first selection, never
+    // the sockets or the DNS answers. A burst is not a success hint.
+    fn share_burst(&mut self, now: Instant, endpoints: &mut [SocketAddr], counter: &mut u64) {
+        if self.good.is_some() || !endpoints[0].is_ipv4() || self.failed.contains(&endpoints[0]) {
+            self.burst = None;
+            return;
+        }
+        if let Some((peer, until, _)) = self.burst {
+            if now < until && !self.failed.contains(&peer) {
+                if let Some(i) = endpoints.iter().position(|p| *p == peer) {
+                    endpoints[..=i].rotate_right(1);
+                    return;
+                }
+            }
+        }
+        *counter = counter.wrapping_add(1);
+        self.burst = Some((endpoints[0], now + MEDIA_BURST, *counter));
+    }
+
     fn remember(list: &mut Vec<SocketAddr>, peer: SocketAddr) {
         list.retain(|p| *p != peer);
         if list.len() >= MAX_PEERS {
@@ -232,6 +255,9 @@ impl Peers {
     }
 
     fn demote(&mut self, peer: SocketAddr) {
+        if self.burst.is_some_and(|(held, ..)| held == peer) {
+            self.burst = None;
+        }
         self.last_retry = None;
         if self.good == Some(peer) {
             self.good = None;
@@ -253,6 +279,8 @@ pub(super) struct Transport {
 
 #[derive(Default)]
 pub(super) struct Learning {
+    share_media_bursts: bool,
+    next_burst: u64,
     entries: HashMap<String, Entry>,
     next_hint: u64,
     generation: u64,
@@ -274,6 +302,13 @@ pub(super) enum Change {
 }
 
 impl Learning {
+    pub(super) fn media_only() -> Self {
+        Self {
+            share_media_bursts: true,
+            ..Self::default()
+        }
+    }
+
     // All operations are synchronous. A stale tunnel cannot demote a newer
     // strategy or recreate an entry after eviction.
     fn ticket(&mut self, mode: Mode) -> Attempt {
@@ -383,6 +418,11 @@ impl Learning {
         entry.peers.rank(endpoints);
         if discord_asset(policy) {
             entry.peers.spread_media_retries(endpoints);
+            if self.share_media_bursts {
+                entry
+                    .peers
+                    .share_burst(now, endpoints, &mut self.next_burst);
+            }
         }
         if policy.service_group == ServiceGroup::Discord
             && policy.route_class == RouteClass::LocalBypass
@@ -393,6 +433,28 @@ impl Learning {
             (discord_asset(policy) || discord_origin(policy))
                 && entry.peers.good == Some(endpoints[0])
         })
+    }
+
+    pub(super) fn burst_id(&self, policy: &RoutePolicyResult) -> Option<u64> {
+        self.entries
+            .get(&policy.host)?
+            .peers
+            .burst
+            .map(|(_, _, id)| id)
+    }
+
+    // TCP refusal releases this speculative order without teaching a
+    // transport failure or interfering with a newer selection.
+    pub(super) fn release_burst(&mut self, policy: &RoutePolicyResult, id: u64) {
+        if let Some(entry) = self.entries.get_mut(&policy.host) {
+            if entry
+                .peers
+                .burst
+                .is_some_and(|(_, _, current)| current == id)
+            {
+                entry.peers.burst = None;
+            }
+        }
     }
 
     // Only a current failure on this exact gateway in the session trial
@@ -1147,6 +1209,47 @@ mod tests {
             assert_eq!(book.begin(&policy, now), Some(ticket));
             assert_eq!(book.entries[host].peers.failed, [a, b, c]);
         }
+    }
+
+    #[test]
+    fn late_open_failure_cannot_undo_a_new_burst_on_the_same_address() {
+        let now = Instant::now();
+        let policy = route("media.discordapp.net");
+        let a = SocketAddr::from(([1, 1, 1, 1], 443));
+        let mut book = Learning::media_only();
+        book.rank(&policy, now, &mut [a]);
+        let old = book.burst_id(&policy).unwrap();
+        book.rank(&policy, now + MEDIA_BURST, &mut [a]);
+        let new = book.burst_id(&policy).unwrap();
+        assert_ne!(old, new);
+        book.release_burst(&policy, old);
+        assert_eq!(book.burst_id(&policy), Some(new));
+    }
+
+    #[test]
+    fn scoped_burst_yields_to_feedback_and_preserves_retry_rotation() {
+        let now = Instant::now();
+        let policy = route("cdn.discordapp.com");
+        let [a, b, c] = [1, 2, 3].map(|n| SocketAddr::from(([1, 1, 1, n], 443)));
+        let mut book = Learning::media_only();
+        let first = |book: &mut Learning| {
+            let mut answer = [a, b, c];
+            let hint = book.rank(&policy, now, &mut answer);
+            (answer[0], hint)
+        };
+        assert_eq!(first(&mut book), (a, None));
+        fail_peer(&mut book, &policy, now, a);
+        assert_eq!(first(&mut book), (b, None));
+        assert_eq!(first(&mut book), (b, None));
+        let ticket = book.begin(&policy, now).unwrap();
+        let hint = book.progressing(&policy, ticket, now, c).unwrap();
+        assert_eq!(first(&mut book), (c, Some(hint)));
+        assert!(book.preferred_open_failed(&policy, now, c, hint));
+        assert_eq!(first(&mut book), (b, None));
+        fail_peer(&mut book, &policy, now, b);
+        assert_eq!(first(&mut book), (a, None));
+        assert_eq!(first(&mut book), (c, None));
+        assert_eq!(first(&mut book), (b, None));
     }
 
     #[test]

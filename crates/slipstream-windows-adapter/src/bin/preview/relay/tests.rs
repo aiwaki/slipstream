@@ -32,6 +32,36 @@ fn gallery_requires_complete_render_and_system_handoff() {
 }
 
 #[test]
+fn scoped_gallery_shares_only_a_short_burst_within_each_fresh_answer() {
+    let now = Instant::now();
+    let [a, b, c] = [1, 2, 3].map(|n| SocketAddr::from(([1, 1, 1, n], 443)));
+    let scoped = Session::media_only("127.0.0.1:41411".parse().unwrap(), "test");
+    let ordinary = session();
+    let first = |s: &Session, host: &str, ms: u64, mut dns: [SocketAddr; 2]| {
+        let p = classify_route_policy(host, &s.tables);
+        let hint = s
+            .learning
+            .lock()
+            .unwrap()
+            .rank(&p, now + Duration::from_millis(ms), &mut dns);
+        assert!(hint.is_none());
+        dns[0]
+    };
+    let cdn = "cdn.discordapp.com";
+    let mirror = "media.discordapp.net";
+    assert_eq!(first(&scoped, cdn, 0, [a, b]), a);
+    assert_eq!(first(&scoped, mirror, 10, [b, a]), b);
+    for ms in [50, 500, 1999] {
+        assert_eq!(first(&scoped, cdn, ms, [b, a]), a);
+        assert_eq!(first(&scoped, mirror, ms, [a, b]), b);
+    }
+    assert_eq!(first(&scoped, cdn, 2000, [a, b]), b);
+    assert_eq!(first(&scoped, cdn, 2050, [c, a]), c);
+    assert_eq!(first(&ordinary, cdn, 0, [a, b]), a);
+    assert_eq!(first(&ordinary, cdn, 1, [a, b]), b);
+}
+
+#[test]
 fn scoped_gallery_accepts_only_the_two_media_authorities() {
     let s = Session::media_only("127.0.0.1:41411".parse().unwrap(), "test");
     for host in ["cdn.discordapp.com", "media.discordapp.net"] {
@@ -2009,15 +2039,16 @@ async fn media_first_read_stops_the_hello_clock_before_delivery() {
 
 #[tokio::test]
 async fn media_browser_failed_open_releases_only_the_selected_preference() {
-    check_browser_open("cdn.discordapp.com").await;
+    check_browser_open("cdn.discordapp.com", true).await;
+    check_browser_open("cdn.discordapp.com", false).await;
 }
 
 #[tokio::test]
 async fn login_preference_released_only_for_completed_tcp_errors() {
-    check_browser_open("discord.com").await;
+    check_browser_open("discord.com", false).await;
 }
 
-async fn check_browser_open(host: &str) {
+async fn check_browser_open(host: &str, scoped: bool) {
     use io::ErrorKind::{ConnectionRefused, ConnectionReset, PermissionDenied, TimedOut};
     for (error, withdraw) in [
         (ConnectionRefused, true),
@@ -2025,13 +2056,17 @@ async fn check_browser_open(host: &str) {
         (TimedOut, true),
         (PermissionDenied, false),
     ] {
-        let s = session();
+        let s = if scoped {
+            Session::media_only("127.0.0.1:41411".parse().unwrap(), "test")
+        } else {
+            session()
+        };
         let policy = s.classify(host).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let other = listener.local_addr().unwrap();
         let preferred = SocketAddr::from(([127, 0, 0, 2], other.port()));
         let now = Instant::now();
-        {
+        if !scoped {
             let mut book = s.learning.lock().unwrap();
             let ticket = book.begin(&policy, now).unwrap();
             if host == "discord.com" {
@@ -2040,7 +2075,11 @@ async fn check_browser_open(host: &str) {
                 assert!(book.progressing(&policy, ticket, now, preferred).is_some());
             }
         }
-        let mut endpoints = [other, preferred];
+        let mut endpoints = if scoped {
+            [preferred, other]
+        } else {
+            [other, preferred]
+        };
         let stream =
             crate::connect::connect_ranked(&policy, &s, &mut endpoints, |peer| async move {
                 if peer == preferred {
@@ -2063,7 +2102,7 @@ async fn check_browser_open(host: &str) {
         );
         assert_eq!(
             s.stats.lock().unwrap().media_revocations,
-            u64::from(withdraw && host == "cdn.discordapp.com")
+            u64::from(!scoped && withdraw && host == "cdn.discordapp.com")
         );
     }
 }

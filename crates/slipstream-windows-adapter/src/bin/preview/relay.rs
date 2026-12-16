@@ -536,6 +536,7 @@ impl Session {
     pub(super) fn media_only(local: SocketAddr, token: &str) -> Self {
         Self {
             media_only: true,
+            learning: Mutex::new(Learning::media_only()),
             ..Self::new(local, token, None)
         }
     }
@@ -672,6 +673,25 @@ impl Session {
             }
             _ => Some("policy"),
         }
+    }
+
+    // Take the speculative batch ID under the ranking lock. Only the
+    // two media hosts use this path. Neither requires login selection.
+    pub(super) fn scoped_order(
+        &self,
+        policy: &RoutePolicyResult,
+        peers: &mut [SocketAddr],
+    ) -> Option<(Option<u64>, Option<u64>)> {
+        if !self.media_only || !discord_asset(policy) {
+            return None;
+        }
+        let mut learning = self.learning.lock().unwrap();
+        let hint = learning.rank(policy, Instant::now(), peers);
+        Some((hint, learning.burst_id(policy)))
+    }
+
+    pub(super) fn release_burst(&self, policy: &RoutePolicyResult, id: u64) {
+        self.learning.lock().unwrap().release_burst(policy, id);
     }
 
     /// Only call with a fully validated, fresh DNS answer. In system mode
