@@ -2,18 +2,30 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-**234, private Desktop x64.** [Incomplete TLS records](ROUTING_RESEARCH.md#desktop-234)
-now reach the shared watchdog for ordinary sites in tray sessions. The
-uninstaller checks startup ownership and restores files on refusal.
-Local results in `engine-native/continuity/desktop234` include
-`before.log` (two reproduced failures), `unit-final.log` (417 passed,
-6 ignored), `package.log` and `native-tray.log`. All 9 extracted files
-matched on the physical PC. The 22 native tests, read-only preflight,
-package check and missing-helper rejection passed. No routes changed.
-All 9 packaging tests passed locally. Next verify the hosted Windows
-setup, startup and removal checks, then the interactive desktop flow.
-The physical PC still had no installed tray at the last observation.
-Do not count loopback or a successful install as a real call or stream.
+**234, private Desktop x64.** [Windows CI](https://github.com/aiwaki/slipstream/actions/runs/49870561994)
+passed at `638d35949`, including install, busy refusal, startup ownership,
+rollback and removal. [Incomplete HTTPS replies](ROUTING_RESEARCH.md#desktop-234)
+on ordinary sites now reach the shared watchdog in both tray modes.
+In `engine-native/continuity/desktop234`, see `compare-233.log` (2 failures
+before the fix), `unit-final.log` (417 passed, 6 ignored), `https.log`
+(524,288 bytes verified on a new loopback connection) and `package.log`
+(9 tests). All 9 extracted files matched on the physical PC. All 22 native
+tests, preflight, package check and missing-helper rejection passed there
+(`native-tray.log`).
+
+**Physical PC.** The standalone local relay stopped at 24,474 of 471,047
+sticker bytes (`standalone-media.log`). This did not exercise the installed
+tray. The unsigned `Slipstream-Desktop-234-x64-setup.exe` is staged in the
+interactive user's Downloads (`stage.log`, SHA-256
+`62e087c648ff1d90dd676a2b68bb704309159936821280973c3daf56bdd327c0`).
+At 23:30 local time the app had not been installed (`observer.log`,
+`status.log`). Routes, DNS, adapter count and the SSH user's proxy
+matched the baseline (`before.log`, `after.log`). The interactive user has
+a different profile. Next verify interactive setup, the Discord tray
+action and UAC. Run [existing-session checks](TROUBLESHOOTING.md#private-windows-x64-desktop)
+for both media hosts, Edge decoding, public sites, operation beyond 300 s
+and cleanup. Keep execution policy intact. Two-way audio and viewer
+playback are deferred until a second participant is available.
 
 **233, private Desktop x64.** [Two tray modes](DECISIONS.md#windows-desktop-session).
 The interactive installer can open the tray on Finish. The diagnostics
@@ -29,15 +41,8 @@ routing decoded 0/3 avatars and neither public sticker
 and [233](https://github.com/aiwaki/slipstream/actions/runs/49866118141)
 passed silent install, busy refusal, reinstall and cleanup on Windows.
 
-The private, unsigned `Slipstream-Desktop-233-x64-setup.exe` was staged
-and verified in the interactive user's Downloads (`desktop233/stage.log`,
-SHA-256 `ce4939ef2c9532c7de49cd4461778571c5b78270c36969dc8c7fe3823d7acf0c`).
-At last observation the old Discord and client proxy were still open,
-with no installed tray or system owner. The SSH profile differs from the
-interactive profile. Next verify interactive setup and UAC, then run
-[the existing-session checks](TROUBLESHOOTING.md#private-windows-x64-desktop),
-public sites, Discord, operation beyond 300 s and cleanup. The physical
-PC disallows PowerShell script files. Do not change execution policy.
+The 233 installer (`desktop233/stage.log`) is superseded by 234.
+The physical PC disallows PowerShell script files.
 The [offline checks for the running-session script](https://github.com/aiwaki/slipstream/actions/runs/49867374214)
 passed on Windows PowerShell and PowerShell 7. Local PS7 results are in
 `desktop233/ps-tests.log`. These test the verdicts only. No public release.

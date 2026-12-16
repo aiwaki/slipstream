@@ -228,7 +228,14 @@ and [acceptance plan](ROADMAP.md#windows-voice-plan).
 
 ### Windows opens Discord but fails to load stickers
 
-In the private x64 kit, quit Discord from the tray. Start
+For the [installed desktop app](#private-windows-x64-desktop), choose
+**Запустить Discord и включить системный режим** and use the
+`-RunningDesktop` check above. Compare both media hosts and Edge image
+decoding while the same session is active. The standalone
+`--check-discord-media` command only tests a single download through
+the local proxy. Keep its result separate from the tray check.
+
+For older x64 kits with two launchers, quit Discord from the tray. Start
 `Discord-Desktop.cmd` as administrator. At `Open Discord now`,
 double-click `Open-Discord.cmd` from the same directory as a regular
 user within 90 seconds. Wait for `Discord attached`. Keep both windows
