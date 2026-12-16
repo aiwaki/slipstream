@@ -58,6 +58,7 @@ also rule out a controlled speedup estimate.
 | 118 | 29/29 | 28/29 | Stopped after gallery failure | 2 |
 | 120 | 29/29 | 29/29 | 27 and both catalogs | 1 |
 | 121 | 29/29 | 29/29 | 27 and both catalogs | 1 |
+| 122 | 29/29 | 29/29 | 27 and both catalogs | 1 |
 
 Four APNG checks in Browser Preview verified all 471,047 bytes and 25
 frames each. Both profiles reported 14 local media connections. Across
@@ -91,6 +92,52 @@ bytes in 71, 78, 79, 80, 87, 97 and 115, 5,696 in 116, 4,272 in
 117 and 118, and 2,848 in 120 and 121. Multiple gaps in one run
 contribute only one sample. This pattern alone cannot tell whether
 more data reached Windows or where the transfer stopped.
+
+<a id="x64-gateway-gap-queue"></a>
+### 122 · Did the relay leave received data in the Windows socket?
+
+System SHA-256
+`adb9c7a31409122001de80aeb234907aef9cb0908693c98133eb3463a0ad2b40`.
+Same physical PC and browser, no zapret, Geph, pins or existing
+connections to the selected addresses at preflight. The client logged
+CONNECTED at 05:08:11, CLOSED at 05:08:16 and no READY. One read
+deadline inside a gateway record. The new sample covers this socket
+alone after both copy loops ended and before closing the socket.
+
+| Observation at +5,780 ms | Bytes |
+|---|---:|
+| Windows TCP received | 22,779 |
+| Accepted by the relay's downstream writer | 22,779 |
+| In complete TLS records | 18,507 |
+| In the last partial record | 4,272 |
+| Still readable in the Windows socket | 0 |
+| Sent but unacknowledged | 0 |
+| Retransmitted | 0 |
+
+The receive window was 65,535 bytes. The relay forwarded all data
+counted by Windows. There was nothing queued to drain at that moment.
+This does not establish why no more arrived or whether the client
+processed the data. Compare the [healthy control](#x64-gateway-controls).
+
+The two browser galleries started at +8,454 and +40,010 ms. All
+58 images, 27 native transfers and both catalogs passed. Ten renewal
+checks ran in six groups totalling 8,158 ms. All 60 connections
+were local. The gateway failure remains in the verdict. The same
+down adapter row remained for 151 samples without any IPv4 address,
+route or counter changes. After exit all eight files matched before
+removal. Settings were unchanged. A separate check found no trial
+adapter, address, route, active process, driver staging or browser
+profile. The later clean state does not override either failure.
+
+[Windows CI](https://github.com/aiwaki/slipstream/actions/runs/49680423835)
+ran 118 browser tests (16 ignored), 15 session tests including a loopback
+queue check on a partial record and negative controls on resets, and
+194 system tests. Both normal and forced driver cleanup passed.
+These are separate from the live Wintun removal check.
+
+Receipts in `continuity/` include `compare-origins122.log`,
+`gateway122.log`, `presence122.log`, `cleanup-origins122.log` and
+`post122.log`. These trials do not certify chat rendering or voice.
 
 <a id="x64-client-session"></a>
 ## Windows · Client gallery before and after selection expiry

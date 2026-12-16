@@ -2,24 +2,24 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[CI 8a08135af](https://github.com/aiwaki/slipstream/actions/runs/49677813063)
+[CI 0641a5cb3](https://github.com/aiwaki/slipstream/actions/runs/49680423835)
 passed 118 browser, 15 session and 194 system tests plus normal and
-forced driver cleanup. 71 local media tests passed. After the late
-mirror timeout in 118, independent renewals can overlap in pairs.
-Driver access stays exclusive. [Physical 120 and 121](ROUTING_RESEARCH.md#x64-renewal-burst)
-each passed 29/29 early and 29/29 late through Browser Preview,
-27 native downloads and both catalogs on the same x64 PC without
-zapret or Geph. The 121 runtime experiment was reverted.
+forced driver cleanup. After the late mirror timeout in 118,
+independent renewals overlap in pairs with exclusive driver access.
+[Physical 120–122](ROUTING_RESEARCH.md#x64-renewal-burst) each passed
+29/29 early and 29/29 late through Browser Preview, 27 native media
+downloads and both catalogs on the same x64 PC without zapret or Geph.
+The 121 runtime experiment was reverted. Private builds only.
 
-Both sessions still failed. The installed Discord client logged
-CONNECTED then CLOSED six seconds later without READY. Each gateway
-gap left 2,848 bytes in a partial record. The Wintun row remained
-down after 15 s with no IPv4 or routes. Independent post-checks
-confirmed cleanup and unchanged settings. Trial 122 adds a read-only
-queue sample after a gateway gap. Nine relay tests and two system
-tests passed locally. Compare queued, received and delivered bytes
-on the PC and verify adapter lifetime separately.
-Private builds only. Installed chat, calls and streams remain open.
+All three sessions still failed. Discord logged CONNECTED then CLOSED
+5–6 s later without READY. [122](ROUTING_RESEARCH.md#x64-gateway-gap-queue)
+measured 22,779 bytes received and forwarded, zero queued and 4,272
+in an incomplete gateway record. No evidence of unread buffered data.
+The down adapter row persisted 15 s with no IPv4 address or routes.
+Independent post-checks clean, settings unchanged. Next distinguish
+the gateway stall from the healthy control and verify the exact
+interface lifetime across owner exit. Installed chat rendering,
+voice and streams remain unverified. Leave account prompts to the user.
 
 [Physical 113](ROUTING_RESEARCH.md#x64-client-session) passed 58/58,
 four APNGs, 27 native checks and both catalogs. All 60 connections
