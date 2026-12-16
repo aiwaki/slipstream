@@ -1,5 +1,17 @@
 # Decisions
 
+<a id="windows-discord-voice-control"></a>
+### 2026-12-16 — Include voice control in the private Discord launch
+
+[205–206](ROUTING_RESEARCH.md#x64-voice-206) isolated a timeout before
+the voice server greeting. For the verified desktop process tree only,
+select WSS on port 443 one DNS label below `discord.media` in the
+process-local rule. CONNECT carries no scheme. Check the authority,
+port, Discord group and protected local policy again in the relay.
+Use the existing local transport. Do not send voice to Geph, extend
+the media address preference to voice, change UDP or add system routes.
+Keep the scoped browser gallery limited to the two image hosts.
+
 <a id="windows-discord-media-burst"></a>
 ### 2026-12-16 — Share the first media address during a short burst
 
@@ -52,8 +64,9 @@ take an executable path or forward extra arguments. Do not change
 shortcuts, profiles or Windows settings.
 
 Supply a process-local rule for HTTPS on `cdn.discordapp.com` and
-`media.discordapp.net`. Accept only these two CONNECT authorities on
-443 from the launched process tree. Use the existing local transport,
+`media.discordapp.net`. The only additional desktop case is
+[voice control](#windows-discord-voice-control). Accept CONNECT only
+on 443 from the launched process tree. Use the existing local transport,
 including system handoff when present. No Geph path. All other origins
 use DIRECT in this rule and retain their existing system routes.
 

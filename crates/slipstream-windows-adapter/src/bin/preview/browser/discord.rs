@@ -59,7 +59,7 @@ pub(super) fn launch(root: &Path, port: u16) -> io::Result<Child> {
     }
     Command::new(exe)
         .current_dir(dir)
-        .arg(super::media_proxy_arg(port))
+        .arg(super::proxy_arg(port, super::Scope::DiscordClient))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

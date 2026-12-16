@@ -45,7 +45,7 @@ impl Pages {
         }
     }
 
-    fn media_only(self) -> bool {
+    fn is_scoped(self) -> bool {
         match self {
             Self::ScopedGallery => true,
             #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
@@ -178,7 +178,7 @@ fn discord_client_is_private_exclusive_and_never_a_gallery_job() {
     let opts = parse("--discord-client");
     if cfg!(all(feature = "media-engine", target_arch = "x86_64")) {
         let opts = opts.unwrap();
-        assert!(opts.pages.media_only() && !opts.pages.is_gallery() && opts.geph.is_none());
+        assert!(opts.pages.is_scoped() && !opts.pages.is_gallery() && opts.geph.is_none());
     } else {
         assert!(opts.is_err());
     }
@@ -233,10 +233,11 @@ async fn run(options: Options) -> std::io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let local = listener.local_addr()?;
     let token = random_id()?;
-    let session = Arc::new(if pages.media_only() {
-        relay::Session::media_only(local, &token)
-    } else {
-        relay::Session::new(local, &token, geph)
+    let session = Arc::new(match pages {
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        Pages::DiscordClient => relay::Session::discord_client(local, &token),
+        Pages::ScopedGallery => relay::Session::media_only(local, &token),
+        _ => relay::Session::new(local, &token, geph),
     });
     let mut gallery_job = pages.is_gallery().then(managed::job).transpose()?;
     let mut browser = browser::launch(local.port(), &token, pages)?;
@@ -286,7 +287,7 @@ async fn run(options: Options) -> std::io::Result<()> {
                 }
                 return if status {
                     Ok(())
-                } else if pages.media_only() {
+                } else if pages.is_scoped() {
                     Err(io::Error::other("Discord exited unexpectedly."))
                 } else {
                     Err(io::Error::other("The preview browser exited unexpectedly."))
@@ -347,7 +348,7 @@ fn main() {
         let title: Vec<_> = if std::env::args_os()
             .nth(1)
             .and_then(|a| Pages::private_mode(&a))
-            .is_some_and(Pages::media_only)
+            .is_some_and(Pages::is_scoped)
         {
             "Slipstream Discord Preview\0"
         } else {

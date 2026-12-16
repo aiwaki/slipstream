@@ -1,5 +1,43 @@
 # Routing Research Notes
 
+<a id="x64-voice-206"></a>
+## Windows · First voice connection on physical x64, December 16
+
+**205.** The installed client's five failed attempts reached the voice
+WebSocket connection step. No Ready or address discovery was observed.
+A separate connection to the first public voice host resolved in 7 ms
+and reached TCP at 41 ms. TLS did not complete within another 6.5 s.
+The launcher sent voice directly while the image hosts had a local
+relay. An initial .NET proxy probe omitted the port in the Host header
+and never reached the relay transport. Keep the strict parser and use
+a fresh Chromium profile to exercise the actual launcher rule.
+
+**205–206.** Each isolated browser opened one WebSocket and waited for
+[Discord Hello](https://docs.discord.com/developers/topics/voice-connections)
+with a positive heartbeat interval. No Identify, account, channel,
+microphone, audio packets or screen sharing. The old rule is the
+two-host gallery rule. Times include launching and closing the browser.
+
+| Case | Outcome | Wall time |
+| --- | --- | --- |
+| First host with old rule | Timed out, zero relay opens | 15.67 s |
+| Same host with desktop voice rule | Hello | 1.26 s |
+| Two other hosts with desktop voice rule | Hello on both | 1.36 s, 0.96 s |
+| Remaining two hosts after final test changes | Hello on both | 1.17 s, 0.95 s |
+
+Two local connections were counted per successful browser run. Require
+a valid greeting, downstream bytes, only voice opens and zero Geph opens.
+No external zapret service or winws. The separate Geph process was present.
+No active Geph adapter and only the Wi-Fi IPv4 default route were observed.
+No Windows DNS, proxy or route edits in these tests. Local receipts in
+`continuity/pc205d.log` and `continuity/pc206b.log`.
+
+The launcher and scoped gallery both retain the short image-address
+preference. A regression test failed when the new session used default
+learning and passed with the media learning state restored. The voice
+host never participates in that image preference. Next verify actual
+desktop voice setup, inbound and outbound audio and a moving stream.
+
 <a id="x64-media-voice-196"></a>
 ## Windows · One minute of voice silence with a continuous second flow
 

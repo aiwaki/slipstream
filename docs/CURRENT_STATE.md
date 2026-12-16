@@ -2,6 +2,13 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[205–206, voice control](ROUTING_RESEARCH.md#x64-voice-206).
+On the physical PC the old desktop rule timed out in a fresh browser.
+The new desktop rule received a public voice Hello on all five hosts
+seen during the failed calls. Local transport only. Full voice setup,
+two-way audio and screen share still need a user session. Keep the older
+desktop kit available until the new pair has been checked.
+
 [204, desktop alone](ROUTING_RESEARCH.md#x64-media-204).
 Same x64 kit. READY, attachment, three game icons, Scream and all
 12 visible Wumpus stickers loaded. System exit 1. Both media totals

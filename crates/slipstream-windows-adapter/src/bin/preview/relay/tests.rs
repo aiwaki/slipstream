@@ -1,6 +1,58 @@
 use super::*;
 use tokio::net::TcpListener;
 
+#[cfg(windows)]
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires an active public Discord voice host and Edge or Chrome"]
+async fn public_discord_voice_hello() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let wait = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let session = std::sync::Arc::new(Session::discord_client(
+        listener.local_addr().unwrap(),
+        "test",
+    ));
+    let page = DiscordPage::Voice(wait.local_addr().unwrap().port());
+    assert!(render_discord(&listener, &session, page).await);
+}
+
+#[test]
+fn discord_client_voice_is_scoped_to_one_label_and_separate_from_media() {
+    let local = "127.0.0.1:41411".parse().unwrap();
+    let desktop = Session::discord_client(local, "test");
+    let gallery = Session::media_only(local, "test");
+    for h in ["eu-west101.discord.media:443", "FOO2.DISCORD.MEDIA:443"] {
+        let Request::Connect(policy) = desktop.route(h) else {
+            panic!("voice rejected")
+        };
+        assert_eq!(policy.service_group, ServiceGroup::Discord);
+        assert!(Learning::initial_mode(&policy).unwrap().cap().is_some());
+        assert!(!discord_asset(&policy));
+        assert!(desktop.scoped_order(&policy, &mut []).is_none());
+        assert!(matches!(gallery.route(h), Request::Reject(_)));
+    }
+    for h in [
+        "discord.media:443",
+        "foo.bar.discord.media:443",
+        "a.discord.media.evil.org:443",
+        "x-discord.media:443",
+        "bad_.discord.media:443",
+        "-bad.discord.media:443",
+        "x.discord.media:80",
+        "x.discord.media:444",
+        "a.discord.media.:443",
+        "discord.com:443",
+        "gateway.discord.gg:443",
+        "127.0.0.1:443",
+        "example.org:443",
+    ] {
+        assert!(matches!(desktop.route(h), Request::Reject(_)), "{h}");
+    }
+    assert!(desktop.geph.is_none());
+    for h in ["cdn.discordapp.com:443", "media.discordapp.net:443"] {
+        assert!(matches!(desktop.route(h), Request::Connect(_)));
+    }
+}
+
 #[test]
 fn gallery_requires_complete_render_and_system_handoff() {
     let session = session();
@@ -35,7 +87,7 @@ fn gallery_requires_complete_render_and_system_handoff() {
 fn scoped_gallery_shares_only_a_short_burst_within_each_fresh_answer() {
     let now = Instant::now();
     let [a, b, c] = [1, 2, 3].map(|n| SocketAddr::from(([1, 1, 1, n], 443)));
-    let scoped = Session::media_only("127.0.0.1:41411".parse().unwrap(), "test");
+    let local = "127.0.0.1:41411".parse().unwrap();
     let ordinary = session();
     let first = |s: &Session, host: &str, ms: u64, mut dns: [SocketAddr; 2]| {
         let p = classify_route_policy(host, &s.tables);
@@ -49,14 +101,19 @@ fn scoped_gallery_shares_only_a_short_burst_within_each_fresh_answer() {
     };
     let cdn = "cdn.discordapp.com";
     let mirror = "media.discordapp.net";
-    assert_eq!(first(&scoped, cdn, 0, [a, b]), a);
-    assert_eq!(first(&scoped, mirror, 10, [b, a]), b);
-    for ms in [50, 500, 1999] {
-        assert_eq!(first(&scoped, cdn, ms, [b, a]), a);
-        assert_eq!(first(&scoped, mirror, ms, [a, b]), b);
+    for scoped in [
+        Session::media_only(local, "test"),
+        Session::discord_client(local, "test"),
+    ] {
+        assert_eq!(first(&scoped, cdn, 0, [a, b]), a);
+        assert_eq!(first(&scoped, mirror, 10, [b, a]), b);
+        for ms in [50, 500, 1999] {
+            assert_eq!(first(&scoped, cdn, ms, [b, a]), a);
+            assert_eq!(first(&scoped, mirror, ms, [a, b]), b);
+        }
+        assert_eq!(first(&scoped, cdn, 2000, [a, b]), b);
+        assert_eq!(first(&scoped, cdn, 2050, [c, a]), c);
     }
-    assert_eq!(first(&scoped, cdn, 2000, [a, b]), b);
-    assert_eq!(first(&scoped, cdn, 2050, [c, a]), c);
     assert_eq!(first(&ordinary, cdn, 0, [a, b]), a);
     assert_eq!(first(&ordinary, cdn, 1, [a, b]), b);
 }
@@ -756,6 +813,9 @@ async fn render_discord(
             html.matches("alt=\"160x160\"").count(),
             html.matches("alt=\"failed\"").count(),
             html.matches("alt=\"pending\"").count(),
+            ["hello", "pending", "opened", "error", "timeout", "other"]
+                .into_iter()
+                .find(|state| html.contains(&format!("data-voice=\"{state}\""))),
         )
     });
     let mut tick = tokio::time::interval(Duration::from_millis(100));
@@ -785,8 +845,21 @@ async fn render_discord(
     };
     tasks.shutdown().await;
     browser.cleanup().unwrap();
-    let (size, form, origin, images, stickers, failed, pending) = read.await.unwrap();
+    let (size, form, origin, images, stickers, failed, pending, voice) = read.await.unwrap();
     let s = session.stats.lock().unwrap();
+    if matches!(page, DiscordPage::Voice(_)) {
+        println!(
+            "voice={voice:?} exit_ok={status} received={} local={} voice_opens={} geph={} error={:?}",
+            s.received, s.local, s.voice_opens, s.geph, s.last_error
+        );
+        // Chromium may make an additional speculative connection.
+        return status
+            && voice == Some("hello")
+            && s.local > 0
+            && s.voice_opens == s.local
+            && s.received > 0
+            && s.geph == 0;
+    }
     if matches!(page, DiscordPage::Stickers | DiscordPage::Avatars) {
         println!("system_media={}", s.system_media);
     }

@@ -2,6 +2,24 @@
 
 This page keeps operational checks short and current.
 
+### Discord shows chats and images but stays on Connecting
+
+Use the [paired desktop launch](#windows-opens-discord-but-fails-to-load-stickers)
+from the same kit. An already running client cannot pick up the new rule.
+The [voice control test](ROUTING_RESEARCH.md#x64-voice-206) uses a fresh
+Edge or Chrome profile on Windows. Set `SLIPSTREAM_TEST_VOICE_HOST` to
+a current public voice hostname only. Never pass a session URL or token.
+From `crates/slipstream-windows-adapter` run
+
+```powershell
+cargo test --locked --features media-engine --bin slipstream-windows-preview -- --ignored --exact relay::tests::public_discord_voice_hello --nocapture
+```
+
+A greeting confirms only the first WebSocket exchange. Check the real
+client for voice Ready and address discovery separately. If it gets that
+far, verify both audio directions and a moving stream with a participant.
+The private launcher leaves UDP on its existing route.
+
 ### Windows opens Discord but fails to load stickers
 
 In the private x64 kit, quit Discord from the tray. Start

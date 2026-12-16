@@ -99,6 +99,9 @@ struct Stats {
     failed: u64,
     unsupported: u64,
     local: u64,
+    #[cfg(all(windows, test))]
+    #[serde(skip)]
+    voice_opens: u64,
     #[serde(skip)]
     system_media: u64,
     #[serde(skip)]
@@ -314,11 +317,30 @@ impl Drop for ActiveRelay<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scope {
+    Preview,
+    Gallery,
+    DiscordClient,
+}
+
+// A CONNECT request has no URL scheme. The process-local PAC selects WSS,
+// then the listener independently checks the owner, authority and policy.
+fn voice_control(policy: &RoutePolicyResult) -> bool {
+    policy.service_group == ServiceGroup::Discord
+        && policy.route_class == RouteClass::LocalBypass
+        && policy.strategy_set == StrategySet::FakeOnly
+        && policy
+            .host
+            .strip_suffix(".discord.media")
+            .is_some_and(|label| !label.is_empty() && !label.contains('.'))
+}
+
 pub(super) struct Session {
     origin: String,
     prefix: String,
     tables: RoutingPolicyTables,
-    media_only: bool,
+    scope: Scope,
     stats: Mutex<Stats>,
     // Only the single public sticker check owns this slot.
     #[cfg(all(windows, feature = "system-preview"))]
@@ -401,7 +423,7 @@ impl Session {
     // A race can schedule more than one TCP open for a single CONNECT.
     // Count decisions without attributing an empty flow to a particular peer.
     pub(super) fn media_candidate(&self, first: bool) {
-        if self.media_only {
+        if self.scope == Scope::Gallery {
             let mut stats = self.stats.lock().unwrap();
             stats.media_requests += u64::from(first);
             stats.media_candidates += 1;
@@ -419,12 +441,13 @@ impl Session {
             .lock()
             .map_err(|_| std::io::Error::other("No gallery counters"))?;
         let (system, local, geph) = (stats.system_media, stats.local, stats.geph);
-        let decoded = decoded && (!self.media_only || stats.media_hosts == [true, true]);
+        let decoded =
+            decoded && (self.scope != Scope::Gallery || stats.media_hosts == [true, true]);
         let (requests, candidates) = (stats.media_requests, stats.media_candidates);
         drop(stats);
         writeln!(output, "paired_gallery={decoded} system_media={system} local={local} geph={geph} exit_ok={exited}")?;
         if decoded && exited && system >= 2 && system == local && geph == 0 {
-            if self.media_only {
+            if self.scope == Scope::Gallery {
                 use std::io::Write;
                 let _ = writeln!(
                     std::io::stderr(),
@@ -533,9 +556,18 @@ impl Session {
         self.media_trace.as_ref()?.get()?.read_error
     }
 
+    #[cfg(any(test, all(feature = "media-engine", target_arch = "x86_64")))]
+    pub(super) fn discord_client(local: SocketAddr, token: &str) -> Self {
+        Self {
+            scope: Scope::DiscordClient,
+            // Preserve the short per-host burst preference for images.
+            ..Self::media_only(local, token)
+        }
+    }
+
     pub(super) fn media_only(local: SocketAddr, token: &str) -> Self {
         Self {
-            media_only: true,
+            scope: Scope::Gallery,
             learning: Mutex::new(Learning::media_only()),
             ..Self::new(local, token, None)
         }
@@ -546,7 +578,7 @@ impl Session {
             origin: local.to_string(),
             prefix: format!("/{token}/"),
             tables: bundled_policy_v1(),
-            media_only: false,
+            scope: Scope::Preview,
             stats: Mutex::new(Stats {
                 geph_enabled: geph.is_some(),
                 ..Stats::default()
@@ -655,7 +687,10 @@ impl Session {
     }
 
     fn rejection(&self, policy: &RoutePolicyResult) -> Option<&'static str> {
-        if self.media_only && !discord_asset(policy) {
+        if self.scope != Scope::Preview
+            && !discord_asset(policy)
+            && !(self.scope == Scope::DiscordClient && voice_control(policy))
+        {
             return Some("policy");
         }
         let protected = policy.service_group.is_protected_local_bypass();
@@ -682,7 +717,7 @@ impl Session {
         policy: &RoutePolicyResult,
         peers: &mut [SocketAddr],
     ) -> Option<(Option<u64>, Option<u64>)> {
-        if !self.media_only || !discord_asset(policy) {
+        if self.scope == Scope::Preview || !discord_asset(policy) {
             return None;
         }
         let mut learning = self.learning.lock().unwrap();
@@ -1048,8 +1083,12 @@ impl Session {
                 stats.geph += 1;
             } else if local {
                 stats.local += 1;
+                #[cfg(all(windows, test))]
+                if voice_control(policy) {
+                    stats.voice_opens += 1;
+                }
                 stats.system_media += u64::from(system);
-                if system && self.media_only {
+                if system && self.scope == Scope::Gallery {
                     match policy.host.as_str() {
                         "cdn.discordapp.com" => stats.media_hosts[0] = true,
                         "media.discordapp.net" => stats.media_hosts[1] = true,

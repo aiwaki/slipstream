@@ -1,20 +1,29 @@
 //! Disposable browser sessions or an explicit launch of installed Discord.
 //! No default browser, PATH lookup, remote debugging or system proxy changes.
+use crate::relay::Scope;
 use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 use std::process::Command;
 
 fn browser_command(exe: &Path, profile: &Path, port: u16, token: &str) -> io::Result<Command> {
-    launch_command(exe, profile, port, token, false)
+    launch_command(exe, profile, port, token, Scope::Preview)
 }
 
-// The PAC is local to this process. No server, file, system proxy or DNS
-// setting is needed to convey the two HTTPS authorities to the relay.
-fn media_proxy_arg(port: u16) -> String {
+// No machine or profile change. The gallery keeps its original two HTTPS
+// destinations. Voice control is only for the signed Discord client.
+fn proxy_arg(port: u16, scope: Scope) -> String {
     use std::fmt::Write;
+    if scope == Scope::Preview {
+        return format!("--proxy-server=http://127.0.0.1:{port}");
+    }
+    let control = if scope == Scope::DiscordClient {
+        r"(/^wss:\/\/[^/:]+(:443)?\//.test(url)&&/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.discord\.media$/.test(host))||"
+    } else {
+        ""
+    };
     let script = format!(
-        "function FindProxyForURL(url,host){{if(url.indexOf('https://')===0&&(host==='cdn.discordapp.com'||host==='media.discordapp.net'))return 'PROXY 127.0.0.1:{port}';return 'DIRECT';}}"
+        "function FindProxyForURL(url,host){{if({control}url.indexOf('https://')===0&&(host==='cdn.discordapp.com'||host==='media.discordapp.net'))return 'PROXY 127.0.0.1:{port}';return 'DIRECT';}}"
     );
     let mut arg = String::from("--proxy-pac-url=data:application/x-ns-proxy-autoconfig,");
     for byte in script.bytes() {
@@ -28,7 +37,7 @@ fn launch_command(
     profile: &Path,
     port: u16,
     token: &str,
-    media_only: bool,
+    scope: Scope,
 ) -> io::Result<Command> {
     if port == 0
         || !(1..=128).contains(&token.len())
@@ -46,11 +55,7 @@ fn launch_command(
     let mut command = Command::new(exe);
     command
         .arg(user_data)
-        .arg(if media_only {
-            media_proxy_arg(port)
-        } else {
-            format!("--proxy-server=http://127.0.0.1:{port}")
-        })
+        .arg(proxy_arg(port, scope))
         .args([
             "--no-first-run",
             "--no-default-browser-check",
@@ -73,6 +78,49 @@ pub(crate) enum DiscordPage {
     Updater,
     Avatars,
     Stickers,
+    Voice(u16),
+}
+
+// Hold the load event with a local pending image until the first server
+// frame or the deadline. No credentials, voice Identify or UDP packets.
+#[cfg(all(windows, test))]
+fn voice_page(wait_port: u16) -> io::Result<String> {
+    let invalid = || {
+        io::Error::other("expected SLIPSTREAM_TEST_VOICE_HOST with one label under discord.media")
+    };
+    let host = std::env::var("SLIPSTREAM_TEST_VOICE_HOST").map_err(|_| invalid())?;
+    let label = host.strip_suffix(".discord.media").ok_or_else(invalid)?;
+    if !(1..=63).contains(&label.len())
+        || label.starts_with('-')
+        || label.ends_with('-')
+        || !label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err(invalid());
+    }
+    Ok(
+        r#"<!doctype html><body data-voice="pending"><img id="hold" src="http://127.0.0.1:PORT/">
+<script>
+const ws = new WebSocket('wss://HOST:443/?v=8');
+function finish(stage) {
+    if (['opened', 'pending'].includes(document.body.dataset.voice)) {
+        document.body.dataset.voice = stage;
+    }
+    document.getElementById('hold').removeAttribute('src');
+    ws.close();
+}
+ws.onopen = () => document.body.dataset.voice = 'opened';
+ws.onerror = () => finish('error');
+ws.onmessage = event => {
+    const msg = JSON.parse(event.data);
+    finish(msg.op === 8 && msg.d?.heartbeat_interval > 0 ? 'hello' : 'other');
+};
+setTimeout(() => finish('timeout'), 15000);
+</script></body>"#
+            .replace("HOST", &host)
+            .replace("PORT", &wait_port.to_string()),
+    )
 }
 
 #[path = "browser/gallery.rs"]
@@ -129,6 +177,7 @@ pub(super) use native::launch;
 
 #[cfg(windows)]
 mod native {
+    use super::Scope;
     use super::{browser_command, io, OsString, Path};
     use std::fs::{self, File};
     use std::os::windows::ffi::OsStringExt;
@@ -323,7 +372,11 @@ mod native {
                 &exe,
                 path,
                 port,
-                pages == crate::Pages::ScopedGallery,
+                if pages == crate::Pages::ScopedGallery {
+                    Scope::Gallery
+                } else {
+                    Scope::Preview
+                },
                 |command, root| {
                     // WebCrypto and ImageDecoder need a secure context. Use wall
                     // time while both independent HTTPS transfers are active.
@@ -362,12 +415,24 @@ mod native {
         let exe = installed_browser()?;
         let path = known_folder(&FOLDERID_LocalAppData)?
             .join(format!("Slipstream-Preview-{}", crate::random_id()?));
-        render(&exe, path, port, false, |command, _| {
+        let scope = if matches!(page, super::DiscordPage::Voice(_)) {
+            Scope::DiscordClient
+        } else {
+            Scope::Preview
+        };
+        render(&exe, path, port, scope, |command, root| {
+            if let super::DiscordPage::Voice(wait_port) = page {
+                let file = root.join("voice.html");
+                fs::write(&file, super::voice_page(wait_port)?)?;
+                command.arg("--timeout=18000").arg(file);
+                return Ok(());
+            }
             let stickers = super::sticker_page();
             command.args(["--virtual-time-budget=12000", "--timeout=24000"]).arg(
                 match page {
                     super::DiscordPage::Updater => "https://updates.discord.com/",
                     super::DiscordPage::Login => "https://discord.com/login",
+                    super::DiscordPage::Voice(_) => unreachable!(),
                     super::DiscordPage::App => "https://discord.com/app",
                     super::DiscordPage::Stickers => &stickers,
                     // A fixed public document with no external scripts or account data.
@@ -388,10 +453,10 @@ mod native {
         exe: &Path,
         path: PathBuf,
         port: u16,
-        media_only: bool,
+        scope: Scope,
         configure: impl FnOnce(&mut std::process::Command, &Path) -> io::Result<()>,
     ) -> io::Result<Browser> {
-        let normal = super::launch_command(exe, &path, port, "unused", media_only)?;
+        let normal = super::launch_command(exe, &path, port, "unused", scope)?;
         let mut command = std::process::Command::new(exe);
         command
             .args(normal.get_args().take_while(|v| *v != "--new-window"))
@@ -450,6 +515,27 @@ mod native {
 mod tests {
     use super::*;
 
+    fn inline_script(arg: &str) -> String {
+        arg.strip_prefix("--proxy-pac-url=data:application/x-ns-proxy-autoconfig,")
+            .unwrap()
+            .split('%')
+            .skip(1)
+            .map(|pair| char::from(u8::from_str_radix(pair, 16).unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn discord_client_adds_only_voice_wss_to_the_media_rule() {
+        let media = inline_script(&proxy_arg(31415, Scope::Gallery));
+        let client = inline_script(&proxy_arg(31415, Scope::DiscordClient));
+        let voice = concat!(
+            r"(/^wss:\/\/[^/:]+(:443)?\//.test(url)&&",
+            r"/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.discord\.media$/.test(host))||"
+        );
+        assert!(client.contains(voice));
+        assert_eq!(client.replacen(voice, "", 1), media);
+    }
+
     #[test]
     fn scoped_gallery_uses_one_inline_rule_and_no_general_proxy() {
         let cmd = launch_command(
@@ -457,20 +543,13 @@ mod tests {
             Path::new("isolated"),
             31415,
             "unused",
-            true,
+            Scope::Gallery,
         )
         .unwrap();
         let args: Vec<_> = cmd.get_args().map(|arg| arg.to_str().unwrap()).collect();
         let proxy: Vec<_> = args.iter().filter(|a| a.starts_with("--proxy-")).collect();
         assert_eq!(proxy.len(), 1);
-        let encoded = proxy[0]
-            .strip_prefix("--proxy-pac-url=data:application/x-ns-proxy-autoconfig,")
-            .unwrap();
-        let script: String = encoded
-            .split('%')
-            .skip(1)
-            .map(|pair| char::from(u8::from_str_radix(pair, 16).unwrap()))
-            .collect();
+        let script = inline_script(proxy[0]);
         assert_eq!(
             script,
             concat!(

@@ -62,7 +62,7 @@ def discord_desktop_session_launcher(client: bytes, *, discord_client: bool = Fa
     prompt = ("echo At the prompt, run Open-Discord.cmd as a regular user in Explorer.\n"
               "echo Closing the Discord window may leave it running. Quit Discord from the tray when done.\n"
               if discord_client else "")
-    finish = ("echo Quit Discord from the tray to stop the media relay. Then start Discord normally.\n"
+    finish = ("echo Quit Discord from the tray to stop the local proxy. Then start Discord normally.\n"
               if discord_client else "")
     return f"""@echo off
 setlocal EnableExtensions DisableDelayedExpansion
@@ -97,7 +97,7 @@ DISCORD_GUIDE = """Slipstream для Discord · Windows x64
 
 Чтобы закончить, выйди из Discord через трей и дождись завершения очистки.
 Если нужно остановить системный режим раньше, нажми Ctrl+C в окне Discord-Desktop.cmd.
-Тогда тоже выйди из Discord через трей, чтобы остановить обработку медиа.
+Затем выйди из Discord через трей, чтобы остановить локальный прокси.
 После очистки можно снова открыть Discord обычным ярлыком. Установка не требуется.
 
 Discord-90s.cmd нужен только для короткой проверки. Она закончится через
@@ -118,7 +118,7 @@ def discord_client_launcher(preview: bytes) -> bytes:
     # Run separately from the elevated system check. Do not forward arguments.
     return f"""@echo off
 setlocal EnableExtensions DisableDelayedExpansion
-echo Keep this window open. Quit Discord from the tray to stop the media relay.
+echo Keep this window open. Quit Discord from the tray to stop the local proxy.
 start "" /wait "%~dp0{CLIENTS[0]}" --discord-client
 exit /b %errorlevel%
 """.replace("\n", "\r\n").encode("ascii")
