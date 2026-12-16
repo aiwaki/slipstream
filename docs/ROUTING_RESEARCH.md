@@ -129,6 +129,38 @@ Wintun в комплекте 206 → фильтр адресов → очере�
 содержит локальную привязку. Для решения нужны согласованные наблюдения
 о владельце и потоке.
 
+<a id="x64-voice-214"></a>
+## Windows · Two UDP sockets during live Discord retries, December 16
+
+**214.** The user joined the same voice channel on the physical x64 PC.
+The [206 kit](#x64-voice-206) remained active without winws. The [213
+ownership test](#x64-voice-213) ran separately. No restart, route or
+region change. From 18:23:00 through 18:25:25 local time, `summary214.txt`
+and `events214.txt` show eight starts, eight resolutions, no destination
+changes, 24 echo send events, eight timeouts and eight socket failures.
+No success was logged. The next start at 18:25:30 is outside the window.
+
+| PC local time | Evidence from the same attempt |
+| --- | --- |
+| 18:24:58–18:25:04 | `timed214.log` verified six descendants. The sample at 18:25:01.240 saw two child-owned IPv4 wildcard binds, none in the main process. At 18:25:04.265 both were gone, in the second of the timeout. |
+| 18:25:14–18:25:20 | `pair214-0.txt` saw two new binds in the same process. The signed-tree test saw two child binds at 18:25:15.339 and zero at 18:25:21.398. The Wi-Fi counters for the lower local port and the voice peer showed 2 Tx (268 bytes), 0 Rx from 18:25:14 to 18:25:18. |
+
+Separately, `nic214.txt` counted 6 Tx (804 bytes), 0 Rx on Wi-Fi for the
+voice endpoint from 18:24:06 to 18:24:19. The window touches two starts.
+Do not add those packets to the later port sample or treat a client echo
+event as proof of transmission. The counters cover only their sampling
+windows. They cannot establish where replies were lost or identify the
+protocol from packet size. Neither audio nor packet contents were recorded.
+Packet Monitor stopped, filters were empty and the temporary test directory
+was removed. Next measure both ports and Wintun within one retry.
+
+`stage213.log` records 17 matching hashes for each kit. The private
+`Slipstream-x64-Discord-Voice-81c8c64b9-private.zip` (SHA-256
+`a9276b31887508c685e44f7a5a26886425aa110521ae4f70bbcbed1c9545b2d9`)
+was staged in `Downloads\Slipstream-Discord-Voice-213`. The call did
+not test routing with this new kit. Receipts are in the same local
+directory as [213](#x64-voice-213).
+
 <a id="x64-voice-213"></a>
 ## Windows · Which process owns the two UDP sockets, December 16
 
@@ -149,7 +181,7 @@ of PID, local endpoint or creation time can produce the same count again.
 | Physical Windows x64, no client restart | Result |
 | --- | --- |
 | `voice212testoffline.log` | 25 targeted tests passed, including live IPv4 wildcard and loopback sockets, removal, ambiguous ports, generation turnover and delayed replies. |
-| `voice212testlive.log`, 18:18:30 local | 17 kit hashes matched. The test identified six live descendants of the signed Discord client. No wildcard bindings in 30 one-second samples. |
+| `idle212.log`, 18:18:30 local | 17 kit hashes matched. The test identified six live descendants of the signed Discord client. No wildcard bindings in 30 one-second samples. |
 | `voice213test.log` | A separate child of the test executable bound two real wildcard sockets. Both passed attribution and both were rejected after exit. No outbound traffic or Discord identity assumed for the fixture. |
 | `voice212silence.log` | 75 s loopback with resumed voice traffic alongside a second UDP stream passed. |
 
@@ -163,7 +195,7 @@ interface or audio delivery. The one-second samples can miss short-lived
 binds or reuse with an identical Windows timestamp. Never infer that
 the client is offline from a count of zero.
 
-**Next live check.** With the verified kit still active, the opt-in x64
+**Procedure for [214](#x64-voice-214).** With the verified kit active, the opt-in x64
 test `media_engine::paired::live_signed_launch_and_descendants` can observe
 wildcard binds for 30 s during a user-initiated call. Use `--ignored --exact`
 with this test name and `--nocapture`. Compare elapsed changes to the

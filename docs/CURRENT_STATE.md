@@ -2,20 +2,20 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[210–213, Windows Discord UDP ownership](ROUTING_RESEARCH.md#x64-voice-213).
-On physical x64, the running [206 kit](ROUTING_RESEARCH.md#x64-voice-206)
-matched all 17 files. Keep it running. The new test binary verified the
-signed launch and six descendants. The 30 s idle sample saw no wildcard
-sockets. Two real sockets belonged to a test child and lost attribution
-on exit. The 75 s UDP loopback passed. No live call in this sample.
+[214, live Discord call on physical x64](ROUTING_RESEARCH.md#x64-voice-214).
+Eight completed attempts to one destination timed out. On two retries the
+[213 observer](ROUTING_RESEARCH.md#x64-voice-213) saw two child-owned UDP
+bindings disappear after each timeout. Wi-Fi counters for one port on
+the last retry showed two outgoing packets and no replies in 4.2 s.
+The [206 kit](ROUTING_RESEARCH.md#x64-voice-206) stayed active. The new
+`81c8c64b9` kit is staged separately. Both matched all 17 files.
 The [last CI](https://github.com/aiwaki/slipstream/actions/runs/49791326229)
-covers the earlier diagnostics only.
+covers earlier diagnostics only.
 
-[209](ROUTING_RESEARCH.md#x64-voice-209) reached Ready but timed out
-21/21 times. Next correlate a user-initiated retry with both verified
-binds, interface counters and the client event window, on the same
-network and voice region. [Steps 1–3](ROADMAP.md#windows-voice-plan)
-remain open for live traffic. No UDP recovery, audio or stream verdict.
+[Step 1 verified](ROADMAP.md#windows-voice-plan). Next compare both ports
+on the physical adapter and Wintun during one attempt, then classify
+Discovery, STUN or unknown. Keep the network and voice region unchanged.
+The loss location, recovery, audio and streams remain unverified.
 Use the [existing components](ROADMAP.md#windows-reuse).
 
 [204, desktop alone](ROUTING_RESEARCH.md#x64-media-204).
