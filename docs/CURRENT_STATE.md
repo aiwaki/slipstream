@@ -2,17 +2,15 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[180](ROUTING_RESEARCH.md#x64-desktop-180). SetupAPI recorded 13
-successful device removals in 17–36 ms, including two cases with a
-down interface at 150 s. Private session now reports relay, Wintun and
-route results independently. Three tests passed on the physical PC.
-
-[179, private kit](ROUTING_RESEARCH.md#x64-desktop-178).
+[180–181, private kit](ROUTING_RESEARCH.md#x64-desktop-180).
 Physical x64 `Downloads\Slipstream-Discord\Discord-90s.cmd` uses
-`f09f9a2a3`. [CI](https://github.com/aiwaki/slipstream/actions/runs/49739458283)
-passed. All 13 hashes matched, staging removed. The read-only post-exit
-check passed on the delivered kit. It preserves the original verdict.
-No installer change. No new live session on 179.
+`79b870b9f`. [CI](https://github.com/aiwaki/slipstream/actions/runs/49742423772)
+passed. All 13 hashes matched. Idle check clean and staging removed.
+No installer change. No repeat of the unchanged network trial.
+
+SetupAPI recorded 13 successful device removals in 17–36 ms, including
+cases with a down interface at 150 s. Relay, Wintun and route checks
+now report separately. Three tests passed on the physical PC.
 
 [176](ROUTING_RESEARCH.md#x64-desktop-176). No zapret or Geph path.
 Discord READY. Native gallery 17/17, Browser Preview 58/58, both

@@ -976,6 +976,14 @@ and the existing stdout protocol. Three tests passed on physical x64
 without running a tunnel. Receipts in
 `continuity/{pnp180-removal,strict180,system180test}.log`.
 
+**181, private diagnostic update.** [Windows CI](https://github.com/aiwaki/slipstream/actions/runs/49742423772)
+passed for `79b870b9f`. Replaced only the executable, manifest and
+instructions from 179 on the physical PC. The checked archive has
+SHA-256 `e5c0f18fd66a9d67caf0464b4e31f7406dec280ac63a0ef9467de8db34680ad5`.
+Verified all 13 files and the idle check, unchanged settings and
+removal of staging. Trial duration and route selection are unchanged. No additional network session or update to the installed
+app. See `continuity/{archive181,delivery181}.log`.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 
