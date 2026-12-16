@@ -2,19 +2,39 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-**235, private Desktop x64.** [Geph startup](DECISIONS.md#windows-desktop-geph)
-is a separate tray action for system mode. The V3 installer does not
+**235, private Desktop x64.** [Windows CI](https://github.com/aiwaki/slipstream/actions/runs/49876273256)
+passed at `8f44c686b`. The hosted runner built its own installer and
+verified install, busy refusal, startup ownership, rollback and removal.
+Driver cleanup also passed after parent termination (`desktop235/ci-235.log`).
+
+[Geph startup](DECISIONS.md#windows-desktop-geph) is a separate tray
+action for system mode. The V3 installer does not
 include Geph or credentials. Discord and YouTube stay local. The physical
 PC ran 7 system, 14 preview and 20 tray checks from the private build.
 The installed-file probe exercised a hidden window, menus, timer and close
 in a temporary extraction. A separate test process served 96 KiB over
 loopback with the real process/port checks. Cancellation and abrupt
 controller exit both released the test port. An unrelated listener
-stayed up. No active routes, real account or
-exit were involved. See `engine-native/continuity/desktop235/native-tray.log`.
-Next verify hosted Windows install and cleanup, then the interactive
-session. [Kit setup](TROUBLESHOOTING.md#windows-desktop-geph-setup) and
-a successful reviewed page are required for live Geph qualification.
+stayed up. These checks used no system routing or real Geph account.
+See `engine-native/continuity/desktop235/native-tray.log`.
+
+**Physical PC.** The interactive user's Downloads contains the unsigned
+`Slipstream-Desktop-235-x64-setup.exe` (supersedes 233 and 234, SHA-256
+`2642b2f61dadca9c9bde01ed92c0cec1926a817967ccc0a503c8f2590fbceed6`)
+and the separate optional `Slipstream-Geph-Windows-x64.zip`. Both copies
+matched the local files (`desktop235/stage.log`, `stage-geph.log`).
+Routes, DNS, adapter count and the SSH user's proxy matched the previous
+baseline (`desktop235/after.log`). At 23:53 local time the desktop app
+was not installed (`desktop235/status.log`). The SSH and desktop users
+have different profiles.
+
+Next verify interactive setup, the Discord tray action and Windows approval.
+Run [existing-session checks](TROUBLESHOOTING.md#private-windows-x64-desktop)
+for both media hosts, Edge decoding, public sites, operation beyond 300 s
+and cleanup. Keep execution policy intact. Two-way audio and viewer
+playback are deferred until a second participant is available.
+Separately verify [Geph setup](TROUBLESHOOTING.md#windows-desktop-geph-setup)
+and a reviewed page with a real account.
 
 **234, private Desktop x64.** [Windows CI](https://github.com/aiwaki/slipstream/actions/runs/49870561994)
 passed at `638d35949`, including install, busy refusal, startup ownership,
@@ -27,19 +47,9 @@ before the fix), `unit-final.log` (417 passed, 6 ignored), `https.log`
 tests, preflight, package check and missing-helper rejection passed there
 (`native-tray.log`).
 
-**Physical PC.** The standalone local relay stopped at 24,474 of 471,047
-sticker bytes (`standalone-media.log`). This did not exercise the installed
-tray. The unsigned `Slipstream-Desktop-234-x64-setup.exe` is staged in the
-interactive user's Downloads (`stage.log`, SHA-256
-`62e087c648ff1d90dd676a2b68bb704309159936821280973c3daf56bdd327c0`).
-At 23:30 local time the app had not been installed (`observer.log`,
-`status.log`). Routes, DNS, adapter count and the SSH user's proxy
-matched the baseline (`before.log`, `after.log`). The interactive user has
-a different profile. Next verify interactive setup, the Discord tray
-action and UAC. Run [existing-session checks](TROUBLESHOOTING.md#private-windows-x64-desktop)
-for both media hosts, Edge decoding, public sites, operation beyond 300 s
-and cleanup. Keep execution policy intact. Two-way audio and viewer
-playback are deferred until a second participant is available.
+On the physical PC the 234 standalone relay stopped at 24,474 of 471,047
+sticker bytes (`desktop234/standalone-media.log`). This did not exercise
+the installed tray. The Geph option in 235 does not change Discord routing.
 
 **233, private Desktop x64.** [Two tray modes](DECISIONS.md#windows-desktop-session).
 The interactive installer can open the tray on Finish. The diagnostics
@@ -55,7 +65,6 @@ routing decoded 0/3 avatars and neither public sticker
 and [233](https://github.com/aiwaki/slipstream/actions/runs/49866118141)
 passed silent install, busy refusal, reinstall and cleanup on Windows.
 
-The 233 installer (`desktop233/stage.log`) is superseded by 234.
 The physical PC disallows PowerShell script files.
 The [offline checks for the running-session script](https://github.com/aiwaki/slipstream/actions/runs/49867374214)
 passed on Windows PowerShell and PowerShell 7. Local PS7 results are in
