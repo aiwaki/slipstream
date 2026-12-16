@@ -25,7 +25,9 @@ interactive profile. Next verify interactive setup and UAC, then run
 [the existing-session checks](TROUBLESHOOTING.md#private-windows-x64-desktop),
 public sites, Discord, operation beyond 300 s and cleanup. The physical
 PC disallows PowerShell script files. Do not change execution policy.
-No public release.
+The [offline checks for the running-session script](https://github.com/aiwaki/slipstream/actions/runs/49867374214)
+passed on Windows PowerShell and PowerShell 7. Local PS7 results are in
+`desktop233/ps-tests.log`. These test the verdicts only. No public release.
 
 [Discord screen share on the physical PC](ROUTING_RESEARCH.md#x64-share-dec16)
 reached RTC_CONNECTED for about 20 s between the measured 229 and 230
