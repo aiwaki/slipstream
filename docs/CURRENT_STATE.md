@@ -2,34 +2,28 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[Physical 140](ROUTING_RESEARCH.md#x64-discord-140), Windows x64,
-system `709f14b70` from `603d0c294`. Without zapret or Geph, Browser
-Preview decoded 58/58, native checks verified 27 transfers and both
-catalogs. No gateway reset or confirmed upload timeout. CONNECTED for
-about 50 s through the end of routing, no READY or RESUMED. The previous
-[139-byte stall](ROUTING_RESEARCH.md#x64-outstanding-138) did not recur
-in this window. Recovery on that path remains unproven on live traffic.
+[Physical 143](ROUTING_RESEARCH.md#x64-discord-143), system `a783f8cd8`,
+x64 without zapret or Geph. Two fresh Edge profiles passed 29/29 each,
+27 native media downloads and both catalogs verified. Private build only.
+Discord CONNECTED at 06:43:52, CLOSED ten seconds later without READY.
+One gateway write stalled with 139 bytes outstanding and 139 additional
+bytes retransmitted. No partial record, reset or peer change. No proof
+of recovery. Only 117 logged READY in 18 selected two-gallery sessions.
+Use the [dated event filter](ROUTING_RESEARCH.md#x64-gateway-dates)
+without sorting events sharing a timestamp.
 
-Failed on Wintun cleanup. A separate process confirmed the down row
-even after owner exit. Routes and addresses gone by +95.566 s. The
-observer expired at +283.257 s. PowerShell checks clear, settings
-unchanged. After SSH recovered, IP Helper found no alias at 06:37:55.
-[CI 603d0c294](https://github.com/aiwaki/slipstream/actions/runs/49692759386)
-passed 118 browser, 24 relay, 200 system tests and both driver checks.
+Failed exit verification. Both IP bindings, routes and addresses gone
+by +95.763 s. Link down but still listed after owner exit. Observer
+expired at +283.390 s. Fresh IP Helper check clear at 06:47:56.
+No residual files, adapter or network settings changes in final checks.
+[CI 4ab25f9d6](https://github.com/aiwaki/slipstream/actions/runs/49695038506)
+passed 118 browser, 25 relay, 200 system tests, date filter and both
+driver exit paths. [140](ROUTING_RESEARCH.md#x64-discord-140) did
+not exercise the acknowledgment timeout. 143 did, with no cancellation.
 
-[CI f85b4e7b1](https://github.com/aiwaki/slipstream/actions/runs/49693998839)
-passed 118 browser, 25 relay, 200 system tests and both driver checks.
-The cancellation report tracks time since the last transfer. Three
-physical loopback and timing checks passed. No new live routing.
-
-[142, date correction](ROUTING_RESEARCH.md#x64-gateway-dates).
-Filtering by full local timestamps removed seven unrelated closes.
-Only one of 17 two-gallery runs (117) logged READY. No READY from 06:26:11
-through 06:39:04. Test the offline event filter in Windows CI.
-Keep the installed version unchanged. Next, distinguish progress
-at teardown from a quiet gateway using the new cancellation report.
-No longer trial or change to the shutdown deadline. Visible chat,
-voice and streams still require separate checks.
+Next, verify how a confirmed timeout affects the next eligible write
+in the same history. Keep the installed app and deadlines unchanged.
+Chat rendering, calls and streams require separate evidence.
 
 [Physical 126 and 128](ROUTING_RESEARCH.md#x64-link-126) measured
 82.6 s and 131.55 s from loss of IPv4 state to link disappearance.

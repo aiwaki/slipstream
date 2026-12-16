@@ -277,6 +277,48 @@ with the installed client. Keep raw log lines out of receipts.
 Evidence in `continuity/after140.log`, `gateway141test.log`, `ci141.log`,
 `gateway-filter142.log`, `dated141.csv` and `outcomes141.csv`.
 
+<a id="x64-discord-143"></a>
+**143, December 16, physical Windows x64, no zapret or Geph.**
+[Source 4ab25f9d6](https://github.com/aiwaki/slipstream/commit/4ab25f9d686bfc28b0614b080be6e364861a9cdd),
+system SHA-256 `a783f8cd81815d7fea1b656bd32be37cba5b76778810164aa5457b974c158e9b`,
+Browser Preview `54763760a`. [Windows CI](https://github.com/aiwaki/slipstream/actions/runs/49695038506)
+passed 118 browser, 25 relay and 200 system tests, the date filter
+and both driver cleanup scenarios. The private 90 s session failed.
+
+| Check | Observed |
+|---|---|
+| Browser Preview | Two clean profiles at +7.481 s and +40.002 s after readiness, 29/29 decoded each, 14 local system connections each |
+| Native downloads | 27 verified, including the full 471,047-byte Wave APNG on both origins early and late. Both catalog representations decoded to 136,481 bytes |
+| System | 59 local connections, zero Geph, one relay error. Five fresh proofs per media origin |
+| Installed Discord | CONNECTED 06:43:52, trial socket sampled at 06:43:57, CLOSED 06:44:02, no READY or RESUMED. Later CLOSED events at 06:45:32 and 06:47:02 were outside routing |
+| Gateway | Two connections including the public control. One confirmed 139-byte upload stall with 139 additional retransmitted bytes. No partial-record deadline, read reset or cancellation |
+
+The [outstanding write](#x64-outstanding-138) condition fired on
+live traffic. One fixed-path failure. The outer connection kept its
+address. The other selection reported no qualifying stall. Only a
+partial-record deadline on an eligible connection can change peers.
+The upload timeout can affect a subsequent connection's strategy
+within its own history. There was no evidence of a successful retry.
+These counters cannot map an individual connection to a renderer event
+or identify the cause of a lost acknowledgment. With 143 added to the
+[dated comparison](#x64-gateway-dates), only 117 logged READY in the
+18 selected two-gallery sessions. No in-chat rendering claim.
+
+By +95.763 s the adapter was down with both IP bindings, routes and
+addresses gone. A separate IP Helper process still found the alias at
+06:45:07. The observer saw the row after owner exit at +245.861 s
+and expired at +283.390 s (code 14). The next fresh process at
+06:47:56 reported no matching alias. The time of disappearance is
+unknown. Keep the failure. All nine staged files matched before removal.
+Final checks found no trial profiles, adapter, route, address, process,
+driver staging or folder left. Route, DNS and proxy digest unchanged.
+
+Local evidence in `continuity/` includes `ci142.log`, `compare-origins143.log`,
+`gateway143.log`, `presence143.log`, `concurrent143.log`, `fresh-at-end143.log`,
+`cleanup-origins143.log` and `post143.log`. For equal timestamps, preserve
+the event order within a file as in [troubleshooting](TROUBLESHOOTING.md).
+Lexical sorting can put CLOSED before READY in the same second.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 

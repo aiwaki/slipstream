@@ -235,10 +235,16 @@ Use only the filter output in a report. A recently written renderer
 log can still include [events from other dates](ROUTING_RESEARCH.md#x64-gateway-dates).
 
 ```powershell
-Get-Content -Path "$env:APPDATA\discord\logs\*renderer*.log" |
-    .\scripts\windows-preview\select_discord_gateway.ps1 -FromLocal '2026-12-16 06:26:11' -ThroughLocal '2026-12-16 06:27:51' |
-    Sort-Object
+Get-ChildItem -Path "$env:APPDATA\discord\logs\*renderer*.log" -File |
+    Sort-Object LastWriteTime |
+    ForEach-Object { Get-Content -LiteralPath $_.FullName } |
+    .\scripts\windows-preview\select_discord_gateway.ps1 -FromLocal '2026-12-16 06:26:11' -ThroughLocal '2026-12-16 06:27:51'
 ```
+
+Preserve line order within each file. Sorting the result as text puts
+`CLOSED` before `READY` even when the client logged them in the opposite
+order during the same second. Overlapping log files cannot establish
+the order of events across connections.
 
 A session can now stop before selection with `a Slipstream adapter is still
 listed` even when the IPv4 address is free. The previous disabled link
@@ -359,7 +365,11 @@ The public control counts as an open. These aggregate counts do not
 identify users, requests or individual connections.
 
 In the private 90 s session, `Discord gateway fixed` counts upstream
-resets after data and partial record deadlines on a fixed connection.
+resets after data, EOF within a record, partial-record deadlines and
+confirmed upload stalls on fixed connections. One [acknowledgment
+timeout](ROUTING_RESEARCH.md#x64-discord-143) can appear in both
+`ack stalls` and `fixed failures`. Do not add them. The upload timeout
+does not authorize a different address.
 A noninitial write requires an actual new client connection that sent
 its first records in a different mode. It does not imply a complete
 reply. With a long client backoff, the session can end before that open.
