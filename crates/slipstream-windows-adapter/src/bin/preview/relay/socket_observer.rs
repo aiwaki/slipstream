@@ -1,5 +1,6 @@
-//! Passive TCP counters for one app-owned media check. No payloads,
-//! addresses or socket option changes. Never enabled in a routing session.
+//! Passive TCP counters. Only the app-owned media check enables per-read
+//! tracing. A private gateway trial may sample once after a read deadline.
+//! No payloads, addresses or socket option changes.
 use std::{
     io,
     mem::size_of,

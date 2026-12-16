@@ -1,5 +1,17 @@
 # Decisions
 
+### 2026-12-16 — Check the Windows receive queue at a gateway gap
+
+In the private x64 session only, sample the upstream socket once
+after a local gateway relay expires inside a record. Both pumps must
+have stopped and the socket must still be open. Use the same Windows
+TCP counters and queued-byte count as the media diagnostic. Do not
+peek or record addresses or payload. Keep one line for the largest
+affected transfer, including the number of bytes delivered by that
+relay. Report it at the end of the trial, outside persistent stats.
+A failed query yields an error code. The sample cannot affect routing,
+deadlines, retries or the trial verdict.
+
 <a id="windows-discord-session"></a>
 ### 2026-12-16 — Separate Windows Discord continuity check
 

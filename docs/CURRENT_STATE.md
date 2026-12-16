@@ -15,8 +15,10 @@ Both sessions still failed. The installed Discord client logged
 CONNECTED then CLOSED six seconds later without READY. Each gateway
 gap left 2,848 bytes in a partial record. The Wintun row remained
 down after 15 s with no IPv4 or routes. Independent post-checks
-confirmed cleanup and unchanged settings. Separate upstream receipt
-from client delivery at the gateway and verify adapter lifetime.
+confirmed cleanup and unchanged settings. Trial 122 adds a read-only
+queue sample after a gateway gap. Nine relay tests and two system
+tests passed locally. Compare queued, received and delivered bytes
+on the PC and verify adapter lifetime separately.
 Private builds only. Installed chat, calls and streams remain open.
 
 [Physical 113](ROUTING_RESEARCH.md#x64-client-session) passed 58/58,

@@ -364,6 +364,9 @@ pub(super) async fn desktop(
             io::stderr(),
             "Discord gateway partial record deadlines {gaps} largest {largest} complete {complete}"
         );
+        if let Some(line) = gateway.session.gateway_socket() {
+            let _ = writeln!(io::stderr(), "{line}");
+        }
         for (label, (no_reply, replied, resets)) in ["login", "gateway", "media"]
             .into_iter()
             .zip(gateway.session.discord_read_errors())

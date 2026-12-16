@@ -1966,6 +1966,17 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         if path == OuterGateway && !reset {
             assert_eq!(s.gateway_gaps(), (1, 22_761, 21_337));
         }
+        #[cfg(windows)]
+        match s.gateway_socket() {
+            Some(line) => {
+                assert!(!reset);
+                assert!(line.starts_with(&format!("Discord gateway delivered {bytes} TCP at_gap ")));
+                assert!(line.contains(" queued=0 "));
+                assert!(!line.contains("127.0.0.1"));
+                assert!(!line.contains("peek"));
+            }
+            None => assert!(reset),
+        }
         assert_eq!(s.gateway_cancelled(), (0, 0, 0));
         assert_eq!(s.relay_ends().record_timeout, u64::from(!reset));
         assert_eq!(s.relay_ends().upstream_read, u64::from(reset));

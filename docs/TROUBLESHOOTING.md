@@ -181,6 +181,15 @@ them overstates the time spent waiting. The total across groups still
 does not tell how long one image waited. Check the [measured
 example](ROUTING_RESEARCH.md#x64-renewal-burst).
 
+For a gateway timeout the private trial can also print
+`Discord gateway delivered N TCP at_gap`. Compare N with `bytes_in`
+and `queued` on that line. Equal counts with an empty queue mean that
+the socket had no further readable bytes at sampling time. They do
+not identify the cause. A positive queue may include a late arrival.
+Treat `wsa_` or `info_error` as missing evidence for that counter.
+A reset, a normal close and an idle socket between records produce
+no sample.
+
 Read a 90-second session in four parts.
 
 | Check | What it establishes |

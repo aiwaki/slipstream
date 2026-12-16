@@ -61,6 +61,9 @@ struct Stats {
     #[cfg(feature = "media-engine")]
     #[serde(skip)]
     gateway_gaps: (u64, u64, u64),
+    #[cfg(all(windows, feature = "media-engine"))]
+    #[serde(skip)]
+    gateway_socket: Option<(u64, String)>,
     #[cfg(feature = "media-engine")]
     #[serde(skip)]
     fixed_gateway: (u64, u64),
@@ -335,6 +338,17 @@ impl Session {
     #[allow(dead_code)] // Only read after the internal combined trial.
     pub(crate) fn gateway_gaps(&self) -> (u64, u64, u64) {
         self.stats.lock().unwrap().gateway_gaps
+    }
+
+    #[cfg(all(windows, feature = "media-engine"))]
+    #[allow(dead_code)] // Read only by the Windows trial controller.
+    pub(crate) fn gateway_socket(&self) -> Option<String> {
+        self.stats
+            .lock()
+            .unwrap()
+            .gateway_socket
+            .as_ref()
+            .map(|(_, line)| line.clone())
     }
 
     #[cfg(feature = "media-engine")]
@@ -1114,21 +1128,53 @@ impl Session {
             }
             result
         };
-        tokio::pin!(download);
-        let result = tokio::select! {
-            result = async { tokio::try_join!(upload, &mut download) } => result.map(|_| ()),
-            _ = watch(progress) => Err(io::ErrorKind::TimedOut.into()),
-        };
-        // Record a confirmed upstream failure before waiting on a slow client.
-        // Cancellation during the final write cannot erase that evidence.
-        let drain = {
-            let mut p = progress.lock().unwrap();
-            report(&mut p, result.as_ref().err().map(io::Error::kind));
-            p.upload_failed && p.delivering
-        };
-        if drain {
-            // Resume only the in-flight write with its original timeout and cursor.
-            let _ = download.await;
+        {
+            tokio::pin!(download);
+            let result = tokio::select! {
+                result = async { tokio::try_join!(upload, &mut download) } => result.map(|_| ()),
+                _ = watch(progress) => Err(io::ErrorKind::TimedOut.into()),
+            };
+            // Record a confirmed upstream failure before waiting on a slow client.
+            // Cancellation during the final write cannot erase that evidence.
+            let drain = {
+                let mut p = progress.lock().unwrap();
+                report(&mut p, result.as_ref().err().map(io::Error::kind));
+                p.upload_failed && p.delivering
+            };
+            if drain {
+                // Resume only the in-flight write with its original timeout and cursor.
+                let _ = download.await;
+            }
+        }
+
+        // Both pumps are gone, but the upstream TCP socket is still open.
+        // Sample only a confirmed gap on a private session gateway. Do not
+        // peek, log a peer or feed diagnostics back into route selection.
+        #[cfg(all(windows, feature = "media-engine"))]
+        if gateway {
+            let bytes = {
+                let p = progress.lock().unwrap();
+                (p.read_gap_expired && p.server_failed && p.downstream.truncated())
+                    .then_some(p.downstream.bytes)
+            };
+            if let Some(bytes) = bytes {
+                let sample =
+                    socket_observer::Snapshot::sample(started.into_std(), &remote.split().0);
+                let mut stats = self.stats.lock().unwrap();
+                if stats
+                    .gateway_socket
+                    .as_ref()
+                    .is_none_or(|(n, _)| bytes > *n)
+                {
+                    stats.gateway_socket = Some((
+                        bytes,
+                        format!(
+                            "Discord gateway delivered {bytes} {}",
+                            sample.report("at_gap")
+                        ),
+                    ));
+                }
+            }
         }
     }
 }
