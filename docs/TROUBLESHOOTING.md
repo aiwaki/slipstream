@@ -190,6 +190,21 @@ Treat `wsa_` or `info_error` as missing evidence for that counter.
 A reset, a normal close and an idle socket between records produce
 no sample.
 
+For `Discord gateway reset after`, compare `reply_ms` with `progress_ms`.
+Both measure the same socket at the largest reset. The first counts from
+the last chunk passed to the local client pipe. A shorter second interval
+means the relay wrote to the server again after that chunk. Neither
+counter confirms delivery to the application at the other end.
+`client_done=true` means client input had already ended. Always check
+`Discord ordinary connections` before pairing a reset with a timestamp
+from the installed client. The public control opens a gateway socket too.
+
+A session can now stop before selection with `a Slipstream adapter is still
+listed` even when the IPv4 address is free. The previous disabled link
+can remain visible to IP Helper after a clean PowerShell check. Wait for
+it to disappear. Never remove an interface by name. See the
+[physical checks](ROUTING_RESEARCH.md#windows-udp-rounds).
+
 Read a 90-second session in four parts.
 
 | Check | What it establishes |

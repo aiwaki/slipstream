@@ -35,6 +35,22 @@ fn session() -> Session {
     Session::new("127.0.0.1:41411".parse().unwrap(), "test", None)
 }
 
+// The relay sends these four handshake bytes in three records. Consume
+// all 19 bytes before replying. Closing with unread input can reset
+// Winsock before the reply reaches the relay, even after write_all.
+async fn exchange_test_hello(client: &mut (impl AsyncWrite + Unpin), server: &mut TcpStream) {
+    client
+        .write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0])
+        .await
+        .unwrap();
+    let mut flight = [0; 19];
+    server.read_exact(&mut flight).await.unwrap();
+    assert_eq!(
+        flight,
+        [22, 3, 1, 0, 1, 1, 22, 3, 1, 0, 1, 0, 22, 3, 1, 0, 2, 0, 0]
+    );
+}
+
 async fn pair() -> (TcpStream, TcpStream) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (client, server) = tokio::join!(
@@ -1131,11 +1147,7 @@ async fn login_reply_then_reset(
         tokio::join!(
             s.relay_trial(inbound, outbound, &policy, failures, TrialPath::Login(path)),
             async {
-                client
-                    .write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0])
-                    .await
-                    .unwrap();
-                server.read_exact(&mut [0; 9]).await.unwrap();
+                exchange_test_hello(&mut client, &mut server).await;
                 server.write_all(reply).await.unwrap();
                 let mut delivered = vec![0; len];
                 client.read_exact(&mut delivered).await.unwrap();
@@ -1198,11 +1210,7 @@ async fn original_login_progress_cannot_seed_a_peer_for_other_logins() {
         tokio::join!(
             s.relay_trial(inbound, outbound, &policy, &failures, path),
             async {
-                client
-                    .write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0])
-                    .await
-                    .unwrap();
-                server.read_exact(&mut [0; 9]).await.unwrap();
+                exchange_test_hello(&mut client, &mut server).await;
                 let mut record = vec![23, 3, 3, 64, 0];
                 record.resize(16384 + 5, 1);
                 let mut bytes = vec![0; record.len()];
@@ -1808,11 +1816,7 @@ async fn gateway_clean_short_replies_do_not_retire_a_parallel_connection_ticket(
                 tokio::join!(
                     s.relay_trial(inbound, outbound, &policy, &failures, path),
                     async {
-                        client
-                            .write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0])
-                            .await
-                            .unwrap();
-                        server.read_exact(&mut [0; 9]).await.unwrap();
+                        exchange_test_hello(&mut client, &mut server).await;
                         server.write_all(&reply).await.unwrap();
                         server.shutdown().await.unwrap();
                         let mut bytes = Vec::new();
@@ -1856,11 +1860,7 @@ async fn gateway_client_reset_after_reply_is_not_an_upstream_reset() {
             tokio::join!(
                 s.relay_trial(inbound, outbound, &policy, &failures, path),
                 async {
-                    client
-                        .write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0])
-                        .await
-                        .unwrap();
-                    server.read_exact(&mut [0; 9]).await.unwrap();
+                    exchange_test_hello(&mut client, &mut server).await;
                     let reply = [23, 3, 3, 0, 1, 7];
                     server.write_all(&reply).await.unwrap();
                     let mut bytes = [0; 6];
@@ -1900,8 +1900,7 @@ async fn gateway_diagnostics_only_count_live_session_relays_on_cancel() {
                 _ = s.relay_trial(inbound, outbound, &policy, &failures, path) =>
                     panic!("unexpected end before cancellation"),
                 _ = async {
-                    client.write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0]).await.unwrap();
-                    server.read_exact(&mut [0; 9]).await.unwrap();
+                    exchange_test_hello(&mut client, &mut server).await;
                     let reply = [23, 3, 3, 0, 2, 1, 2, 23, 3, 3];
                     server.write_all(&reply).await.unwrap();
                     let mut copy = [0; 10];
@@ -1987,11 +1986,7 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         let relay = s.relay_trial(inbound, outbound, &policy, &failures, path);
         timeout(DISCORD_PROGRESS_GAP + Duration::from_secs(3), async {
             tokio::join!(relay, async {
-                client
-                    .write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0])
-                    .await
-                    .unwrap();
-                server.read_exact(&mut [0; 9]).await.unwrap();
+                exchange_test_hello(&mut client, &mut server).await;
                 server.write_all(&reply).await.unwrap();
                 if fin {
                     server.shutdown().await.unwrap();
@@ -2124,11 +2119,7 @@ async fn gateway_diagnostics_only_release_broken_half_closed_connections() {
             let (outbound, mut server) = pair().await;
             let relay = s.relay_trial(inbound, outbound, &policy, &failures, path);
             let exchange = async {
-                client
-                    .write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0])
-                    .await
-                    .unwrap();
-                server.read_exact(&mut [0; 19]).await.unwrap();
+                exchange_test_hello(&mut client, &mut server).await;
                 server.write_all(response).await.unwrap();
                 server.shutdown().await.unwrap();
                 let mut received = Vec::new();
@@ -2180,11 +2171,7 @@ async fn trial_relay_counts_a_partial_record_timeout_without_waiting_for_eof() {
     );
     timeout(DISCORD_START_RECORD_GAP + Duration::from_secs(3), async {
         tokio::join!(relay, async {
-            client
-                .write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0])
-                .await
-                .unwrap();
-            server.read_exact(&mut [0; 9]).await.unwrap();
+            exchange_test_hello(&mut client, &mut server).await;
             #[cfg(feature = "media-engine")]
             {
                 // A complete short reply must leave the same address eligible.
@@ -2246,8 +2233,7 @@ async fn trial_relay_reports_a_confirmed_eof_before_cancellation_but_ignores_unu
                 tokio::select! {
                     _ = relay => panic!("the client kept its upload open"),
                     _ = async {
-                        client.write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0]).await.unwrap();
-                        server.read_exact(&mut [0; 9]).await.unwrap();
+                        exchange_test_hello(&mut client, &mut server).await;
                         server.write_all(&[23, 3, 3, 0, 5, 1]).await.unwrap();
                         server.shutdown().await.unwrap();
                         let mut received = Vec::new();
@@ -3594,19 +3580,7 @@ async fn gateway_diagnostics_only_wait_for_a_late_tail_in_the_desktop_session() 
         response.resize(10_447 + 16_389, 9);
         let relay = s.relay_trial(inbound, outbound, &policy, &failures, path);
         let (_, data) = tokio::join!(relay, async {
-            client
-                .write_all(&[22, 3, 1, 0, 4, 1, 0, 0, 0])
-                .await
-                .unwrap();
-            // The relay sends the four handshake bytes in three records.
-            // Closing with unread input can reset Winsock before the tail
-            // reaches the relay, even after a successful write_all.
-            let mut flight = [0; 19];
-            server.read_exact(&mut flight).await.unwrap();
-            assert_eq!(
-                flight,
-                [22, 3, 1, 0, 1, 1, 22, 3, 1, 0, 1, 0, 22, 3, 1, 0, 2, 0, 0]
-            );
+            exchange_test_hello(&mut client, &mut server).await;
             server.write_all(&response[..20_415]).await.unwrap();
             let mut data = vec![0; 20_415];
             client.read_exact(&mut data).await.unwrap();

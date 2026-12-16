@@ -2,22 +2,21 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[Physical 132](ROUTING_RESEARCH.md#windows-udp-rounds) without zapret or
-Geph passed two Browser Preview galleries (58/58), 27 native transfers
-and both catalogs. Still failed. The gateway reset after 22,749 bytes,
-all in complete TLS records. Discord logged CONNECTED then CLOSED after
-33 s, no READY. Two gateway sockets, no proof of which one closed.
-The down adapter remained in IP Helper 186 s after the IPv4 state cleared.
-Later alias check clear at 05:58:06. Settings and cleanup post-checks clean.
+[Physical 134](ROUTING_RESEARCH.md#x64-discord-134) without zapret or
+Geph passed 58/58 Browser Preview images, 27 native transfers and two
+catalogs. Session failed. Discord CONNECTED then CLOSED in 20 s.
+One of two gateway sockets reset at 20,312 complete bytes after
+19.196 s without progress. Client input was still open. Check outstanding
+upstream data during that silence without changing relay deadlines.
+The disabled link outlasted both IP bindings by at least 186 s.
+Independent IP Helper check clear at 06:04:59. Settings unchanged.
 
-[CI b38bc7503](https://github.com/aiwaki/slipstream/actions/runs/49686959845)
-failed on an incomplete test server read. Reproduced before and passed
-after correction on physical x64, plus 25 UDP and cleanup tests and
-15 follow-up gateway and preflight tests. Check the new CI head.
-The private session now checks for a previous adapter before selection
-and times the largest gateway read reset. Do not increase exit timers.
-The installed app, chat rendering, voice and streams remain unverified.
-Do not interact with the account or infer call quality from UDP tests.
+[Windows CI 74d62be91](https://github.com/aiwaki/slipstream/actions/runs/49688447447)
+passed. In 135 all ten related fixtures consume the entire test flight.
+22 media relay cases passed on x64. Across 14 sessions with two successful
+galleries, only one recorded Discord readiness. The installed chat UI,
+voice and streams remain unverified. Keep the adapter preflight and
+strict removal deadline.
 
 [Physical 126 and 128](ROUTING_RESEARCH.md#x64-link-126) measured
 82.6 s and 131.55 s from loss of IPv4 state to link disappearance.

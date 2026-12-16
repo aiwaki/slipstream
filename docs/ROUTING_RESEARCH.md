@@ -92,6 +92,42 @@ passed on x64 without activating networking outside loopback. All
 temporary test files removed. See `gateway133before.log`,
 `gateway133after.log`, `system134test.log` and `gateway134test.log`.
 
+<a id="x64-discord-134"></a>
+**134–135, physical x64, December 16.** [Windows CI for 74d62be91](https://github.com/aiwaki/slipstream/actions/runs/49688447447)
+passed 118 browser tests, 19 relay tests, 199 system tests and the
+driver teardown checks. In 135 all ten small gateway and login fixtures
+read the same 19-byte flight in full. All 22 media relay tests passed
+on the physical PC. This test-only change did not affect the following
+measurements from 134.
+
+| Observation on the same Windows PC, no zapret or Geph | Result |
+|---|---|
+| Separate Edge profiles with Browser Preview at +8.35 s and +40.00 s | 29/29 each, including the animated sticker |
+| System trial using the ordinary DNS answers | 27 verified transfers and both 136,481-byte catalogs |
+| Installed Discord during the observed window | CONNECTED 06:00:13, CLOSED 06:00:33, no READY |
+| Largest upstream gateway read reset | 20,312 bytes in complete TLS records, client input open |
+| IP Helper at +95.541 s | Both IP bindings gone, no addresses or routes, link down |
+| Same interface at +282.015 s | Still listed, observer failed with code 14 |
+
+The relay delivered its last reply 19.501 s before the reset, then wrote
+upstream 305 ms later. A successful local write alone cannot establish
+TCP acknowledgement. Two gateway sockets were active, so the counters
+do not identify which belonged to the desktop app. No media or login
+error and no partial-record timeout were recorded. The failed removal
+check stands. All nine temporary files matched before cleanup, settings
+were unchanged and an independent IP Helper check found no alias at
+06:04:59.
+
+In 14 runs with two complete galleries (112, 113, 115, 117, 120–122,
+124–126, 128, 130, 132, 134), each had at least one desktop TLS sample
+in the observed adapter window. Thirteen logged CONNECTED. Only 117
+logged READY or RESUMED. This is a selected set across builds and log
+sampling intervals. It shows why a gallery pass cannot certify chat.
+
+Local evidence in `continuity/` includes `compare-origins134.log`,
+`gateway134.log`, `presence134.log`, `cleanup-origins134.log`,
+`post134.log`, `after134.log`, `rollup134.csv` and `gateway135test.log`.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 
