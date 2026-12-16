@@ -18,6 +18,9 @@ on:
       - "scripts/windows-preview/test_adaptive_edge_helpers.ps1"
       - "scripts/windows-preview/select_discord_gateway.ps1"
       - "scripts/windows-preview/test_discord_gateway.ps1"
+      - "scripts/windows-preview/select_discord_voice.ps1"
+      - "scripts/windows-preview/test_discord_voice.ps1"
+      - "scripts/windows-preview/measure_discord_voice_ports.ps1"
       - "vendor/wintun/SOURCE.json"
 
 permissions:
@@ -39,6 +42,9 @@ jobs:
       - name: Check Discord gateway event dates and redaction on synthetic logs
         shell: powershell
         run: ./scripts/windows-preview/test_discord_gateway.ps1
+      - name: Check voice event redaction and idle sampling guard
+        shell: powershell
+        run: ./scripts/windows-preview/test_discord_voice.ps1
       - name: Check offline media trial assertions
         shell: powershell
         run: ./scripts/windows-preview/test_adaptive_edge_helpers.ps1

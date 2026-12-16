@@ -1,5 +1,51 @@
 # Routing Research Notes
 
+<a id="x64-voice-207"></a>
+## Windows · Voice reaches Ready and stalls on RTC, December 16
+
+**207.** The installed Discord client and both binaries from
+[206](#x64-voice-206) were running on the physical PC. The voice
+control socket reached Connected, Hello and Ready before RTC Connecting.
+The [native log projection](TROUBLESHOOTING.md#discord-shows-chats-and-images-but-stays-on-connecting)
+on the PC gave these counts from 16:40:20 through 16:47:08 local time.
+
+| Native event | Count |
+| --- | ---: |
+| UDP connect attempt | 28 |
+| Resolved UDP destination | 28 |
+| Sending echo | 83 |
+| Three-echo timeout | 26 |
+| Socket failure | 26 |
+| Socket success | 0 |
+
+The first attempt sent at +0, +1 and +3 s and expired at +6 s. Two
+starts have no corresponding recorded completion. Three distinct public
+addresses accounted for 2, 3 and 23 attempts. The sampled UDP destination
+used the default Wi-Fi route. It was outside the current voice WebSocket
+DNS answer and the desktop kit's Wintun routes. The existing UDP retry
+logic only runs on datagrams received through Wintun. Neither a voice
+hostname nor an address from a client log grants a route.
+
+From 16:44:17 through 16:44:41, a counters-only Packet Monitor check
+on the Wi-Fi adapter for the same UDP peer and port recorded 8 outbound
+packets (1,072 bytes) and 0 inbound. The peer stayed the same throughout
+the sample. Packet Monitor was idle beforehand, stopped afterwards and
+the temporary filter was removed. No payloads recorded. This sample
+does not identify the loss point or establish server receipt. The client
+disconnected at 16:47:06. Socket snapshots collected after disconnect
+cannot establish what local ports the client used during the call.
+
+**208.** One independent STUN Binding request to the existing smoke
+test's Cloudflare service returned a matching response on Wi-Fi.
+The check took 66 ms. Both components of the kit were running. This
+control establishes working UDP on one other destination and port.
+It does not test the Discord path. A separate 130 s sample counted one
+distinct Discord UDP port across 243 snapshots. No new native voice
+attempt occurred in that interval. Treat this as background activity,
+not evidence for or against local port reuse. The bounded sampler
+subsequently returned five idle samples on the PC. No persistent monitor,
+additional route, policy change or synthetic Discord request.
+
 <a id="x64-voice-206"></a>
 ## Windows · First voice connection on physical x64, December 16
 
@@ -37,6 +83,19 @@ preference. A regression test failed when the new session used default
 learning and passed with the media learning state restored. The voice
 host never participates in that image preference. Next verify actual
 desktop voice setup, inbound and outbound audio and a moving stream.
+
+**206 delivery.** Physical Windows x64, `Downloads\Slipstream-Discord-Voice`.
+Preview from `db67cef52`, SHA-256
+`9596a3223dc66ecf0a62baf8ed9f23a0ef6821af934bfa59168d7e54bef2ec2f`.
+Retained the previous system binary
+`7dbcd0bdef56a0075962802220386d42456850da79963e00c4a74804ac158cdb`.
+Private ZIP SHA-256
+`7d7f55429b63cd1c1d001d534bf616e17d0be8dcabcbf822fdae2536952b9ba9`.
+Verified all 17 files in the new directory, retained the old kit and
+removed the transfer archive. No restart of the already running Discord.
+All 25 IPv4 answers for the five voice names used the Wi-Fi interface
+during subsequent route checks. Thirteen focused Windows tests and
+42 JavaScript PAC cases passed. No live call or UDP result implied.
 
 <a id="x64-media-voice-196"></a>
 ## Windows · One minute of voice silence with a continuous second flow

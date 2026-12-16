@@ -2,12 +2,16 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[205–206, voice control](ROUTING_RESEARCH.md#x64-voice-206).
-On the physical PC the old desktop rule timed out in a fresh browser.
-The new desktop rule received a public voice Hello on all five hosts
-seen during the failed calls. Local transport only. Full voice setup,
-two-way audio and screen share still need a user session. Keep the older
-desktop kit available until the new pair has been checked.
+[205–208, desktop RTC](ROUTING_RESEARCH.md#x64-voice-207).
+[db67cef52 CI](https://github.com/aiwaki/slipstream/actions/runs/49787190292)
+passed. Private `Downloads\Slipstream-Discord-Voice` on physical x64
+verified 17/17 files. Keep the paired launcher. Voice Hello and Ready
+now work. Native UDP had 28 starts, 26 explicit timeouts, zero successes.
+A 24 s Wi-Fi sample counted 8 outbound and no inbound packets for one peer.
+A separate STUN control passed on Wi-Fi. Next correlate
+[port samples](TROUBLESHOOTING.md#discord-shows-chats-and-images-but-stays-on-connecting)
+with a live RTC attempt before considering a retry. Two-way audio and
+moving video remain open.
 
 [204, desktop alone](ROUTING_RESEARCH.md#x64-media-204).
 Same x64 kit. READY, attachment, three game icons, Scream and all

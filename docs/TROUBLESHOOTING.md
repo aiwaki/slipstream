@@ -20,6 +20,43 @@ client for voice Ready and address discovery separately. If it gets that
 far, verify both audio directions and a moving stream with a participant.
 The private launcher leaves UDP on its existing route.
 
+If Discord reaches Ready but stays on RTC Connecting, use the PC's
+local start and end times for one attempt. From the repository root
+in PowerShell, read only the native voice log on that PC.
+
+```powershell
+$from = (Get-Date).AddMinutes(-2).ToString('yyyy-MM-dd HH:mm:ss')
+$through = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+Get-Content -LiteralPath "$env:APPDATA\discord\logs\discord-webrtc_0" -Tail 6000 |
+    .\scripts\windows-preview\select_discord_voice.ps1 -FromLocal $from -ThroughLocal $through
+```
+
+The filter emits timestamps and event names only. A missing event may
+mean log rotation or an unrecognized client format. In [207](ROUTING_RESEARCH.md#x64-voice-207)
+three `UDP_SENDING_ECHO` events followed by `UDP_TIMEOUT` and
+`SOCKET_FAILED` showed where setup stalled. Check incoming packets
+separately. `SOCKET_SUCCEEDED` alone cannot confirm two-way audio.
+Do not share raw logs, session URLs or account details.
+
+To check local port reuse, start a sample before joining an empty
+channel. Use a shell that can inspect both running kit processes.
+Keep Discord itself running as a regular user.
+
+```powershell
+$sample = .\scripts\windows-preview\measure_discord_voice_ports.ps1 -Seconds 45
+$sample
+Get-Content -LiteralPath "$env:APPDATA\discord\logs\discord-webrtc_0" -Tail 6000 |
+    .\scripts\windows-preview\select_discord_voice.ps1 -FromLocal $sample.FromLocal -ThroughLocal $sample.ThroughLocal
+```
+
+Read the log as the desktop user. If using a different SSH account,
+apply the two displayed dates in the desktop user's shell. The sampler
+counts local UDP ports across processes with the same signed Discord
+image and Windows session. It separates the initial count from later
+first sightings. It can miss short-lived sockets and reuse of a port.
+Background traffic can add a port without a call. A snapshot provides
+no remote peer and must never be used to configure a route.
+
 ### Windows opens Discord but fails to load stickers
 
 In the private x64 kit, quit Discord from the tray. Start
