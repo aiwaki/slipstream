@@ -20,6 +20,26 @@ ENGINE_MARKER = b"SLIPSTREAM_INTERNAL_MEDIA_ENGINE_V1"
 LAB_MARKERS = ("SLIPSTREAM_INTERNAL_PACKET_CHECK_V1", "-discord-packets", "winws.exe", "winws2.exe")
 
 
+def discord_session_launcher(client: bytes) -> bytes:
+    # The command-line option can be compiled into comparisons rather than
+    # a literal. Require the private session and its interactive prompts.
+    if not all(tag in client for tag in (b"Open Discord now.", b"Discord session fresh proofs")):
+        raise ValueError("Expected the private Discord session build")
+    return f"""@echo off
+setlocal EnableExtensions DisableDelayedExpansion
+set "errorlevel="
+echo Slipstream - temporary Discord check. Run as administrator.
+echo Wait for Open Discord now. Leave this window open until cleanup finishes.
+"%~dp0{CLIENT}" --trial-discord-session
+set "result=%errorlevel%"
+echo.
+echo System check exit code: %result%
+echo Network counters cannot confirm what appeared in your chat.
+pause
+exit /b %result%
+""".replace("\n", "\r\n").encode("ascii")
+
+
 def driver_files(path: Path) -> dict[str, bytes]:
     with path.open("rb") as stream:
         raw = stream.read(WINDIVERT_LENGTH + 1)
@@ -51,7 +71,8 @@ def gallery_client(path: Path, expected: str) -> bytes:
 
 
 def prepare(exe: Path, wintun: Path, windivert: Path, out: Path,
-            preview_exe: Path | None = None, preview_sha256: str | None = None) -> None:
+            preview_exe: Path | None = None, preview_sha256: str | None = None,
+            *, discord_launcher: bool = False) -> None:
     cpu, machine = ARCHES["x64"]
     client = exe.read_bytes()
     if ENGINE_MARKER not in client or exe.name.lower() in ("winws.exe", "winws2.exe"):
@@ -64,6 +85,8 @@ def prepare(exe: Path, wintun: Path, windivert: Path, out: Path,
     if (preview_exe is None) != (preview_sha256 is None):
         raise ValueError("--preview-exe and --preview-sha256 must be supplied together")
     files = driver_files(windivert)
+    if discord_launcher:
+        files["Discord-90s.cmd"] = discord_session_launcher(client)
     if preview_exe is not None and preview_sha256 is not None:
         files[CLIENTS[0]] = gallery_client(preview_exe, preview_sha256)
     files.update(wintun_files(wintun, cpu, machine))
@@ -89,9 +112,12 @@ def main() -> None:
         parser.add_argument(option, type=Path, required=True)
     parser.add_argument("--preview-exe", type=Path, help="Optional release Browser Preview client")
     parser.add_argument("--preview-sha256", help="Expected hash from the client build")
+    parser.add_argument("--discord-launcher", action="store_true",
+                        help="Include the interactive 90-second desktop check in a private x64 directory")
     args = parser.parse_args()
     try:
-        prepare(args.exe, args.wintun, args.windivert, args.out, args.preview_exe, args.preview_sha256)
+        prepare(args.exe, args.wintun, args.windivert, args.out, args.preview_exe, args.preview_sha256,
+                discord_launcher=args.discord_launcher)
     except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
         parser.exit(1, f"Preparation failed: {exc}\n")
 

@@ -603,6 +603,43 @@ It has not replaced the tested ZIP or run a live desktop trial.
 See `continuity/red153.log`, `green153.log`, `gateway153test.log`,
 `checked153.log` and `ci153.log`.
 
+<a id="x64-late-upload-154"></a>
+**154–156, December 16, installed Discord in the background.** On the
+same physical x64 PC, only the private owner ran alongside Discord.
+No Edge, curl gallery, catalog checks or generated gateway requests.
+The owner still performed its normal media preflight. No zapret or
+Geph routing. No visible desktop, so no in-chat result.
+
+| Observation | 154, system `69bc916db` | 156, system `474d86db2` |
+|---|---|---|
+| Renderer log, local time | CONNECTED 08:25:09, CLOSED 08:26:05 | CONNECTED 08:33:07, CLOSED 08:33:20, CONNECTED 08:34:20, CLOSED 08:34:24 |
+| READY or RESUMED | Neither | Neither |
+| Login / gateway connections | 1 / 1 | 0 / 2 |
+| Gateway | Read reset after 21,679 complete bytes | One confirmed outstanding upload, one changed initial write on a new connection |
+| Last open at shutdown | None | 20,910 complete bytes, last delivery 2.643 s earlier |
+| Owner result | One relay error, both media counts zero. Clean removal. | One relay error, both media counts zero. Disabled link still present after 150 s. |
+
+154 reset 55.193 s after delivery and 19.202 s after later progress.
+The 3.014 s quiet sample recorded zero queued, 139 outstanding, 556
+retransmitted and 1,497 reordered. The elapsed time from the reply alone
+was over 39 s. The original 30 s limit excluded a second observation.
+A single observation cannot establish whether retransmissions continued.
+
+155 reproduced the missed comparison on Windows with synthetic records
+and a second sample. With the bounded late check, 16 gateway tests passed
+on the PC. Three readiness and reporting tests and five offline bundle
+checks passed. An inert Windows fixture received exactly the session
+argument and returned 17 through the optional launcher.
+
+156 measured 139 additional retransmitted bytes against 139 outstanding.
+This aggregate does not tell whether the early or late check fired.
+The second open overlapped teardown. No media or login traffic was
+generated to make the totals pass. Both independent post-checks found
+no trial interface, services, routes or staging left. Settings matched.
+See `continuity/compare-origins154.log`, `compare-origins156.log`,
+the corresponding `presence`, `gateway`, `fresh-at-end` and `post` logs,
+`gateway155redtest.log`, `gateway155greentest.log` and `launcher-fixture155.log`.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 

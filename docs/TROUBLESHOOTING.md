@@ -205,6 +205,21 @@ and timeouts are cumulative. A zero at one instant cannot rule out
 later loss. An absent line means there is no matching observation.
 The client was still sending or able to send at sample time. A later
 FIN can leave the last observation in a report with `client_done=true`.
+
+For a desktop-only check, prepare the private x64 directory with
+`--discord-launcher`. Close other trials and start `Discord-90s.cmd`
+as administrator. Wait for `Open Discord now`. Open a channel with
+images and animated stickers, switch away, then open it again.
+Keep the window open until adapter cleanup finishes. No second
+terminal or public gallery client is required. The session can touch
+other apps connecting to the same addresses. It never starts Discord,
+signs in or reads chat content.
+
+A missing origin or insufficient traffic can fail the automated check
+even if cached images were visible. Conversely, counters cannot verify
+a rendered sticker. Record the visible result separately and always
+check cleanup. The launcher preserves the system process exit code.
+
 In the private Windows session, `Discord gateway ack stalls` counts
 locally ended startup connections with two matching measurements of
 an outstanding upload. The two following numbers describe the last

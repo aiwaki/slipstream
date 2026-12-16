@@ -71,6 +71,21 @@ class PrepareTests(unittest.TestCase):
             self.prepare()
         self.assertEqual(sentinel.read_bytes(), b"keep")
 
+    def test_discord_launcher_is_opt_in_and_uses_only_the_adjacent_session(self):
+        with self.assertRaisesRegex(ValueError, "session"):
+            engine.prepare(self.exe, self.wt, self.wd, self.out, discord_launcher=True)
+        self.assertFalse(self.out.exists())
+        self.exe.write_bytes(self.exe.read_bytes() + b"Open Discord now. Discord session fresh proofs")
+        engine.prepare(self.exe, self.wt, self.wd, self.out, discord_launcher=True)
+        script = (self.out / "Discord-90s.cmd").read_bytes()
+        self.assertNotIn(b"\n", script.replace(b"\r\n", b""))
+        lines = script.decode("ascii").splitlines()
+        command = '"%~dp0slipstream-windows-system.exe" --trial-discord-session'
+        self.assertEqual([line for line in lines if "--" in line], [command])
+        self.assertEqual(lines[lines.index(command) + 1], 'set "result=%errorlevel%"')
+        self.assertEqual(lines[-1], "exit /b %result%")
+        self.assertNotIn("%*", script.decode("ascii"))
+
     def test_rejects_wrong_clients_without_leaving_output(self):
         good = self.exe.read_bytes()
         for data in (pe(), pe(0xAA64) + engine.ENGINE_MARKER, pe(dll=True) + engine.ENGINE_MARKER,

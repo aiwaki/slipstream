@@ -10,12 +10,25 @@ after client FIN, a client error and a reply still entirely queued.
 Do not mark an address stall. Keep concurrent progress, stale attempt
 and separate outer-name guards. See [test 150](ROUTING_RESEARCH.md#x64-write-reset-150).
 
+### 2026-12-16 — A late upload after the initial gateway reply
+
+[154](ROUTING_RESEARCH.md#x64-late-upload-154) showed a completed upload
+35.991 s after the last delivery. Its first quiet sample could never
+start the comparison below. In the same private x64 session, keep the
+original 30 s rule. After that, compare only when the last delivered
+reply was within five seconds of opening the outer gateway and the
+completed upload followed at least 30 seconds later. Both observations
+must precede 60 seconds from opening. Neither progress nor a retry
+moves that cutoff. Keep the existing two-pause budget, all TCP guards
+below and the same five-second confirmation interval. Ordinary relays,
+the 90 s session deadline and gateway addresses are unchanged.
+
 ### 2026-12-16 — Bound an outstanding Windows gateway write during startup
 
 [Session 138](ROUTING_RESEARCH.md#x64-outstanding-138) reproduced a
-stalled outbound write between complete inbound records. Only in the
+stalled outbound write between complete inbound records. During the
 first 30 s of an outer gateway socket in the private 90 s x64 session,
-check for a second outstanding write sample five seconds after a
+or the narrowly bounded late upload above, check for a second outstanding write sample five seconds after a
 qualifying sample. This is the only exception to passive observation
 below. A single sample never changes the connection.
 

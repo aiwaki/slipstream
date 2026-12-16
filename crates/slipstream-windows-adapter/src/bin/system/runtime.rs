@@ -642,7 +642,7 @@ async fn pump_packets(
         }
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
         if let Some(marker) = &mut ready {
-            marker.tick(
+            let announced = marker.tick(
                 now,
                 || {
                     base.unchanged(Some(tun.index()))?;
@@ -653,6 +653,12 @@ async fn pump_packets(
                 },
                 io::stdout(),
             )?;
+            if announced && gateway.desktop.as_ref().is_some_and(|d| d.link.is_some()) {
+                if let Some(stop) = stop {
+                    let seconds = stop.saturating_duration_since(Instant::now()).as_secs();
+                    let _ = writeln!(io::stdout(), "Open Discord now. Check images and stickers, then reopen the channel. {seconds} s left.");
+                }
+            }
         }
         while let Some(joined) = flows.try_join_next() {
             joined.map_err(io::Error::other)?;
@@ -1326,6 +1332,9 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
                 && lease.is_none();
             #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
             let observe_down = false;
+            if observe_down {
+                let _ = writeln!(io::stdout(), "Session stopped. Waiting for Windows to remove the test adapter. Keep this window open.");
+            }
             let cleanup = tun.close_with_observation(|| observe_down && !CANCEL.load(Relaxed));
             (result, Some(cleanup))
         }

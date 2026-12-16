@@ -105,15 +105,15 @@ impl DesktopReady {
         now: std::time::Instant,
         recheck: impl FnOnce() -> io::Result<()>,
         mut output: impl io::Write,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         if self.sent || now.saturating_duration_since(self.start) < Duration::from_millis(3200) {
-            return Ok(());
+            return Ok(false);
         }
         recheck()?;
         writeln!(output, "Adaptive desktop ready {}", self.address)?;
         output.flush()?;
         self.sent = true;
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -138,7 +138,14 @@ impl DesktopVerdict {
             || !enough
             || errors != 0
         {
-            return Self(Err(io::Error::other(report)));
+            let mut reasons = String::new();
+            if !origins_ok {
+                reasons.push_str("Missing login or gateway connection. ");
+            }
+            if !enough {
+                reasons.push_str("Insufficient media traffic to verify both sites. ");
+            }
+            return Self(Err(io::Error::other(format!("{reasons}{report}"))));
         }
         Self(Ok(report))
     }
@@ -1002,8 +1009,14 @@ mod tests {
             verdict(complete, true, true, 1).unwrap_err().to_string(),
             "test\nAdaptive desktop TCP 68 local 68 Discord 68 Geph 0 relay errors 1"
         );
-        assert!(verdict(complete, false, true, 0).is_err());
-        assert!(verdict(complete, true, false, 0).is_err());
+        for (origins, enough, errors) in [(false, true, 0), (true, false, 0), (false, false, 2)] {
+            let message = verdict(complete, origins, enough, errors)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(message.contains("Missing login or gateway"), !origins);
+            assert_eq!(message.contains("Insufficient media traffic"), !enough);
+            assert!(message.ends_with(&format!("relay errors {errors}")));
+        }
         for invalid in [(1, 1, 0, 0), (1, 1, 2, 0), (1, 2, 1, 0), (2, 1, 1, 1)] {
             assert!(verdict(invalid, true, true, 0).is_err());
         }
@@ -1015,22 +1028,22 @@ mod tests {
         let mut ready = DesktopReady::new(start, *address(1).ip());
         let mut output = Vec::new();
         let due = start + Duration::from_millis(3200);
-        ready
+        assert!(!ready
             .tick(
                 due - Duration::from_millis(1),
                 || panic!("too soon"),
                 &mut output,
             )
-            .unwrap();
+            .unwrap());
         assert!(output.is_empty());
-        ready.tick(due, || Ok(()), &mut output).unwrap();
-        ready
+        assert!(ready.tick(due, || Ok(()), &mut output).unwrap());
+        assert!(!ready
             .tick(
                 due + Duration::from_secs(2),
                 || panic!("duplicate"),
                 &mut output,
             )
-            .unwrap();
+            .unwrap());
         assert_eq!(output, b"Adaptive desktop ready 1.1.1.1\n");
     }
 

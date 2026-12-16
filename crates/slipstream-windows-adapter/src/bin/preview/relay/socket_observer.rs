@@ -156,7 +156,11 @@ struct Outstanding {
 
 #[cfg(feature = "media-engine")]
 impl Outstanding {
-    fn from_snapshot(p: &super::Progress, sample: &Snapshot) -> Option<Self> {
+    fn from_snapshot(
+        p: &super::Progress,
+        sample: &Snapshot,
+        at: tokio::time::Instant,
+    ) -> Option<Self> {
         let info = sample.validated_info()?;
         if sample.queued != Ok(0)
             || info.State != windows_sys::Win32::Networking::WinSock::TCPSTATE_ESTABLISHED
@@ -178,7 +182,7 @@ impl Outstanding {
             reordered: info.BytesReordered,
             bytes: info.BytesInFlight,
             retransmitted: info.BytesRetrans,
-            at: tokio::time::Instant::now(),
+            at,
         })
     }
     fn confirms(self, next: Self) -> bool {
@@ -199,19 +203,32 @@ struct GatewayWatch<'a> {
     remaining: u8,
     // Only an outer gateway in the private x64 desktop session can
     // end an upload early. Keep normal gateway reporting passive.
-    until: Option<tokio::time::Instant>,
+    outer_opened: Option<tokio::time::Instant>,
     pending: Option<Outstanding>,
     timer: Option<Pin<Box<tokio::time::Sleep>>>,
 }
 
 #[cfg(feature = "media-engine")]
 impl GatewayWatch<'_> {
-    fn sample(&mut self, p: &mut super::Progress, sample: &Snapshot) -> bool {
-        let check = self
-            .until
-            .is_some_and(|end| tokio::time::Instant::now() < end);
+    fn sample(
+        &mut self,
+        p: &mut super::Progress,
+        sample: &Snapshot,
+        now: tokio::time::Instant,
+    ) -> bool {
+        let check = self.outer_opened.is_some_and(|start| {
+            // A client can send its next record well after the initial
+            // reply. Only compare late samples if the reply never advanced
+            // past startup. Neither the write nor a retry moves the cutoff.
+            let age = now.saturating_duration_since(start);
+            age < super::IO_TIMEOUT
+                || (age < std::time::Duration::from_secs(60)
+                    && p.last_reply >= start
+                    && p.last_reply - start <= super::DISCORD_PROGRESS_GAP
+                    && p.last.saturating_duration_since(p.last_reply) >= super::IO_TIMEOUT)
+        });
         let next = check
-            .then(|| Outstanding::from_snapshot(p, sample))
+            .then(|| Outstanding::from_snapshot(p, sample, now))
             .flatten();
         if p.quiet.is_none() {
             self.remaining -= 1;
@@ -272,7 +289,7 @@ impl GatewayWatch<'_> {
                     next
                 })
                 .unwrap_or(sample);
-            if self.sample(&mut p, &sample) {
+            if self.sample(&mut p, &sample, tokio::time::Instant::now()) {
                 return true;
             }
         }
@@ -328,7 +345,7 @@ impl<'a> Observed<'a> {
         self.gateway = Some(Box::new(GatewayWatch {
             progress,
             remaining: 2,
-            until: outer.then(|| tokio::time::Instant::now() + super::IO_TIMEOUT),
+            outer_opened: outer.then(tokio::time::Instant::now),
             pending: None,
             timer: None,
         }));
@@ -461,9 +478,64 @@ mod tests {
 
     #[cfg(feature = "media-engine")]
     #[test]
+    fn gateway_diagnostics_only_check_a_late_upload_after_an_initial_reply() {
+        use super::super::{Progress, DISCORD_PROGRESS_GAP};
+        use std::time::Duration;
+        let check = |outer: bool, reply_ms, delay_ms, retry: bool| {
+            // Synthetic complete records with the byte total and timing
+            // of session 154. No packet contents or real clock sleeps.
+            let mut p = Progress {
+                read_bytes: 21679,
+                ..Default::default()
+            };
+            p.downstream.record(&[23, 3, 3, 64, 0]);
+            p.downstream.record(&[1; 16384]);
+            p.downstream.record(&[23, 3, 3, 20, 165]);
+            p.downstream.record(&[1; 5285]);
+            assert_eq!(p.downstream.progress_bytes(), p.read_bytes);
+            p.record(true);
+            let start = p.last_reply - Duration::from_millis(reply_ms);
+            p.last = p.last_reply + Duration::from_millis(delay_ms);
+            let first = p.last + Duration::from_millis(3014);
+            let progress = std::sync::Mutex::new(p);
+            let mut watch = GatewayWatch {
+                progress: &progress,
+                remaining: 1,
+                outer_opened: outer.then_some(start),
+                pending: None,
+                timer: None,
+            };
+            let mut p = progress.lock().unwrap();
+            let mut s = stalled_upload();
+            s.info.BytesIn = 21679;
+            s.info.BytesOut = 4611;
+            assert!(!watch.sample(&mut p, &s, first));
+            assert!(p.ack_stall.is_none());
+            if watch.pending.is_none() {
+                return false;
+            }
+            if retry {
+                s.info.BytesRetrans += 139;
+                s.info.BytesOut += 139;
+            }
+            watch.sample(&mut p, &s, first + DISCORD_PROGRESS_GAP)
+        };
+        assert!(check(true, 900, 35991, true));
+        assert!(!check(false, 900, 35991, true)); // passive non-outer
+        assert!(!check(true, 900, 35991, false)); // no retransmission
+        assert!(!check(true, 5001, 35991, true)); // later reply
+        assert!(!check(true, 4000, 29999, true)); // shorter quiet interval
+        assert!(check(true, 5000, 30000, true));
+        assert!(!check(true, 900, 51086, true)); // second sample at 60 s
+        assert!(!check(true, 900, 57000, true)); // first sample too late
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[test]
     fn gateway_diagnostics_only_expire_repeated_stalled_uploads() {
         use super::super::{Progress, DISCORD_PROGRESS_GAP};
         let snapshot = stalled_upload;
+        let now = tokio::time::Instant::now();
         let mut p = Progress {
             read_bytes: 21711,
             ..Default::default()
@@ -474,7 +546,7 @@ mod tests {
         p.downstream.record(&[1; 5317]);
         assert_eq!(p.downstream.progress_bytes(), 21711);
         p.record(true);
-        assert!(Outstanding::from_snapshot(&p, &snapshot()).is_none());
+        assert!(Outstanding::from_snapshot(&p, &snapshot(), now).is_none());
         p.last_reply -= DISCORD_PROGRESS_GAP;
         for reject in [
             |s: &mut Snapshot| s.queued = Err(10045),
@@ -491,9 +563,9 @@ mod tests {
         ] {
             let mut s = snapshot();
             reject(&mut s);
-            assert!(Outstanding::from_snapshot(&p, &s).is_none());
+            assert!(Outstanding::from_snapshot(&p, &s, now).is_none());
         }
-        let first = Outstanding::from_snapshot(&p, &snapshot()).unwrap();
+        let first = Outstanding::from_snapshot(&p, &snapshot(), now).unwrap();
         let repeated = Outstanding {
             at: first.at + DISCORD_PROGRESS_GAP,
             retransmitted: 695,
@@ -537,25 +609,24 @@ mod tests {
         let mut watch = GatewayWatch {
             progress: &progress,
             remaining: 3,
-            until: None,
+            outer_opened: None,
             pending: None,
             timer: None,
         };
         let mut p = progress.lock().unwrap();
-        assert!(!watch.sample(&mut p, &snapshot()));
+        assert!(!watch.sample(&mut p, &snapshot(), now));
         assert!(watch.pending.is_none());
         p.record(false);
-        watch.until = Some(tokio::time::Instant::now() - DISCORD_PROGRESS_GAP);
-        assert!(!watch.sample(&mut p, &snapshot()));
+        watch.outer_opened = Some(now - super::super::IO_TIMEOUT);
+        assert!(!watch.sample(&mut p, &snapshot(), now));
         assert!(watch.pending.is_none());
         p.record(false);
-        watch.until = Some(tokio::time::Instant::now() + DISCORD_PROGRESS_GAP);
-        assert!(!watch.sample(&mut p, &snapshot()));
-        watch.pending.as_mut().unwrap().at -= DISCORD_PROGRESS_GAP;
+        watch.outer_opened = Some(now);
+        assert!(!watch.sample(&mut p, &snapshot(), now));
         let mut retry = snapshot();
         retry.info.BytesRetrans += 139;
         retry.info.BytesOut += 139;
-        assert!(watch.sample(&mut p, &retry));
+        assert!(watch.sample(&mut p, &retry, now + DISCORD_PROGRESS_GAP));
         assert_eq!(p.ack_stall, Some((139, 139)));
     }
 

@@ -2,6 +2,16 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[154–156, desktop only](ROUTING_RESEARCH.md#x64-late-upload-154).
+The background Discord client still failed to reach READY without
+parallel gallery traffic. 154 exposed an upload outside the 30 s check.
+Fixed in 155 with bounded second-sample coverage. 16 targeted tests
+passed on the PC. 156 confirmed one stall and a later changed write.
+The second connection had four seconds before shutdown. The down link
+missed the removal deadline. Independent post-check clear. No evidence
+yet of in-chat rendering or sustained recovery. Test the private
+launcher, then check Discord when the desktop becomes available.
+
 [152, private x64 ZIP](ROUTING_RESEARCH.md#x64-kit-152) tested on the
 physical PC. [CI for 950b798bc](https://github.com/aiwaki/slipstream/actions/runs/49704185755)
 passed 119 browser, 26 session and 201 system tests plus driver cleanup.
