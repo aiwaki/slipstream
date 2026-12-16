@@ -2,12 +2,18 @@
 //! removes the shared driver, changes DNS or mutates a physical interface.
 #[cfg(not(test))]
 mod api;
-#[cfg(any(not(test), all(feature = "packet-check", target_arch = "x86_64")))]
+#[cfg(any(
+    not(test),
+    all(
+        any(feature = "packet-check", feature = "media-engine"),
+        target_arch = "x86_64"
+    )
+))]
 mod directories;
 mod interface;
 
 #[cfg(all(
-    any(feature = "packet-check", all(feature = "media-engine", not(test))),
+    any(feature = "packet-check", feature = "media-engine"),
     target_arch = "x86_64"
 ))]
 pub(super) use directories::pin_directories;

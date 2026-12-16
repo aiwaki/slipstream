@@ -129,15 +129,20 @@ fn match_listener(rows: &[MIB_TCPROW_OWNER_PID], port: u16) -> Option<u32> {
 }
 
 #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+pub(crate) fn named(entry: &PROCESSENTRY32W, expected: &str) -> bool {
+    let name = &entry.szExeFile;
+    name.get(expected.len()) == Some(&0)
+        && name
+            .iter()
+            .zip(expected.bytes())
+            .all(|(&wide, byte)| u8::try_from(wide).is_ok_and(|c| c.eq_ignore_ascii_case(&byte)))
+}
+
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
 pub(super) fn discord_stopped() -> std::io::Result<bool> {
     let mut stopped = true;
     parents(|entry| {
-        let end = entry
-            .szExeFile
-            .iter()
-            .position(|&n| n == 0)
-            .unwrap_or(entry.szExeFile.len());
-        if String::from_utf16_lossy(&entry.szExeFile[..end]).eq_ignore_ascii_case("Discord.exe") {
+        if named(entry, "Discord.exe") {
             stopped = false;
         }
     })
@@ -177,11 +182,11 @@ pub(super) fn parents(mut visit: impl FnMut(&PROCESSENTRY32W)) -> Option<HashMap
 
 // A parent PID can outlive its process and be reassigned. Reject a broken
 // chain, a cycle, or any parent born after the corresponding child.
-fn has_ancestor(
+pub(crate) fn has_ancestor(
     mut pid: u32,
     root: u32,
     parents: &HashMap<u32, u32>,
-    created: impl Fn(u32) -> Option<u64>,
+    mut created: impl FnMut(u32) -> Option<u64>,
 ) -> bool {
     let mut chain = Vec::new();
     while pid != root {
@@ -302,6 +307,43 @@ mod tests {
             table_rows(&[1, 0, 0, 0, 0, 0, 51], 28).unwrap()[0].dwOwningPid,
             51
         );
+    }
+
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    #[test]
+    fn process_name_prefilter_is_case_insensitive_and_requires_the_entire_name() {
+        let mut entry = PROCESSENTRY32W::default();
+        for (dst, c) in entry.szExeFile.iter_mut().zip("diSCord.exe".encode_utf16()) {
+            *dst = c;
+        }
+        assert!(named(&entry, "Discord.exe"));
+        assert!(!named(&entry, "discord"));
+        entry.szExeFile[11] = b'x' as u16;
+        assert!(!named(&entry, "Discord.exe"));
+        entry.szExeFile[11] = 0;
+        entry.szExeFile[0] += 256;
+        assert!(!named(&entry, "Discord.exe"));
+    }
+
+    #[test]
+    fn checks_each_process_in_order_and_rejects_replaced_or_missing_intermediates() {
+        let map = HashMap::from([(40, 30), (30, 20), (20, 10), (99, 1)]);
+        let mut held = Vec::new();
+        assert!(has_ancestor(40, 10, &map, |id| {
+            held.push(id);
+            Some(u64::from(id))
+        }));
+        assert_eq!(held, [10, 20, 30, 40]);
+        for invalid in [None, Some(41)] {
+            assert!(!has_ancestor(40, 10, &map, |id| {
+                if id == 30 {
+                    invalid
+                } else {
+                    Some(u64::from(id))
+                }
+            }));
+        }
+        assert!(!has_ancestor(99, 10, &map, |_| panic!("unrelated tree")));
     }
 
     #[test]

@@ -377,6 +377,11 @@ impl Baseline {
 }
 impl Uplink {
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    pub(super) fn source(&self) -> Ipv4Addr {
+        self.source
+    }
+
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     pub(super) fn index(&self) -> u32 {
         self.iface.index
     }

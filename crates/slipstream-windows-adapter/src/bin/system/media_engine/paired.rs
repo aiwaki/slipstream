@@ -1,0 +1,298 @@
+//! Process identity for a single foreground Discord launch. No driver handles.
+use crate::wintun::pin_directories;
+use std::fs::File;
+use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+use std::path::{Path, PathBuf};
+use windows_sys::Win32::{
+    Foundation::{FILETIME, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    System::Threading::{
+        GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
+        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    },
+};
+
+// Both image names come from live process handles, independent of argv[0].
+pub(super) fn process_image(handle: RawHandle) -> io::Result<Vec<u16>> {
+    let mut name = vec![0; 32_768];
+    let mut len = name.len() as u32;
+    if unsafe {
+        QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, name.as_mut_ptr(), &mut len)
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    name.truncate(len as usize);
+    Ok(name)
+}
+
+pub(super) fn created(handle: RawHandle) -> io::Result<u64> {
+    let [mut start, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
+    if unsafe { GetProcessTimes(handle, &mut start, &mut end, &mut kernel, &mut user) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((u64::from(start.dwHighDateTime) << 32) | u64::from(start.dwLowDateTime))
+}
+
+// Keep both original handles. A reused PID, another interactive desktop
+// or a later launch must not keep this foreground window running.
+pub(super) struct Pair {
+    launcher: OwnedHandle,
+    discord: OwnedHandle,
+    discord_pid: u32,
+    discord_start: u64,
+    discord_image: Vec<u16>,
+    _client_file: File,
+    _directories: Vec<File>,
+}
+
+fn alive(process: &OwnedHandle) -> io::Result<bool> {
+    // SAFETY: observe_process owns a synchronizable process handle.
+    match unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } {
+        WAIT_OBJECT_0 => Ok(false),
+        WAIT_TIMEOUT => Ok(true),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+impl Pair {
+    // An unrelated process may be inaccessible or already gone by the
+    // time we look it up. Neither case establishes ownership.
+    fn discord_process(&self, pid: u32) -> Option<(OwnedHandle, u64)> {
+        let process = observe_process(pid).ok()?;
+        let handle = process.as_raw_handle();
+        let start = created(handle).ok()?;
+        if start < self.discord_start || process_image(handle).ok()? != self.discord_image {
+            return None;
+        }
+        Some((process, start))
+    }
+
+    pub(super) fn discord_start(&self) -> u64 {
+        self.discord_start
+    }
+
+    pub(super) fn discord_pid(&self) -> u32 {
+        self.discord_pid
+    }
+
+    pub(super) fn owns_discord_socket(&self, pid: u32, socket_created: u64) -> io::Result<bool> {
+        // Both times come from Windows in FILETIME ticks. No rounding up
+        // to accept an older bind, even in the same wall-clock second.
+        Ok(self
+            .live_process_start(pid)?
+            .is_some_and(|start| start <= socket_created))
+    }
+
+    fn live_process_start(&self, pid: u32) -> io::Result<Option<u64>> {
+        if pid == 0 || !pair_alive(self)? {
+            return Ok(None);
+        }
+        if pid == self.discord_pid {
+            return Ok(Some(self.discord_start));
+        }
+
+        // Pin the leaf before taking a fresh snapshot. Keep every process
+        // open through the final liveness checks, including intermediates.
+        let Some((leaf, leaf_start)) = self.discord_process(pid) else {
+            return Ok(None);
+        };
+        let tree = crate::owner::parents(|_| {})
+            .ok_or_else(|| io::Error::other("Cannot observe the Discord process tree"))?;
+        let mut chain = vec![leaf];
+        let related = crate::owner::has_ancestor(pid, self.discord_pid, &tree, |id| {
+            if id == self.discord_pid {
+                return Some(self.discord_start);
+            }
+            if id == pid {
+                return Some(leaf_start);
+            }
+            let (ancestor, start) = self.discord_process(id)?;
+            chain.push(ancestor);
+            Some(start)
+        });
+        if !related {
+            return Ok(None);
+        }
+        for process in &chain {
+            if !alive(process)? {
+                return Ok(None);
+            }
+        }
+        Ok(pair_alive(self)?.then_some(leaf_start))
+    }
+}
+
+fn observe_process(pid: u32) -> io::Result<OwnedHandle> {
+    // SAFETY: query and wait only. Own the returned handle on success.
+    let raw = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    };
+    if raw.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
+}
+
+const PREVIEW: &str = "slipstream-windows-preview.exe";
+
+#[cfg(not(test))]
+pub(super) fn discord_pair() -> io::Result<Option<Pair>> {
+    find(
+        &std::env::current_exe()?.with_file_name(PREVIEW),
+        created(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() })?,
+    )
+}
+
+fn find(expected: &Path, earliest: u64) -> io::Result<Option<Pair>> {
+    use std::os::windows::ffi::OsStringExt;
+    let mut launchers = Vec::new();
+    let mut clients = Vec::new();
+    crate::owner::parents(|row| {
+        if crate::owner::named(row, PREVIEW) {
+            launchers.push(row.th32ProcessID);
+        } else if crate::owner::named(row, "Discord.exe") {
+            clients.push((row.th32ProcessID, row.th32ParentProcessID));
+        }
+    })
+    .ok_or_else(|| io::Error::other("Cannot observe the Discord launcher"))?;
+    let mut matching = clients
+        .into_iter()
+        .filter(|(_, parent)| launchers.contains(parent));
+    let Some((client, launcher)) = matching.next() else {
+        return Ok(None);
+    };
+    if matching.next().is_some() {
+        return Err(io::Error::other("Ambiguous Discord launch"));
+    }
+    let preview_handle = observe_process(launcher)?;
+    let discord_handle = observe_process(client)?;
+    let preview = preview_handle.as_raw_handle();
+    let discord = discord_handle.as_raw_handle();
+    let preview_start = created(preview)?;
+    let discord_start = created(discord)?;
+    let discord_image = process_image(discord)?;
+    let image = |p: &[u16]| PathBuf::from(std::ffi::OsString::from_wide(p));
+    let path = image(&discord_image);
+    let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    // Re-check the direct relationship after opening both handles. The
+    // initial snapshot alone cannot rule out replacement during attachment.
+    if preview_start < earliest
+        || preview_start > discord_start
+        || image(&process_image(preview)?) != expected
+        || !dir
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|s| s.eq_ignore_ascii_case("Discord"))
+        || !crate::owner::parents(|_| {}).is_some_and(|map| map.get(&client) == Some(&launcher))
+    {
+        return Err(io::Error::other(
+            "Use Open-Discord.cmd from this folder after the prompt.",
+        ));
+    }
+    // Verify once, then keep the file and its path pinned for this launch.
+    let directories = pin_directories(dir)?;
+    let client_file =
+        slipstream_windows_adapter::packet_adapter::open_signed_discord_client(&path)?;
+    Ok(Some(Pair {
+        launcher: preview_handle,
+        discord: discord_handle,
+        discord_pid: client,
+        discord_start,
+        discord_image,
+        _client_file: client_file,
+        _directories: directories,
+    }))
+}
+
+pub(super) fn pair_alive(pair: &Pair) -> io::Result<bool> {
+    Ok(alive(&pair.launcher)? && alive(&pair.discord)?)
+}
+
+// Exercise the live handle and process-tree checks on the test process.
+// This fixture does not test the publisher check in find().
+#[cfg(test)]
+pub(super) fn own_test_process() -> io::Result<Pair> {
+    let pid = std::process::id();
+    let process = observe_process(pid)?;
+    Ok(Pair {
+        launcher: observe_process(pid)?,
+        discord_pid: pid,
+        discord_start: created(process.as_raw_handle())?,
+        discord_image: process_image(process.as_raw_handle())?,
+        discord: process,
+        _client_file: File::open(std::env::current_exe()?)?,
+        _directories: vec![],
+    })
+}
+
+// Run explicitly beside an already checked, active private kit over SSH.
+// No launcher, voice, or driver action. No names, PIDs, or ports in output.
+#[cfg(test)]
+#[test]
+#[ignore = "requires an existing paired private Discord desktop session"]
+fn live_signed_launch_and_descendants() -> io::Result<()> {
+    use std::os::windows::ffi::OsStringExt;
+    let mut systems = Vec::new();
+    let mut clients = Vec::new();
+    let parents = crate::owner::parents(|entry| {
+        if crate::owner::named(entry, "slipstream-windows-system.exe") {
+            systems.push(entry.th32ProcessID);
+        } else if crate::owner::named(entry, "Discord.exe") {
+            clients.push(entry.th32ProcessID);
+        }
+    })
+    .ok_or_else(|| io::Error::other("Missing process snapshot"))?;
+    // A short media operation may own a child with the same executable.
+    let all_systems = systems.clone();
+    systems.retain(|pid| {
+        parents
+            .get(pid)
+            .is_some_and(|parent| !all_systems.contains(parent))
+    });
+    assert_eq!(systems.len(), 1);
+    let system = observe_process(systems[0])?;
+    let image = process_image(system.as_raw_handle())?;
+    let preview = PathBuf::from(std::ffi::OsString::from_wide(&image)).with_file_name(PREVIEW);
+    let launch = find(&preview, created(system.as_raw_handle())?)?
+        .ok_or_else(|| io::Error::other("No paired launch"))?;
+    assert!(launch.live_process_start(std::process::id())?.is_none());
+    assert!(launch.live_process_start(systems[0])?.is_none());
+    let mut children = 0;
+    for pid in clients {
+        if pid == launch.discord_pid() {
+            continue;
+        }
+        if let Some(birth) = launch.live_process_start(pid)? {
+            assert!(birth >= launch.discord_start());
+            assert!(!launch.owns_discord_socket(pid, birth - 1)?);
+            children += 1;
+        }
+    }
+    assert!(children > 0);
+    println!("Verified descendants {children} | wildcard only");
+    let mut observation = super::voice::Observation::default();
+    let mut output = Vec::new();
+    let start = std::time::Instant::now();
+    for tick in 0..30 {
+        if tick > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        let observed = super::voice::sample(&launch, std::net::Ipv4Addr::UNSPECIFIED)?;
+        assert!(alive(&system)? && pair_alive(&launch)?);
+        observation.record(Some(observed), &mut output);
+        if !output.is_empty() {
+            print!(
+                "+{} ms | {}",
+                start.elapsed().as_millis(),
+                String::from_utf8_lossy(&output)
+            );
+            output.clear();
+        }
+    }
+    Ok(())
+}

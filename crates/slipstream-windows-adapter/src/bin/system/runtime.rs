@@ -689,9 +689,9 @@ async fn pump_packets(
         .as_ref()
         .map(|desktop| crate::media_engine::DesktopReady::new(check, desktop.ready_ip));
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    use crate::media_engine::foreground::{discord_pair, pair_alive, Client};
+    use crate::media_engine::foreground::Monitor;
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    let mut paired: Option<Client<_>> = None;
+    let mut paired: Option<Monitor> = None;
     let mut print = check;
     let (mut packets, mut flow_drops) = (0u64, 0u64);
     let (mut ring_waits, mut ring_drops) = (0u64, 0u64);
@@ -703,19 +703,12 @@ async fn pump_packets(
             if let Some(link) = gateway.desktop.as_ref().and_then(|d| d.link.as_ref()) {
                 link.check()?;
                 if let Some(client) = &mut paired {
-                    let waiting = matches!(client, Client::Waiting(_));
-                    if !client.running(now, discord_pair, pair_alive)? {
+                    if !client.running(now, base.uplink.source())? {
                         let _ = writeln!(
                             io::stdout(),
                             "Discord or its launcher exited. Stopping system mode."
                         );
                         break;
-                    }
-                    if waiting && matches!(client, Client::Attached(_)) {
-                        let _ = writeln!(
-                            io::stdout(),
-                            "Discord attached. Quit Discord from the tray to stop system mode."
-                        );
                     }
                 }
             }
@@ -740,7 +733,7 @@ async fn pump_packets(
                     let _ = writeln!(io::stdout(), "Open Discord now. Check images and stickers, then reopen the channel. {seconds} s left.");
                 } else {
                     writeln!(io::stdout(), "Open Discord now. Waiting for Discord via Open-Discord.cmd for 90 s. Keep both windows open.")?;
-                    paired = Some(Client::waiting(Instant::now()));
+                    paired = Some(Monitor::waiting(Instant::now()));
                 }
             }
         }

@@ -2,9 +2,10 @@
 //! sockets. Only a client retry of an unanswered IP discovery can change
 //! the local socket, never the destination or the application's datagram.
 use super::stack::{Stack, UDP_IDLE, UDP_LIMIT, UDP_PAYLOAD};
+use super::voice_protocol::{discovery_request, initial_request, Exchange};
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, ErrorKind};
-use std::net::{IpAddr, SocketAddrV4, UdpSocket};
+use std::net::{SocketAddrV4, UdpSocket};
 use std::time::{Duration, Instant};
 #[cfg(windows)]
 use windows_sys::Win32::Networking::WinSock::WSAEMSGSIZE;
@@ -17,9 +18,6 @@ const IO_BUDGET: usize = 512;
 const BURST: usize = 8;
 const PENDING: usize = 16;
 
-// https://docs.discord.com/developers/topics/voice-connections#ip-discovery
-// This identifies the wire format, not a process or an established call.
-const DISCOVERY_WINDOW: Duration = Duration::from_secs(30);
 const RETRY_AFTER: Duration = Duration::from_millis(750);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -31,32 +29,11 @@ pub(super) struct Discovery {
     pub(super) rebound: u64,
 }
 
-fn discovery_request(data: &[u8]) -> Option<[u8; 4]> {
-    if data.len() != 74 || data[..4] != [0, 1, 0, 70] {
-        return None;
-    }
-    data[4..8].try_into().ok()
-}
-
-fn discovery_reply(data: &[u8], ssrc: [u8; 4]) -> bool {
-    if data.len() != 74 || data[..4] != [0, 2, 0, 70] || data[4..8] != ssrc || data[72..] == [0, 0]
-    {
-        return false;
-    }
-    let address = &data[8..72];
-    let Some(end) = address.iter().position(|&b| b == 0) else {
-        return false;
-    };
-    std::str::from_utf8(&address[..end]).is_ok_and(|s| s.parse::<IpAddr>().is_ok())
-}
-
 struct Flow {
     socket: UdpSocket,
     last: Instant,
     pending: VecDeque<Vec<u8>>,
-    // Only the latest successful request on this socket. Consume it once,
-    // expire it even on a busy flow and never retain the returned address.
-    awaiting_discovery: Option<([u8; 4], Instant)>,
+    discovery: Exchange,
     // Permanently cleared after traffic other than initial discovery, an
     // inbound datagram, or one attempt to obtain a new source port.
     may_rebind: bool,
@@ -78,13 +55,11 @@ impl Flow {
         let Some(data) = self.pending.front() else {
             return false;
         };
-        let Some(ssrc) =
-            discovery_request(data).filter(|id| *id != [0; 4] && data[8..].iter().all(|&b| b == 0))
-        else {
+        let Some(ssrc) = initial_request(data) else {
             self.may_rebind = false;
             return false;
         };
-        let Some((previous, sent)) = self.awaiting_discovery else {
+        let Some((previous, sent)) = self.discovery.pending() else {
             return false;
         };
         if previous != ssrc {
@@ -109,7 +84,7 @@ impl Flow {
             return false;
         }
         self.socket = next;
-        self.awaiting_discovery = None;
+        self.discovery = Exchange::default();
         true
     }
 }
@@ -135,11 +110,7 @@ impl Datagrams {
         mut open: impl FnMut(SocketAddrV4) -> io::Result<UdpSocket>,
     ) -> io::Result<()> {
         self.flows.retain(|_, flow| {
-            if flow
-                .awaiting_discovery
-                .is_some_and(|(_, sent)| now.saturating_duration_since(sent) >= DISCOVERY_WINDOW)
-            {
-                flow.awaiting_discovery = None;
+            if flow.discovery.expire(now) {
                 flow.may_rebind = false;
             }
             if now.saturating_duration_since(flow.last) >= UDP_IDLE {
@@ -172,7 +143,7 @@ impl Datagrams {
                         socket,
                         last: now,
                         pending: VecDeque::new(),
-                        awaiting_discovery: None,
+                        discovery: Exchange::default(),
                         may_rebind: true,
                     })
                 }
@@ -209,7 +180,7 @@ impl Datagrams {
                         flow.last = now;
                         self.sent = self.sent.saturating_add(1);
                         if let Some(ssrc) = discovery_request(data) {
-                            flow.awaiting_discovery = Some((ssrc, now));
+                            flow.discovery.sent(ssrc, now);
                             self.discovery.sent = self.discovery.sent.saturating_add(1);
                         }
                     }
@@ -233,11 +204,8 @@ impl Datagrams {
                     Ok(n) if n <= UDP_PAYLOAD => {
                         flow.may_rebind = false;
                         let data = &buf[..n];
-                        let matched = flow
-                            .awaiting_discovery
-                            .is_some_and(|(ssrc, _)| discovery_reply(data, ssrc));
+                        let matched = flow.discovery.reply(data, now);
                         if matched {
-                            flow.awaiting_discovery = None;
                             self.discovery.replies = self.discovery.replies.saturating_add(1);
                         }
                         if stack.reply_udp(pair.0, pair.1, data) {

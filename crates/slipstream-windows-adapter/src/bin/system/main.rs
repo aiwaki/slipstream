@@ -45,6 +45,8 @@ mod tcp_open;
 mod tls;
 #[cfg(all(windows, not(test)))]
 mod uplink;
+#[cfg(any(windows, test))]
+mod voice_protocol;
 #[cfg(windows)]
 mod wintun;
 
@@ -66,7 +68,10 @@ mod dns_tcp;
 #[allow(dead_code)]
 #[path = "../preview/geph.rs"]
 mod geph;
-#[cfg(all(windows, not(test)))]
+#[cfg(all(
+    windows,
+    any(not(test), all(feature = "media-engine", target_arch = "x86_64"))
+))]
 #[allow(dead_code)]
 #[path = "../preview/owner.rs"]
 mod owner;

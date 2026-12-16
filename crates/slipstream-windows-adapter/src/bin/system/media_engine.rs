@@ -9,6 +9,7 @@ pub(super) mod foreground;
 mod origins;
 pub(crate) use origins::DiscordOrigins;
 mod schedule;
+mod voice;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Trial {
     Original,
@@ -20,6 +21,8 @@ mod native;
 mod observe;
 #[cfg(not(test))]
 mod owner;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod paired;
 #[cfg(not(test))]
 mod stage;
 #[cfg(not(test))]

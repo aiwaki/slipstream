@@ -1,5 +1,16 @@
 # Decisions
 
+### 2026-12-16 — Attribute local UDP binds without changing routing
+
+In the [private foreground session](#windows-discord-foreground), allow
+read-only IPv4 bind counts for the pinned, signed Discord launch and its
+live descendants with the same executable. Reject stale process chains,
+reused or ambiguous rows and binds that predate the owner. A failed
+socket sample clears the previous observation. It must not affect media
+delivery. The original process lifetime checks still control shutdown.
+Keep addresses, process IDs and ports out of output. These counts grant
+no routing authority. See [the x64 checks](ROUTING_RESEARCH.md#x64-voice-213).
+
 <a id="windows-discord-voice-control"></a>
 ### 2026-12-16 — Include voice control in the private Discord launch
 

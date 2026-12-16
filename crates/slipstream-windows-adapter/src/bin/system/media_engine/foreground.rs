@@ -41,7 +41,85 @@ impl<T> Client<T> {
 }
 
 #[cfg(not(test))]
-pub(crate) use super::owner::{discord_pair, pair_alive};
+mod monitor {
+    use super::{Client, Instant};
+    use crate::media_engine::{
+        paired::{discord_pair, pair_alive, Pair},
+        voice,
+    };
+    use std::{
+        io::{self, Write},
+        net::Ipv4Addr,
+        sync::Arc,
+    };
+    use tokio::task::JoinSet;
+
+    // Never block the packet pump on Authenticode, ToolHelp or IP Helper.
+    // One finite background job at a time. Dropping the monitor discards
+    // pending results. Jobs do not own any network or driver resources.
+    pub(crate) struct Monitor {
+        client: Client<Arc<Pair>>,
+        launch: JoinSet<io::Result<Option<Pair>>>,
+        sockets: JoinSet<io::Result<voice::Snapshot>>,
+        previous: voice::Observation,
+    }
+
+    impl Monitor {
+        pub(crate) fn waiting(now: Instant) -> Self {
+            let mut launch = JoinSet::new();
+            launch.spawn_blocking(discord_pair);
+            Self {
+                client: Client::waiting(now),
+                launch,
+                sockets: JoinSet::new(),
+                previous: voice::Observation::default(),
+            }
+        }
+
+        pub(crate) fn running(&mut self, now: Instant, source: Ipv4Addr) -> io::Result<bool> {
+            let waiting = matches!(self.client, Client::Waiting(_));
+            if !self.client.running(
+                now,
+                || {
+                    let Some(result) = self.launch.try_join_next() else {
+                        return Ok(None);
+                    };
+                    let pair = result.map_err(io::Error::other)??;
+                    if pair.is_none() {
+                        self.launch.spawn_blocking(discord_pair);
+                    }
+                    Ok(pair.map(Arc::new))
+                },
+                |pair| pair_alive(pair),
+            )? {
+                return Ok(false);
+            }
+            if let Client::Attached(pair) = &self.client {
+                if waiting {
+                    let _ = writeln!(
+                        io::stdout(),
+                        "Discord attached. Quit Discord from the tray to stop system mode."
+                    );
+                }
+                if let Some(result) = self.sockets.try_join_next() {
+                    // Unknown is not a zero count. A failed sample grants
+                    // no authority and does not tear down working media.
+                    self.previous
+                        .record(result.ok().and_then(Result::ok), io::stdout());
+                }
+                if self.sockets.is_empty() {
+                    let pair = Arc::clone(pair);
+                    self.sockets
+                        .spawn_blocking(move || voice::sample(&pair, source));
+                }
+            }
+            Ok(true)
+        }
+    }
+}
+
+#[cfg(not(test))]
+pub(crate) use monitor::Monitor;
 
 #[cfg(test)]
 mod tests {

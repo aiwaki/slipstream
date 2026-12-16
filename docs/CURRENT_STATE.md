@@ -2,19 +2,21 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[209, live desktop RTC](ROUTING_RESEARCH.md#x64-voice-209).
-Keep `Downloads\Slipstream-Discord-Voice` from [206](ROUTING_RESEARCH.md#x64-voice-206)
-on physical x64. [Diagnostic CI](https://github.com/aiwaki/slipstream/actions/runs/49791326229)
-passed. Voice Ready worked. 21 attempts at one UDP destination, 21 timeouts.
-Fresh local ports between attempts. No inbound packet in either sampled
-port check. Independent STUN response on Wi-Fi. Monitor stopped and filters
-removed. [Windows comparison](ROUTING_RESEARCH.md#windows-zapret-map)
-covers 19 + 24 profiles. The 19 on the PC share one voice rule. The
-second Discord PID still needs a verified ancestry check. Reuse the
-[existing components](ROADMAP.md#windows-reuse) first. Next follow
-[steps 1–3](ROADMAP.md#windows-voice-plan) on the same connection and
-voice region. No new binary installed. UDP recovery, two-way audio and
-moving video remain open.
+[210–213, Windows Discord UDP ownership](ROUTING_RESEARCH.md#x64-voice-213).
+On physical x64, the running [206 kit](ROUTING_RESEARCH.md#x64-voice-206)
+matched all 17 files. Keep it running. The new test binary verified the
+signed launch and six descendants. The 30 s idle sample saw no wildcard
+sockets. Two real sockets belonged to a test child and lost attribution
+on exit. The 75 s UDP loopback passed. No live call in this sample.
+The [last CI](https://github.com/aiwaki/slipstream/actions/runs/49791326229)
+covers the earlier diagnostics only.
+
+[209](ROUTING_RESEARCH.md#x64-voice-209) reached Ready but timed out
+21/21 times. Next correlate a user-initiated retry with both verified
+binds, interface counters and the client event window, on the same
+network and voice region. [Steps 1–3](ROADMAP.md#windows-voice-plan)
+remain open for live traffic. No UDP recovery, audio or stream verdict.
+Use the [existing components](ROADMAP.md#windows-reuse).
 
 [204, desktop alone](ROUTING_RESEARCH.md#x64-media-204).
 Same x64 kit. READY, attachment, three game icons, Scream and all

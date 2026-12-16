@@ -2,6 +2,7 @@
 //! service handle in a separate process, tied to the caller's pipe and lifetime.
 use super::{
     driver::{self, Driver},
+    paired::{created, process_image},
     stage::Stage,
 };
 use crate::wintun::pin_directories;
@@ -9,7 +10,7 @@ use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
 use std::os::windows::{
     fs::{MetadataExt, OpenOptionsExt},
-    io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle},
+    io::{AsRawHandle, FromRawHandle, OwnedHandle},
     process::CommandExt,
 };
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ use std::process::{Child, Command, Stdio};
 use std::ptr::null_mut;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::{
-    Foundation::{ERROR_BROKEN_PIPE, FILETIME, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Foundation::{ERROR_BROKEN_PIPE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
     },
@@ -28,8 +29,7 @@ use windows_sys::Win32::{
         },
         Pipes::PeekNamedPipe,
         Threading::{
-            GetCurrentProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
-            WaitForSingleObject, CREATE_NO_WINDOW, PROCESS_NAME_WIN32,
+            GetCurrentProcess, OpenProcess, WaitForSingleObject, CREATE_NO_WINDOW,
             PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
         },
     },
@@ -56,28 +56,6 @@ fn image(dir: &Path) -> io::Result<PathBuf> {
         return Err(io::Error::other("Unexpected media owner executable"));
     }
     Ok(path)
-}
-
-// Both image names come from live process handles, independent of argv[0].
-fn process_image(handle: RawHandle) -> io::Result<Vec<u16>> {
-    let mut name = vec![0; 32_768];
-    let mut len = name.len() as u32;
-    if unsafe {
-        QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, name.as_mut_ptr(), &mut len)
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    name.truncate(len as usize);
-    Ok(name)
-}
-
-fn created(handle: RawHandle) -> io::Result<u64> {
-    let [mut start, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
-    if unsafe { GetProcessTimes(handle, &mut start, &mut end, &mut kernel, &mut user) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok((u64::from(start.dwHighDateTime) << 32) | u64::from(start.dwLowDateTime))
 }
 
 // Derive the parent from the OS, never from arguments or input. Preserve
@@ -115,83 +93,6 @@ fn parent() -> io::Result<OwnedHandle> {
         return Err(io::Error::other("Unexpected media owner parent"));
     }
     Ok(process)
-}
-
-// Keep both original handles. A reused PID, another interactive desktop
-// or a later launch must not keep this foreground window running.
-pub(crate) struct Pair(OwnedHandle, OwnedHandle);
-
-fn observe_process(pid: u32) -> io::Result<OwnedHandle> {
-    // SAFETY: query and wait only. Own the returned handle on success.
-    let raw = unsafe {
-        OpenProcess(
-            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-            0,
-            pid,
-        )
-    };
-    if raw.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
-}
-
-pub(crate) fn discord_pair() -> io::Result<Option<Pair>> {
-    use std::os::windows::ffi::OsStringExt;
-    const PREVIEW: &str = "slipstream-windows-preview.exe";
-    let mut launchers = Vec::new();
-    let mut clients = Vec::new();
-    crate::owner::parents(|row| {
-        let n = row
-            .szExeFile
-            .iter()
-            .position(|&x| x == 0)
-            .unwrap_or(row.szExeFile.len());
-        let name = String::from_utf16_lossy(&row.szExeFile[..n]);
-        if name.eq_ignore_ascii_case(PREVIEW) {
-            launchers.push(row.th32ProcessID);
-        } else if name.eq_ignore_ascii_case("Discord.exe") {
-            clients.push((row.th32ProcessID, row.th32ParentProcessID));
-        }
-    })
-    .ok_or_else(|| io::Error::other("Cannot observe the Discord launcher"))?;
-    let mut matching = clients
-        .into_iter()
-        .filter(|(_, parent)| launchers.contains(parent));
-    let Some((client, launcher)) = matching.next() else {
-        return Ok(None);
-    };
-    if matching.next().is_some() {
-        return Err(io::Error::other("Ambiguous Discord launch"));
-    }
-    let pair = Pair(observe_process(launcher)?, observe_process(client)?);
-    let preview = pair.0.as_raw_handle();
-    let discord = pair.1.as_raw_handle();
-    let image = |h| process_image(h).map(|p| PathBuf::from(std::ffi::OsString::from_wide(&p)));
-    if created(preview)? < created(unsafe { GetCurrentProcess() })?
-        || created(preview)? > created(discord)?
-        || image(preview)? != std::env::current_exe()?.with_file_name(PREVIEW)
-        || !image(discord)?
-            .file_name()
-            .is_some_and(|s| s.eq_ignore_ascii_case("Discord.exe"))
-    {
-        return Err(io::Error::other(
-            "Use Open-Discord.cmd from this folder after the prompt.",
-        ));
-    }
-    Ok(Some(pair))
-}
-
-pub(crate) fn pair_alive(pair: &Pair) -> io::Result<bool> {
-    for handle in [&pair.0, &pair.1] {
-        // SAFETY: the pair keeps both synchronizable handles open.
-        match unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } {
-            WAIT_OBJECT_0 => return Ok(false),
-            WAIT_TIMEOUT => {}
-            _ => return Err(io::Error::last_os_error()),
-        }
-    }
-    Ok(true)
 }
 
 // There is only one reader per pipe. Never block waiting for a partial
