@@ -25,10 +25,13 @@ and separate outer-name guards. See [test 150](ROUTING_RESEARCH.md#x64-write-res
 [154](ROUTING_RESEARCH.md#x64-late-upload-154) showed a completed upload
 35.991 s after the last delivery. Its first quiet sample could never
 start the comparison below. In the same private x64 session, keep the
-original 30 s rule. After that, compare only when the last delivered
-reply was within five seconds of opening the outer gateway and the
-completed upload followed at least 30 seconds later. Both observations
-must precede 60 seconds from opening. Neither progress nor a retry
+original 30 s rule for connections with subsequent replies past the
+first five seconds. If the last delivered reply is still within those
+five seconds, allow both samples until 60 seconds from opening. Require
+a completed upload after that reply in both cases. The earlier minimum
+of 30 s between reply and upload left a gap when the two samples
+straddled 30 s ([163–164](ROUTING_RESEARCH.md#x64-gateway-164)).
+Use time from opening for both samples. Neither progress nor a retry
 moves that cutoff. Keep the existing two-pause budget, all TCP guards
 below and the same five-second confirmation interval. Ordinary relays,
 the 90 s session deadline and gateway addresses are unchanged.

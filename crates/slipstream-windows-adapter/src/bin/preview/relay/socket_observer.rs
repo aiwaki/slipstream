@@ -217,15 +217,15 @@ impl GatewayWatch<'_> {
         now: tokio::time::Instant,
     ) -> bool {
         let check = self.outer_opened.is_some_and(|start| {
-            // A client can send its next record well after the initial
-            // reply. Only compare late samples if the reply never advanced
-            // past startup. Neither the write nor a retry moves the cutoff.
+            // Use the same clock for both samples. An upload at 25 s
+            // can put the first check before 30 s and the second after.
+            // Only an initial reply can qualify beyond 30 s. Outstanding
+            // also requires a completed upload since that reply.
             let age = now.saturating_duration_since(start);
             age < super::IO_TIMEOUT
                 || (age < std::time::Duration::from_secs(60)
                     && p.last_reply >= start
-                    && p.last_reply - start <= super::DISCORD_PROGRESS_GAP
-                    && p.last.saturating_duration_since(p.last_reply) >= super::IO_TIMEOUT)
+                    && p.last_reply - start <= super::DISCORD_PROGRESS_GAP)
         });
         let next = check
             .then(|| Outstanding::from_snapshot(p, sample, now))
@@ -524,7 +524,22 @@ mod tests {
         assert!(!check(false, 900, 35991, true)); // passive non-outer
         assert!(!check(true, 900, 35991, false)); // no retransmission
         assert!(!check(true, 5001, 35991, true)); // later reply
-        assert!(!check(true, 4000, 29999, true)); // shorter quiet interval
+
+        // Session 163 sent more bytes 25.233 s after its initial reply.
+        // One quiet sample can precede 30 s while confirmation follows it.
+        assert!(check(true, 900, 25233, true));
+        assert!(!check(true, 900, 25233, false));
+        assert!(!check(false, 900, 25233, true));
+        assert!(!check(true, 5001, 25233, true));
+        assert!(check(true, 4000, 29999, true));
+        // An established connection with a later reply retains the
+        // original 30 s cutoff, even with a qualifying first sample.
+        assert!(check(true, 6000, 15985, true));
+        assert!(!check(true, 6000, 15986, true));
+        // A quiet sample just before, at and just after the old boundary.
+        for delay in [26085, 26086, 26087] {
+            assert!(check(true, 900, delay, true));
+        }
         assert!(check(true, 5000, 30000, true));
         assert!(!check(true, 900, 51086, true)); // second sample at 60 s
         assert!(!check(true, 900, 57000, true)); // first sample too late

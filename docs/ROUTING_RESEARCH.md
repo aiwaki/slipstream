@@ -768,6 +768,35 @@ absent after exit, settings matched and the temporary kit was removed.
 See `cold163.log`, `updater163c.log`, `gateway163.log`, `presence163.log`
 and `clean163.log`. This run does not qualify chat, audio or streaming.
 
+<a id="x64-gateway-164"></a>
+## Windows · Gateway confirmation across 30 seconds, December 16
+
+With a first reply at +0.900 s and a write 25.233 s later, checks at
++29.147 and +34.147 s could not confirm even a second matching sample.
+The old late check counted time since the reply, the early one from
+opening. The new check uses elapsed time from opening for both, retaining
+the short limit when replies progress beyond 5 s. The synthetic
+regression failed on the previous code on physical x64. 18 focused
+tests passed after the change, including the 30 and 60 s boundaries,
+no additional retransmission, non-outer sockets and loopback delivery.
+
+On the same PC without zapret or Geph, system SHA-256
+`f8aacffb3a1da5fb024c40a5bbf2cc4f97339c4d7473de4e8368c90e736d0dcd`
+observed one normal reconnect. CONNECTED 09:52:08, CLOSED 09:52:52.
+Two TCP samples agreed on 139 outstanding bytes with 139 further bytes
+retransmitted. The local relay ended the connection as a timeout.
+No new gateway connection before route teardown at 09:53:24. No READY
+or application media. This confirms the stall detection, not its cause
+or a recovery. There is no opportunity to change the mode of an
+already established TLS stream.
+
+Exit 1. In 163 and 164, Kernel-PnP logged device deletion 27 and 24 ms
+after profile disconnect respectively. In both, IP Helper still reported
+a down interface without routes or address at the 150 s deadline. It
+was gone after exit. Settings matched and the temporary files were
+removed. See `continuity/gateway164{red,green}test.log`, `cold164.log`,
+`gateway164.log`, `presence164.log`, `pnp164.log` and `clean164.log`.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 

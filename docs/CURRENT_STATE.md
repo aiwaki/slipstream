@@ -2,14 +2,24 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[164, gateway](ROUTING_RESEARCH.md#x64-gateway-164).
+Physical x64 Windows, no zapret or Geph. 18 focused tests passed.
+The client reconnected once. Two samples confirmed 139 outstanding
+bytes and a further 139 retransmitted. The relay ended the socket.
+No later attempt within 90 s. No READY. Exit 1. No routes or address
+left, down interface absent after exit but still reported at timeout.
+Next, address the first connection. Repeating the same background
+check cannot qualify an adaptive retry or prove visible media.
+
 [161–163, updater](ROUTING_RESEARCH.md#x64-updater-163).
 Private x64 trial only. The desktop started after four failed manifest
 checks with the previous kit. The new local relay delivered 6,422
 updater bytes. Three gateway connections, no READY or desktop media.
 Exit 1. No routes or address left, Wintun row still visible at the
 deadline, clear after exit. Settings matched. Temporary kit removed.
-Next, test the two-sample gateway check across 30 s. Verify chat media
-on first and repeat open, then calls and streams. No installer change.
+[CI for 09ad1105b](https://github.com/aiwaki/slipstream/actions/runs/49720739516)
+passed. Verify chat media on first and repeat open, then calls and
+streams. No installer change.
 
 [160, pre-route shutdown](ROUTING_RESEARCH.md#x64-pre-route-cancel-160).
 `Downloads\Slipstream-Discord` still contains 13 files from `9fe2926dd`
