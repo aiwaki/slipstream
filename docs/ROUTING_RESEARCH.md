@@ -158,6 +158,48 @@ The system SHA-256 is `8b5682b3f80c4eec0c1c6b119dee3258f01cd88bb8679e81aeaa5126f
 The private ZIP SHA-256 is `4a62c399c72377e67b072dbcecce848e3ce15ed41bb0220be77fa038d25c118d`.
 All 14 staged files matched. Preflight found no active trial interface.
 
+**Physical x64, fresh Explorer launch of 227 (`33320debc`).** Both
+running executables came from the verified 14-file kit. The system owner
+started at 21:38:41.732 and the client launcher at 21:38:42.177. The
+first manifest check returned up to date at 21:38:43. Gateway reached
+READY at 21:38:46. No winws. The voice trial uses no Geph. A separate
+Geph process had no established remote TCP connection at the sample.
+
+| PC time | Discord native events |
+|---|---|
+| 21:38:52–53, 21:39:04, 21:39:05–06 | Three consecutive socket successes, one echo each, three distinct endpoints. |
+| 21:39:08–14, 21:39:17–23 | Two timeouts on the fourth endpoint, three echoes each. |
+| 21:39:26 | A fifth endpoint, with no terminal event before switching again. |
+| 21:39:30–21:40:40 | Five completed timeouts on the sixth endpoint and one attempt still pending at the cutoff. |
+
+These are connection attempts including automatic retries. They cannot
+establish how many times the user joined or whether anyone heard audio.
+The system trial was still active and Gateway had no recorded close in
+this interval. First-join socket success is confirmed. Reliable repeated
+connections, audio and streams remain open.
+
+[Gate::note](../crates/slipstream-windows-adapter/src/bin/system/media_engine/voice_start.rs)
+counts candidate pairs **before** attribution. After three checks the
+relay forwards new mappings without startup preparation. The gate
+persists across endpoint changes until this trial exits. The first
+failure also coincided with a new endpoint. The native log cannot
+identify the gate decisions. Correlate the three decisions and the
+first subsequent skipped pair before attributing the timeout to the cap.
+Local evidence includes `owner227.log`, `evidence227.log`,
+`events227initial.txt`, `epochs227initial.txt` (anonymous endpoint
+ordinals) and `summary227initial.json`. The latter three refer to the
+fixed window 21:38:41–21:40:40.
+
+The full measurement through 21:43:40 (last complete second before
+the deadline) recorded 23 connection attempts, 3 socket successes and
+18 timeouts. One attempt had no terminal event before switching
+endpoints, and the final one started at the cutoff. The gateway CLOSED
+event and the end of the system owner were both observed at 21:43:42,
+well after the first voice timeout. Settings matched. A fresh idle check
+found no trial interface or address. Discord and the client proxy were
+still open. See `summary227trial.json`, `events227trial.txt`,
+`epochs227trial.txt`, `live227.log`, `end227.log` and `idle227.log`.
+
 <a id="x64-voice-226"></a>
 ## Windows · Starting the updater and the call separately, December 16
 

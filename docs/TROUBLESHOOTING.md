@@ -65,6 +65,12 @@ a candidate pair. `expired singles` counts unpaired requests separately.
 | `QueueChanged` | A mapping no longer contained just the first request or its receive queue was not clear. |
 | `SendFailed` | A preparation send failed. The client request still proceeds. |
 
+In [227](ROUTING_RESEARCH.md#x64-voice-227), `checked 3` means this
+launch has used all three checks, even if some were rejected. A new
+channel or server does not reset them. The system relay can still be
+active while additional connections use ordinary UDP. Three native
+`SOCKET_SUCCEEDED` events alone do not prove three preparations.
+
 Compare counters from the **same attempt**. `Discord UDP setup` covers
 short observation windows on the physical interface in the private
 media preview. `Discord IP discovery` counts datagrams handled by the

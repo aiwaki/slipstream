@@ -3,11 +3,14 @@
 ## Windows — System Preview 0.1.8 candidate, December 16
 
 [227, private Windows x64 voice trial](ROUTING_RESEARCH.md#x64-voice-227).
-Fixed two reproduced first-pair failures. 25 local tests, 27 physical
-x64 tests, 11 packaging checks and x64 Clippy passed. Staged
-`Downloads\Slipstream-Voice-227` on the PC, 14/14 hashes and preflight
-passed. Next check the first join from a fresh launch, two-way speech,
-resume after silence and stream. No installer or public release.
+Physical PC, verified kit from `33320debc`. First update check and
+Gateway READY passed. Three consecutive native voice socket successes.
+18 timeouts after the third success, two attempts without a terminal
+event by the cutoff. Gateway closed when the owner exited after 300 s.
+Settings and independent idle check passed. The three-check limit is
+per launch. Verify which pairs used the budget
+before inferring causality. Two-way speech, resume after silence and
+streams remain unconfirmed. No installer or public release.
 
 [226](ROUTING_RESEARCH.md#x64-voice-226) passed the first update check
 and reached READY in four seconds. First join timed out, retry worked
