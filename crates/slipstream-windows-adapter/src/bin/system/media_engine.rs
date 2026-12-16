@@ -155,6 +155,43 @@ impl DesktopVerdict {
     pub(super) fn check(self) -> io::Result<String> {
         self.0
     }
+
+    // Only the original owner can compare the routes to the saved baseline.
+    // A later process can inspect a link but cannot reconstruct these results.
+    pub(super) fn session_summary(
+        verdict: Option<&Self>,
+        cleanup: Option<&io::Result<()>>,
+        routes: &io::Result<()>,
+        mut out: impl io::Write,
+    ) -> io::Result<()> {
+        let relay = match verdict {
+            Some(Self(Ok(_))) => "passed",
+            Some(Self(Err(_))) => "failed",
+            None => "incomplete",
+        };
+        let link = match cleanup {
+            Some(Ok(())) => "verified",
+            Some(Err(_)) => "unconfirmed",
+            None => "not checked",
+        };
+        let baseline = if routes.is_ok() {
+            "verified"
+        } else {
+            "unconfirmed"
+        };
+        writeln!(
+            out,
+            "Discord relay checks {relay}. Wintun cleanup {link}. Original IPv4 routes {baseline}."
+        )?;
+        // A successful delivery report normally goes to stdout only after
+        // all checks pass. Preserve it as a diagnostic on cleanup failure.
+        if !matches!(cleanup, Some(Ok(()))) || routes.is_err() {
+            if let Some(Self(Ok(report))) = verdict {
+                writeln!(out, "{report}")?;
+            }
+        }
+        Ok(())
+    }
 }
 
 // Publish the original verified public destinations only. In particular
@@ -1307,6 +1344,44 @@ mod tests {
         .await
         .unwrap());
         assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn desktop_session_outcomes_preserve_independent_results() {
+        let pass = DesktopVerdict(Ok("transfer details".into()));
+        let fail = DesktopVerdict(Err(io::Error::other("transfer error")));
+        let ok = Ok(());
+        let timeout = Err(io::Error::from(io::ErrorKind::TimedOut));
+        let summarize = |verdict, cleanup, routes| {
+            let mut out = Vec::new();
+            DesktopVerdict::session_summary(verdict, cleanup, routes, &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(
+            summarize(Some(&pass), Some(&timeout), &ok),
+            "Discord relay checks passed. Wintun cleanup unconfirmed. Original IPv4 routes verified.
+transfer details
+"
+        );
+        assert_eq!(
+            summarize(Some(&pass), Some(&ok), &timeout),
+            "Discord relay checks passed. Wintun cleanup verified. Original IPv4 routes unconfirmed.
+transfer details
+"
+        );
+        assert_eq!(
+            summarize(Some(&fail), Some(&timeout), &ok),
+            "Discord relay checks failed. Wintun cleanup unconfirmed. Original IPv4 routes verified.
+"
+        );
+        assert_eq!(
+            summarize(None, None, &ok),
+            "Discord relay checks incomplete. Wintun cleanup not checked. Original IPv4 routes verified.
+"
+        );
+        assert!(!summarize(Some(&pass), Some(&ok), &ok).contains("transfer details"));
+        assert_eq!(fail.check().unwrap_err().to_string(), "transfer error");
+        assert_eq!(pass.check().unwrap(), "transfer details");
     }
 
     #[test]

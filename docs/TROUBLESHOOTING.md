@@ -324,6 +324,13 @@ original exit code and the fresh `--check-discord-idle` result.
 original route and address results separately. If the snapshot fails,
 keep the output and do not start a second copy.
 
+Read the owner’s `Discord relay checks` summary before the snapshot.
+`Wintun cleanup unconfirmed` with `Original IPv4 routes verified` means the
+original route and uplink checks passed, while interface cleanup could
+not be confirmed. A later clean snapshot does not erase the timeout.
+[Windows recorded successful device removal](ROUTING_RESEARCH.md#x64-desktop-180)
+even in trials where the down interface outlived the observation window.
+
 For a simultaneous Edge and Windows
 curl check use `-BothSites -WindowsCurl -DiscordApplication -DiscordSession -SessionEdge -DiscordDesktop`
 with ordinary Windows resolution. To isolate the client, replace

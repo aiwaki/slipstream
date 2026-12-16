@@ -1416,6 +1416,21 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         Err(error) => (Err(error), None),
     };
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let driver_cleanup = lease.map_or(Ok(()), |owner| owner.close());
+    let restored = base.unchanged(None);
+    CLOSED.store(true, Relaxed);
+    runtime.shutdown_timeout(Duration::from_secs(2));
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    if opts.mode.discord_session() {
+        // Diagnostic output cannot replace a transfer or cleanup error.
+        let _ = crate::media_engine::DesktopVerdict::session_summary(
+            desktop_verdict.as_ref(),
+            cleanup.as_ref(),
+            &restored,
+            io::stderr(),
+        );
+    }
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let (result, desktop_report) = match result.and_then(|()| {
         desktop_verdict
             .map(crate::media_engine::DesktopVerdict::check)
@@ -1425,14 +1440,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         Err(error) => (Err(error), None),
     };
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    let result = with_cleanup(
-        result,
-        lease.map_or(Ok(()), |owner| owner.close()),
-        "Media driver cleanup",
-    );
-    let restored = base.unchanged(None);
-    CLOSED.store(true, Relaxed);
-    runtime.shutdown_timeout(Duration::from_secs(2));
+    let result = with_cleanup(result, driver_cleanup, "Media driver cleanup");
     if matches!(cleanup, Some(Ok(()))) && restored.is_ok() {
         let _ = writeln!(
             io::stdout(),

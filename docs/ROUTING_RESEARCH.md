@@ -949,6 +949,33 @@ check without activating the adapter. No conflicts detected. The
 settings digest was unchanged. No new desktop trial or installer change.
 See `continuity/{archive179,delivery179}.log`.
 
+<a id="x64-desktop-180"></a>
+**180, PnP removal and route verification.** Read the physical PC's
+Kernel-PnP and SetupAPI history between 08:23 and 11:46 on December 16.
+Match event 410 to the subsequent 420 by case-insensitive device instance
+ID. The 420 just before each 410 belonged to a different instance.
+All 13 matching device removal sections ended in SUCCESS in 17–36 ms.
+The disabled interface can still outlive that operation.
+
+| Run | SetupAPI removal duration | IP Helper result |
+|---|---:|---|
+| 154 | 27 ms | Removal verified after 24,542 ms |
+| 156 | 23 ms | Down interface at 150 s |
+| 157 | 24 ms | Removed, failed before traffic activation |
+| 176 | 25 ms | Down interface at 150 s |
+
+The delay in 156 and 176 did not occur inside SetupAPI device removal.
+The table entries offer no evidence for a second deletion request.
+The cause of the residual interface lifetime is still unknown.
+
+Previously a cleanup error suppressed a successful relay report and
+a successful baseline check. The private session now reports relay,
+Wintun and IPv4 baseline results separately on stderr. Only the original
+process can check that baseline. Keep the same final success condition
+and the existing stdout protocol. Three tests passed on physical x64
+without running a tunnel. Receipts in
+`continuity/{pnp180-removal,strict180,system180test}.log`.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 

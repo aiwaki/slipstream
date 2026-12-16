@@ -2,6 +2,11 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[180](ROUTING_RESEARCH.md#x64-desktop-180). SetupAPI recorded 13
+successful device removals in 17–36 ms, including two cases with a
+down interface at 150 s. Private session now reports relay, Wintun and
+route results independently. Three tests passed on the physical PC.
+
 [179, private kit](ROUTING_RESEARCH.md#x64-desktop-178).
 Physical x64 `Downloads\Slipstream-Discord\Discord-90s.cmd` uses
 `f09f9a2a3`. [CI](https://github.com/aiwaki/slipstream/actions/runs/49739458283)
