@@ -3,9 +3,13 @@
 ## Windows — System Preview 0.1.8 candidate, December 16
 
 [160, pre-route shutdown](ROUTING_RESEARCH.md#x64-pre-route-cancel-160).
+Use `Downloads\Slipstream-Discord\Discord-90s.cmd` on the physical PC.
+All 13 files matched `9fe2926dd`'s private kit. [CI](https://github.com/aiwaki/slipstream/actions/runs/49715573554)
+passed 119 browser, 29 session and 205 system tests plus driver cleanup.
 Fixed cancellation during final DNS and rechecked the full route table
 after DNS. Eight focused tests passed on the physical x64 PC and Mac.
 No changes to active gateway delivery, session length or the 159 ZIP.
+Windows still locked. The new launcher has not run against a live chat.
 
 [159, private Discord launcher](ROUTING_RESEARCH.md#x64-desktop-159).
 [CI for 1d38a2fc4](https://github.com/aiwaki/slipstream/actions/runs/49713163347)

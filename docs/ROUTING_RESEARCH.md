@@ -726,6 +726,14 @@ on a matching response. No live route changes for these tests.
 See `continuity/stop160-red.log`, `idle160.log`, `system160test.log`
 and `clippy160.log`. The previous ZIP has not been replaced.
 
+`9fe2926dd` private kit SHA-256
+`1b103530c165a8f04d0ac8e37c359fbfa13468fe09b3001526f59c24246e8c82`,
+system `51aa1ee8ccd3d38ec4f3e642101415bac09010d1194f4d6b971e8fa06de49671`.
+All 13 extracted files matched before and after moving into
+`Downloads\Slipstream-Discord` on the PC. Temporary ZIP and staging
+removed. See `archive160.log`, `desktop160.log` and `ci160-status.json`.
+No client launch or installation as part of delivery.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 
