@@ -2,6 +2,17 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[197–198, installed Discord](ROUTING_RESEARCH.md#x64-media-198).
+Both 90 s runs reached READY. Smug Shiba failed by the time the
+first window closed and loaded all 12 on the next launch during
+routing. Both failed strict traffic checks. Both removed Wintun and
+restored routes. [487446b6 CI](https://github.com/aiwaki/slipstream/actions/runs/49765682856) passed.
+
+199 adds a [paired foreground session](DECISIONS.md#windows-discord-foreground)
+in a separate private x64 kit. 36 targeted tests passed on the PC,
+10 packaging tests locally. Next check a new pack after 90 s, then
+exit from the tray and verify shutdown. No installer change.
+
 [195–196, native UDP loopback](ROUTING_RESEARCH.md#x64-media-voice-196).
 Two 75 s runs on the PC. Voice packets in both directions resumed after
 60 s of silence. Continuous video traffic, no drops, same ports.

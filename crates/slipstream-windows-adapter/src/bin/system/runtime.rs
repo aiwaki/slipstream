@@ -688,6 +688,10 @@ async fn pump_packets(
         .desktop
         .as_ref()
         .map(|desktop| crate::media_engine::DesktopReady::new(check, desktop.ready_ip));
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    use crate::media_engine::foreground::{discord_pair, pair_alive, Client};
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let mut paired: Option<Client<_>> = None;
     let mut print = check;
     let (mut packets, mut flow_drops) = (0u64, 0u64);
     let (mut ring_waits, mut ring_drops) = (0u64, 0u64);
@@ -698,6 +702,22 @@ async fn pump_packets(
             #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
             if let Some(link) = gateway.desktop.as_ref().and_then(|d| d.link.as_ref()) {
                 link.check()?;
+                if let Some(client) = &mut paired {
+                    let waiting = matches!(client, Client::Waiting(_));
+                    if !client.running(now, discord_pair, pair_alive)? {
+                        let _ = writeln!(
+                            io::stdout(),
+                            "Discord or its launcher exited. Stopping system mode."
+                        );
+                        break;
+                    }
+                    if waiting && matches!(client, Client::Attached(_)) {
+                        let _ = writeln!(
+                            io::stdout(),
+                            "Discord attached. Quit Discord from the tray to stop system mode."
+                        );
+                    }
+                }
             }
             check = now + Duration::from_secs(1);
         }
@@ -718,6 +738,9 @@ async fn pump_packets(
                 if let Some(stop) = stop {
                     let seconds = stop.saturating_duration_since(Instant::now()).as_secs();
                     let _ = writeln!(io::stdout(), "Open Discord now. Check images and stickers, then reopen the channel. {seconds} s left.");
+                } else {
+                    writeln!(io::stdout(), "Open Discord now. Waiting for Discord via Open-Discord.cmd for 90 s. Keep both windows open.")?;
+                    paired = Some(Client::waiting(Instant::now()));
                 }
             }
         }
@@ -1048,6 +1071,14 @@ async fn timeout_media(gateway: &Gateway, image: &crate::media_save::Image) -> i
 
 pub(super) fn run(opts: Options) -> io::Result<()> {
     let native = crate::wintun::check_architecture(&opts.mode)?;
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    if opts.mode.origin_trial() == crate::OriginTrial::Foreground
+        && !crate::owner::discord_stopped()?
+    {
+        return Err(io::Error::other(
+            "Quit Discord from the tray before starting system mode.",
+        ));
+    }
     // A fresh process can observe a different link table after owner exit.
     // This is a new snapshot only, never a substitute for the owner's
     // original route, address and LUID-based removal checks.
@@ -1406,7 +1437,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
             #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
             let observe_down = false;
             if observe_down {
-                let _ = writeln!(io::stdout(), "Session stopped. Waiting for Windows to remove the test adapter. Keep this window open.");
+                let _ = writeln!(io::stdout(), "Session stopped. Waiting for Windows to remove the test adapter. Keep this window open. If Discord is still running, quit it from the tray. Its local proxy alone cannot keep system routing active.");
             }
             let cleanup = tun.close_with_observation(|| observe_down && !CANCEL.load(Relaxed));
             (result, Some(cleanup))

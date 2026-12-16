@@ -5,6 +5,7 @@ use super::{Decision, Endpoint, Selection, Strategies, SELECTION_LIFETIME};
 use std::io;
 use std::time::{Duration, Instant};
 
+pub(super) const SESSION_WINDOW: Duration = Duration::from_secs(90);
 const REFRESH_AFTER: Duration = Duration::from_secs(26);
 
 // Driver calls can surface the same OS error as a TCP socket. Only the
@@ -193,16 +194,23 @@ pub(super) struct Book {
     // At most sixteen entries. Refreshing can only replace an existing slot.
     strategies: Strategies,
     index: u32,
-    deadline: Instant,
+    // Only the explicit paired foreground mode has no overall end time.
+    deadline: Option<Instant>,
 }
 
 impl Book {
-    pub(super) fn new(strategies: Strategies, index: u32, deadline: Instant) -> Self {
+    pub(super) fn new(strategies: Strategies, index: u32, deadline: Option<Instant>) -> Self {
         Self {
             strategies,
             index,
             deadline,
         }
+    }
+
+    // A grant's deadline is stable across reads and concurrent handoffs.
+    // Idle time cannot create a fresh grant. Only a new proof can do so.
+    fn grant_deadline(&self, completed: Instant) -> Instant {
+        self.deadline.unwrap_or_else(|| completed + SESSION_WINDOW)
     }
 
     fn ticket(&self, endpoint: Endpoint) -> io::Result<Ticket> {
@@ -215,7 +223,7 @@ impl Book {
                 decision: p.decision,
                 completed_at: p.completed_at,
                 index: self.index,
-                deadline: self.deadline,
+                deadline: self.grant_deadline(p.completed_at),
             })
             .ok_or_else(|| io::Error::other("Unverified Discord peer"))
     }
@@ -228,6 +236,9 @@ impl Book {
 
     pub(super) fn current(&self, endpoint: Endpoint, now: Instant) -> io::Result<Option<Ticket>> {
         let ticket = self.ticket(endpoint)?;
+        if self.deadline.is_none() && now >= ticket.deadline && ticket.index != 0 {
+            return Ok(None);
+        }
         Ok((ticket.age(now)? < REFRESH_AFTER).then_some(ticket))
     }
 
@@ -242,6 +253,7 @@ impl Book {
         let ticket = Ticket {
             decision: selected.map_or(Decision::Relay, Decision::Engine),
             completed_at,
+            deadline: self.grant_deadline(completed_at),
             ..previous
         };
         // Neither waiting in the queue nor finishing cleanup renews a proof.
@@ -280,7 +292,35 @@ mod tests {
         let mut choices = Strategies::default();
         choices.record_at(CDN, None, Duration::ZERO, start);
         choices.record_at(MIRROR, Some(Trial::Flight), Duration::ZERO, start);
-        Book::new(choices, INDEX, start + Duration::from_secs(90))
+        Book::new(choices, INDEX, Some(start + SESSION_WINDOW))
+    }
+
+    #[test]
+    fn foreground_refreshes_after_idle_without_extending_a_single_grant() {
+        let start = Instant::now();
+        let mut book = Book::new(book(start).strategies, INDEX, None);
+        let first = book.current(MIRROR, start).unwrap().unwrap();
+        let edge = start + SESSION_WINDOW;
+        assert!(book
+            .current(MIRROR, start + REFRESH_AFTER)
+            .unwrap()
+            .is_none());
+        assert!(first.check_handoff(MIRROR, INDEX, edge).is_err());
+        assert!(book
+            .current(MIRROR, edge + SESSION_WINDOW)
+            .unwrap()
+            .is_none());
+        let later = edge + SESSION_WINDOW * 3;
+        let fresh = book
+            .record(MIRROR, (Some(Trial::Flight), TICK, later), later)
+            .unwrap();
+        assert_eq!(fresh.deadline, later + SESSION_WINDOW);
+        assert!(book.validate(first, later).is_err());
+        assert_eq!(book.current(MIRROR, later + TICK).unwrap(), Some(fresh));
+        book.validate(fresh, later + TICK).unwrap();
+        assert!(book.current(CDN, later).unwrap().is_none());
+        assert!(book.validate(fresh, later + SELECTION_LIFETIME).is_err());
+        assert!(fresh.check_handoff(MIRROR, INDEX, fresh.deadline).is_err());
     }
 
     #[tokio::test]
@@ -468,7 +508,7 @@ mod tests {
             );
         }
         choices.record_at(MIRROR, None, Duration::ZERO, start);
-        let mut book = Book::new(choices, INDEX, start + Duration::from_secs(90));
+        let mut book = Book::new(choices, INDEX, Some(start + SESSION_WINDOW));
         let at = start + Duration::from_secs(41);
         assert!(book.current(CDN, at).unwrap().is_none());
         assert_eq!(book.plan(Site::Cdn).head_start, Duration::from_millis(205));

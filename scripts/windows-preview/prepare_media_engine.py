@@ -40,7 +40,8 @@ exit /b %result%
 """.replace("\n", "\r\n").encode("ascii")
 
 
-def discord_desktop_session_launcher(client: bytes, *, discord_client: bool = False) -> bytes:
+def discord_desktop_session_launcher(client: bytes, *, discord_client: bool = False,
+                                     foreground: bool = False) -> bytes:
     # Require the new mode's retained diagnostic as well as the shared
     # session prompts. The CLI literal itself can be optimized away.
     if not all(tag in client for tag in (b"Open Discord now.", b"Discord session fresh proofs",
@@ -48,16 +49,28 @@ def discord_desktop_session_launcher(client: bytes, *, discord_client: bool = Fa
                                           b"Discord origin handoff bytes login ",
                                           b"Snapshot: no preview link,")):
         raise ValueError("Expected the private Discord desktop session build")
-    prompt = ("echo At the prompt, open Open-Discord.cmd as a regular user in Explorer.\n"
+    if foreground:
+        if not discord_client or b"Waiting for Discord" not in client:
+            raise ValueError("Expected the private foreground desktop build and Discord client")
+        mode = "--start-discord-desktop"
+        notice = ("echo Start Discord within 90 seconds of the prompt. Routing stays on while Discord runs.\n"
+                  "echo Quit Discord from the tray to finish, or press Ctrl+C here to stop routing.")
+    else:
+        mode = "--trial-discord-desktop"
+        notice = ("echo This temporary check ends after 90 seconds even if Discord stays open.\n"
+                  "echo New stickers and images may then stop loading.")
+    prompt = ("echo At the prompt, run Open-Discord.cmd as a regular user in Explorer.\n"
+              "echo Closing the Discord window may leave it running. Quit Discord from the tray when done.\n"
               if discord_client else "")
     finish = ("echo Quit Discord from the tray to stop the media relay. Then start Discord normally.\n"
               if discord_client else "")
     return f"""@echo off
 setlocal EnableExtensions DisableDelayedExpansion
 set "errorlevel="
-echo Slipstream - temporary Discord desktop check, 90 seconds. Run as administrator.
+echo Slipstream - Discord desktop. Run as administrator.
 echo Keep Discord closed until the start prompt. Wait for cleanup before closing this window.
-{prompt}"%~dp0{CLIENT}" --trial-discord-desktop
+{notice}
+{prompt}"%~dp0{CLIENT}" {mode}
 set "result=%errorlevel%"
 echo.
 echo System check exit code: %result%
@@ -70,6 +83,27 @@ if not "%errorlevel%"=="0" echo Could not confirm idle state. Do not start a sec
 pause
 exit /b %result%
 """.replace("\n", "\r\n").encode("ascii")
+
+
+DISCORD_GUIDE = """Slipstream для Discord · Windows x64
+
+1. Выйди из Discord через значок в трее рядом с часами.
+2. Запусти Discord-Desktop.cmd от имени администратора. Дождись строки «Open Discord now.».
+3. В течение 90 секунд открой Open-Discord.cmd обычным двойным щелчком в Проводнике.
+   Для этого файла права администратора не нужны. Оставь оба окна открытыми.
+
+Если Discord не запустится за 90 секунд, системный режим остановится.
+После запуска он работает, пока открыт Discord, в том числе в трее.
+
+Чтобы закончить, выйди из Discord через трей и дождись завершения очистки.
+Если нужно остановить системный режим раньше, нажми Ctrl+C в окне Discord-Desktop.cmd.
+Тогда тоже выйди из Discord через трей, чтобы остановить обработку медиа.
+После очистки можно снова открыть Discord обычным ярлыком. Установка не требуется.
+
+Discord-90s.cmd нужен только для короткой проверки. Она закончится через
+90 секунд, даже если Discord открыт. После этого новые картинки и стикеры
+могут перестать загружаться. Не запускай оба режима одновременно.
+""".replace("\n", "\r\n").encode("utf-8-sig")
 
 
 def discord_client_launcher(preview: bytes) -> bytes:
@@ -123,9 +157,11 @@ def gallery_client(path: Path, expected: str) -> bytes:
 def prepare(exe: Path, wintun: Path, windivert: Path, out: Path,
             preview_exe: Path | None = None, preview_sha256: str | None = None,
             *, discord_launcher: bool = False, discord_desktop_launcher: bool = False,
-            discord_client: bool = False) -> None:
+            discord_client: bool = False, discord_foreground: bool = False) -> None:
     if discord_launcher and discord_desktop_launcher:
         raise ValueError("Choose only one Discord launcher")
+    if discord_foreground and not discord_client:
+        raise ValueError("--discord-foreground requires --discord-client")
     if discord_client and (not discord_desktop_launcher or preview_exe is None or preview_sha256 is None):
         raise ValueError("--discord-client requires --discord-desktop-launcher, --preview-exe and --preview-sha256")
     cpu, machine = ARCHES["x64"]
@@ -148,6 +184,10 @@ def prepare(exe: Path, wintun: Path, windivert: Path, out: Path,
         files[CLIENTS[0]] = gallery_client(preview_exe, preview_sha256)
         if discord_client:
             files["Open-Discord.cmd"] = discord_client_launcher(files[CLIENTS[0]])
+            if discord_foreground:
+                files["Discord-Desktop.cmd"] = discord_desktop_session_launcher(
+                    client, discord_client=True, foreground=True)
+                files["Discord-RU.txt"] = DISCORD_GUIDE
     files.update(wintun_files(wintun, cpu, machine))
     with ExitStack() as cleanup:
         out.mkdir(mode=0o700)
@@ -177,13 +217,17 @@ def main() -> None:
     launchers.add_argument("--discord-desktop-launcher", action="store_true",
                           help="Include the new temporary 90-second Discord desktop check in a private x64 directory")
     parser.add_argument("--discord-client", action="store_true",
-                        help="Include Open-Discord.cmd to run as a regular user once Discord-90s.cmd is ready. "
+                        help="Include Open-Discord.cmd to run as a regular user once the system mode is ready. "
                              "Requires --discord-desktop-launcher, --preview-exe and --preview-sha256.")
+    parser.add_argument("--discord-foreground", action="store_true",
+                        help="Include Discord-Desktop.cmd to keep system routing active until Discord exits. "
+                             "Requires --discord-client.")
     args = parser.parse_args()
     try:
         prepare(args.exe, args.wintun, args.windivert, args.out, args.preview_exe, args.preview_sha256,
                 discord_launcher=args.discord_launcher,
-                discord_desktop_launcher=args.discord_desktop_launcher, discord_client=args.discord_client)
+                discord_desktop_launcher=args.discord_desktop_launcher, discord_client=args.discord_client,
+                discord_foreground=args.discord_foreground)
     except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
         parser.exit(1, f"Preparation failed: {exc}\n")
 

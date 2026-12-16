@@ -162,6 +162,7 @@ pub(crate) enum OriginTrial {
     Ordinary,
     Gateway,
     Desktop,
+    Foreground,
 }
 
 #[cfg(all(
@@ -287,6 +288,11 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
             any(test, all(windows, target_arch = "x86_64"))
         ))]
         Some(Some("--trial-discord-desktop")) => Mode::TrialDiscordSession(OriginTrial::Desktop),
+        #[cfg(all(
+            feature = "media-engine",
+            any(test, all(windows, target_arch = "x86_64"))
+        ))]
+        Some(Some("--start-discord-desktop")) => Mode::TrialDiscordSession(OriginTrial::Foreground),
         Some(Some("--trial-discord-media")) => Mode::TrialDiscordMedia,
         Some(Some("--compare-discord-media")) => {
             match args.next().as_deref().map(std::ffi::OsStr::to_str) {
@@ -447,6 +453,7 @@ fn no_implicit_activation_or_unbounded_trial() {
         "--trial-discord-session",
         "--trial-discord-gateway",
         "--trial-discord-desktop",
+        "--start-discord-desktop",
         "--check-discord-idle",
         "--media-engine-owner",
         "--media-engine-lifecycle",
@@ -481,6 +488,14 @@ fn no_implicit_activation_or_unbounded_trial() {
         assert_eq!(gateway.mode.origin_trial(), OriginTrial::Gateway);
         let desktop = parse("--trial-discord-desktop").unwrap();
         assert_eq!(desktop.mode.origin_trial(), OriginTrial::Desktop);
+        let foreground = parse("--start-discord-desktop").unwrap();
+        assert_eq!(foreground.mode.origin_trial(), OriginTrial::Foreground);
+        assert!(foreground.geph.is_none() && foreground.mode.discord_session());
+        assert_eq!(
+            foreground.mode.desktop_sites(),
+            desktop.mode.desktop_sites()
+        );
+        assert!(parse("--start-discord-desktop --trial-discord-desktop").is_err());
         assert!(desktop.geph.is_none() && desktop.mode.discord_session());
         assert_eq!(desktop.mode.desktop_sites(), session.mode.desktop_sites());
         assert_eq!(Mode::Start.origin_trial(), OriginTrial::Ordinary);

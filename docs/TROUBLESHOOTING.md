@@ -4,10 +4,16 @@ This page keeps operational checks short and current.
 
 ### Windows opens Discord but fails to load stickers
 
-If the private x64 kit has both `Discord-90s.cmd` and `Open-Discord.cmd`,
-quit Discord from the tray first. Start the former as administrator.
-At `Open Discord now` double-click the latter in Explorer without
-elevation. After the test quit Discord from the tray and wait for cleanup.
+In the private x64 kit, quit Discord from the tray. Start
+`Discord-Desktop.cmd` as administrator. At `Open Discord now`,
+double-click `Open-Discord.cmd` from the same directory as a regular
+user within 90 seconds. Wait for `Discord attached`. Keep both windows
+open. Quit Discord from the tray and wait for cleanup when finished.
+
+`Discord-90s.cmd` is a separate diagnostic. It stops system routing
+after 90 seconds, even if Discord is still running. In an older kit
+with only this check, new stickers may fail after the timer expires.
+The local proxy stays open until Discord exits. Do not run both modes.
 See [how to distinguish the two checks](#verify-both-discord-media-hosts-in-a-single-windows-trial).
 
 From the extracted System Preview directory, run

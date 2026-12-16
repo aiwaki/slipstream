@@ -147,7 +147,8 @@ class PrepareTests(unittest.TestCase):
                 engine.main()
                 prepare.assert_called_once_with(
                     self.exe, self.wt, self.wd, self.out, None, None,
-                    discord_launcher=expected[0], discord_desktop_launcher=expected[1], discord_client=False)
+                    discord_launcher=expected[0], discord_desktop_launcher=expected[1],
+                    discord_client=False, discord_foreground=False)
         with patch.object(sys, "argv", argv + ["--discord-launcher", "--discord-desktop-launcher"]), \
                 patch.object(engine, "prepare") as prepare, redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit) as raised:
@@ -195,10 +196,62 @@ class PrepareTests(unittest.TestCase):
         self.assertIn("Quit Discord from the tray", command)
         self.assertIn("Quit Discord from the tray", owner)
         self.assertIn("Open-Discord.cmd as a regular user", owner)
+        before_start = owner.split("--trial-discord-desktop", 1)[0]
+        self.assertIn("ends after 90 seconds even if Discord stays open", before_start)
+        self.assertIn("Quit Discord from the tray", before_start)
         self.assertNotIn("--discord-client", owner)
         self.assertNotIn("Open-Discord.cmd", engine.discord_desktop_session_launcher(
             self.exe.read_bytes()).decode("ascii"))
         self.assertEqual(len([p for p in self.out.rglob("*") if p.is_file()]), 10)
+
+    def test_foreground_launcher_requires_opt_in_and_matching_clients(self):
+        with self.assertRaisesRegex(ValueError, "requires --discord-client"):
+            engine.prepare(self.exe, self.wt, self.wd, self.out, discord_desktop_launcher=True,
+                           discord_foreground=True)
+        self.assertFalse(self.out.exists())
+        path = self.exe.parent / "preview.exe"
+        gui = (pe().ljust(64 + 24 + 68, b"\0") + struct.pack("<H", 2)
+               + b"--check-discord-gallery paired_gallery= --discord-client "
+               + b"Open the Discord launcher as a regular user. "
+               + b"Quit Discord from the tray before starting the media check.")
+        path.write_bytes(gui)
+        argv = ["prepare_media_engine.py", "--exe", str(self.exe), "--wintun", str(self.wt),
+                "--windivert", str(self.wd), "--out", str(self.out), "--discord-desktop-launcher",
+                "--preview-exe", str(path), "--preview-sha256", digest(gui), "--discord-client",
+                "--discord-foreground"]
+        candidate = self.exe.read_bytes() + b" ".join(self.desktop_tags)
+        self.exe.write_bytes(candidate + b" --start-discord-desktop")
+        with patch.object(sys, "argv", argv), redirect_stderr(io.StringIO()) as errors:
+            with self.assertRaises(SystemExit) as raised:
+                engine.main()
+            self.assertEqual(raised.exception.code, 1)
+            self.assertIn("foreground desktop build", errors.getvalue())
+        self.assertFalse(self.out.exists())
+        self.exe.write_bytes(candidate + b" Waiting for Discord")
+        with patch.object(sys, "argv", argv):
+            engine.main()
+        script = (self.out / "Discord-Desktop.cmd").read_bytes()
+        self.assertNotIn(b"\n", script.replace(b"\r\n", b""))
+        lines = script.decode("ascii").splitlines()
+        start = '"%~dp0slipstream-windows-system.exe" --start-discord-desktop'
+        snapshot = '"%~dp0slipstream-windows-system.exe" --check-discord-idle'
+        self.assertEqual([line for line in lines if "--" in line], [start, snapshot])
+        self.assertEqual(lines[lines.index(start) + 1], 'set "result=%errorlevel%"')
+        self.assertEqual(lines[-1], "exit /b %result%")
+        self.assertNotIn(b"%*", script)
+        notice = " ".join(lines[:lines.index(start)])
+        for text in ("within 90 seconds", "Open-Discord.cmd as a regular user", "Ctrl+C",
+                     "Quit Discord from the tray", "Wait for cleanup"):
+            self.assertIn(text, notice)
+        self.assertNotIn("Open Discord now", notice)
+        trial = (self.out / "Discord-90s.cmd").read_bytes()
+        self.assertIn(b"--trial-discord-desktop", trial)
+        self.assertNotIn(b"--start-discord-desktop", trial)
+        self.assertEqual((self.out / "Open-Discord.cmd").read_bytes(), engine.discord_client_launcher(gui))
+        guide = (self.out / "Discord-RU.txt").read_text(encoding="utf-8-sig")
+        for text in ("Discord-Desktop.cmd", "Open Discord now.", "Open-Discord.cmd", "90 секунд",
+                     "через трей", "Ctrl+C", "Discord-90s.cmd"):
+            self.assertIn(text, guide)
 
     def test_rejects_wrong_clients_without_leaving_output(self):
         good = self.exe.read_bytes()

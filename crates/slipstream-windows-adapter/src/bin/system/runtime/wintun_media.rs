@@ -376,7 +376,7 @@ pub(super) async fn desktop(
         let verified = gateway.verified.take().ok_or(io::ErrorKind::InvalidData)?;
         let desktop = gateway.desktop.as_mut().ok_or(io::ErrorKind::InvalidData)?;
         let worker = verified.begin(base, tun.index(), &desktop.origins, origin_trial)?;
-        stop = Some(worker.deadline());
+        stop = worker.deadline();
         desktop.link = Some(worker.link());
         session = Some(worker);
     }
@@ -395,7 +395,10 @@ pub(super) async fn desktop(
     let handoffs = desktop.gateway_handoffs.load(Relaxed);
     let [login_bytes, gateway_bytes] = desktop.origin_delivery.each_ref().map(|n| n.load(Relaxed));
     let login_handoffs = desktop.login_handoffs.load(Relaxed);
-    let login_trial = origin_trial == crate::OriginTrial::Desktop;
+    let login_trial = matches!(
+        origin_trial,
+        crate::OriginTrial::Desktop | crate::OriginTrial::Foreground
+    );
     if gateway_trial {
         let _ = writeln!(
             io::stderr(),

@@ -1,5 +1,24 @@
 # Decisions
 
+<a id="windows-discord-foreground"></a>
+### 2026-12-16 — Keep the private Windows media route with its Discord launch
+
+[197–198](ROUTING_RESEARCH.md#x64-media-198) showed why the timed
+check is unsuitable for an interactive client. Keep all existing trials,
+ordinary `--start` and the installer unchanged. Only the private x64
+`--start-discord-desktop` mode waits up to 90 s from readiness for
+a new preview launcher in the same folder and its direct Discord child.
+Hold the original handles. End the foreground session if either exits,
+the user cancels or observation fails. Never terminate Discord.
+
+The handles determine lifetime only. Preserve the signed client check,
+connection ownership and [two-host rule](#windows-discord-media-client).
+No changes to the initial selection, address sets, route checks or driver
+leases. The initial login and gateway windows still expire at 90 s.
+After idle, require a new measurement on demand for each expired media
+peer. Keep 26 s for refresh, 36 s for admission and bound each foreground
+handoff to 90 s from that proof. Preserve transfer and cleanup verdicts.
+
 <a id="windows-discord-media-client"></a>
 ### 2026-12-16 — Give the private Discord client its own two-host rule
 

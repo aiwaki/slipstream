@@ -5,6 +5,7 @@
 use crate::driver;
 mod continuity;
 mod flight;
+pub(super) mod foreground;
 mod origins;
 pub(crate) use origins::DiscordOrigins;
 mod schedule;
@@ -137,8 +138,12 @@ impl OriginEvidence {
         let [login_bytes, gateway_bytes] = self.delivered;
         let login_failure = match self.trial {
             _ if login == 0 => Some("Missing login connection."),
-            OriginTrial::Desktop if login_handoffs == 0 => Some("Missing login handoff."),
-            OriginTrial::Desktop if login_bytes == 0 => Some("No login handoff reply bytes."),
+            OriginTrial::Desktop | OriginTrial::Foreground if login_handoffs == 0 => {
+                Some("Missing login handoff.")
+            }
+            OriginTrial::Desktop | OriginTrial::Foreground if login_bytes == 0 => {
+                Some("No login handoff reply bytes.")
+            }
             _ => None,
         };
         let gateway_failure = match self.trial {
@@ -1479,6 +1484,18 @@ transfer details
         assert!(!passes(Gateway, [1, 1], [0, 1], [0, 0]));
         assert!(!passes(Gateway, [1, 2], [0, 2], [0, 1]));
         assert!(passes(Desktop, [2, 1], [2, 1], [1, 1]));
+        assert!(passes(
+            crate::OriginTrial::Foreground,
+            [2, 1],
+            [2, 1],
+            [1, 1]
+        ));
+        assert!(!passes(
+            crate::OriginTrial::Foreground,
+            [2, 1],
+            [0, 1],
+            [0, 1]
+        ));
         assert!(
             DesktopVerdict::from_counts((String::new(), true), (6, 6, 6, 0), None, 0)
                 .check()

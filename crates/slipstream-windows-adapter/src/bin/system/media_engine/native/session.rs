@@ -1,4 +1,4 @@
-//! Dedicated owner for the private, fixed-duration Discord session.
+//! Dedicated owner for the private Discord media session.
 //! A connection may stop waiting at any time. Only the owner can finish
 //! an active measurement or delivery, and must report cleanup to the pump.
 use super::*;
@@ -16,7 +16,7 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 
-const DURATION: Duration = Duration::from_secs(90);
+use crate::media_engine::continuity::SESSION_WINDOW;
 
 use crate::media_engine::{
     origins::{GatewayTrial, LoginTrial},
@@ -200,14 +200,14 @@ async fn reserved(uplink: &Uplink, peer: SocketAddrV4) -> io::Result<(Flow, TcpS
 
 pub(crate) struct Worker {
     link: SessionLink,
-    deadline: Instant,
+    deadline: Option<Instant>,
     cancel: Arc<AtomicBool>,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<thread::JoinHandle<io::Result<()>>>,
 }
 
 impl Worker {
-    pub(crate) fn deadline(&self) -> Instant {
+    pub(crate) fn deadline(&self) -> Option<Instant> {
         self.deadline
     }
     pub(crate) fn link(&self) -> SessionLink {
@@ -284,18 +284,24 @@ impl Verified {
         driver::absent()?;
         let now = Instant::now();
         self.deadline(now)?;
-        let deadline = now + DURATION;
+        let deadline = now + SESSION_WINDOW;
+        let stop = (origin_trial != crate::OriginTrial::Foreground).then_some(deadline);
+        // The foreground client retains only media renewal. Origin quotas
+        // and their initial 90-second windows are never restarted.
         let gateway = (origin_trial != crate::OriginTrial::Ordinary)
             .then(|| Arc::new(GatewayTrial::new(deadline)));
-        let login = (origin_trial == crate::OriginTrial::Desktop)
-            .then(|| Arc::new(LoginTrial::new(deadline)));
+        let login = matches!(
+            origin_trial,
+            crate::OriginTrial::Desktop | crate::OriginTrial::Foreground
+        )
+        .then(|| Arc::new(LoginTrial::new(deadline)));
         // At most one pending operation per flow. Backpressure here
         // affects new media opens only, never the adapter packet loop.
         // Reserve half of the same bounded queue budget for sockets
         // that have already connected. Keep one serialized driver owner.
         let (selects, requests) = mpsc::channel(16);
         let (handoffs, connected) = mpsc::channel(16);
-        let (stop, shutdown) = oneshot::channel();
+        let (shutdown_tx, shutdown) = oneshot::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let mut state = Active {
             base: base.clone(),
@@ -305,7 +311,7 @@ impl Verified {
             origins: origins.clone(),
             gateway: gateway.clone(),
             login: login.clone(),
-            book: Book::new(self.strategies, self.index, deadline),
+            book: Book::new(self.strategies, self.index, stop),
             cancel: cancel.clone(),
             renewed: [0; 2],
             write_resets: WriteResets::default(),
@@ -336,9 +342,9 @@ impl Verified {
                 gateway,
                 login,
             },
-            deadline,
+            deadline: stop,
             cancel,
-            stop: Some(stop),
+            stop: Some(shutdown_tx),
             thread: Some(worker),
         })
     }

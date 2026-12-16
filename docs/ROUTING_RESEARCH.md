@@ -1135,9 +1135,37 @@ files in the previous kit were unchanged. Removed the two-file staging
 launcher from the desktop and three temporary kit directories after
 digest checks. Neither client nor trial was running. The GUI observations
 above used 189–190. The final package has the same two-host behavior
-with revised error reporting and separate launch instructions. Only
-the earlier pair was observed in the real client. See `archive194.log`,
+with revised error reporting and separate launch instructions. See the direct check below. See `archive194.log`,
 `handoff194.log` and `cleanup194.log` under `continuity/`.
+
+<a id="x64-media-198"></a>
+### 197–198 · The lifetime of the two Discord windows
+
+Same Windows x64 desktop, signed client and 15 files from 194. No
+external zapret or Geph path. Both prompts showed 86 s remaining.
+197 reached READY at 14:42:45. A channel attachment appeared. All
+12 Smug Shiba slots showed errors when observed after the deadline.
+198 reached READY at 14:47:58. Opening Smug Shiba first showed all
+12 images and movement across frames. The system session finished
+at 14:49:10. All 12 Clyde Bot slots showed errors by 14:50.
+This bounds the observation, not the exact start of each request.
+No sends. Cache state unknown.
+
+| Run | CDN bytes | Mirror bytes | Relay errors | Verified teardown |
+| --- | ---: | ---: | ---: | --- |
+| 197 | 1,176,898 | 0 | 4 | yes |
+| 198 | 16,368 | 5,934,383 | 4 | yes |
+
+Both exited 1. Each missed the 471,047-byte minimum on one host and
+had four resets before a reply with unmatched outer ECH. No evidence
+ties those resets to specific stickers. The independent settings digest
+matched and fresh snapshots were clear. Private evidence under
+`continuity/` in `cold`, `gateway`, `presence` and `fresh` logs 197–198.
+
+The worker deadline in `media_engine/native/session.rs` ends the pump
+and stops flows. The regular-user relay in `preview/main.rs` stays
+open with Discord after the system routes disappear. Keep the 90 s
+check and test a separate [paired lifetime](DECISIONS.md#windows-discord-foreground).
 
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16

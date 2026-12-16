@@ -145,7 +145,7 @@ pub(super) fn discord_stopped() -> std::io::Result<bool> {
     Ok(stopped)
 }
 
-fn parents(mut visit: impl FnMut(&PROCESSENTRY32W)) -> Option<HashMap<u32, u32>> {
+pub(super) fn parents(mut visit: impl FnMut(&PROCESSENTRY32W)) -> Option<HashMap<u32, u32>> {
     let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if raw == INVALID_HANDLE_VALUE || raw.is_null() {
         return None;
