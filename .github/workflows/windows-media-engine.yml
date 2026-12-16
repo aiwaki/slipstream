@@ -11,6 +11,7 @@ on:
       - "crates/slipstream-windows-adapter/src/bin/preview/**"
       - "scripts/windows-preview/build.py"
       - "scripts/windows-preview/build_system.py"
+      - "scripts/windows-preview/discord_voice.cmd"
       - "scripts/windows-preview/prepare_media_engine.py"
       - "scripts/windows-preview/test_prepare_media_engine.py"
       - "scripts/windows-preview/test_media_engine_lifecycle.ps1"
@@ -59,7 +60,7 @@ jobs:
           cargo test --release --locked --features media-engine --bin slipstream-windows-preview --
           scoped_gallery discord_client gallery_check_is_exclusive
           fixed_gateway_does_not gateway_open_failure_skips trial_relay_counts_a_partial_record_timeout
-          discord_read_errors original_login_ gateway_diagnostics_only login_diagnostics_only
+          discord_read_errors original_login_ gateway_diagnostics_ voice_gateway_ login_diagnostics_only
           gateway_clean_short gateway_client_reset_after_reply media_retransmission_limit_is_per_socket
       - name: Verify native x64 driver cleanup after exit and parent termination
         shell: pwsh

@@ -15,8 +15,14 @@ CLOSED in this launch. One successful start cannot attribute the four
 previous closes. The only CLOSED coincided with the 300 s owner
 deadline. Independent idle and settings checks passed. The 75 s UDP
 loopback control resumed after a minute of silence with zero drops.
-Next verify another cold start and real two-way audio, silence recovery
-and remote playback. This run had no voice attempt. No public release.
+No voice attempt in this run. No public release.
+
+The [Windows workflow](../.github/workflows/windows-media-engine.yml)
+now includes both missed 230 tests and watches the voice launcher template.
+Local test selection rose from 41 to 43 with no removals. Both added tests,
+the launcher packaging check and actionlint passed. Hosted CI is pending
+the branch push. Next verify cold starts, then two-way audio, recovery
+after silence and remote playback when a second participant is available.
 
 [229, private Windows x64 voice trial](ROUTING_RESEARCH.md#x64-voice-229).
 Physical PC, verified 14-file kit. **19/19 voice socket successes** with
