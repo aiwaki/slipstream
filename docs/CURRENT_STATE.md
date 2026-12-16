@@ -2,18 +2,26 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[Physical 138](ROUTING_RESEARCH.md#x64-outstanding-138) passed 58/58
-images through Browser Preview, 27 native transfers and two catalogs
-without zapret or Geph. Failed. No READY. One gateway stalled with
-139 bytes outstanding, four times that retransmitted and zero queued.
-The down link outlasted the deadline. Independent check clear at 06:22:19.
-[Windows CI 6c8279535](https://github.com/aiwaki/slipstream/actions/runs/49691408025)
-passed 118 browser, 23 relay and 200 system tests and driver cleanup.
+[Physical 140](ROUTING_RESEARCH.md#x64-discord-140), Windows x64,
+system `709f14b70` from `603d0c294`. Without zapret or Geph, Browser
+Preview decoded 58/58, native checks verified 27 transfers and both
+catalogs. No gateway reset or confirmed upload timeout. CONNECTED for
+about 50 s through the end of routing, no READY or RESUMED. The previous
+[139-byte stall](ROUTING_RESEARCH.md#x64-outstanding-138) did not recur
+in this window. Recovery on that path remains unproven on live traffic.
 
-In 140, limited startup recovery only after two matching TCP observations.
-15 tests passed on physical x64. Next, check the same private session.
-Routing and exit deadlines unchanged. Installed chat UI, voice and streams
-still require separate evidence. [Prior trials](ROUTING_RESEARCH.md#x64-discord-134)
+Failed on Wintun cleanup. A separate process confirmed the down row
+even after owner exit. Routes and addresses gone by +95.566 s. The
+observer expired at +283.257 s. PowerShell checks clear, settings
+unchanged. New SSH sessions reset before a final IP Helper check.
+[CI 603d0c294](https://github.com/aiwaki/slipstream/actions/runs/49692759386)
+passed 118 browser, 24 relay, 200 system tests and both driver checks.
+
+141 distinguishes an active transfer from earlier progress at cancellation.
+Ten local relay tests and x64 Clippy passed. Keep the installed version
+unchanged. Verify link absence before another session. No extra time
+or repeated trials on unchanged evidence. Visible chat, voice and streams
+still require separate checks. [Prior trials](ROUTING_RESEARCH.md#x64-discord-134)
 explain why public image success alone does not certify chat.
 
 [Physical 126 and 128](ROUTING_RESEARCH.md#x64-link-126) measured

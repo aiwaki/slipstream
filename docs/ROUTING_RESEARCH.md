@@ -203,6 +203,49 @@ check clear at 06:22:19. Overall failure. Evidence under `continuity/` in
 `compare-origins138.log`, `presence138.log`, `gateway138.log`,
 `cleanup-origins138.log`, `post138.log` and `after138.log`.
 
+<a id="x64-discord-140"></a>
+**140, December 16, physical Windows x64, no zapret or Geph.**
+[Source 603d0c294](https://github.com/aiwaki/slipstream/commit/603d0c29408eae4d3e01c0ccedbc8af6833f16f6),
+system SHA-256 `709f14b705e19659e9503ef2e1e927f7be5c106a8b99da69d489426a661b4039`,
+Browser Preview `54763760a`. [Windows CI](https://github.com/aiwaki/slipstream/actions/runs/49692759386)
+passed 118 browser, 24 relay, 200 system tests and driver removal on
+both normal and forced exit. Fifteen targeted checks passed on the
+physical PC. The live trial failed independently.
+
+| Check | Observed |
+|---|---|
+| Browser Preview with two fresh Edge profiles | 29/29 each at +7.033 s and +40.016 s from readiness |
+| Native Windows downloads | Both Wave formats, 17/17 gallery, eight APNGs, catalogs of 136,481 bytes each |
+| Gateway | Two connections including public control. No resets, record deadlines or confirmed upload stalls |
+| Installed desktop log | CONNECTED 06:27:00, CLOSED 06:27:50, no READY or RESUMED |
+| Last desktop samples | Eight with TLS on the trial adapter. Present at 06:27:45, IP gone by 06:27:51 |
+| One gateway cancelled during shutdown | 22,781 bytes delivered in complete TLS records |
+| Down adapter, no IPv4 or IPv6 bindings, addresses or routes | +95,566 ms |
+| Owner gone, link still present | +245,712 ms. Observer expired at +283,257 ms with code 14 |
+
+The close coincided with the end of routing. The byte count cannot
+distinguish an idle socket from one that made progress immediately
+before cancellation. There is no basis to attribute this close to the
+unacknowledged write in 138, claim a successful recovery or label the
+client ready. In 141 the private report retains relative ages, pending
+delivery and upload prefix for the largest cancelled reply. A synthetic
+test with those lengths, a later upload and competing cancellations
+checks that the measurements stay together. No socket reads, Windows
+counter samples or routing changes on cancellation.
+
+A fresh IP Helper process returned 8 (matching alias) at 06:28:47 after
+the trial address was gone and again at 06:30:39 after the owner exited.
+This rules out a stale view limited to the long-running observer at
+those two instants. All nine temporary files matched before removal.
+Route, DNS and proxy digest unchanged. The independent PowerShell check
+reported no adapter, IP, route, driver staging, test profile, folder or
+process left. New SSH connections reset before the final IP Helper check.
+
+Local evidence in `continuity/` includes `compare-origins140.log`,
+`gateway140.log`, `presence140.log`, `concurrent140check.log`,
+`afterowner140.log`, `cleanup-origins140.log`, `post140.log`,
+`ssh-after140.log`, `ci140.log`, `gateway140test.log` and `loop141.log`.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 

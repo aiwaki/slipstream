@@ -212,6 +212,16 @@ such connection. These failures also count toward `other` timeouts.
 Do not add them to the relay error total again or label them remote
 resets. A zero here does not prove the client was ready.
 
+When a session expires with an open gateway, `at cancellation` describes
+the largest cancelled reply, keeping the first in a tie. Compare
+`reply_ms` since the last completed downstream block with `progress_ms`
+since the last transfer in either direction. A shorter second interval
+means the client sent more data. `delivering=true` indicates a pending
+delivery, and `accepted_prefix` counts only the accepted part of an
+unfinished upload block. No timing line appears without a delivered
+reply. A cancellation alone never changes the next connection.
+See [the x64 shutdown example](ROUTING_RESEARCH.md#x64-discord-140).
+
 A short public gateway response and successful image checks together
 still cannot establish readiness of the desktop client.
 `client_done=true` means client input had already ended. Always check

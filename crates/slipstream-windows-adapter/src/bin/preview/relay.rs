@@ -54,6 +54,43 @@ pub(crate) struct GatewayReset {
     pub client_done: bool,
 }
 
+// The bounded trial can expire while a healthy gateway is still open.
+// Keep relative timing from the same relay as the byte counts. A quiet
+// connection is not evidence of failure or permission to change a route.
+#[cfg(feature = "media-engine")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GatewayCancellation {
+    pub count: u64,
+    pub largest: u64,
+    pub complete: u64,
+    pub since_reply: Duration,
+    pub since_progress: Duration,
+    pub client_done: bool,
+    pub delivering: bool,
+    pub partial_upload: usize,
+}
+
+#[cfg(feature = "media-engine")]
+impl GatewayCancellation {
+    fn observe(&mut self, p: &Progress) {
+        self.count += 1;
+        if p.downstream.bytes <= self.largest {
+            return;
+        }
+        let now = Instant::now();
+        *self = Self {
+            count: self.count,
+            largest: p.downstream.bytes,
+            complete: p.downstream.progress_bytes(),
+            since_reply: now.saturating_duration_since(p.last_reply),
+            since_progress: now.saturating_duration_since(p.last_transfer()),
+            client_done: p.client_done,
+            delivering: p.delivering,
+            partial_upload: p.partial_upload.map_or(0, |(n, _)| n),
+        };
+    }
+}
+
 #[derive(Default, serde::Serialize)]
 struct Stats {
     opened: u64,
@@ -90,7 +127,7 @@ struct Stats {
     gateway_reset: Option<GatewayReset>,
     #[cfg(feature = "media-engine")]
     #[serde(skip)]
-    gateway_cancelled: (u64, u64, u64),
+    gateway_cancelled: GatewayCancellation,
     #[cfg(feature = "media-engine")]
     #[serde(skip)]
     discord_read_errors: [(u64, u64, u64); 3],
@@ -250,16 +287,11 @@ impl Drop for ActiveRelay<'_> {
         if !p.reported {
             stats.ends.cancelled += 1;
             // A live connection can end with the session without ever
-            // publishing a terminal outcome. Count bytes only, never
+            // publishing a terminal outcome. Preserve progress, never
             // infer a transport failure or update learning on cancellation.
             #[cfg(feature = "media-engine")]
             if self.session_gateway {
-                let (count, largest, complete) = &mut stats.gateway_cancelled;
-                *count += 1;
-                if p.downstream.bytes > *largest {
-                    *largest = p.downstream.bytes;
-                    *complete = p.downstream.progress_bytes();
-                }
+                stats.gateway_cancelled.observe(p);
             }
         }
     }
@@ -392,7 +424,7 @@ impl Session {
 
     #[cfg(feature = "media-engine")]
     #[allow(dead_code)]
-    pub(crate) fn gateway_cancelled(&self) -> (u64, u64, u64) {
+    pub(crate) fn gateway_cancelled(&self) -> GatewayCancellation {
         self.stats.lock().unwrap().gateway_cancelled
     }
 

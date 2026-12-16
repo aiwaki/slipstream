@@ -1882,6 +1882,73 @@ async fn gateway_client_reset_after_reply_is_not_an_upstream_reset() {
 }
 
 #[cfg(feature = "media-engine")]
+#[test]
+fn gateway_diagnostics_only_keep_the_cancelled_transfer_and_its_timing_together() {
+    // Same total as the cancelled gateway in the physical trial. No
+    // endpoint, application data or live timeout is needed.
+    let s = session();
+    let cancel = |size: usize, pending: bool| {
+        let mut p = Progress::default();
+        p.record(true);
+        p.downstream.record(&[23, 3, 3, 64, 0]);
+        p.downstream.record(&[0; 16384]);
+        let len = (size - 16389 - 5) as u16;
+        p.downstream.record(&[23, 3, 3]);
+        p.downstream.record(&len.to_be_bytes());
+        p.downstream.record(&vec![0; usize::from(len)]);
+        if pending {
+            p.last -= Duration::from_secs(12);
+            p.last_reply = p.last;
+            p.partial_upload = Some((3, p.last + Duration::from_secs(8)));
+            p.delivering = true;
+        } else {
+            p.client_done = true;
+        }
+        s.stats.lock().unwrap().active += 1;
+        drop(ActiveRelay {
+            session_gateway: true,
+            stats: &s.stats,
+            progress: Mutex::new(p),
+        });
+        s.gateway_cancelled()
+    };
+    let first = cancel(22_781, true);
+    assert_eq!(
+        (first.count, first.largest, first.complete),
+        (1, 22_781, 22_781)
+    );
+    assert_eq!(
+        first.since_reply - first.since_progress,
+        Duration::from_secs(8)
+    );
+    assert_eq!(first.partial_upload, 3);
+    assert!(first.delivering && !first.client_done);
+    assert_eq!(
+        cancel(22_780, false),
+        GatewayCancellation { count: 2, ..first }
+    );
+    assert_eq!(
+        cancel(22_781, false),
+        GatewayCancellation { count: 3, ..first }
+    );
+    let last = cancel(22_782, false);
+    assert_eq!(
+        (last.count, last.largest, last.complete),
+        (4, 22_782, 22_782)
+    );
+    assert_eq!(last.since_reply, last.since_progress);
+    assert_eq!(last.partial_upload, 0);
+    assert!(!last.delivering && last.client_done);
+    assert_eq!(s.gateway_reset(), None);
+    let stats = s.stats.lock().unwrap();
+    assert_eq!((stats.active, stats.failed, stats.switches), (0, 0, 0));
+    assert!(serde_json::to_value(&*stats)
+        .unwrap()
+        .get("gateway_cancelled")
+        .is_none());
+}
+
+#[cfg(feature = "media-engine")]
 #[tokio::test]
 async fn gateway_diagnostics_only_count_live_session_relays_on_cancel() {
     let s = session();
@@ -1911,7 +1978,10 @@ async fn gateway_diagnostics_only_count_live_session_relays_on_cancel() {
         })
         .await
         .unwrap();
-        assert_eq!(s.gateway_cancelled(), expected);
+        let c = s.gateway_cancelled();
+        assert_eq!((c.count, c.largest, c.complete), expected);
+        assert!(!c.delivering && !c.client_done);
+        assert_eq!(c.partial_upload, 0);
         assert_eq!(s.gateway_gaps(), (0, 0, 0));
         assert_eq!(s.gateway_reset(), None);
         assert_eq!(failures.load(Ordering::Relaxed), 0);
@@ -2183,7 +2253,7 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
             }
             None => assert!(!gap),
         }
-        assert_eq!(s.gateway_cancelled(), (0, 0, 0));
+        assert_eq!(s.gateway_cancelled(), GatewayCancellation::default());
         assert_eq!(s.relay_ends().record_timeout, u64::from(gap));
         assert_eq!(s.relay_ends().partial_eof, u64::from(fin));
         assert_eq!(s.relay_ends().upstream_read, u64::from(reset));

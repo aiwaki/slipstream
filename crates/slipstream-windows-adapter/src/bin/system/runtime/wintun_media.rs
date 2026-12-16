@@ -405,11 +405,22 @@ pub(super) async fn desktop(
             }
             let (stalls, pending, extra) = gateway.session.gateway_ack_stalls();
             let _ = writeln!(io::stderr(),"Discord gateway ack stalls {stalls} last outstanding {pending} additional retransmitted {extra}");
-            let (cancelled, largest, complete) = gateway.session.gateway_cancelled();
+            let c = gateway.session.gateway_cancelled();
             let _ = writeln!(
                 io::stderr(),
-                "Discord gateway cancelled {cancelled} largest {largest} complete {complete}"
+                "Discord gateway cancelled {} largest {} complete {}",
+                c.count,
+                c.largest,
+                c.complete
             );
+            if c.largest > 0 {
+                let _ = writeln!(
+                    io::stderr(),
+                    "Discord gateway at cancellation reply_ms={} progress_ms={} client_done={} delivering={} accepted_prefix={}",
+                    c.since_reply.as_millis(), c.since_progress.as_millis(),
+                    c.client_done, c.delivering, c.partial_upload
+                );
+            }
         }
         for (path, row) in gateway.session.login_paths() {
             let _ = writeln!(
