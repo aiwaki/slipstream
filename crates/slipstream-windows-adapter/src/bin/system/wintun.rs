@@ -172,21 +172,30 @@ pub(super) fn voice_ready() -> io::Result<OwnedHandle> {
 }
 
 // The private trial's elevated console is not visible from a separate
-// SSH session. Publish only three sticky, best-effort progress indicators.
+// SSH session. Publish only sticky, best-effort progress indicators.
 // These never authorize traffic or control the owner. No addresses, file
 // writes or inbound commands. Name collisions cannot stop the data plane.
 #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-#[derive(Default)]
-pub(super) struct VoiceProgress([Option<OwnedHandle>; 3]);
+pub(super) struct VoiceProgress<const N: usize>([Option<OwnedHandle>; N]);
 
 #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-impl VoiceProgress {
+impl VoiceProgress<3> {
     pub(super) fn observe(&mut self, counts: crate::media_engine::voice_start::Counts) {
-        let flags = [
+        self.publish([
             ("CheckedFour", counts.checked >= 4),
             ("PreparedFour", counts.prepared >= 4),
             ("Limited", counts.limited_sockets > 0),
-        ];
+        ]);
+    }
+}
+
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+impl<const N: usize> VoiceProgress<N> {
+    pub(super) fn new() -> Self {
+        Self([const { None }; N])
+    }
+
+    pub(super) fn publish(&mut self, flags: [(&'static str, bool); N]) {
         for (marker, (label, reached)) in self.0.iter_mut().zip(flags) {
             if reached && marker.is_none() {
                 let name = format!(
@@ -575,7 +584,7 @@ mod tests {
     #[test]
     fn voice_progress_is_optional_and_expires_with_owner() {
         use crate::media_engine::voice_start::Counts;
-        let mut flags = VoiceProgress::default();
+        let mut flags = VoiceProgress::new();
         let name = format!(
             r"Global\Slipstream-VoiceProgress-{}-CheckedFour",
             std::process::id()
@@ -595,6 +604,25 @@ mod tests {
         drop(occupied);
         counts.prepared = 4;
         flags.observe(counts);
+        assert!(flags.0.iter().all(Option::is_some));
+        assert_eq!(
+            acquire(&name).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        drop(flags);
+        drop(acquire(&name).unwrap());
+    }
+
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    #[test]
+    fn voice_progress_gateway_can_precede_udp_and_survives_quiet_reports() {
+        let name = format!(
+            r"Global\Slipstream-VoiceProgress-{}-GatewayOpen",
+            std::process::id()
+        );
+        let mut flags = VoiceProgress::new();
+        flags.publish([("GatewayOpen", true), ("GatewayGap", false)]);
+        flags.publish([("GatewayOpen", false), ("GatewayGap", true)]);
         assert!(flags.0.iter().all(Option::is_some));
         assert_eq!(
             acquire(&name).unwrap_err().kind(),

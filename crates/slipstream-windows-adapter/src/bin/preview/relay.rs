@@ -121,6 +121,9 @@ struct Stats {
     // Internal aggregate only. Keep all application data out of diagnostics.
     #[cfg(feature = "media-engine")]
     #[serde(skip)]
+    voice_gateway: (u64, RelayEnds),
+    #[cfg(feature = "media-engine")]
+    #[serde(skip)]
     gateway_gaps: (u64, u64, u64),
     #[cfg(all(windows, feature = "media-engine"))]
     #[serde(skip)]
@@ -157,11 +160,11 @@ impl Stats {
         let previous = self.ends;
         self.ends.observe(p, error);
         #[cfg(feature = "media-engine")]
-        if self.ends.record_timeout != previous.record_timeout
-            && policy.route_class == RouteClass::LocalBypass
-            && policy.service_group == ServiceGroup::Discord
-            && policy.host == "gateway.discord.gg"
-        {
+        if _path == Some(TrialPath::VoiceGateway) && local_gateway(policy) {
+            self.voice_gateway.1.observe(p, error);
+        }
+        #[cfg(feature = "media-engine")]
+        if self.ends.record_timeout != previous.record_timeout && local_gateway(policy) {
             let (count, largest, complete) = &mut self.gateway_gaps;
             *count += 1;
             if p.downstream.bytes > *largest {
@@ -373,10 +376,17 @@ enum Request {
 pub(crate) enum TrialPath {
     Ordinary,
     FixedGateway,
+    VoiceGateway,
     OuterGateway,
     EligibleGateway,
     #[cfg(feature = "media-engine")]
     Login(LoginPath),
+}
+
+pub(crate) fn local_gateway(policy: &RoutePolicyResult) -> bool {
+    policy.host == "gateway.discord.gg"
+        && policy.service_group == ServiceGroup::Discord
+        && policy.route_class == RouteClass::LocalBypass
 }
 
 // These labels describe only how the socket was opened. They do not
@@ -458,6 +468,12 @@ impl Session {
         } else {
             Err(std::io::Error::other("Incomplete system media gallery"))
         }
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[allow(dead_code)] // The private system owner reports this independently of voice UDP.
+    pub(crate) fn voice_gateway_stats(&self) -> (u64, RelayEnds) {
+        self.stats.lock().unwrap().voice_gateway
     }
 
     #[cfg(feature = "media-engine")]
@@ -1032,9 +1048,13 @@ impl Session {
                 _,
                 TrialPath::FixedGateway | TrialPath::OuterGateway | TrialPath::EligibleGateway
             ))
-        ) && policy.host == "gateway.discord.gg"
-            && policy.service_group == ServiceGroup::Discord
-            && policy.route_class == RouteClass::LocalBypass;
+        ) && local_gateway(policy);
+        // Only share reply timing and broken-EOF cleanup with the voice
+        // trial. Its ordinary uplink gets no session ACK watcher, address
+        // changes or fixed-peer strategy feedback.
+        let voice_gateway =
+            matches!(trial, Some((_, TrialPath::VoiceGateway))) && local_gateway(policy);
+        let gateway_reply = gateway || voice_gateway;
         let (attempt, cap, handoff): (_, _, Option<Instant>) = match framing {
             Framing::Adaptive => {
                 let ticket = learning.lock().unwrap().begin(policy, Instant::now());
@@ -1073,6 +1093,10 @@ impl Session {
             let mut stats = self.stats.lock().unwrap();
             stats.opened += 1;
             stats.active += 1;
+            #[cfg(feature = "media-engine")]
+            if voice_gateway {
+                stats.voice_gateway.0 += 1;
+            }
             #[cfg(feature = "media-engine")]
             if let Some((_, TrialPath::Login(path))) = trial {
                 if crate::adaptive::discord_origin(policy) {
@@ -1392,7 +1416,7 @@ impl Session {
                 // inside a second record. Keep the cold timer for a first
                 // partial record or a short handshake. Only timing changes:
                 // a partial record still contributes no learned progress.
-                if gateway
+                if gateway_reply
                     && gap == Some(DISCORD_START_RECORD_GAP)
                     && p.downstream.bytes >= 16 * 1024
                     && p.downstream.progress_bytes() >= 8 * 1024
@@ -1421,7 +1445,7 @@ impl Session {
                 // A failed final drain must not hide the upstream write
                 // error that triggered it.
                 p.download_failed = !p.upload_failed;
-            } else if (discord_asset(policy) || gateway || handoff.is_some())
+            } else if (discord_asset(policy) || gateway_reply || handoff.is_some())
                 && progress.lock().unwrap().failed_eof()
             {
                 // pump has flushed every reply byte and shut down the client

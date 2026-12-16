@@ -1862,6 +1862,40 @@ fn gateway_diagnostics_only_count_local_partial_record_expiry() {
     assert_eq!(s.gateway_gaps(), (1, 12, 6));
 }
 
+#[cfg(feature = "media-engine")]
+#[test]
+fn voice_gateway_excludes_other_routes_and_keeps_failures_separate() {
+    let s = session();
+    let gateway = s.classify("gateway.discord.gg").unwrap();
+    let mut direct = gateway.clone();
+    direct.route_class = RouteClass::DirectFirst;
+    let mut other_group = gateway.clone();
+    other_group.service_group = ServiceGroup::YoutubeVideo;
+    let mut stats = Stats::default();
+    let reset = Some(io::ErrorKind::ConnectionReset);
+    let voice = Some(TrialPath::VoiceGateway);
+    let p = Progress {
+        server_failed: true,
+        ..Default::default()
+    };
+    for policy in [
+        direct,
+        other_group,
+        s.classify("discord.com").unwrap(),
+        s.classify("updates.discord.com").unwrap(),
+        s.classify("cdn.discordapp.com").unwrap(),
+    ] {
+        assert!(!local_gateway(&policy));
+        stats.observe_end(&policy, &p, reset, voice);
+    }
+    stats.observe_end(&gateway, &p, reset, None);
+    assert_eq!(stats.voice_gateway.1, RelayEnds::default());
+    assert!(local_gateway(&gateway));
+    stats.observe_end(&gateway, &p, reset, voice);
+    assert_eq!(stats.voice_gateway.1.upstream_read, 1);
+    assert_eq!(stats.voice_gateway.1.record_timeout, 0);
+}
+
 #[test]
 fn gateway_between_complete_records_survives_the_33_second_gap() {
     let policy = session().classify("gateway.discord.gg").unwrap();
@@ -3000,8 +3034,8 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
 #[cfg(feature = "media-engine")]
 #[tokio::test]
 async fn gateway_diagnostics_only_release_broken_half_closed_connections() {
-    use TrialPath::{EligibleGateway, FixedGateway, OuterGateway};
-    for path in [OuterGateway, FixedGateway, EligibleGateway] {
+    use TrialPath::{EligibleGateway, FixedGateway, OuterGateway, VoiceGateway};
+    for path in [VoiceGateway, OuterGateway, FixedGateway, EligibleGateway] {
         for (response, partial, empty) in [
             (&[23, 3, 3, 0, 5, 1][..], 1, 0),
             (&[][..], 0, 1),
@@ -3039,6 +3073,12 @@ async fn gateway_diagnostics_only_release_broken_half_closed_connections() {
             let ends = s.relay_ends();
             assert_eq!((ends.partial_eof, ends.empty_eof), (partial, empty));
             assert_eq!(failures.load(Ordering::Relaxed), partial + empty);
+            if path == TrialPath::VoiceGateway {
+                assert_eq!(s.voice_gateway_stats(), (1, ends));
+                assert_eq!(s.fixed_gateway(), (0, 0));
+            } else {
+                assert_eq!(s.voice_gateway_stats(), (0, RelayEnds::default()));
+            }
             assert_eq!(s.stats.lock().unwrap().active, 0);
             assert_eq!(s.gateway_gaps(), (0, 0, 0));
         }
@@ -4461,7 +4501,7 @@ async fn gateway_partial_record_can_resume_at_20183_but_a_permanent_stall_expire
 // physical run 125. The pause and all content are synthetic.
 #[cfg(feature = "media-engine")]
 #[tokio::test]
-async fn gateway_diagnostics_only_wait_for_a_late_tail_in_the_desktop_session() {
+async fn gateway_diagnostics_wait_for_a_late_tail_in_desktop_and_voice_trials() {
     async fn receive(path: TrialPath, deliver_tail: bool) -> (usize, u64) {
         let s = session();
         let policy = s.classify("gateway.discord.gg").unwrap();
@@ -4496,14 +4536,24 @@ async fn gateway_diagnostics_only_wait_for_a_late_tail_in_the_desktop_session() 
             assert_eq!(data, response[..data.len()]);
             data
         });
-        (data.len(), s.relay_ends().record_timeout)
+        let ends = s.relay_ends();
+        if path == TrialPath::VoiceGateway {
+            assert_eq!(s.voice_gateway_stats(), (1, ends));
+            assert_eq!(s.fixed_gateway(), (0, 0));
+            assert_eq!(failures.load(Ordering::Relaxed), u64::from(!deliver_tail));
+        } else {
+            assert_eq!(s.voice_gateway_stats(), (0, RelayEnds::default()));
+        }
+        (data.len(), ends.record_timeout)
     }
-    let (session, control, stalled) =
+    let (session, control, stalled, voice, voice_stall) =
         timeout(DISCORD_PROGRESS_GAP + Duration::from_secs(3), async {
             tokio::join!(
                 receive(TrialPath::OuterGateway, true),
                 receive(TrialPath::Ordinary, true),
-                receive(TrialPath::FixedGateway, false)
+                receive(TrialPath::FixedGateway, false),
+                receive(TrialPath::VoiceGateway, true),
+                receive(TrialPath::VoiceGateway, false)
             )
         })
         .await
@@ -4511,4 +4561,6 @@ async fn gateway_diagnostics_only_wait_for_a_late_tail_in_the_desktop_session() 
     assert_eq!(control, (20_415, 1));
     assert_eq!(session, (26_836, 0));
     assert_eq!(stalled, (20_415, 1));
+    assert_eq!(voice, (26_836, 0));
+    assert_eq!(voice_stall, (20_415, 1));
 }

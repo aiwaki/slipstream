@@ -606,6 +606,19 @@ impl Gateway {
                     .await;
                 return Ok(());
             }
+            #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+            if self.voice_start && crate::relay::local_gateway(&p) {
+                self.session
+                    .relay_trial(
+                        client,
+                        remote,
+                        &p,
+                        &self.count.failed,
+                        crate::relay::TrialPath::VoiceGateway,
+                    )
+                    .await;
+                return Ok(());
+            }
             self.session.relay_tls(client, remote, &p).await;
         } else {
             copy_bidirectional(&mut client, &mut remote).await?;
@@ -673,8 +686,46 @@ async fn pump_packets(
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let mut previous_start = crate::media_engine::voice_start::Counts::default();
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    let mut voice_progress = crate::wintun::VoiceProgress::default();
+    let mut voice_progress = crate::wintun::VoiceProgress::new();
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let mut gateway_progress = crate::wintun::VoiceProgress::new();
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let mut previous_gateway = Default::default();
     let mut report_discovery = |udp: &Datagrams| {
+        // Gateway login can fail before Discord creates any voice sockets.
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        if gateway.voice_start {
+            let current = gateway.session.voice_gateway_stats();
+            if current != previous_gateway {
+                let (opens, end) = current;
+                let (_, largest, complete) = gateway.session.gateway_gaps();
+                let (before, after, resets) = gateway.session.discord_read_errors()[1];
+                gateway_progress.publish([
+                    ("GatewayOpen", opens > 0),
+                    ("GatewayGap", end.record_timeout > 0),
+                    ("GatewayPartialEof", end.partial_eof > 0),
+                    ("GatewayEmptyEof", end.empty_eof > 0),
+                    ("GatewayRead", end.upstream_read > 0),
+                    ("GatewayReset", resets > 0),
+                    ("GatewayUpload", end.upload_error > 0),
+                    (
+                        "GatewayTimeout",
+                        end.socket_record_timeout > 0 || end.other_timeout > 0,
+                    ),
+                    (
+                        "GatewayDelivery",
+                        end.delivery_timeout > 0 || end.delivery_error > 0,
+                    ),
+                ]);
+                let _ = writeln!(
+                    io::stdout(),
+                    "Discord Gateway | opens {opens} record gaps {} largest {largest} complete {complete} | EOF partial {} empty {} | read before {before} after {after} resets {resets} | upload {} delivery {} | socket timeout {} delivery timeout {} other timeout {}",
+                    end.record_timeout, end.partial_eof, end.empty_eof, end.upload_error,
+                    end.delivery_error, end.socket_record_timeout, end.delivery_timeout, end.other_timeout,
+                );
+                previous_gateway = current;
+            }
+        }
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
         if let Some(start) = &udp.voice_start {
             let counts = start.counts;
