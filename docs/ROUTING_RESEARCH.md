@@ -130,6 +130,34 @@ Flowseal, скрипты службы и тестов. Это статическ
 содержит локальную привязку. Для решения нужны согласованные наблюдения
 о владельце и потоке.
 
+<a id="x64-voice-227"></a>
+## Windows · First join after the updater, December 16
+
+**227.** Two local failures reproduced independently of the network.
+These are possible explanations for [226](#x64-voice-226), whose counters
+cannot identify which pair was skipped. In 225 a lone request expired
+one minute after a successful join. The same total in 226 does not
+establish that a verification timed out.
+
+| Fixture | Old result | New result |
+|---|---|---|
+| A single pending request at 0 ms and a new pair together at 125 ms | The old request took a member of the fresh pair. Zero sockets prepared. | Expire before matching. Three original requests arrived intact. Only the two fresh sockets received preparation. |
+| One login bind at +5.2 s, two new binds at +9.7 s in the same child | The older bind still counted as a third candidate. | The private active check can exclude one distinct login bind. The passive observer still rejects all three. |
+
+The examples use synthetic timings. A snapshot of 226 after the retry
+does not reconstruct the first set of binds. Preserve the full-set
+stability check and [guard conditions](DECISIONS.md). Use a fresh pump
+timestamp after adapter backpressure. Delay the launcher signal until the
+first route and owner checks pass. The console records each of three pair
+decisions separately from expired singles. It never prints socket details.
+
+Local receipts in `engine-native/continuity` include `red227.log`,
+`unit227.log` (25 tests), `voice227test.log` (27 on physical Windows x64),
+`lint227.log` and `preflight227.log`. Eleven packaging tests passed.
+The system SHA-256 is `8b5682b3f80c4eec0c1c6b119dee3258f01cd88bb8679e81aeaa5126f5a715a7`.
+The private ZIP SHA-256 is `4a62c399c72377e67b072dbcecce848e3ce15ed41bb0220be77fa038d25c118d`.
+All 14 staged files matched. Preflight found no active trial interface.
+
 <a id="x64-voice-226"></a>
 ## Windows · Starting the updater and the call separately, December 16
 

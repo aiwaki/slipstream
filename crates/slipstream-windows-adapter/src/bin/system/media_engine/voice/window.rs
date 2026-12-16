@@ -6,12 +6,25 @@ use std::net::Ipv4Addr;
 const TICKS_PER_MS: u64 = 10_000;
 const MAX_START_MS: u64 = 2_500;
 const END_MS: u64 = 4_900;
+const LOGIN: u64 = 6_000 * TICKS_PER_MS;
+const PAIR_SPAN: u64 = 1_100 * TICKS_PER_MS;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::media_engine) struct Window([Binding; 2]);
 
 impl Snapshot {
     pub(in crate::media_engine) fn window(&self) -> Option<Window> {
+        self.select_pair(None)
+    }
+
+    // Only the active trial also verifies the exact two observed source
+    // ports. The passive observer must still reject any third recent bind.
+    pub(in crate::media_engine) fn startup_window(&self, launch: u64) -> Option<Window> {
+        self.select_pair(Some(launch))
+            .filter(|w| w.after_login(launch))
+    }
+
+    fn select_pair(&self, launch: Option<u64>) -> Option<Window> {
         if !self.stable_set {
             return None;
         }
@@ -24,9 +37,30 @@ impl Snapshot {
             .iter()
             .filter(|r| latest - r.created <= END_MS * TICKS_PER_MS);
         let (a, b) = (recent.next()?, recent.next()?);
-        if recent.next().is_some() {
-            return None;
-        }
+        let (a, b) = if let Some(c) = recent.next() {
+            // A login socket can outlive login. Exclude at most one, only
+            // if it belongs to the same child and predates BOTH candidates
+            // by more than a full pair interval. Never split a close group.
+            let start = launch?;
+            let mut rows = [a, b, c];
+            rows.sort_unstable_by_key(|row| row.created);
+            let [old, first, second] = rows;
+            if recent.next().is_some()
+                || old.pid != first.pid
+                || !old.local.is_unspecified()
+                || old.port < 1024
+                || old.port == first.port
+                || old.port == second.port
+                || old.created < start
+                || old.created - start >= LOGIN
+                || first.created - old.created <= PAIR_SPAN
+            {
+                return None;
+            }
+            (first, second)
+        } else {
+            (a, b)
+        };
         if a.pid == 0
             || a.pid == self.root
             || a.pid != b.pid
@@ -34,7 +68,7 @@ impl Snapshot {
                 .iter()
                 .any(|r| !r.local.is_unspecified() || r.port < 1024 || r.created == 0)
             || a.port == b.port
-            || a.created.abs_diff(b.created) > 1_100 * TICKS_PER_MS
+            || a.created.abs_diff(b.created) > PAIR_SPAN
         {
             return None;
         }
@@ -65,7 +99,7 @@ impl Window {
             && self
                 .0
                 .iter()
-                .all(|r| r.created.saturating_sub(launch) >= 6000 * TICKS_PER_MS)
+                .all(|r| r.created.saturating_sub(launch) >= LOGIN)
     }
 
     fn elapsed(self, now: u64) -> Option<u64> {
@@ -225,6 +259,62 @@ mod tests {
         assert!(s.window().is_none());
         s.bindings[1].created = s.bindings[0].created + (END_MS + 1) * TICKS_PER_MS;
         assert!(s.window().is_none());
+    }
+
+    #[test]
+    fn voice_start_distinguishes_an_older_login_bind_from_three_current_binds() {
+        let mut s = sample();
+        for row in &mut s.bindings {
+            row.created += 9700 * TICKS_PER_MS;
+        }
+        let fresh = s.window().unwrap();
+        s.bindings.insert(
+            0,
+            Binding {
+                port: 47004,
+                created: T + 5200 * TICKS_PER_MS,
+                ..s.bindings[0]
+            },
+        );
+        assert!(s.window().is_none());
+        assert!(s.startup_window(T) == Some(fresh));
+        s.bindings.rotate_left(1);
+        assert!(s.startup_window(T) == Some(fresh));
+        s.stable_set = false;
+        assert!(s.startup_window(T).is_none());
+        s.stable_set = true;
+        let old = s.bindings[2];
+        for ambiguous in [
+            Binding {
+                created: T + LOGIN,
+                ..old
+            },
+            Binding {
+                pid: old.pid + 1,
+                ..old
+            },
+            Binding {
+                port: s.bindings[0].port,
+                ..old
+            },
+            Binding {
+                local: Ipv4Addr::LOCALHOST,
+                ..old
+            },
+        ] {
+            s.bindings[2] = ambiguous;
+            assert!(s.startup_window(T).is_none());
+        }
+        s.bindings[2] = old;
+        s.bindings.push(Binding { port: 47005, ..old });
+        assert!(s.startup_window(T).is_none());
+        s.bindings.pop();
+        s.bindings[0].created = old.created + PAIR_SPAN;
+        s.bindings[1].created = s.bindings[0].created;
+        assert!(s.startup_window(T).is_none());
+        s.bindings[0].created = old.created;
+        s.bindings.pop();
+        assert!(s.startup_window(T).is_none());
     }
 
     #[test]

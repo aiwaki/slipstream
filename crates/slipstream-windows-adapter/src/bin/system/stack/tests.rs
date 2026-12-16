@@ -2389,6 +2389,62 @@ async fn lost_last_segment_is_retransmitted_after_client_fin() {
 
 #[cfg(feature = "media-engine")]
 #[test]
+fn voice_start_expired_single_cannot_take_a_port_from_a_fresh_pair() -> io::Result<()> {
+    use crate::{datagrams::Datagrams, media_engine::voice_start::Gate};
+    use std::net::UdpSocket;
+    let sink = UdpSocket::bind("127.0.0.1:0")?;
+    sink.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let start = Instant::now();
+    let mut stack = Stack::new(SOURCE);
+    let mut relay = Datagrams::default();
+    let ports = [47001, 47002];
+    relay.voice_start = Some(Gate::fixture(ports));
+    let (request, _) = discovery_packets();
+    let open = |dest| {
+        assert_eq!(dest, peer);
+        let socket = UdpSocket::bind("127.0.0.1:0")?;
+        socket.connect(sink.local_addr()?)?;
+        socket.set_nonblocking(true)?;
+        Ok(socket)
+    };
+    for (ms, arrivals) in [(0, &[47000][..]), (125, &ports[..])] {
+        for &port in arrivals {
+            stack
+                .datagrams
+                .push((SocketAddrV4::new(SOURCE, port), peer, request.to_vec()));
+        }
+        relay.pump(&mut stack, start + Duration::from_millis(ms), open)?;
+    }
+    let stats = relay.voice_start.as_ref().unwrap().counts;
+    assert_eq!((stats.checked, stats.admitted, stats.expired), (1, 2, 1));
+    assert_eq!(stats.expired_single, 1);
+    assert_eq!(
+        stats.decisions[0],
+        crate::media_engine::voice_start::Decision::Prepared
+    );
+    assert_eq!((relay.sent, relay.dropped, relay.discovery.sent), (3, 0, 3));
+    let mut before = std::collections::HashMap::new();
+    let mut arrived = Vec::new();
+    for _ in 0..15 {
+        let mut buf = [0xff; 128];
+        let (n, from) = sink.recv_from(&mut buf)?;
+        let prepared = before.entry(from).or_insert(0);
+        if buf[..n] == request {
+            arrived.push(*prepared);
+        } else {
+            assert_eq!(&buf[..n], &[0; 64]);
+            *prepared += 1;
+        }
+    }
+    arrived.sort_unstable();
+    assert_eq!(before.len(), 3);
+    assert_eq!(arrived, [0, 6, 6]);
+    Ok(())
+}
+
+#[cfg(feature = "media-engine")]
+#[test]
 fn voice_start_is_once_per_matching_socket_and_preserves_client_bytes() -> io::Result<()> {
     use crate::{datagrams::Datagrams, media_engine::voice_start::Gate};
     use std::net::UdpSocket;
@@ -2437,6 +2493,15 @@ fn voice_start_is_once_per_matching_socket_and_preserves_client_bytes() -> io::R
         let stats = relay.voice_start.as_ref().unwrap().counts;
         assert_eq!(stats.sent, 2 * repeats);
         assert_eq!(stats.admitted, if admitted { 2 } else { 0 });
+        use crate::media_engine::voice_start::Decision;
+        assert_eq!(
+            stats.decisions[0],
+            if admitted {
+                Decision::Prepared
+            } else {
+                Decision::BindingChanged
+            }
+        );
         for sender in counts.keys() {
             sink.send_to(&reply, sender)?;
         }

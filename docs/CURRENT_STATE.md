@@ -2,15 +2,18 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[226, Windows x64 private voice trial](ROUTING_RESEARCH.md#x64-voice-226).
-One regular double-click on `Open-Discord.cmd` starts the system owner
-before the signed client. On the physical PC the first update check
-succeeded and Gateway reached READY in four seconds. The first call
-timed out, the second connected on the same endpoint. One pair prepared
-across two checks. A separate expiration cannot identify the failed
-attempt. System trial ended, settings matched, idle preflight passed.
-Next separate missed pair decisions and check a cold join, two-way
-speech, resume after silence and stream. Private kit only, no installer.
+[227, private Windows x64 voice trial](ROUTING_RESEARCH.md#x64-voice-227).
+Fixed two reproduced first-pair failures. 25 local tests, 27 physical
+x64 tests, 11 packaging checks and x64 Clippy passed. Staged
+`Downloads\Slipstream-Voice-227` on the PC, 14/14 hashes and preflight
+passed. Next check the first join from a fresh launch, two-way speech,
+resume after silence and stream. No installer or public release.
+
+[226](ROUTING_RESEARCH.md#x64-voice-226) passed the first update check
+and reached READY in four seconds. First join timed out, retry worked
+on the same endpoint. One pair prepared in two checks. System trial
+ended, settings matched, idle preflight passed. The two fixes in 227
+cannot be attributed to that specific timeout from cumulative totals.
 
 [225](ROUTING_RESEARCH.md#x64-voice-225) connected three times on the
 physical PC with a coordinated launch. Its client-only shortcut did not

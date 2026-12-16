@@ -1,5 +1,16 @@
 # Decisions
 
+### 2026-12-16 — Separate early login activity from a private voice pair
+
+For the [private active trial](ROUTING_RESEARCH.md#x64-voice-227), expire
+the previous candidate before matching a fresh arrival. Keep the 125 ms
+limit. Within the latest 4.9 seconds allow at most one older wildcard
+bind from the same verified child to be set aside. It must have been
+created in the first six seconds of this launch on a distinct port,
+more than 1.1 seconds before both new binds. Require a stable set across
+both reads, both exact observed ports, and both new binds outside login.
+Reject any other ambiguous group. Passive observation is unchanged.
+
 ### 2026-12-16 — Wait for the voice trial before starting Discord
 
 Use one regular-user launcher in the private x64 voice kit. Verify both

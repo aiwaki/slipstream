@@ -683,6 +683,12 @@ async fn pump_packets(
                     "Discord voice start | checked {} sockets {} expired {} warmup {} errors {}",
                     counts.checked, counts.admitted, counts.expired, counts.sent, counts.failed
                 );
+                let _ = writeln!(
+                    io::stdout(),
+                    "Discord voice pairs | {:?} | expired singles {}",
+                    counts.decisions,
+                    counts.expired_single
+                );
                 previous_start = counts;
             }
         }
@@ -728,19 +734,14 @@ async fn pump_packets(
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let mut paired: Option<Monitor> = None;
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    let _voice_ready = if gateway.voice_start {
+    let mut voice_ready = None;
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    if gateway.voice_start {
         if stop.is_none() || gateway.geph || gateway.desktop.is_some() {
             return Err(io::Error::other("Unexpected voice trial scope"));
         }
-        // Publish only after the routes are in place and the launch
-        // monitor is armed. The relay owns the marker through loop exit.
         paired = Some(Monitor::waiting(Instant::now()));
-        let ready = crate::wintun::voice_ready()?;
-        writeln!(io::stdout(), "Voice routing ready. Waiting up to 90 s for Discord. Voice trial ends after 300 s or on exit.")?;
-        Some(ready)
-    } else {
-        None
-    };
+    }
     let mut print = check;
     let (mut packets, mut flow_drops) = (0u64, 0u64);
     let (mut ring_waits, mut ring_drops) = (0u64, 0u64);
@@ -756,6 +757,15 @@ async fn pump_packets(
                     .voice_launch(now, &mut udp.voice_start)?
                 {
                     break;
+                }
+                // Don't release the waiting launcher before the first
+                // route and monitor checks or while shutting down.
+                if voice_ready.is_none() {
+                    writeln!(io::stdout(), "Voice routing ready. Waiting up to 90 s for Discord. Voice trial ends after 300 s or on exit.")?;
+                    if done(stop) {
+                        break;
+                    }
+                    voice_ready = Some(crate::wintun::voice_ready()?);
                 }
             } else if let Some(link) = gateway.desktop.as_ref().and_then(|d| d.link.as_ref()) {
                 link.check()?;
@@ -837,6 +847,9 @@ async fn pump_packets(
                 break;
             }
         }
+        // A congested adapter can suspend the flush above. Use the
+        // actual pump time for pending UDP deadlines after that wait.
+        let now = Instant::now();
         udp.pump(&mut stack, now, |dst| base.uplink.udp(dst))?;
         for flow in stack.take_open() {
             if flows.len() >= 256 {

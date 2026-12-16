@@ -280,21 +280,23 @@ impl Datagrams {
             feature = "media-engine",
             any(test, all(windows, target_arch = "x86_64"))
         ))]
-        let approved = self
-            .voice_start
-            .as_mut()
-            .and_then(|start| start.poll(now))
-            .filter(|pairs| {
-                pairs.iter().all(|pair| {
-                    self.flows.get(pair).is_some_and(|f| {
-                        f.may_rebind
-                            && f.discovery.pending().is_none()
-                            && f.pending.len() == 1
-                            && initial_request(&f.pending[0]).is_some()
-                            && f.receive_queue_empty()
-                    })
+        let approved = self.voice_start.as_mut().and_then(|start| {
+            let pairs = start.poll(now)?;
+            let clean = pairs.iter().all(|pair| {
+                self.flows.get(pair).is_some_and(|f| {
+                    f.may_rebind
+                        && f.discovery.pending().is_none()
+                        && f.pending.len() == 1
+                        && initial_request(&f.pending[0]).is_some()
+                        && f.receive_queue_empty()
                 })
             });
+            if !clean {
+                start.reject_queue();
+                return None;
+            }
+            Some(pairs)
+        });
 
         #[cfg(all(
             feature = "media-engine",

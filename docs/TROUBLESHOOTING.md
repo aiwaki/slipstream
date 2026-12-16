@@ -50,6 +50,21 @@ establish whether preparation would have worked. A lone request can
 also expire without ever forming a pair. Totals cannot assign a timeout
 to the first or second connection.
 
+From 227, read `Discord voice pairs` in order. Each position represents
+a candidate pair. `expired singles` counts unpaired requests separately.
+
+| Pair result | Interpretation |
+|---|---|
+| `Prepared` | All twelve preparation datagrams were sent. Check the reply counters separately. |
+| `Waiting` or `Unused` | Verification is in progress or this slot has not been used. |
+| `Deadline` | Verification ran out of time. |
+| `OwnerUnavailable` | The process check failed or the client exited. |
+| `NoUniquePair` | The socket and login checks did not yield one eligible pair. |
+| `Stale` or `BindingChanged` | The result was too old or did not match both original bindings. |
+| `GenerationRejected` | The sockets were too old, already used or outside the observation budget. |
+| `QueueChanged` | A mapping no longer contained just the first request or its receive queue was not clear. |
+| `SendFailed` | A preparation send failed. The client request still proceeds. |
+
 Compare counters from the **same attempt**. `Discord UDP setup` covers
 short observation windows on the physical interface in the private
 media preview. `Discord IP discovery` counts datagrams handled by the

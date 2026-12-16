@@ -20,8 +20,28 @@ struct Pending {
     observed: [u64; 2],
 }
 
+// Fixed per-pair history, even when both attempts finish between two
+// console updates. No addresses, process identifiers or packet contents.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Decision {
+    #[default]
+    Unused,
+    Waiting,
+    Deadline,
+    OwnerUnavailable,
+    NoUniquePair,
+    Stale,
+    BindingChanged,
+    GenerationRejected,
+    QueueChanged,
+    Prepared,
+    SendFailed,
+}
+
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Counts {
+    pub(crate) decisions: [Decision; MAX_CHECKS as usize],
+    pub(crate) expired_single: u8,
     pub(crate) checked: u8,
     pub(crate) admitted: u8,
     pub(crate) expired: u8,
@@ -36,9 +56,9 @@ pub(crate) struct Gate {
     #[cfg(not(test))]
     pair: std::sync::Arc<super::paired::Pair>,
     #[cfg(not(test))]
-    query: tokio::task::JoinSet<Option<(Window, Instant)>>,
+    query: tokio::task::JoinSet<Result<(Window, Instant), Decision>>,
     #[cfg(test)]
-    proof: Option<(Window, u64)>,
+    proof: Result<(Window, u64), Decision>,
 }
 
 impl Gate {
@@ -53,6 +73,14 @@ impl Gate {
         }
     }
 
+    fn record(&mut self, decision: Decision) {
+        self.counts.decisions[usize::from(self.counts.checked - 1)] = decision;
+    }
+
+    pub(crate) fn reject_queue(&mut self) {
+        self.record(Decision::QueueChanged);
+    }
+
     // Use the OS-assigned source and the actual connected peer. A failed
     // service send never causes retry or suppresses the client request.
     pub(crate) fn warm_up(&mut self, socket: &std::net::UdpSocket) -> usize {
@@ -60,9 +88,15 @@ impl Gate {
         for i in 1..=PRELUDE {
             if !matches!(socket.send(&[0; 64]), Ok(64)) {
                 self.counts.failed += 1;
+                self.record(Decision::SendFailed);
                 return i;
             }
             self.counts.sent += 1;
+        }
+        if self.counts.admitted % 2 == 0
+            && self.counts.decisions[usize::from(self.counts.checked - 1)] != Decision::SendFailed
+        {
+            self.record(Decision::Prepared);
         }
         PRELUDE
     }
@@ -76,6 +110,9 @@ impl Gate {
         data: &[u8],
         now: Instant,
     ) {
+        // The relay drains a new batch before poll(). Discard any old
+        // waiter first so it cannot consume a port from a fresh pair.
+        self.expire(now);
         if self.counts.checked >= MAX_CHECKS
             || local.port() < 1024
             || !crate::public_ip(*peer.ip())
@@ -112,14 +149,18 @@ impl Gate {
             p.observed.swap(0, 1);
         }
         self.counts.checked += 1;
+        self.record(Decision::Waiting);
         #[cfg(not(test))]
         {
             let pair = self.pair.clone();
             let address = *local.ip();
             self.query.spawn_blocking(move || {
-                let w = super::voice::sample(&pair, address).ok()?.window()?;
-                w.after_login(pair.discord_start())
-                    .then(|| (w, Instant::now()))
+                let sample =
+                    super::voice::sample(&pair, address).map_err(|_| Decision::OwnerUnavailable)?;
+                let w = sample
+                    .startup_window(pair.discord_start())
+                    .ok_or(Decision::NoUniquePair)?;
+                Ok((w, Instant::now()))
             });
         }
     }
@@ -132,42 +173,66 @@ impl Gate {
 
     // A worker carries no sockets. An expired result must never authorize
     // a later generation, even if Windows reuses both port numbers.
-    pub(crate) fn poll(&mut self, now: Instant) -> Option<[(SocketAddrV4, SocketAddrV4); 2]> {
-        let p = self.pending?;
-        if now.saturating_duration_since(p.since) >= WAIT {
+    fn expire(&mut self, now: Instant) {
+        if let Some(p) = self.pending {
+            if now.saturating_duration_since(p.since) < WAIT {
+                return;
+            }
             self.pending = None;
             self.counts.expired = self.counts.expired.saturating_add(1);
+            if p.ports[1] == 0 {
+                self.counts.expired_single = self.counts.expired_single.saturating_add(1);
+            } else {
+                self.record(Decision::Deadline);
+            }
             #[cfg(not(test))]
             {
                 self.query = tokio::task::JoinSet::new();
             }
-            return None;
         }
+    }
+
+    pub(crate) fn poll(&mut self, now: Instant) -> Option<[(SocketAddrV4, SocketAddrV4); 2]> {
+        self.expire(now);
+        let p = self.pending?;
         if p.ports[1] == 0 {
             return None;
         }
         #[cfg(not(test))]
-        let (window, clock) = {
+        let proof = {
             let result = self.query.try_join_next()?;
-            self.pending = None;
-            let (w, stamp) = result.ok()??;
-            if stamp.elapsed() > Duration::from_millis(30)
-                || p.since.elapsed() >= WAIT
-                || !super::paired::pair_alive(&self.pair).unwrap_or(false)
-            {
-                return None;
-            }
-            (w, super::voice::clock())
+            self.expire(Instant::now());
+            self.pending.take()?;
+            result
+                .unwrap_or(Err(Decision::OwnerUnavailable))
+                .and_then(|(w, stamp)| {
+                    if !super::paired::pair_alive(&self.pair).unwrap_or(false) {
+                        return Err(Decision::OwnerUnavailable);
+                    }
+                    if stamp.elapsed() > Duration::from_millis(30) || p.since.elapsed() >= WAIT {
+                        return Err(Decision::Stale);
+                    }
+                    Ok((w, super::voice::clock()))
+                })
         };
         #[cfg(test)]
-        let (window, clock) = {
+        let proof = {
             self.pending = None;
-            self.proof?
+            self.proof
         };
-        if window.ports() != p.ports
-            || !window.existed_by(p.observed)
-            || !self.budget.admit(window, clock)
-        {
+        let (window, clock) = match proof {
+            Ok(valid) => valid,
+            Err(reason) => {
+                self.record(reason);
+                return None;
+            }
+        };
+        if window.ports() != p.ports || !window.existed_by(p.observed) {
+            self.record(Decision::BindingChanged);
+            return None;
+        }
+        if !self.budget.admit(window, clock) {
+            self.record(Decision::GenerationRejected);
             return None;
         }
         Some(
@@ -184,7 +249,7 @@ impl Gate {
             pending: None,
             budget: Budget::default(),
             counts: Counts::default(),
-            proof: Some((super::voice::window::fixture(ports, 100), 110)),
+            proof: Ok((super::voice::window::fixture(ports, 100), 110)),
         }
     }
 }
@@ -252,11 +317,11 @@ mod tests {
             let mut gate = Gate::fixture([47001, 47002]);
             pair(&mut gate, now);
             match mode {
-                0 => gate.proof = None,
+                0 => gate.proof = Err(Decision::OwnerUnavailable),
                 1 => gate.proof.as_mut().unwrap().1 += 30_000_000,
                 2 => gate.proof = Gate::fixture([47002, 47003]).proof,
                 4 => {
-                    gate.proof = Some((
+                    gate.proof = Ok((
                         super::super::voice::window::fixture([47001, 47002], 111),
                         122,
                     ))
@@ -271,6 +336,35 @@ mod tests {
     }
 
     #[test]
+    fn voice_start_keeps_each_result_separate_from_single_expirations() {
+        let now = Instant::now();
+        let mut gate = Gate::fixture([47001, 47002]);
+        gate.note(SocketAddrV4::new(LOCAL, 47003), PEER, &discovery(), now);
+        for (i, outcome) in [Decision::NoUniquePair, Decision::Stale, Decision::Deadline]
+            .into_iter()
+            .enumerate()
+        {
+            let at = now + WAIT * (i as u32 + 1);
+            pair(&mut gate, at);
+            gate.proof = Err(outcome);
+            assert!(gate
+                .poll(if outcome == Decision::Deadline {
+                    at + WAIT
+                } else {
+                    at
+                })
+                .is_none());
+        }
+        assert_eq!(
+            gate.counts.decisions,
+            [Decision::NoUniquePair, Decision::Stale, Decision::Deadline]
+        );
+        assert_eq!(gate.counts.expired, 2);
+        assert_eq!(gate.counts.expired_single, 1);
+        assert_eq!(gate.counts.admitted, 0);
+    }
+
+    #[test]
     fn generation_and_session_bounds_prevent_replay() {
         let now = Instant::now();
         let mut gate = Gate::fixture([47001, 47002]);
@@ -279,7 +373,7 @@ mod tests {
         assert!(gate.poll(now).is_none());
         pair(&mut gate, now);
         assert!(gate.poll(now).is_none());
-        gate.proof = Some((
+        gate.proof = Ok((
             super::super::voice::window::fixture([47001, 47002], 105),
             125,
         ));
