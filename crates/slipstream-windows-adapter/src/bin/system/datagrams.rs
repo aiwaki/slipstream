@@ -27,6 +27,8 @@ pub(super) struct Discovery {
     pub(super) replies: u64,
     pub(super) queued: u64,
     pub(super) rebound: u64,
+    // Complete inbound datagrams on a socket still waiting for a match.
+    pub(super) unmatched: u64,
 }
 
 struct Flow {
@@ -207,6 +209,10 @@ impl Datagrams {
                         let matched = flow.discovery.reply(data, now);
                         if matched {
                             self.discovery.replies = self.discovery.replies.saturating_add(1);
+                        } else if flow.discovery.pending().is_some() {
+                            // reply() expires stale requests. An unrelated packet must
+                            // neither consume the pending match nor stop delivery.
+                            self.discovery.unmatched = self.discovery.unmatched.saturating_add(1);
                         }
                         if stack.reply_udp(pair.0, pair.1, data) {
                             flow.last = now;

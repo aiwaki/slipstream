@@ -44,7 +44,8 @@ fn discovery_reply(data: &[u8]) -> Option<[u8; 4]> {
         .ok()?
         .parse::<IpAddr>()
         .ok()?;
-    data[4..8].try_into().ok()
+    let id: [u8; 4] = data[4..8].try_into().ok()?;
+    (id != [0; 4]).then_some(id)
 }
 
 #[cfg(any(test, all(feature = "media-engine", target_arch = "x86_64")))]
@@ -66,7 +67,7 @@ pub(super) fn classify_handshake(data: &[u8]) -> Handshake {
     if empty_address_request(data).is_some() {
         return DiscoveryRequest;
     }
-    if discovery_reply(data).is_some_and(|id| id != [0; 4]) {
+    if discovery_reply(data).is_some() {
         return DiscoveryReply;
     }
     let Some((header, mut attrs)) = data.split_at_checked(20) else {
@@ -286,6 +287,16 @@ mod tests {
         }
         data[3] = 69;
         assert!(discovery_request(&data).is_none());
+    }
+
+    #[test]
+    fn zero_ssrc_cannot_confirm_a_discovery_even_if_the_reply_has_the_same_id() {
+        let start = Instant::now();
+        let mut exchange = Exchange::default();
+        exchange.sent(discovery_request(&request(0)).unwrap(), start);
+        assert!(!exchange.reply(&reply(0), start));
+        exchange.sent(initial_request(&request(1)).unwrap(), start);
+        assert!(exchange.reply(&reply(1), start));
     }
 
     #[test]

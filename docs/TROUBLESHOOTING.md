@@ -20,6 +20,22 @@ client for voice Ready and address discovery separately. If it gets that
 far, verify both audio directions and a moving stream with a participant.
 The private launcher leaves UDP on its existing route.
 
+Compare counters from the **same attempt**. `Discord UDP setup` covers
+short observation windows on the physical interface in the private
+media preview. `Discord IP discovery` counts datagrams handled by the
+system relay. A zero in one mode says nothing about the other.
+
+| System relay counter | Interpretation |
+|---|---|
+| `sent` and `rebound` | The local socket accepted a send or the relay changed source port. Neither confirms a response. |
+| `unmatched` (after kit 220) | A complete datagram arrived on a socket awaiting Discovery, but did not match. Check the reply format and timing. |
+| `replies` and `queued` | A reply matched the pending request, then the local stack accepted it. If the second count is lower, investigate delivery inside the relay. |
+
+[Kit 220](ROUTING_RESEARCH.md#x64-voice-220) completed its trial with exit
+0 and restored the routes despite four failed attempts. Neither Gateway
+READY nor successful cleanup confirms a call. If no reply matches, compare
+inbound traffic on the physical interface before attributing the failure.
+
 If Discord reaches Ready but stays on RTC Connecting, use the PC's
 local start and end times for one attempt. From the repository root
 in PowerShell, read only the native voice log on that PC.

@@ -1422,7 +1422,98 @@ fn voice_retry_on_shared_peer_preserves_receive_only_stream() -> io::Result<()> 
             sent: 2,
             replies: 1,
             queued: 1,
-            rebound: 1
+            rebound: 1,
+            unmatched: 0
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn discord_discovery_same_ssrc_rebinds_only_the_silent_socket() -> io::Result<()> {
+    use super::super::datagrams::{Datagrams, Discovery};
+    use std::net::UdpSocket;
+
+    let mut client = Client::new();
+    let mut stack = Stack::new(SOURCE);
+    let mut relay = Datagrams::default();
+    let handles = [client.udp(33022), client.udp(33023)];
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let remote = UdpSocket::bind("127.0.0.1:0")?;
+    remote.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let (request, reply) = discovery_packets();
+    // Same SSRC and destination. The two opaque port fields identify
+    // packets at the loopback sink independently of delivery order.
+    let requests = [53031u16, 53032].map(|port| {
+        let mut data = request;
+        data[72..].copy_from_slice(&port.to_be_bytes());
+        data
+    });
+    let receive = || -> io::Result<_> {
+        let mut buf = [0; 75];
+        let (size, from) = remote.recv_from(&mut buf)?;
+        assert_eq!(size, 74);
+        Ok((buf[..size].to_vec(), from))
+    };
+    let mut ports = Vec::new();
+    for (round, at) in [0, 1000].into_iter().enumerate() {
+        client.time = at;
+        for (handle, data) in handles.into_iter().zip(requests) {
+            client
+                .sockets
+                .get_mut::<udp::Socket>(handle)
+                .send_slice(&data, peer)
+                .unwrap();
+        }
+        client.step(&mut stack);
+        let now = stack.last_tick;
+        relay.pump(&mut stack, now, |dest| {
+            assert_eq!(dest, peer);
+            let socket = UdpSocket::bind("127.0.0.1:0")?;
+            socket.connect(remote.local_addr()?)?;
+            socket.set_nonblocking(true)?;
+            Ok(socket)
+        })?;
+        let mut sent = [receive()?, receive()?];
+        sent.sort_by_key(|(bytes, _)| bytes[73]);
+        assert_eq!(sent[0].0, requests[0]);
+        assert_eq!(sent[1].0, requests[1]);
+        assert_ne!(sent[0].1, sent[1].1);
+        ports.push(sent.each_ref().map(|(_, from)| from.port()));
+
+        // Only the first socket gets a reply before both clients retry.
+        // The second reply must reach the other client via its new port.
+        remote.send_to(&reply, sent[round].1)?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while relay.received <= round as u64 {
+            assert!(Instant::now() < deadline);
+            relay.pump(&mut stack, now, |_| panic!("unexpected new mapping"))?;
+            std::thread::yield_now();
+        }
+        client.step(&mut stack);
+        client.step(&mut stack);
+        for (index, handle) in handles.into_iter().enumerate() {
+            let socket = client.sockets.get_mut::<udp::Socket>(handle);
+            if index == round {
+                let (payload, meta) = socket.recv().unwrap();
+                assert_eq!(payload, reply);
+                assert_eq!(meta.endpoint, peer.into());
+            }
+            assert!(!socket.can_recv());
+        }
+    }
+    assert_eq!(ports[0][0], ports[1][0]);
+    assert_ne!(ports[0][1], ports[1][1]);
+    assert_eq!((relay.sent, relay.received, relay.dropped), (4, 2, 0));
+    assert_eq!(
+        relay.discovery,
+        Discovery {
+            requests: 4,
+            sent: 4,
+            replies: 2,
+            queued: 2,
+            rebound: 1,
+            unmatched: 0
         }
     );
     Ok(())
@@ -1527,6 +1618,9 @@ fn discord_discovery_counts_only_matching_replies_and_relays_all_datagrams_intac
         assert_eq!(info.endpoint, peer.into());
         assert_eq!(got, data);
     }
+    // Only the six nonmatching packets on the pending socket count.
+    // The other socket and the duplicate after a match have no pending key.
+    assert_eq!(relay.discovery.unmatched, 6);
     assert_eq!(relay.dropped, 0);
 }
 
@@ -1590,7 +1684,8 @@ fn discord_discovery_distinguishes_open_failure_expiry_and_failed_queue() {
             sent: 2,
             replies: 1,
             queued: 0,
-            rebound: 0
+            rebound: 0,
+            unmatched: 0
         }
     );
     assert_eq!(relay.dropped, 3);
@@ -1676,7 +1771,8 @@ fn discord_discovery_reply_arriving_during_rebind_returns_once_to_client() -> io
             sent: 2,
             replies: 1,
             queued: 1,
-            rebound: 0
+            rebound: 0,
+            unmatched: 0
         }
     );
     assert_eq!((relay.sent, relay.received, relay.dropped), (3, 1, 0));
@@ -1749,7 +1845,8 @@ fn oversized_udp_reply_keeps_the_discovery_port_without_forwarding_a_prefix() ->
             sent: 2,
             replies: 1,
             queued: 1,
-            rebound: 0
+            rebound: 0,
+            unmatched: 0
         }
     );
     Ok(())

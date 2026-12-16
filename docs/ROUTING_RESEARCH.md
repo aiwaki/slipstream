@@ -6,14 +6,11 @@
 16 декабря 2026 года. Срез Slipstream `8a58ba8d4`, ветка `codex/windows-desktop`.
 [Порядок работ и критерии приёмки](ROADMAP.md#windows-voice-plan).
 
-**Для звонка сейчас важны два пробела.** В [проверке 207](#x64-voice-207)
-адрес голосового сервера UDP не вошёл в набор маршрутов Wintun.
-[Замер двух портов](#x64-voice-217) подтвердил прямой выход через Wi-Fi.
-Обработчик Wintun эти пакеты не получил.
-Кроме того, у Windows-версии нет отдельного набора стратегий установления
-голосовой связи. Даже если доставить пакеты в существующий обработчик,
-его единственное действие при молчании сервера — сменить локальный порт.
-В [реальном звонке](#x64-voice-209) Discord и сам менял порты.
+**Где зависает звонок.** В [режиме медиа](#x64-voice-217) запросы
+Discord уходили напрямую через Wi-Fi. [В системном режиме](#x64-voice-220)
+они прошли через Wintun. Смена локального порта сработала четыре раза,
+но ни одного ответа на запрос определения адреса подтвердить не удалось.
+Звонок до передачи звука не дошёл. Место потери пока неизвестно.
 
 ### Что и с чем сравнивали
 
@@ -101,13 +98,14 @@ Flowseal, скрипты службы и тестов. Это статическ
                                                        ↓
                       клиент получает отдельный адрес UDP
                                                        ↓
-            процесс Discord → Wi-Fi → исходящие пакеты
-                                           ↓
-                         входящих в двух выборках нет
-
-Wintun в комплекте 206 → фильтр адресов → очередь UDP → обработчик Discovery
-                         ↑
-                адрес звонка не входит в набор
+             ┌──────────────────────────────────────────┘
+             ├─ Только медиа (217, 219) → Wi-Fi
+             │  Два сокета, в окне 217 ответов нет до тайм-аута.
+             │  В 219 распознаны 12 запросов Discovery.
+             │
+             └─ Системный режим (220) → Wintun → UDP-сокеты
+                24 отправки, 4 смены порта, 0 совпавших ответов.
+                Вход на Wi-Fi одновременно с этим не измеряли.
 ~~~
 
 [Discord описывает](https://docs.discord.com/developers/topics/voice-connections)
@@ -130,6 +128,27 @@ Wintun в комплекте 206 → фильтр адресов → очере�
 содержит локальную привязку. Для решения нужны согласованные наблюдения
 о владельце и потоке.
 
+<a id="x64-voice-221"></a>
+## Windows · Distinguish an unmatched datagram from silence, December 16
+
+**221.** The counters in [220](#x64-voice-220) could not distinguish a
+missing datagram from one the relay received but could not match. Count
+complete inbound datagrams on a socket with an outstanding Discovery
+request as `unmatched` if the parser rejects them. They still reach the
+normal delivery path. An expired request, a different socket with no
+pending request and a duplicate after a match do not count. No endpoint,
+identifier or payload is logged.
+
+`red221.log` reproduced a separate false positive with zero identifiers
+on both sides. Reject this reply in the shared parser. The observed
+requests in 219 had nonzero IDs, so this does not explain that failure.
+Loopback also covered two sockets with the same SSRC and different
+nonzero port fields. Only the silent socket changed ports, and each
+answer reached the correct client once. `unit221.log` passed 232 tests,
+`voice221test.log` passed 33 on physical x64. Both runs had one ignored
+test. Both x64 feature configurations passed Clippy with warnings denied.
+The test executable was removed. This change has no live call verdict.
+
 <a id="x64-voice-220"></a>
 ## Windows · Wintun retry identity, December 16
 
@@ -147,6 +166,27 @@ payload or changed key preserves the socket. Tests do not establish
 voice connectivity. The private desktop mode uses a different route
 scope from the existing 90-second system trial.
 
+On the physical x64 PC, private kit `a567c32dd` (archive SHA-256
+`84a6329fb944617907e762cb6e25a027e6183e155b0704d59995c7480da0e870`)
+matched all 17 files. The user launched the paired desktop client.
+The ordinary `--trial 90` covered 116 IPv4 prefixes, 19:12:56–19:14:26
+local time, without Geph or winws. The user stayed on Connecting.
+
+| Observation | Result |
+|---|---|
+| `gw220.log` | Gateway READY at 19:13:22. This is separate from the voice socket. |
+| `events220.txt`, filtered native log | Four attempts from 19:13:33 to 19:14:09, 12 sending-echo events, four timeouts, four socket failures and no success. The resolved IPv4/port pair changed once according to `-Summary`. |
+| `trial220.log`, Discovery | 24 requests, 24 sends, four source-port replacements, zero matched replies or replies queued. |
+| Same interval, all UDP | 114 sends, 84 receives, zero recorded UDP or Wintun drops. These totals include unrelated traffic. |
+| Cleanup | Adapter removed, original IPv4 routes verified and settings digest unchanged. After the user quit via tray, no Discord or kit process remained. `--check-discord-idle` found no preview link, trial address or active driver conflict. |
+
+The client events and relay counters have different scopes. A successful
+send does not prove delivery to the server. No simultaneous physical
+receive count was available in this trial. Exit 0 confirms trial completion
+and cleanup only. Comparing with 219 rules out port replacement alone as
+a sufficient fix here. Do not infer the point of loss or repeat the same
+call test without a new observation or independent recovery method.
+
 <a id="x64-voice-219"></a>
 ## Windows · Separate startup activity and voice discovery, December 16
 
@@ -158,7 +198,7 @@ before, but only inspect the newest unambiguous pair outside startup.
 
 The [Discord layout](https://docs.discord.com/developers/topics/voice-connections#ip-discovery)
 separates the 64-byte address from the two-byte port. The
-[zapret2 request test](https://github.com/bol-van/zapret2/blob/v1.0.9/nfq2/protocol.c#L1390-L1397)
+[zapret2 request test](https://github.com/bol-van/zapret2/blob/v1.0.9/nfq2/protocol.c#L1467-L1482)
 checks the empty address without requiring a zero port or a nonzero SSRC.
 Use that distinction in the passive parser only. Count nonempty ports,
 zero identifiers, header-only candidates and other 74-byte frames separately.

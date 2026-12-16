@@ -2,13 +2,21 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
-[220, Windows x64 Discord voice](ROUTING_RESEARCH.md#x64-voice-220).
-On the physical PC the [219 observer](ROUTING_RESEARCH.md#x64-voice-219)
-identified 12 Discovery requests with a nonzero port, no reply. A regression
-test reproduced a missed retry in the ordinary Wintun relay. Fixed, 230
-portable and 43 targeted physical x64 tests passed. Next check the existing
-90 s system trial with the local launcher. Verify cleanup afterwards.
-The foreground media scope does not route these calls. Audio is unverified.
+[220, physical Windows x64 Discord call](ROUTING_RESEARCH.md#x64-voice-220)
+failed before audio. The [219 observer](ROUTING_RESEARCH.md#x64-voice-219)
+found a nonzero request port. Fixed the missed retry in `a567c32dd`.
+In the 90 s **system** trial the relay sent 24 Discovery datagrams,
+rebound four times and matched zero replies. Discord reported four
+timeouts across one destination change. Original IPv4 routes and settings
+verified. After tray exit both kit processes and Discord were gone.
+The foreground media scope alone leaves voice on its existing route.
+
+[221, receive accounting](ROUTING_RESEARCH.md#x64-voice-221) adds `unmatched`
+and rejects a zero-ID match. 232 portable and 33 targeted physical x64
+tests passed. Only test binaries ran after 220. No new live call.
+Next distinguish packets arriving at the uplink from those received by
+the relay on the same attempt. Do not retry 220 unchanged or promote
+port replacement as a fix. Audio and streams remain unverified.
 
 [215–217, simultaneous Discord UDP counts](ROUTING_RESEARCH.md#x64-voice-217).
 Physical x64, [206 kit](ROUTING_RESEARCH.md#x64-voice-206) active without
@@ -19,9 +27,8 @@ replies through timeout. Wintun reported zero in both directions. The
 The [last CI](https://github.com/aiwaki/slipstream/actions/runs/49791326229)
 covers earlier diagnostics only.
 
-[Steps 2–3](ROADMAP.md#windows-voice-plan). Wintun never received those
-packets. Integrated observation alongside stickers, loss location,
-recovery, audio and streams remain unverified.
+[Plan and acceptance criteria](ROADMAP.md#windows-voice-plan).
+The earlier zero Wintun counts apply to the media-only trial.
 
 [204, desktop alone](ROUTING_RESEARCH.md#x64-media-204).
 Same x64 kit. READY, attachment, three game icons, Scream and all
