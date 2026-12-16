@@ -130,6 +130,69 @@ Flowseal, скрипты службы и тестов. Это статическ
 содержит локальную привязку. Для решения нужны согласованные наблюдения
 о владельце и потоке.
 
+<a id="x64-gateway-230"></a>
+## Windows · Gateway before the first voice attempt, December 16
+
+[229](#x64-voice-229) completed the update check but closed four times
+before READY. The private voice launcher used the ordinary relay for
+Gateway. Two tested desktop response rules were missing from this path.
+Reproduced both with local sockets, synthetic client traffic and no
+account. Kept the same uplink and adaptive framing. See the [decision](DECISIONS.md)
+and [regression tests](../crates/slipstream-windows-adapter/src/bin/preview/relay/tests.rs).
+
+| Case | Before | Private voice path in 230 |
+|---|---|---|
+| 10,447 complete bytes, 20,415 delivered, remaining 6,421 bytes after 3.5 s | Stopped after 20,415 bytes at the 3 s gap | All 26,836 bytes intact. The ordinary control still stops at 20,415. |
+| No tail arrives | Timeout | Still bounded at 5 s in this case. One partial-record deadline. |
+| Empty or truncated upstream EOF, client keeps writing | Upstream half remained open past the 2 s test bound | Flushed bytes arrived and the connection ended. A complete record still permitted a final upload. |
+
+**Physical Windows x64, system build from `3121c5d00`.** All 14 files
+matched. Compared with 229 only the system binary, its launcher pin
+and checksums changed. The 229
+client was reused byte for byte. System owner start 22:14:30.292, client
+launcher 22:14:30.864. The updater advanced at 22:14:32. Gateway logged
+CONNECTED and READY in that order at 22:14:37. The user confirmed the
+channel list. No earlier CLOSED. This is one successful launch. Past
+launches also sometimes succeeded quickly, including 228. The delayed
+record and half-close tests cannot establish the cause of the earlier
+1006 events.
+
+From READY to 22:19:29 inclusive, no reconnect or close was recorded.
+The sole CLOSED occurred at 22:19:30, the same second as the scheduled
+owner exit. No native voice attempts were logged in this run.
+Across 37 checks from 22:14:33 through 22:19:27, no winws or error
+marker was observed. The first Gateway open marker appeared by 22:14:44.
+A fresh check found no trial interface, trial address or active driver
+conflict. Settings matched. Discord and its separate client proxy were
+still open at this check. See `tail230.log`, `gateway230trial.log`,
+`summary230trial.json`, `live230.log`, `end230.log` and `idle230.log`.
+
+The private console reports Gateway opens and terminal outcomes
+separately from voice counters. Best-effort markers are cumulative
+within one owner. They provide no address, client identity or traffic
+contents. Neither normal READY nor missing markers prove that the new
+timeout allowance was needed in a particular connection.
+
+**Independent UDP control on the same PC.** During this trial a local
+echo fixture ran for 75 seconds. It delivered 3,751 simulated video
+frames and 751 synthetic voice packets in each direction across
+60,020 ms of silence. The largest frame gap was 20 ms, drops zero.
+This uses loopback sockets. It cannot verify a microphone, a remote
+speaker or playback in Discord. See `voice230test-silence.log`.
+
+Local receipts in `engine-native/continuity` include `red230.log`,
+`green230.log`, `native230.log`, `gateway230test.log` (9 physical x64
+tests), `voice230test.log` (18 physical x64 tests), `lint230-*.log`,
+`release230.log`, `preflight230.log`, `evidence230.log`, `gateway230.log`
+and `monitor230.log`. Six ordinary browser controls in `browser230.log`
+and eleven packaging tests passed.
+The system SHA-256 is
+`4e31e8bc50af6a1ca0d6c8c99fd52893a96a10e29ccdddd8b75b8075a25eab88`.
+The client SHA-256 is
+`d0822acb9990784cf984b2c24e76deda94e448cf456da256a6c3ad6393caba03`.
+The private ZIP SHA-256 is
+`e750c6e06dcdedd5dbd208bb8358e66418d917458b0f04340065ab5c15c8495c`.
+
 <a id="x64-voice-229"></a>
 ## Windows · Rapid Discord rejoins, December 16
 

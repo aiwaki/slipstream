@@ -1,5 +1,26 @@
 # Decisions
 
+### 2026-12-16 — Handle incomplete Gateway replies in the private voice trial
+
+In [230](ROUTING_RESEARCH.md#x64-gateway-230), reuse two response rules
+from the desktop check in the x64 `--trial-discord-voice-start` path.
+Require a classified local Discord route with the exact Gateway hostname.
+Keep the existing upstream connection. This classification does not
+identify a process or an encrypted inner origin.
+
+* During an early partial TLS record, allow five seconds instead of
+  three after at least 16 KiB delivered including 8 KiB in complete
+  records. Keep the existing 32 KiB early-response ceiling. Only complete
+  records count as progress. No gap timer runs between complete records.
+* After empty or truncated upstream EOF, finish delivering queued bytes
+  and release both halves. Preserve pending uploads at a clean boundary.
+
+This changes neither endpoint selection nor feedback rules. Keep the
+90-second session's socket observer, special ACK handling, address retry
+and driver handoff out of this path. No new requests, automatic replay,
+Geph or changes to the ordinary launcher. Report Gateway outcomes even
+before voice attachment. Diagnostic markers grant no authority.
+
 ### 2026-12-16 — Renew the private voice check budget across joins
 
 Keep the five-minute lifetime, the signed child and fresh socket proof,
@@ -366,7 +387,8 @@ See [the shared-port reproduction](ROUTING_RESEARCH.md#windows-udp-rounds).
 
 ### 2026-12-16 — Late tail during a private gateway connection
 
-In the 90 s session only, allow the existing five-second gap inside
+Originally for the 90 s session, also used in [230](ROUTING_RESEARCH.md#x64-gateway-230).
+Allow the existing five-second gap inside
 a local gateway record after 16 KiB delivered with at least 8 KiB of
 complete records. This only replaces the early three-second deadline.
 Keep the ordinary browser, complete-record idle policy, learning and

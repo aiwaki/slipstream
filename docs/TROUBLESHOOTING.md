@@ -12,6 +12,20 @@ Wait for “Discord attached” and the channel list before joining. If an
 update replaces the client process, let cleanup finish, exit Discord
 from the tray and use the launcher again.
 
+If the channel list is slow, check the updater, then Gateway, then
+voice. An up-to-date manifest says nothing about Gateway readiness.
+Count `CLOSED` events before the first `READY` in the same launch.
+Keep later disconnects and the end of the five-minute trial separate.
+A close code of 1006 alone does not locate the failure.
+
+From [230](ROUTING_RESEARCH.md#x64-gateway-230), read the private system
+console's `Discord Gateway` line even when voice counters are empty.
+Compare the changes in opens, partial-record deadlines, empty or partial
+EOF, upstream reads before or after a reply, uploads and client delivery.
+Resets are a subset of read errors. The largest timed-out response and
+its complete bytes belong to one transfer. These aggregate counts and
+best-effort markers cannot tie a particular socket to a specific login.
+
 The trial changes system IPv4 routes for at most five minutes.
 Quit Discord from the tray to end the proxy,
 even if the trial timed out. Check for “Adapter removed. Original IPv4

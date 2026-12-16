@@ -2,12 +2,24 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[230, private Windows x64 Gateway start](ROUTING_RESEARCH.md#x64-gateway-230).
+Reproduced two relay defects on loopback. A delayed reply lost 6,421
+bytes and an incomplete EOF left the upstream open. Both tests now
+pass. Physical PC, verified kit with the 229 client. First Gateway
+connection reached READY at +7 s, channels confirmed. No pre-READY
+CLOSED in this launch. One successful start cannot attribute the four
+previous closes. The only CLOSED coincided with the 300 s owner
+deadline. Independent idle and settings checks passed. The 75 s UDP
+loopback control resumed after a minute of silence with zero drops.
+Next verify another cold start and real two-way audio, silence recovery
+and remote playback. This run had no voice attempt. No public release.
+
 [229, private Windows x64 voice trial](ROUTING_RESEARCH.md#x64-voice-229).
 Physical PC, verified 14-file kit. **19/19 voice socket successes** with
 one echo each, including four in 3.928 seconds. User confirmed all joins.
 Two-way audio, silence recovery and stream playback remain unverified.
 The updater passed on first check. Gateway closed four times (1006)
-before READY at +114 s. Diagnose that earlier stage separately. Owner
+before READY at +114 s. No per-connection cause was captured. Owner
 exited on schedule, settings and idle check passed. No public release.
 
 [228](ROUTING_RESEARCH.md#x64-voice-228) renewed the three-check budget
