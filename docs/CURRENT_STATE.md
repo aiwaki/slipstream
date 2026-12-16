@@ -21,9 +21,13 @@ passed 118 browser, 25 relay, 200 system tests, date filter and both
 driver exit paths. [140](ROUTING_RESEARCH.md#x64-discord-140) did
 not exercise the acknowledgment timeout. 143 did, with no cancellation.
 
-Next, verify how a confirmed timeout affects the next eligible write
-in the same history. Keep the installed app and deadlines unchanged.
-Chat rendering, calls and streams require separate evidence.
+[144, physical loopback](ROUTING_RESEARCH.md#x64-gateway-144).
+Two x64 tests passed. Synthetic TCP samples reproduced a single
+139-byte stall, then a new connection used the next mode and received
+a reply on the same listener. Separate histories intact. No proof of
+a real desktop retry. Keep the installed app and deadlines unchanged.
+Next, check how many real windows contained a second client open
+after a failure. Chat rendering, calls and streams remain unverified.
 
 [Physical 126 and 128](ROUTING_RESEARCH.md#x64-link-126) measured
 82.6 s and 131.55 s from loss of IPv4 state to link disappearance.

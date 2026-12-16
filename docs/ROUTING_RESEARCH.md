@@ -319,6 +319,22 @@ Local evidence in `continuity/` includes `ci142.log`, `compare-origins143.log`,
 the event order within a file as in [troubleshooting](TROUBLESHOOTING.md).
 Lexical sorting can put CLOSED before READY in the same second.
 
+<a id="x64-gateway-144"></a>
+**144, acknowledgment timeout followed by a new connection.**
+The [Windows relay test](../crates/slipstream-windows-adapter/src/bin/preview/relay/tests.rs)
+now carries synthetic counters through the real relay. Only the first
+loopback relay gets the two samples. After a complete 21,711-byte
+response and a fresh 139-byte upload, the test observes one timeout
+and a single fixed-path failure. No client FIN, partial record or
+change to visible gateway history. A separate connection to the same
+listener sent the next mode and completed a reply. This requires the
+client to open a new connection. No request was retried automatically.
+
+Both tests passed on the physical Windows x64 PC in 19.67 s over
+loopback. Removed the temporary executable and directory. No driver or
+live routing. The other ten reopen cases also passed on macOS. See
+`continuity/gateway144test.log`, `loop144.log` and `clippy144.log`.
+
 <a id="x64-renewal-burst"></a>
 ## Windows · Queued media checks on the physical x64 PC, December 16
 

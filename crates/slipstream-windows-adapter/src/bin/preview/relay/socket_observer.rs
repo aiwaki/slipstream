@@ -261,6 +261,17 @@ impl GatewayWatch<'_> {
         }
         if p.quiet.is_none() || self.pending.is_some() {
             let sample = Snapshot::sample(last.into_std(), reader);
+            #[cfg(test)]
+            let sample = ACK_SAMPLES
+                .try_with(|n| {
+                    let mut next = tests::stalled_upload();
+                    let extra = n.get() * 139;
+                    next.info.BytesRetrans += extra;
+                    next.info.BytesOut += u64::from(extra);
+                    n.set(n.get() + 1);
+                    next
+                })
+                .unwrap_or(sample);
             if self.sample(&mut p, &sample) {
                 return true;
             }
@@ -401,6 +412,13 @@ impl Drop for Observed<'_> {
     }
 }
 
+// Only override TCP counters inside the scoped loopback relay. Reads,
+// timers, progress, failure accounting and subsequent opens remain real.
+#[cfg(all(test, feature = "media-engine"))]
+tokio::task_local! {
+    pub(super) static ACK_SAMPLES: std::cell::Cell<u32>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,10 +438,8 @@ mod tests {
     }
 
     #[cfg(feature = "media-engine")]
-    #[test]
-    fn gateway_diagnostics_only_expire_repeated_stalled_uploads() {
-        use super::super::{Progress, DISCORD_PROGRESS_GAP};
-        let snapshot = || Snapshot {
+    pub(super) fn stalled_upload() -> Snapshot {
+        Snapshot {
             at_ms: 3012,
             queued: Ok(0),
             info: TCP_INFO_v0 {
@@ -440,7 +456,14 @@ mod tests {
             },
             error: 0,
             returned: size_of::<TCP_INFO_v0>() as u32,
-        };
+        }
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[test]
+    fn gateway_diagnostics_only_expire_repeated_stalled_uploads() {
+        use super::super::{Progress, DISCORD_PROGRESS_GAP};
+        let snapshot = stalled_upload;
         let mut p = Progress {
             read_bytes: 21711,
             ..Default::default()

@@ -2157,8 +2157,12 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         Reset,
         Gap,
         Fin,
+        #[cfg(windows)]
+        Ack,
     }
     for (path, end, bytes, boundary) in [
+        #[cfg(windows)]
+        (OuterGateway, End::Ack, 21_711, true),
         (OuterGateway, End::Fin, 22_779, false),
         (FixedGateway, End::Fin, 22_779, false),
         (EligibleGateway, End::Fin, 22_779, false),
@@ -2173,6 +2177,10 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         let reset = matches!(end, End::Reset);
         let gap = matches!(end, End::Gap);
         let fin = matches!(end, End::Fin);
+        #[cfg(windows)]
+        let ack = matches!(end, End::Ack);
+        #[cfg(not(windows))]
+        let ack = false;
         let s = session();
         let policy = s.classify("gateway.discord.gg").unwrap();
         let failures = AtomicU64::new(0);
@@ -2212,10 +2220,36 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         reply.extend(last.to_be_bytes());
         reply.resize(bytes, 0);
         let relay = s.relay_trial(inbound, outbound, &policy, &failures, path);
-        timeout(DISCORD_PROGRESS_GAP + Duration::from_secs(3), async {
+        #[cfg(windows)]
+        let relay = async {
+            if ack {
+                socket_observer::ACK_SAMPLES
+                    .scope(std::cell::Cell::new(0), relay)
+                    .await
+            } else {
+                relay.await
+            }
+        };
+        let slack = if ack { 7 } else { 3 };
+        timeout(DISCORD_PROGRESS_GAP + Duration::from_secs(slack), async {
             tokio::join!(relay, async {
                 exchange_test_hello(&mut client, &mut server).await;
                 server.write_all(&reply).await.unwrap();
+                if ack {
+                    // Physical 143. Keep the upload open after a fresh write
+                    // following two complete reply records. No client FIN.
+                    let mut delivered = vec![0; reply.len()];
+                    client.read_exact(&mut delivered).await.unwrap();
+                    assert_eq!(delivered, reply);
+                    let mut upload = [0; 139];
+                    upload[..5].copy_from_slice(&[23, 3, 3, 0, 134]);
+                    client.write_all(&upload).await.unwrap();
+                    let mut received = [0; 139];
+                    server.read_exact(&mut received).await.unwrap();
+                    assert_eq!(received, upload);
+                    assert_eq!(client.read(&mut received).await.unwrap(), 0);
+                    return;
+                }
                 if fin {
                     server.shutdown().await.unwrap();
                     client.shutdown().await.unwrap();
@@ -2254,6 +2288,12 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
             None => assert!(!gap),
         }
         assert_eq!(s.gateway_cancelled(), GatewayCancellation::default());
+        #[cfg(windows)]
+        assert_eq!(
+            s.gateway_ack_stalls(),
+            if ack { (1, 139, 139) } else { (0, 0, 0) }
+        );
+        assert_eq!(s.relay_ends().other_timeout, u64::from(ack));
         assert_eq!(s.relay_ends().record_timeout, u64::from(gap));
         assert_eq!(s.relay_ends().partial_eof, u64::from(fin));
         assert_eq!(s.relay_ends().upstream_read, u64::from(reset));
