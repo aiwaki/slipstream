@@ -1,5 +1,23 @@
 # Decisions
 
+### 2026-12-16 — Observe Discord setup on the Windows uplink
+
+Only the private x64 foreground client can request this diagnostic.
+Two recent, unshared IPv4 wildcard binds from one verified Discord child
+may open a short receive-only WinDivert observation. Use the original
+uplink and the media worker's existing exclusive driver lifetime.
+Limit this to three generations per launch. Reject delayed or stale
+samples. A waiting media request, shutdown or a changed generation ends
+the window. Close the observer and owner before the next media operation.
+
+The [filter](../crates/slipstream-windows-adapter/src/bin/system/media_engine/voice/window.rs)
+selects only candidate Discovery and STUN datagrams for the two local
+ports. The [parser](../crates/slipstream-windows-adapter/src/bin/system/media_engine/voice/wire.rs)
+requires one public peer, and matches responses independently for each port.
+Print aggregate counters only. A partial window cannot prove packet loss,
+a working call or media delivery. No UDP injection, replay, new routes,
+external executable, profile import or Geph fallback.
+
 ### 2026-12-16 — Attribute local UDP binds without changing routing
 
 In the [private foreground session](#windows-discord-foreground), allow

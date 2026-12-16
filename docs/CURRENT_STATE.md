@@ -2,6 +2,13 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 16
 
+[218, private x64 foreground observer](ROUTING_RESEARCH.md#x64-voice-218).
+The new code classifies setup on the physical interface under the existing
+driver owner. Passed 227 portable system tests, 36 targeted tests on the
+physical x64 PC, filter syntax and both x64 Clippy configurations. Release
+binaries built. Next verify actual per-port results during a user call.
+No change to the standalone installed app, ordinary system mode or routing.
+
 [215–217, simultaneous Discord UDP counts](ROUTING_RESEARCH.md#x64-voice-217).
 Physical x64, [206 kit](ROUTING_RESEARCH.md#x64-voice-206) active without
 winws. Five completed attempts to one destination timed out. On the last
@@ -11,12 +18,9 @@ replies through timeout. Wintun reported zero in both directions. The
 The [last CI](https://github.com/aiwaki/slipstream/actions/runs/49791326229)
 covers earlier diagnostics only.
 
-[Step 2, diagnostic result](ROADMAP.md#windows-voice-plan). The current
-Wintun relay never received these packets. Next reuse the Windows
-[ownership check](ROUTING_RESEARCH.md#x64-voice-213) for a bounded,
-read-only observation of the actual path. Distinguish Discovery, STUN
-or unknown before selecting any action. Integrated observation alongside
-stickers, loss location, recovery, audio and streams remain unverified.
+[Steps 2–3](ROADMAP.md#windows-voice-plan). Wintun never received those
+packets. Integrated observation alongside stickers, loss location,
+recovery, audio and streams remain unverified.
 
 [204, desktop alone](ROUTING_RESEARCH.md#x64-media-204).
 Same x64 kit. READY, attachment, three game icons, Scream and all

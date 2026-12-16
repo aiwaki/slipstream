@@ -130,6 +130,30 @@ Wintun в комплекте 206 → фильтр адресов → очере�
 содержит локальную привязку. Для решения нужны согласованные наблюдения
 о владельце и потоке.
 
+<a id="x64-voice-218"></a>
+## Windows · Classify UDP setup on the physical interface, December 16
+
+**218.** The private x64 foreground build uses the same protocol families
+as the [profile comparison](#windows-zapret-map). Its own code reuses the
+existing Discovery parser, smoltcp and the signed driver. The
+[STUN parser](../crates/slipstream-windows-adapter/src/bin/system/voice_protocol.rs)
+checks [Binding framing](https://www.rfc-editor.org/rfc/rfc8489.html#section-5),
+attribute bounds, address shape and error responses. The window can miss
+early sends. Traffic outside its size and signature filter is invisible.
+The numbers are partial, with a separate count of unrecognised candidates.
+
+The [worker](../crates/slipstream-windows-adapter/src/bin/system/media_engine/native/session.rs)
+prioritises pending media over the latest pair. It rechecks the signed
+owner and bind generation before opening, at readout and after cleanup.
+Only copies enter the [receive-only queue](https://reqrypt.org/windivert-doc.html).
+There is no second driver owner. An unavailable or interrupted window
+must not give a negative call verdict.
+
+Local receipts in the [same directory as 213](#x64-voice-213) include
+`unit218-final.log`, `voice218test.log`, `filter218.log`, `release218.log`
+and `lint218*.log`. On the physical PC the pinned DLL accepted the filter
+without activating the driver. This test did not include a live call.
+
 <a id="x64-voice-217"></a>
 ## Windows · Both voice sockets on the same retry, December 16
 

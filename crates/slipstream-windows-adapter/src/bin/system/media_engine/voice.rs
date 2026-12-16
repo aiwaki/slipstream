@@ -5,6 +5,13 @@ use std::net::Ipv4Addr;
 
 #[cfg(windows)]
 mod table;
+pub(super) mod window;
+pub(super) mod wire;
+
+#[cfg(not(test))]
+pub(super) fn clock() -> u64 {
+    table::now()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Binding {

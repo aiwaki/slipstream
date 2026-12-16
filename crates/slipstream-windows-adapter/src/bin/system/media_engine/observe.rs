@@ -1,4 +1,5 @@
 //! Only the two captured writes of the owned sticker client are eligible.
+//! The private UDP observer has no transmit handle. It can only read copies.
 //! Original changes their order only. Flight is a separate internal test.
 //! Close the active handle before the HTTP request. A separate read-only
 //! handle counts incoming data until completion or the transfer deadline.
@@ -88,6 +89,10 @@ pub(super) struct Observer {
 }
 impl Observer {
     pub(super) fn open(dir: &Path, flow: Option<&Flow>) -> io::Result<Self> {
+        Self::open_handles(dir, flow, None)
+    }
+
+    fn open_handles(dir: &Path, flow: Option<&Flow>, voice: Option<CString>) -> io::Result<Self> {
         let dir = dir.join("media-driver");
         let dirs = crate::wintun::pin_directories(&dir)?;
         let path = dir.join(DLL.0);
@@ -119,18 +124,23 @@ impl Observer {
         let sums = function!(c"WinDivertHelperCalcChecksums", Checksums);
         let set_param = function!(c"WinDivertSetParam", SetParam);
         let shutdown = function!(c"WinDivertShutdown", Shutdown);
-        let inbound = CString::new(
-            flow.map(Flow::inbound_filter)
-                .unwrap_or_else(|| "false".into()),
-        )?;
         const NO_INSTALL: u64 = 16;
-        let raw = unsafe { open(filter.as_ptr(), 0, 0, NO_INSTALL) };
-        if raw == INVALID_HANDLE_VALUE || raw.is_null() {
-            return Err(io::Error::other(format!(
-                "Open socket-specific handle: {}",
-                io::Error::last_os_error()
-            )));
-        }
+        let (raw, inbound) = if let Some(voice) = voice {
+            (ptr::null_mut(), voice)
+        } else {
+            let inbound = CString::new(
+                flow.map(Flow::inbound_filter)
+                    .unwrap_or_else(|| "false".into()),
+            )?;
+            let raw = unsafe { open(filter.as_ptr(), 0, 0, NO_INSTALL) };
+            if raw == INVALID_HANDLE_VALUE || raw.is_null() {
+                return Err(io::Error::other(format!(
+                    "Open socket-specific handle: {}",
+                    io::Error::last_os_error()
+                )));
+            }
+            (raw, inbound)
+        };
         let mut observer = Self {
             raw,
             passive: ptr::null_mut(),
@@ -324,18 +334,32 @@ impl Observer {
     }
 
     pub(super) fn inbound(&self, flow: &Flow) -> io::Result<String> {
+        let mut ingress = Ingress {
+            expected: self.expected,
+            ..Default::default()
+        };
+        self.drain(1024, |addr, packet| {
+            if addr.flags & 0x001fffff != (1 << 16) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            ingress.observe(flow, addr.interface, packet)
+        })?;
+        Ok(ingress.summary())
+    }
+
+    fn drain(
+        &self,
+        limit: usize,
+        mut record: impl FnMut(&Address, &[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
         // Stop queueing new copies before reading. The receive-only handle
         // returns ERROR_NO_DATA once the last queued copy is consumed.
         const SHUTDOWN_RECV: i32 = 1;
         if unsafe { (self.shutdown)(self.passive, SHUTDOWN_RECV) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        let mut ingress = Ingress {
-            expected: self.expected,
-            ..Default::default()
-        };
         let mut packet = vec![0u8; 65535];
-        for _ in 0..1024 {
+        for _ in 0..limit {
             let mut addr = Address::default();
             let mut n = 0;
             let mut size = size_of::<Address>() as u32;
@@ -355,18 +379,15 @@ impl Observer {
             if ok == 0 {
                 let err = io::Error::last_os_error();
                 return if err.raw_os_error() == Some(ERROR_NO_DATA as i32) {
-                    Ok(ingress.summary())
+                    Ok(())
                 } else {
                     Err(err)
                 };
             }
-            if size != size_of::<Address>() as u32
-                || addr.flags & 0x001fffff != (1 << 16)
-                || (n as usize) > packet.len()
-            {
+            if size != size_of::<Address>() as u32 || (n as usize) > packet.len() {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            ingress.observe(flow, addr.interface, &packet[..n as usize])?;
+            record(&addr, &packet[..n as usize])?;
         }
         Err(io::Error::other(
             "Inbound observation reached its packet limit",
@@ -394,5 +415,57 @@ impl Observer {
 impl Drop for Observer {
     fn drop(&mut self) {
         let _ = self.finish();
+    }
+}
+
+use super::voice::{window::Window, wire::Report};
+use std::net::Ipv4Addr;
+
+// Intentionally expose no forwarding or injection API. Both receive
+// directions use one bounded queue on the original physical adapter.
+pub(super) struct VoiceObserver {
+    reader: Observer,
+    window: Window,
+    source: Ipv4Addr,
+    index: u32,
+}
+
+impl VoiceObserver {
+    pub(super) fn open(
+        dir: &Path,
+        window: Window,
+        source: Ipv4Addr,
+        index: u32,
+    ) -> io::Result<Self> {
+        let filter = CString::new(window.filter(source, index))?;
+        let reader = Observer::open_handles(dir, None, Some(filter))?;
+        Ok(Self {
+            reader,
+            window,
+            source,
+            index,
+        })
+    }
+
+    pub(super) fn read(&self) -> io::Result<Report> {
+        let mut report = Report::default();
+        self.reader.drain(32, |addr, bytes| {
+            const SNIFFED: u32 = 1 << 16;
+            const OUTBOUND: u32 = 1 << 17;
+            if addr.interface != self.index || (addr.flags & 0x001fffff & !OUTBOUND) != SNIFFED {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            report.observe(
+                self.source,
+                self.window.ports(),
+                addr.flags & OUTBOUND != 0,
+                bytes,
+            )
+        })?;
+        Ok(report)
+    }
+
+    pub(super) fn close(self) -> io::Result<()> {
+        self.reader.close()
     }
 }

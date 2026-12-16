@@ -76,7 +76,12 @@ mod monitor {
             }
         }
 
-        pub(crate) fn running(&mut self, now: Instant, source: Ipv4Addr) -> io::Result<bool> {
+        pub(crate) fn running(
+            &mut self,
+            now: Instant,
+            source: Ipv4Addr,
+            link: &crate::media_engine::SessionLink,
+        ) -> io::Result<bool> {
             let waiting = matches!(self.client, Client::Waiting(_));
             if !self.client.running(
                 now,
@@ -109,8 +114,15 @@ mod monitor {
                 }
                 if self.sockets.is_empty() {
                     let pair = Arc::clone(pair);
-                    self.sockets
-                        .spawn_blocking(move || voice::sample(&pair, source));
+                    let link = link.clone();
+                    self.sockets.spawn_blocking(move || {
+                        let observed = voice::sample(&pair, source);
+                        // Publish in the same tick. The queue retains only the latest
+                        // generation, never a backlog of expired port numbers.
+                        let window = observed.as_ref().ok().and_then(voice::Snapshot::window);
+                        link.voice_window(pair, window);
+                        observed
+                    });
                 }
             }
             Ok(true)

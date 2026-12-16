@@ -1,4 +1,4 @@
-//! Discord IP discovery shared by the UDP relay and passive observations.
+//! Discord IP discovery and passive UDP handshake classification.
 //! https://docs.discord.com/developers/topics/voice-connections#ip-discovery
 //! A match identifies a wire format, never the application or a working call.
 use std::net::IpAddr;
@@ -19,16 +19,92 @@ pub(super) fn initial_request(data: &[u8]) -> Option<[u8; 4]> {
     discovery_request(data).filter(|id| *id != [0; 4] && data[8..].iter().all(|&b| b == 0))
 }
 
-fn discovery_reply(data: &[u8], ssrc: [u8; 4]) -> bool {
-    if data.len() != 74 || data[..4] != [0, 2, 0, 70] || data[4..8] != ssrc || data[72..] == [0, 0]
-    {
-        return false;
+fn discovery_reply(data: &[u8]) -> Option<[u8; 4]> {
+    if data.len() != 74 || data[..4] != [0, 2, 0, 70] || data[72..] == [0, 0] {
+        return None;
     }
     let address = &data[8..72];
-    let Some(end) = address.iter().position(|&b| b == 0) else {
-        return false;
+    let end = address.iter().position(|&b| b == 0)?;
+    std::str::from_utf8(&address[..end])
+        .ok()?
+        .parse::<IpAddr>()
+        .ok()?;
+    data[4..8].try_into().ok()
+}
+
+#[cfg(any(test, all(feature = "media-engine", target_arch = "x86_64")))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Handshake {
+    DiscoveryRequest,
+    DiscoveryReply,
+    StunBindingRequest,
+    StunBindingSuccess,
+    StunBindingError,
+    Unknown,
+}
+
+/// One complete datagram. No transaction matching or authentication.
+/// Binding framing and required response attributes follow RFC 8489 §§5, 6, 14.
+#[cfg(any(test, all(feature = "media-engine", target_arch = "x86_64")))]
+pub(super) fn classify_handshake(data: &[u8]) -> Handshake {
+    use Handshake::*;
+    if initial_request(data).is_some() {
+        return DiscoveryRequest;
+    }
+    if discovery_reply(data).is_some_and(|id| id != [0; 4]) {
+        return DiscoveryReply;
+    }
+    let Some((header, mut attrs)) = data.split_at_checked(20) else {
+        return Unknown;
     };
-    std::str::from_utf8(&address[..end]).is_ok_and(|s| s.parse::<IpAddr>().is_ok())
+    if header[4..8] != [0x21, 0x12, 0xa4, 0x42]
+        || usize::from(u16::from_be_bytes([header[2], header[3]])) != attrs.len()
+        || attrs.len() % 4 != 0
+    {
+        return Unknown;
+    }
+    let kind = match u16::from_be_bytes([header[0], header[1]]) {
+        0x0001 => StunBindingRequest,
+        0x0101 => StunBindingSuccess,
+        0x0111 => StunBindingError,
+        _ => return Unknown,
+    };
+    let mut complete = kind == StunBindingRequest;
+    while let [type_hi, type_lo, len_hi, len_lo, rest @ ..] = attrs {
+        let attr = u16::from_be_bytes([*type_hi, *type_lo]);
+        let len = usize::from(u16::from_be_bytes([*len_hi, *len_lo]));
+        let Some((padded, next)) = rest.split_at_checked(len.next_multiple_of(4)) else {
+            return Unknown;
+        };
+        attrs = next;
+        // Check the shape without decoding any mapped address or port.
+        let value = &padded[..len];
+        complete = match attr {
+            0x0020 => {
+                // XOR-MAPPED-ADDRESS
+                kind == StunBindingSuccess
+                    && matches!((value.get(1), len), (Some(1), 8) | (Some(2), 20))
+            }
+            0x0009 => {
+                // ERROR-CODE
+                let [_, _, class, 0..=99, reason @ ..] = value else {
+                    return Unknown;
+                };
+                kind == StunBindingError
+                    && (3..=6).contains(&(class & 7))
+                    && std::str::from_utf8(reason).is_ok_and(|s| s.chars().count() < 128)
+            }
+            _ => continue,
+        };
+        if !complete {
+            return Unknown;
+        }
+    }
+    if complete {
+        kind
+    } else {
+        Unknown
+    }
 }
 
 /// One connected socket and peer. Start fresh on replacement, even if a
@@ -59,7 +135,7 @@ impl Exchange {
             return false;
         }
         self.pending
-            .take_if(|(ssrc, sent)| now >= *sent && discovery_reply(data, *ssrc))
+            .take_if(|(ssrc, sent)| now >= *sent && discovery_reply(data) == Some(*ssrc))
             .is_some()
     }
 }
@@ -80,6 +156,84 @@ mod tests {
         data[8..19].copy_from_slice(b"2001:db8::1");
         data[72..].copy_from_slice(&50002u16.to_be_bytes());
         data
+    }
+
+    fn binding(kind: u16, attrs: &[u8]) -> Vec<u8> {
+        let mut data = vec![0; 20];
+        data[..2].copy_from_slice(&kind.to_be_bytes());
+        data[2..4].copy_from_slice(&(attrs.len() as u16).to_be_bytes());
+        data[4..8].copy_from_slice(&[0x21, 0x12, 0xa4, 0x42]);
+        data.extend_from_slice(attrs);
+        data
+    }
+
+    #[test]
+    fn passive_discovery_needs_more_than_a_matching_header() {
+        use Handshake::*;
+        assert_eq!(classify_handshake(&request(1)), DiscoveryRequest);
+        assert_eq!(classify_handshake(&reply(1)), DiscoveryReply);
+        let mut mixed = request(1);
+        mixed[8] = 1;
+        let mut missing_port = reply(1);
+        missing_port[72..].fill(0);
+        let mut bad_address = reply(1);
+        bad_address[8] = b'x';
+        for data in [request(0), reply(0), mixed, missing_port, bad_address] {
+            assert_eq!(classify_handshake(&data), Unknown);
+        }
+    }
+
+    #[test]
+    fn binding_needs_a_complete_datagram_and_well_formed_padded_attributes() {
+        use Handshake::*;
+        let mut data = binding(1, &[0x80, 0x22, 0, 1, b'A', 32, 32, 32, 0, 0x25, 0, 0]);
+        assert_eq!(classify_handshake(&binding(1, &[])), StunBindingRequest);
+        assert_eq!(classify_handshake(&data), StunBindingRequest);
+        for n in 0..data.len() {
+            assert_eq!(classify_handshake(&data[..n]), Unknown);
+        }
+        data.push(0);
+        assert_eq!(classify_handshake(&data), Unknown);
+        data.pop();
+        data[7] ^= 1;
+        assert_eq!(classify_handshake(&data), Unknown);
+        for kind in [0x0011, 0x0003, 0x8001, 0xc001] {
+            assert_eq!(classify_handshake(&binding(kind, &[])), Unknown);
+        }
+        assert_eq!(classify_handshake(&binding(1, &[0; 3])), Unknown);
+        assert_eq!(classify_handshake(&binding(1, &[0, 6, 255, 255])), Unknown);
+    }
+
+    #[test]
+    fn binding_responses_need_the_right_address_or_error_shape() {
+        use Handshake::*;
+        let mut mapped = vec![0, 0x20, 0, 8, 0, 1, 0, 0, 0, 0, 0, 0];
+        let mut error = [0, 9, 0, 4, 0, 0, 4, 1];
+        assert_eq!(
+            classify_handshake(&binding(0x101, &mapped)),
+            StunBindingSuccess
+        );
+        assert_eq!(
+            classify_handshake(&binding(0x111, &error)),
+            StunBindingError
+        );
+        for kind in [0x101, 0x111] {
+            assert_eq!(classify_handshake(&binding(kind, &[])), Unknown);
+        }
+        assert_eq!(classify_handshake(&binding(0x101, &error)), Unknown);
+        assert_eq!(classify_handshake(&binding(0x111, &mapped)), Unknown);
+        error[7] = 100;
+        assert_eq!(classify_handshake(&binding(0x111, &error)), Unknown);
+        mapped[5] = 2;
+        assert_eq!(classify_handshake(&binding(0x101, &mapped)), Unknown);
+        mapped[3] = 20;
+        mapped.resize(24, 0);
+        assert_eq!(
+            classify_handshake(&binding(0x101, &mapped)),
+            StunBindingSuccess
+        );
+        mapped.extend_from_slice(&[0, 6, 0, 4]);
+        assert_eq!(classify_handshake(&binding(0x101, &mapped)), Unknown);
     }
 
     #[test]

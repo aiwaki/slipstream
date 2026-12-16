@@ -16,7 +16,17 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 
-use crate::media_engine::continuity::SESSION_WINDOW;
+use crate::media_engine::{
+    continuity::SESSION_WINDOW,
+    observe::VoiceObserver,
+    paired::Pair,
+    voice::{
+        self,
+        window::{Budget, Window},
+    },
+};
+use tokio::sync::watch;
+type Candidate = (Arc<Pair>, Window);
 
 use crate::media_engine::{
     origins::{GatewayTrial, LoginTrial},
@@ -50,6 +60,7 @@ enum Request {
 
 #[derive(Clone)]
 pub(crate) struct SessionLink {
+    voice: watch::Sender<Option<Candidate>>,
     selects: mpsc::Sender<Request>,
     handoffs: mpsc::Sender<Request>,
     gateway: Option<Arc<GatewayTrial>>,
@@ -61,6 +72,16 @@ fn stopped() -> io::Error {
 }
 
 impl SessionLink {
+    pub(in crate::media_engine) fn voice_window(&self, pair: Arc<Pair>, window: Option<Window>) {
+        self.voice.send_if_modified(|previous| {
+            if previous.as_ref().map(|(_, w)| *w) == window {
+                return false;
+            }
+            *previous = window.map(|w| (pair, w));
+            true
+        });
+    }
+
     pub(crate) fn check(&self) -> io::Result<()> {
         if self.selects.is_closed() || self.handoffs.is_closed() {
             Err(stopped())
@@ -302,6 +323,7 @@ impl Verified {
         let (selects, requests) = mpsc::channel(16);
         let (handoffs, connected) = mpsc::channel(16);
         let (shutdown_tx, shutdown) = oneshot::channel();
+        let (voice, observations) = watch::channel(None);
         let cancel = Arc::new(AtomicBool::new(false));
         let mut state = Active {
             base: base.clone(),
@@ -323,7 +345,8 @@ impl Verified {
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()?;
-                let result = runtime.block_on(state.run(requests, connected, shutdown));
+                let result =
+                    runtime.block_on(state.run(requests, connected, shutdown, observations));
                 crate::media_engine::continuity::finish_request(
                     result,
                     state.cancel.load(Ordering::Relaxed),
@@ -337,6 +360,7 @@ impl Verified {
             })?;
         Ok(Worker {
             link: SessionLink {
+                voice,
                 selects,
                 handoffs,
                 gateway,
@@ -356,11 +380,31 @@ impl Active {
         mut requests: mpsc::Receiver<Request>,
         mut connected: mpsc::Receiver<Request>,
         mut stop: oneshot::Receiver<()>,
+        mut observations: watch::Receiver<Option<Candidate>>,
     ) -> io::Result<()> {
         let mut deferred = None;
-        while let Some(request) =
-            next_request(&mut deferred, &mut requests, &mut connected, &mut stop).await?
-        {
+        let mut budget = Budget::default();
+        loop {
+            let request = tokio::select! {
+                biased;
+                request = next_request(&mut deferred, &mut requests, &mut connected, &mut stop) => {
+                    let Some(request) = request? else {break};
+                    request
+                }
+                updated = observations.changed() => {
+                    updated.map_err(|_| stopped())?;
+                    let current = observations.borrow_and_update().clone();
+                    if let Some((pair, window)) = current {
+                        if budget.admit(window, voice::clock()) {
+                            self.inspect_voice(&pair, window, || {
+                                self.cancel.load(Ordering::Relaxed) || !connected.is_empty()
+                                    || !requests.is_empty() || observations.has_changed().unwrap_or(true)
+                            }).await?;
+                        }
+                    }
+                    continue;
+                }
+            };
             match request {
                 Request::Confirm(ticket, reply) if !reply.is_closed() => {
                     self.base.unchanged(Some(self.tun))?;
@@ -393,6 +437,65 @@ impl Active {
                 }
                 _ => {}
             }
+        }
+        Ok(())
+    }
+
+    // The existing worker serializes all driver leases. A waiting image,
+    // a changed socket generation or shutdown ends the observation early.
+    // Losing a sample is harmless. Failing to release a driver is not.
+    async fn inspect_voice(
+        &self,
+        pair: &Pair,
+        window: Window,
+        interrupted: impl Fn() -> bool,
+    ) -> io::Result<()> {
+        let source = self.base.uplink.source();
+        let index = self.base.uplink.index();
+        let fresh = || {
+            !interrupted()
+                && voice::sample(pair, source)
+                    .is_ok_and(|snapshot| snapshot.window() == Some(window))
+        };
+        if !fresh() || !window.can_start(voice::clock()) {
+            return Ok(());
+        }
+        self.base.unchanged(Some(self.tun))?;
+        let Ok(mut owner) = Owner::start(&self.dir) else {
+            let _ = writeln!(io::stdout(), "Discord UDP setup | observer unavailable");
+            return driver::absent();
+        };
+        let acquired = if fresh() && window.can_start(voice::clock()) {
+            VoiceObserver::open(&self.dir, window, source, index).ok()
+        } else {
+            None
+        };
+        let (result, closed) = if let Some(observer) = acquired {
+            let duration = Duration::from_millis(window.remaining_ms(voice::clock()));
+            let end = Instant::now() + duration;
+            while Instant::now() < end && !interrupted() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let report = if !duration.is_zero() && fresh() {
+                observer.read().ok()
+            } else {
+                None
+            };
+            (report, observer.close())
+        } else {
+            (None, Ok(()))
+        };
+        let child = owner.running();
+        let cleanup = crate::runtime::with_cleanup(closed, owner.close(), "UDP observer owner");
+        crate::runtime::with_cleanup(cleanup, driver::absent(), "UDP observer driver")?;
+        self.base.unchanged(Some(self.tun))?;
+        if let Some(report) = result.filter(|_| child.is_ok() && fresh()) {
+            let _ = writeln!(
+                io::stdout(),
+                "Discord UDP setup | partial window | {report}"
+            );
+        } else {
+            let _ = writeln!(io::stdout(), "Discord UDP setup | incomplete");
         }
         Ok(())
     }

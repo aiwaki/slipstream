@@ -703,7 +703,7 @@ async fn pump_packets(
             if let Some(link) = gateway.desktop.as_ref().and_then(|d| d.link.as_ref()) {
                 link.check()?;
                 if let Some(client) = &mut paired {
-                    if !client.running(now, base.uplink.source())? {
+                    if !client.running(now, base.uplink.source(), link)? {
                         let _ = writeln!(
                             io::stdout(),
                             "Discord or its launcher exited. Stopping system mode."
