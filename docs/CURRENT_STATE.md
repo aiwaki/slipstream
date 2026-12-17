@@ -2,6 +2,27 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 17
 
+**235, installed on physical x64.** [Discord media failed](ROUTING_RESEARCH.md#desktop-235-live)
+in the tray session. Nine installed files matched. READY followed two
+Gateway closes at +105 s. The same three components remained active at
++312 s. Both hosts returned the correct 6,114-byte thumbnail but their
+471,047-byte animations stopped at 23,229–23,630 bytes. The installed
+gallery decoded 2/16 and 2/13 twice. The in-app view remains unverified.
+An external Geph process prevented isolated acceptance. A later SSH
+check found just the tray, no Discord, proxy, system helper or Slipstream routes.
+
+**235, [route comparison](ROUTING_RESEARCH.md#desktop-235-routes).**
+The tray uses the voice path without the verified per-peer selection
+from 201/203. On one CDN address without Wintun, both controls reset at
+TLS and both ordinary relays stalled at 23,634 and 23,590 bytes. A
+separate check forwarded all 28,852 incoming wire bytes, then stalled.
+The same symptom does not require stacked relays. Source diagnostics
+now distinguish a complete render with missing handoffs from failed
+rendering. The installed 235 is unchanged. Local checks passed for the
+gallery (12), route hints (3), media bodies (13), PowerShell 7 helpers,
+Clippy and Windows x64 test compilation. Logs in
+`engine-native/continuity/desktop235/route-comparison/`.
+
 **235, paired desktop check.** [Windows PowerShell and PowerShell 7](https://github.com/aiwaki/slipstream/actions/runs/49879719855)
 passed the offline diagnostics at `312326a43`. The previous Edge check used only the CDN.
 On the physical PC, Edge decoded both local copies of the public sticker
@@ -9,10 +30,6 @@ and rejected a copy cut to 24,474 bytes while the other still passed.
 This exercised the browser and the verdict without network requests for
 the fixtures. See `engine-native/continuity/desktop235/qualification/`
 (`offline-pc.log`, `edge-verdict.log`, `ps-tests.log`, `hosted.log`).
-At 00:05 the installer still matched. Neither setup nor the app was running.
-The app was absent from the interactive profile. A Geph client was
-running (`desktop-state.log`). Its route is unknown. Leave it
-untouched and recheck isolation before live tests.
 
 **235, private Desktop x64.** [Windows CI](https://github.com/aiwaki/slipstream/actions/runs/49876273256)
 passed at `8f44c686b`. The hosted runner built its own installer and
@@ -39,10 +56,12 @@ Routes, DNS, adapter count and the SSH user's proxy matched the previous
 baseline (`desktop235/after.log`). The SSH and desktop users have
 different profiles.
 
-Next verify interactive setup, the Discord tray action and Windows approval.
-Run [existing-session checks](TROUBLESHOOTING.md#private-windows-x64-desktop)
-with `-DiscordPair` for both media hosts, Edge decoding, public sites,
-operation beyond 300 s and cleanup. Keep execution policy intact.
+Next compare the ordinary relay and the previously successful media
+engine on the same peer under the isolated trial rules. Keep the
+voice path and the exact handoff guard intact. Require
+[full files and decoded frames](TROUBLESHOOTING.md#private-windows-x64-desktop)
+on both hosts and the actual Discord UI. Keep the external client and
+execution policy intact. Independent validation and Stop cleanup remain open.
 Two-way audio and viewer playback are deferred until a second participant
 is available.
 Separately verify [Geph setup](TROUBLESHOOTING.md#windows-desktop-geph-setup)

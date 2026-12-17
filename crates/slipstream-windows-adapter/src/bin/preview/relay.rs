@@ -446,27 +446,35 @@ impl Session {
         decoded: bool,
         exited: bool,
         mut output: impl std::io::Write,
+        mut diagnostics: impl std::io::Write,
     ) -> std::io::Result<()> {
         let stats = self
             .stats
             .lock()
             .map_err(|_| std::io::Error::other("No gallery counters"))?;
         let (system, local, geph) = (stats.system_media, stats.local, stats.geph);
-        let decoded =
-            decoded && (self.scope != Scope::Gallery || stats.media_hosts == [true, true]);
+        let [cdn, mirror] = stats.media_hosts;
+        let paired = decoded && (self.scope != Scope::Gallery || (cdn && mirror));
         let (requests, candidates) = (stats.media_requests, stats.media_candidates);
         drop(stats);
-        writeln!(output, "paired_gallery={decoded} system_media={system} local={local} geph={geph} exit_ok={exited}")?;
-        if decoded && exited && system >= 2 && system == local && geph == 0 {
+        writeln!(output, "paired_gallery={paired} system_media={system} local={local} geph={geph} exit_ok={exited}")?;
+        if paired && exited && system >= 2 && system == local && geph == 0 {
             if self.scope == Scope::Gallery {
-                use std::io::Write;
                 let _ = writeln!(
-                    std::io::stderr(),
+                    diagnostics,
                     "gallery_dials requests={requests} candidates={candidates}"
                 );
             }
             Ok(())
         } else {
+            // A complete render can lack the /32 handoff on one or both hosts.
+            // Keep the paired verdict strict. Failed renders already report gallery_state.
+            if decoded && !paired {
+                let _ = writeln!(
+                    diagnostics,
+                    "gallery_render verified=true cdn_handoff={cdn} mirror_handoff={mirror}"
+                );
+            }
             Err(std::io::Error::other("Incomplete system media gallery"))
         }
     }

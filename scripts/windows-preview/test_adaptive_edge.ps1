@@ -90,7 +90,10 @@ function Get-PreviewGalleryProof {
             $message += " $($Output.TrimEnd())"
         }
         $pack = '(?:load|error|timeout|abort|pending|unknown)'
-        if ($Diagnostics -cmatch "\Agallery_state cdn=(?:[0-9]|1[0-6])/16 pack=$pack mirror=(?:[0-9]|1[0-3])/13 pack=$pack(?:\r?\n)?\z") {
+        # A scoped gallery can render fully without both exact handoffs.
+        # Report this only as a failure detail, never as a passing proof.
+        if ($Diagnostics -cmatch "\Agallery_state cdn=(?:[0-9]|1[0-6])/16 pack=$pack mirror=(?:[0-9]|1[0-3])/13 pack=$pack(?:\r?\n)?\z" -or
+            $Diagnostics -cmatch '\Agallery_render verified=true (?:cdn_handoff=false mirror_handoff=(?:true|false)|cdn_handoff=true mirror_handoff=false)(?:\r?\n)?\z') {
             $message += " $($Diagnostics.TrimEnd())"
         }
         throw $message

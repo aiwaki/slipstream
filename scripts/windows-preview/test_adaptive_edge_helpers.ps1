@@ -264,6 +264,17 @@ foreach ($bad in "$dials extra", "$dials`n$dials", $dials.Replace('14', '-1')) {
 $failurePrefix = 'Preview gallery exited with code 1.'
 $negative = 'paired_gallery=false system_media=14 local=13 geph=1 exit_ok=false'
 $state = 'gallery_state cdn=15/16 pack=timeout mirror=13/13 pack=load'
+$noHandoff = 'paired_gallery=false system_media=0 local=14 geph=0 exit_ok=true'
+$render = 'gallery_render verified=true cdn_handoff=false mirror_handoff=false'
+$partial = 'gallery_state cdn=2/16 pack=error mirror=2/13 pack=error'
+Assert-Rejected { Get-PreviewGalleryProof 1 $noHandoff $partial } "$failurePrefix $noHandoff $partial"
+foreach ($detail in $render, $render.Replace('cdn_handoff=false','cdn_handoff=true'), $render.Replace('mirror_handoff=false','mirror_handoff=true')) {
+    Assert-Rejected { Get-PreviewGalleryProof 1 $noHandoff $detail } "$failurePrefix $noHandoff $detail"
+}
+Assert-Rejected { Get-PreviewGalleryProof 0 $noHandoff $render } 'Missing or invalid preview gallery summary.'
+foreach ($bad in "$render`nextra", "prefix`n$render", "$render`n$render", $render.Replace('false','true'), $render.Replace('true','false')) {
+    Assert-Rejected { Get-PreviewGalleryProof 1 $noHandoff $bad } "$failurePrefix $noHandoff"
+}
 Assert-Rejected { Get-PreviewGalleryProof 1 $summary } "$failurePrefix $summary"
 Assert-Rejected { Get-PreviewGalleryProof 1 "$negative`r`n" "$state`n" } "$failurePrefix $negative $state"
 Assert-Rejected { Get-PreviewGalleryProof 0 $negative $state } 'Missing or invalid preview gallery summary.'

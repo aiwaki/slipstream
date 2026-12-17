@@ -78,7 +78,9 @@ fn gallery_requires_complete_render_and_system_handoff() {
         };
         let mut output = Vec::new();
         assert_eq!(
-            session.report_gallery(decoded, exited, &mut output).is_ok(),
+            session
+                .report_gallery(decoded, exited, &mut output, io::sink())
+                .is_ok(),
             valid
         );
         assert_eq!(String::from_utf8(output).unwrap(), format!(
@@ -220,11 +222,45 @@ fn scoped_gallery_requires_system_handoffs_for_both_hosts() {
             ..Stats::default()
         };
         let mut output = Vec::new();
-        let valid = s.report_gallery(true, true, &mut output).is_ok();
+        let mut diagnostics = Vec::new();
+        let valid = s
+            .report_gallery(true, true, &mut output, &mut diagnostics)
+            .is_ok();
         assert_eq!(valid, hosts == [true, true]);
+        if !valid {
+            let [cdn, mirror] = hosts;
+            assert_eq!(
+                String::from_utf8(diagnostics).unwrap(),
+                format!("gallery_render verified=true cdn_handoff={cdn} mirror_handoff={mirror}\n")
+            );
+        }
         assert!(String::from_utf8(output)
             .unwrap()
             .starts_with(&format!("paired_gallery={valid} ")));
+    }
+}
+
+#[test]
+fn scoped_gallery_separates_rendering_from_zero_exact_handoffs() {
+    let s = Session::media_only("127.0.0.1:41411".parse().unwrap(), "test");
+    s.stats.lock().unwrap().local = 14;
+    for decoded in [false, true] {
+        let (mut output, mut diagnostics) = (Vec::new(), Vec::new());
+        assert!(s
+            .report_gallery(decoded, true, &mut output, &mut diagnostics)
+            .is_err());
+        assert_eq!(
+            output,
+            b"paired_gallery=false system_media=0 local=14 geph=0 exit_ok=true\n"
+        );
+        if decoded {
+            assert_eq!(
+                diagnostics,
+                b"gallery_render verified=true cdn_handoff=false mirror_handoff=false\n"
+            );
+        } else {
+            assert!(diagnostics.is_empty());
+        }
     }
 }
 

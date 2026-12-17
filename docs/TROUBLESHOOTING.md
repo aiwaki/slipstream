@@ -532,6 +532,15 @@ Record the exit code and `paired_gallery` result. The public gallery
 has its own fresh browser profile. Its traffic contributes to the
 system totals. Skip this step when measuring desktop bytes alone.
 
+Read the [scoped gallery results](ROUTING_RESEARCH.md#desktop-235-routes)
+separately from Windows route coverage. `system_media` counts exact
+handoffs. A zero count is possible even with every address on Wintun.
+`gallery_state` reports a failed browser proof. In builds after 235,
+`gallery_render verified=true` on a failed check means both animations
+passed but a host lacked a handoff. Check `cdn_handoff` and
+`mirror_handoff`. The paired check still fails in that case. Neither
+counter measures what appeared in the user's Discord window.
+
 For the original session check, prepare the private x64 directory with
 `--discord-launcher`. Quit Discord from the tray and close other trials
 before starting `Discord-90s.cmd` as administrator. Wait for the system

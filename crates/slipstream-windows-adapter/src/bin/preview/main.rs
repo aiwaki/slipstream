@@ -421,7 +421,7 @@ async fn run(options: Options) -> std::io::Result<()> {
                 browser.cleanup()?;
                 if let Some(read) = gallery {
                     let verified = matches!(timeout(Duration::from_secs(1), read).await, Ok(Ok(Ok(true))));
-                    return session.report_gallery(verified, status, io::stdout().lock());
+                    return session.report_gallery(verified, status, io::stdout().lock(), io::stderr());
                 }
                 return if status {
                     Ok(())
