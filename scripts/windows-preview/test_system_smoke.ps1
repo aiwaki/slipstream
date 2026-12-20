@@ -348,21 +348,24 @@ function Test-DesktopIdentity {
             'pairChanged' { $mockPreview.StartTime = $mockPreview.StartTime.AddSeconds(1) }
         }
         $failed = $false
-        try { $identity = Assert-SlipstreamDesktop -Folder $dir -ExpectedSha256 $digest -Previous $previousKey }
+        $systemId = 0
+        try { $identity = Assert-SlipstreamDesktop -Folder $dir -ExpectedSha256 $digest -Previous $previousKey -SystemId ([ref]$systemId) }
         catch {
             if ($valid -or $_.Exception.Message -like '*private path*') { throw }
             $failed = $true
         }
         if ($valid) {
-            if ($identity -isnot [string] -or $identity -ne $key) { throw "Invalid desktop identity for $case." }
+            if ($identity -isnot [string] -or $identity -ne $key -or $systemId -ne $mockSystem.Id) { throw "Invalid desktop identity for $case." }
         } elseif (!$failed) { throw "Accepted unexpected desktop identity for $case." }
+        elseif ($systemId) { throw "Unexpected system owner published for $case." }
     }
 }
 Test-DesktopIdentity
 'Offline desktop identity checks passed.'
 
 function Test-RunningDesktop {
-    foreach ($name in 'Test-SlipstreamRunningDesktop','Test-SlipstreamTraffic') {
+    foreach ($name in 'Test-SlipstreamRunningDesktop','Test-SlipstreamTraffic','Get-SlipstreamDesktopIndex',
+                      'Read-SlipstreamDiscordProgress','Read-SlipstreamProgressFlag') {
         $definition = $ast.Find({
             param($node)
             $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
@@ -376,11 +379,14 @@ function Test-RunningDesktop {
     $DiscordThumbnails = $false
     $stun = 'fixture'
     $LASTEXITCODE = 0
-    function Assert-SlipstreamDesktop($Path, $Hash, $Previous) {
+    function Assert-SlipstreamDesktop($Path, $Hash, $Previous, [ref]$SystemId) {
         if ($Previous) {
             $calls.Add('final')
             if ($Previous -ne 'first' -or $case -eq 'changed') { throw 'Changed session.' }
-        } else { $calls.Add('initial') }
+        } else {
+            $calls.Add('initial')
+            if ($PSBoundParameters.ContainsKey('SystemId')) { $SystemId.Value = 456 }
+        }
         'first'
     }
     function Get-SlipstreamMediaBaseline {
@@ -412,6 +418,40 @@ function Test-RunningDesktop {
             throw "Incorrect running session check for $case ($calls)."
         }
     }
+    if ($env:OS -eq 'Windows_NT') {
+        $name = 'Local\Slipstream-Offline-' + [guid]::NewGuid().ToString('N')
+        $marker = [Threading.Mutex]::new($false, $name)
+        try {
+            if ((Read-SlipstreamProgressFlag $name) -ne 'observed') { throw 'Cannot read a live marker.' }
+        } finally { $marker.Dispose() }
+        if ((Read-SlipstreamProgressFlag $name) -ne 'not observed') { throw 'Missing or leaked marker misreported.' }
+    }
+
+    function Read-SlipstreamProgressFlag($Name) {
+        if (!$Name.StartsWith('Global\Slipstream-VoiceProgress-456-')) { throw 'Wrong owner.' }
+        $calls.Add('read')
+        if ($Name.EndsWith('-CdnFlight')) { return 'observed' }
+        if ($Name.EndsWith('-MirrorRelay')) { return 'unavailable' }
+        return 'not observed'
+    }
+    foreach ($case in 'complete','noLink','lostLink','otherLink','changed') {
+        $calls = [Collections.Generic.List[string]]::new()
+        $lines = [Collections.Generic.List[string]]::new()
+        $failed = $false
+        try { Read-SlipstreamDiscordProgress | ForEach-Object { $lines.Add($_) } }
+        catch {
+            if ($case -eq 'complete') { throw }
+            $failed = $true
+        }
+        $expected = if ($case -eq 'noLink') { 'initial' } else { 'initial,' + ('read,' * 12) + 'final' }
+        if ($failed -ne ($case -ne 'complete') -or ($calls -join ',') -ne $expected) {
+            throw "Incorrect paired observation for $case ($calls)."
+        }
+        if ($failed -and $lines.Count) { throw 'Published markers from a changed session.' }
+        if (!$failed -and ($lines.Count -ne 13 -or $lines[0] -notmatch '^Discord session [A-F0-9]{16}, .*unverified' -or
+            $lines -notcontains 'CdnFlight=observed' -or $lines -notcontains 'MirrorRelay=unavailable' -or
+            $lines -notcontains 'MirrorFlight=not observed')) { throw 'Ambiguous paired progress.' }
+    }
 }
 Test-RunningDesktop
-'Offline running desktop traffic checks passed.'
+'Offline running desktop traffic and paired progress checks passed.'

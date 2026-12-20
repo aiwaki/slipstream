@@ -16,8 +16,9 @@ on exit and forced termination, and installer upgrade and rollback.
 CI built its own package. The physical PC last had 235. On December 20
 RDP showed OpenSSH SSH Server stopped with manual startup. SSH timed
 out before authentication. Next reconnect, verify the installed hashes
-and test 236 on physical x64. Check both the rendered gallery and voice
-in the same tray session. The standalone Flight result predates this integration.
+and test 236 on physical x64. Capture [paired progress](TROUBLESHOOTING.md#windows-desktop-paired-progress)
+around the gallery and voice check in the same tray session. The standalone
+Flight result predates this integration.
 
 **235, installed on physical x64.** [Discord media failed](ROUTING_RESEARCH.md#desktop-235-live)
 in the tray session. Nine installed files matched. READY followed two

@@ -7,6 +7,7 @@ param(
     [switch]$Trial,
     [switch]$RunningDesktop,
     [switch]$DiscordPair,
+    [switch]$DiscordPairProgress,
     [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ExpectedTraySha256,
     [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ExpectedPreviewSha256,
     [switch]$RequireOver300s,
@@ -24,6 +25,9 @@ if ($RunningDesktop -and ($Trial -or $DiscordComparison -or $DiscordStandalone))
 }
 if ($DiscordPair -and (!$RunningDesktop -or !$ExpectedTraySha256 -or !$ExpectedPreviewSha256)) {
     throw '-DiscordPair requires -RunningDesktop, -ExpectedTraySha256 and -ExpectedPreviewSha256.'
+}
+if ($DiscordPairProgress -and (!$DiscordPair -or $DiscordMedia -or $DiscordEdge -or $DiscordThumbnails)) {
+    throw 'Read -DiscordPairProgress with -DiscordPair separately from browser or download checks.'
 }
 if (!$DiscordPair -and ($ExpectedTraySha256 -or $ExpectedPreviewSha256 -or $RequireOver300s)) {
     throw 'The additional hashes and age check require -DiscordPair.'
@@ -430,7 +434,7 @@ function Test-SlipstreamUdp([Net.IPAddress]$Address) {
 }
 
 function Assert-SlipstreamDesktop {
-    param([string]$Folder, [string]$ExpectedSha256, [string]$Previous)
+    param([string]$Folder, [string]$ExpectedSha256, [string]$Previous, [ref]$SystemId)
     $tray = @(Get-Process -Name 'slipstream-windows-desktop' -ErrorAction SilentlyContinue)
     $owner = @(Get-Process -Name 'slipstream-windows-system' -ErrorAction SilentlyContinue)
     if ($tray.Count -ne 1 -or $owner.Count -ne 1) { throw 'Expected a single desktop and system helper.' }
@@ -483,7 +487,47 @@ function Assert-SlipstreamDesktop {
     if ($tray.HasExited -or $owner.HasExited -or ($Previous -and $stamp -cne $Previous)) {
         throw 'The desktop session ended or changed during the check.'
     }
+    if ($PSBoundParameters.ContainsKey('SystemId')) { $SystemId.Value = $owner.Id }
     return $stamp
+}
+
+function Read-SlipstreamProgressFlag {
+    param([string]$Name)
+    # Never create, own or wait on a marker. A denied read is not a missing flag.
+    try {
+        $rights = [Security.AccessControl.MutexRights]::Synchronize
+        $marker = if ($PSVersionTable.PSEdition -eq 'Desktop') {
+            [Threading.Mutex]::OpenExisting($Name, $rights)
+        } else {
+            [Threading.MutexAcl]::OpenExisting($Name, $rights)
+        }
+        $marker.Dispose()
+        return 'observed'
+    } catch [Threading.WaitHandleCannotBeOpenedException] {
+        return 'not observed'
+    } catch {
+        return 'unavailable'
+    }
+}
+
+function Read-SlipstreamDiscordProgress {
+    # Unlike a standalone test, this snapshot is useful while the session's
+    # driver is live. It makes no claim about isolation or complete responses.
+    $systemId = 0
+    $initial = Assert-SlipstreamDesktop $folder $ExpectedSha256 -SystemId ([ref]$systemId)
+    $index = Get-SlipstreamDesktopIndex
+    $rows = foreach ($label in 'CdnRelay','CdnFlight','CdnOriginal','MirrorRelay','MirrorFlight','MirrorOriginal',
+                               'GatewayOpen','GatewayGap','GatewayReset','CheckedFour','PreparedFour','Limited') {
+        $state = Read-SlipstreamProgressFlag "Global\Slipstream-VoiceProgress-$systemId-$label"
+        "$label=$state"
+    }
+    $null = Assert-SlipstreamDesktop $folder $ExpectedSha256 $initial
+    if ($index -ne (Get-SlipstreamDesktopIndex)) { throw 'Slipstream IPv4 adapter changed during the check.' }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $tag = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes($initial)), 0, 8).Replace('-', '') }
+    finally { $sha.Dispose() }
+    "Discord session $tag, cumulative markers. Delivery, rendering, audio and isolation are unverified."
+    $rows
 }
 
 function Test-SlipstreamTraffic {
@@ -508,25 +552,30 @@ function Test-SlipstreamTraffic {
     if ($failures.Count) { throw ($failures -join [Environment]::NewLine) }
 }
 
+function Get-SlipstreamDesktopIndex {
+    $links = @(Get-NetIPAddress -AddressFamily IPv4 -IPAddress '192.0.2.1' -ErrorAction SilentlyContinue)
+    if ($links.Count -ne 1 -or $links[0].InterfaceAlias -notlike 'Slipstream-*' -or $links[0].InterfaceIndex -le 0) {
+        throw 'The installed desktop has no active Slipstream IPv4 adapter.'
+    }
+    $links[0].InterfaceIndex
+}
+
 function Test-SlipstreamRunningDesktop {
     $initial = Assert-SlipstreamDesktop $folder $ExpectedSha256
     $baseline = Get-SlipstreamMediaBaseline
-    $readIndex = {
-        $links = @(Get-NetIPAddress -AddressFamily IPv4 -IPAddress '192.0.2.1' -ErrorAction SilentlyContinue)
-        if ($links.Count -ne 1 -or $links[0].InterfaceAlias -notlike 'Slipstream-*' -or $links[0].InterfaceIndex -le 0) {
-            throw 'The installed desktop has no active Slipstream IPv4 adapter.'
-        }
-        $links[0].InterfaceIndex
-    }
-    $index = & $readIndex
+    $index = Get-SlipstreamDesktopIndex
     try { Test-SlipstreamTraffic } finally {
         $null = Assert-SlipstreamDesktop $folder $ExpectedSha256 $initial
-        if ($index -ne (& $readIndex)) { throw 'Slipstream IPv4 adapter changed during the check.' }
+        if ($index -ne (Get-SlipstreamDesktopIndex)) { throw 'Slipstream IPv4 adapter changed during the check.' }
         if ($baseline -cne (Get-SlipstreamMediaBaseline)) { throw 'Reference service state changed.' }
     }
     'Traffic checks passed with the same desktop session still running.'
 }
 
+if ($DiscordPairProgress) {
+    Read-SlipstreamDiscordProgress
+    return
+}
 $stun = [Net.Dns]::GetHostAddresses('stun.cloudflare.com.') |
     Where-Object AddressFamily -eq InterNetwork | Select-Object -First 1
 if (!$stun) { throw 'STUN name did not resolve.' }

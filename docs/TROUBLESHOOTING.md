@@ -44,6 +44,8 @@ It rejects a session change during measurement. Check the HTTPS and UDP
 results alongside the decoded images. A successful public fixture does
 not verify delivery inside an authenticated Discord window.
 
+<a id="windows-desktop-paired-progress"></a>
+
 Starting with private build 236, the Discord action can choose Relay,
 Flight or Original for each of the two Discord media hosts. Keep the
 installed `media-driver` folder intact. A cold connection may need up to
@@ -57,9 +59,26 @@ cannot set it. It does not certify the file size or rendering. A separate
 Edge session outside that proxy does not exercise this handoff.
 
 For the Discord tray action, use the hashes of all three executables
-from the **same trusted package**. Once both helpers have been up for
-more than five minutes, run the following check. Omit `-RequireOver300s`
-for a startup sample. The age check returns immediately.
+from the **same trusted package**. Take a snapshot before and after
+opening stickers in Discord. This command sends no requests, works
+while the session uses WinDivert and leaves the client running.
+
+```powershell
+./scripts/windows-preview/system-smoke.ps1 -Directory $folder -RunningDesktop -DiscordPair `
+    -ExpectedSha256 $exeHash -ExpectedTraySha256 $trayHash -ExpectedPreviewSha256 $previewHash `
+    -DiscordPairProgress
+```
+
+Compare only matching session tags. Markers accumulate until the system
+helper exits. A new `observed` flag
+shows activity since the earlier snapshot of the same session.
+`not observed` means the marker is absent. `unavailable` means the read
+failed. Check the images in Discord separately. The snapshot cannot
+establish which file triggered a flag or whether another driver was active.
+
+Run the following independent controls only when WinDivert is inactive.
+The controls still reject an active driver of any origin. Omit
+`-RequireOver300s` for a startup sample. The age check returns immediately.
 
 ```powershell
 ./scripts/windows-preview/system-smoke.ps1 -Directory $folder -RunningDesktop -DiscordPair `
