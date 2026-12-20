@@ -3,17 +3,22 @@ use super::continuity::SESSION_WINDOW;
 use std::collections::HashMap;
 use std::io;
 use std::time::{Duration, Instant};
-use tokio::{sync::watch, time::timeout};
+use tokio::{sync::watch, time::timeout_at};
 
 // Subscribe to a single launch check for both media and Gateway. Never
 // retain a watch borrow across I/O.
 pub(crate) async fn wait_for_launcher<T: Clone>(
     mut pair: watch::Receiver<Option<T>>,
 ) -> io::Result<T> {
-    let launcher = timeout(Duration::from_secs(4), pair.wait_for(Option::is_some))
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let launcher = timeout_at(deadline.into(), pair.wait_for(Option::is_some))
         .await
         .map_err(|_| io::ErrorKind::TimedOut)?
         .map_err(|_| io::ErrorKind::Interrupted)?;
+    // A ready value can win over an expired timer on the same poll.
+    if Instant::now() >= deadline {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
     launcher
         .clone()
         .ok_or(io::ErrorKind::PermissionDenied.into())
@@ -21,16 +26,53 @@ pub(crate) async fn wait_for_launcher<T: Clone>(
 
 pub(crate) async fn gateway_owner<T: Clone>(
     pair: watch::Receiver<Option<T>>,
-    verify: impl AsyncFnOnce(T) -> bool,
+    verify: impl AsyncFnOnce(T, Instant) -> bool,
 ) -> bool {
     let Ok(launcher) = wait_for_launcher(pair).await else {
         return false;
     };
     // Both TCP snapshots and the process-tree walk must still pass.
     // Their budget starts only once the launcher is available.
-    timeout(Duration::from_secs(2), verify(launcher))
+    let deadline = Instant::now() + Duration::from_secs(2);
+    timeout_at(deadline.into(), verify(launcher, deadline))
         .await
         .unwrap_or(false)
+        && Instant::now() < deadline
+}
+
+// DNS may rule out this Gateway connection while an owner probe is
+// queued. Dropping a spawn_blocking handle alone does not cancel it.
+// Check the receiver and absolute budget on the worker, then reject
+// late results even if the foreground task was busy past its timer.
+async fn probe<T: Send + 'static>(
+    deadline: Instant,
+    read: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    if Instant::now() >= deadline {
+        return None;
+    }
+    let (reply, result) = tokio::sync::oneshot::channel();
+    tokio::task::spawn_blocking(move || {
+        if !reply.is_closed() && Instant::now() < deadline {
+            let _ = reply.send(read());
+        }
+    });
+    let value = timeout_at(deadline.into(), result).await.ok()?.ok()?;
+    (Instant::now() < deadline).then_some(value)
+}
+
+pub(super) async fn verify_gateway_socket(
+    deadline: Instant,
+    owner: impl Fn() -> Option<u32> + Clone + Send + 'static,
+    in_tree: impl FnOnce(u32) -> bool + Send + 'static,
+) -> bool {
+    let table_deadline = || deadline.min(Instant::now() + Duration::from_millis(500));
+    let Some(Some(pid)) = probe(table_deadline(), owner.clone()).await else {
+        return false;
+    };
+    pid != 0
+        && probe(deadline, move || in_tree(pid)).await == Some(true)
+        && probe(table_deadline(), owner).await == Some(Some(pid))
 }
 
 pub(crate) enum Client<T> {
@@ -271,6 +313,7 @@ pub(crate) use monitor::Monitor;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::time::timeout;
 
     #[test]
     fn desktop_key_launch_requires_both_parent_edges_before_and_after_pinning() {
@@ -382,11 +425,131 @@ mod tests {
         .unwrap();
     }
 
+    #[test]
+    fn desktop_key_gateway_cancelled_by_dns_skips_queued_owner_reads() {
+        use crate::{tls::GatewayHello, tray_gateway::Admission};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering::SeqCst},
+            mpsc, Arc,
+        };
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            // Hold the only blocking worker until DNS rejects every request.
+            let (release, wait) = mpsc::channel();
+            let (started, ready) = tokio::sync::oneshot::channel();
+            let blocked = tokio::task::spawn_blocking(move || {
+                started.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(8)).unwrap();
+            });
+            ready.await.unwrap();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let check = || {
+                let calls = calls.clone();
+                verify_gateway_socket(
+                    Instant::now() + Duration::from_secs(2),
+                    move || {
+                        calls.fetch_add(1, SeqCst);
+                        Some(7)
+                    },
+                    |pid| pid == 7,
+                )
+            };
+            let admission = Admission::default();
+            for _ in 0..18 {
+                let result = admission
+                    .begin()
+                    .select(
+                        Some(GatewayHello::Clear),
+                        check(),
+                        async { false },
+                        || Ok(true),
+                        || true,
+                    )
+                    .await
+                    .unwrap();
+                assert!(result.is_none());
+            }
+            release.send(()).unwrap();
+            blocked.await.unwrap();
+            let next = admission
+                .begin()
+                .select(
+                    Some(GatewayHello::Clear),
+                    check(),
+                    async { true },
+                    || Ok(true),
+                    || true,
+                )
+                .await
+                .unwrap();
+            assert_eq!(next, Some(GatewayHello::Clear));
+            assert_eq!(calls.load(SeqCst), 2);
+            assert_eq!(admission.first(), Some("GatewayFirstDnsMiss"));
+        });
+    }
+
+    #[tokio::test]
+    async fn desktop_key_gateway_requires_the_same_pid_around_the_tree_walk() {
+        use std::sync::{
+            atomic::{AtomicU32, Ordering::SeqCst},
+            Arc,
+        };
+        for (first, related, second) in [(0, true, 0), (7, false, 7), (7, true, 8), (7, true, 7)] {
+            let table = Arc::new(AtomicU32::new(first));
+            let probe = table.clone();
+            let ok = verify_gateway_socket(
+                Instant::now() + Duration::from_secs(2),
+                move || Some(probe.load(SeqCst)),
+                move |pid| {
+                    table.store(second, SeqCst);
+                    pid == 7 && related
+                },
+            )
+            .await;
+            assert_eq!(ok, first == 7 && related && second == 7);
+        }
+    }
+
+    #[tokio::test]
+    async fn desktop_key_gateway_rejects_ready_results_after_scheduler_delay() {
+        let (publish, waiting) = watch::channel(None);
+        let (_keep, attached) = watch::channel(Some(7));
+        let (send, answer) = tokio::sync::oneshot::channel();
+        let launcher = wait_for_launcher(waiting);
+        let proof = gateway_owner(attached, async move |_, _| answer.await.unwrap());
+        let (release, read) = std::sync::mpsc::channel();
+        let table = probe(Instant::now() + Duration::from_millis(500), move || {
+            read.recv_timeout(Duration::from_secs(8)).unwrap()
+        });
+        tokio::pin!(launcher, proof, table);
+        // Poll once, then withhold all three tasks past their deadlines.
+        // Each underlying operation is ready before the next poll.
+        tokio::select! {
+            biased;
+            _ = &mut launcher => panic!("launcher unavailable"),
+            _ = &mut proof => panic!("no proof yet"),
+            _ = &mut table => panic!("read still pending"),
+            _ = std::future::ready(()) => {}
+        }
+        release.send(7).unwrap();
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        publish.send(Some(7)).unwrap();
+        send.send(true).unwrap();
+        assert_eq!(launcher.await.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(!proof.await);
+        assert!(table.await.is_none());
+    }
+
     #[tokio::test]
     async fn desktop_key_gateway_waits_for_attachment_before_timing_socket_proof() {
         let (publish, waiting) = watch::channel(None);
         let (_keep, attached) = watch::channel(Some(7));
-        let pending = gateway_owner(waiting, async |pid| pid == 7);
+        let pending = gateway_owner(waiting, async |pid, _| pid == 7);
         tokio::pin!(pending);
 
         // A ready launch times out its stalled owner check while a cold
@@ -395,17 +558,17 @@ mod tests {
         tokio::select! {
             biased;
             _ = &mut pending => panic!("attachment spent the socket proof budget"),
-            result = gateway_owner(attached, async |_| std::future::pending().await) => {
+            result = gateway_owner(attached, async |_, _| std::future::pending().await) => {
                 assert!(!result);
             }
         }
         publish.send(Some(7)).unwrap();
         assert!(pending.await);
-        assert!(!gateway_owner(publish.subscribe(), async |_| false).await);
+        assert!(!gateway_owner(publish.subscribe(), async |_, _| false).await);
 
         let (cancel, waiting) = watch::channel::<Option<u32>>(None);
         drop(cancel);
-        assert!(!gateway_owner(waiting, async |_| panic!("no launcher")).await);
+        assert!(!gateway_owner(waiting, async |_, _| panic!("no launcher")).await);
     }
 
     #[test]

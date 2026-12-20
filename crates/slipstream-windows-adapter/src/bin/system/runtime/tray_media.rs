@@ -68,8 +68,8 @@ impl PairedMedia {
     }
 
     pub(super) async fn owns_gateway(&self, source: SocketAddrV4, peer: SocketAddrV4) -> bool {
-        gateway_owner(self.launcher.subscribe(), async |launcher| {
-            launcher.owns_discord_tcp(source, peer).await
+        gateway_owner(self.launcher.subscribe(), async |launcher, deadline| {
+            launcher.owns_discord_tcp(source, peer, deadline).await
         })
         .await
     }

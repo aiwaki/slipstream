@@ -16,7 +16,7 @@ pub(crate) fn connection_owner(client: u16, listener: u16) -> Option<u32> {
     )
 }
 
-pub(super) fn established_owner(local: SocketAddrV4, remote: SocketAddrV4) -> Option<u32> {
+pub(crate) fn established_owner(local: SocketAddrV4, remote: SocketAddrV4) -> Option<u32> {
     tcp_owner(TCP_TABLE_OWNER_PID_CONNECTIONS, |rows| {
         match_owner(rows, local, remote)
     })

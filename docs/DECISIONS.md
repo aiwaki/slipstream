@@ -1,5 +1,21 @@
 # Decisions
 
+<a id="windows-desktop-254"></a>
+### 2026-12-21 — Discard cancelled Windows Gateway owner checks
+
+Treat the paired Gateway admission deadlines as absolute, including
+queueing and delayed delivery of a result. Wait up to four seconds
+for the paired launcher. Then allow two seconds for both TCP snapshots
+and the process-tree check together, with at most 500 ms per snapshot.
+Before each blocking read, check that the caller still needs the result
+and time remains. Discard late results. A running native call can finish
+but cannot start another stage after cancellation.
+
+Keep the exact tuple, same nonzero PID on both reads, signed Discord
+tree, DNS and live controller checks. The [tray markers](ROUTING_RESEARCH.md#desktop-254-owner)
+follow the existing controller poll. Console output retains its own
+five-second interval and final flush.
+
 <a id="windows-desktop-253"></a>
 ### 2026-12-21 — Cancel a pending Discord restart while Windows retires adapters
 

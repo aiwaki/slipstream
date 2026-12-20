@@ -91,22 +91,25 @@ impl Launcher {
     // Gateway is DIRECT in the desktop PAC. Its TCP owner must belong to
     // the signed Discord tree, not the media proxy. Check the tuple again
     // after walking the tree off the adapter thread.
-    pub(crate) async fn owns_discord_tcp(&self, source: SocketAddrV4, peer: SocketAddrV4) -> bool {
-        let Ok(pid) = crate::owner::desktop_tcp_owner(Some(source), peer, Some).await else {
-            return false;
-        };
-        let pair = self.0.clone();
-        let valid = tokio::task::spawn_blocking(move || {
-            matches!(pair.live_process_start(pid), Ok(Some(_)))
-        })
+    pub(crate) async fn owns_discord_tcp(
+        &self,
+        source: SocketAddrV4,
+        peer: SocketAddrV4,
+        deadline: std::time::Instant,
+    ) -> bool {
+        // A cancelled queue entry must not pin Discord files until
+        // another client's blocking work finishes.
+        let pair = Arc::downgrade(&self.0);
+        super::foreground::verify_gateway_socket(
+            deadline,
+            move || crate::owner::established_owner(source, peer),
+            move |pid| {
+                pair.upgrade()
+                    .is_some_and(|pair| matches!(pair.live_process_start(pid), Ok(Some(_))))
+            },
+        )
         .await
-        .unwrap_or(false);
-        valid
-            && crate::owner::desktop_tcp_owner(Some(source), peer, |current| {
-                Some(current == pid && self.active())
-            })
-            .await
-            .unwrap_or(false)
+            && self.active()
     }
 }
 
@@ -314,7 +317,8 @@ async fn desktop_key_launcher_requires_its_exact_live_tcp_tuple() -> io::Result<
     };
     let owners = super::media_owners::MediaOwners::start(crate::owner::media_owners);
     assert!(launcher.owns_tcp(&owners, Some(source), dest).await);
-    assert!(launcher.owns_discord_tcp(source, dest).await);
+    let deadline = || std::time::Instant::now() + std::time::Duration::from_secs(2);
+    assert!(launcher.owns_discord_tcp(source, dest, deadline()).await);
     assert!(!launcher.matches_owner(0));
     assert!(!launcher.matches_owner(std::process::id().wrapping_add(1)));
     assert!(!launcher.owns_tcp(&owners, None, dest).await);
@@ -323,8 +327,16 @@ async fn desktop_key_launcher_requires_its_exact_live_tcp_tuple() -> io::Result<
     let wrong_dest = SocketAddrV4::new(other, dest.port());
     assert!(!launcher.owns_tcp(&owners, Some(wrong_source), dest).await);
     assert!(!launcher.owns_tcp(&owners, Some(source), wrong_dest).await);
-    assert!(!launcher.owns_discord_tcp(wrong_source, dest).await);
-    assert!(!launcher.owns_discord_tcp(source, wrong_dest).await);
+    assert!(
+        !launcher
+            .owns_discord_tcp(wrong_source, dest, deadline())
+            .await
+    );
+    assert!(
+        !launcher
+            .owns_discord_tcp(source, wrong_dest, deadline())
+            .await
+    );
     Ok(())
 }
 

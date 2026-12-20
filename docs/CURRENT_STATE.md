@@ -2,6 +2,32 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 21
 
+**254, private x64 candidate.** [Gateway ownership under load](ROUTING_RESEARCH.md#desktop-254-owner).
+Includes 253's restart fix. Cancelled owner checks queued behind a busy
+worker delayed the next valid attempt past 500 ms on 253. A controlled
+burst of 18 DNS rejections now leaves only the two required TCP reads.
+Delayed replies no longer pass expired checks. The tray publishes
+Gateway status independently of console output. Passed 29 focused
+host tests, format and host/x64 Clippy. Installer SHA-256
+`9438306fb6e03223b4a5574bd88119f88e8b71bd30b7062389065a2b5c75f90a`
+in `engine-native/continuity/desktop254/out/`. Verified 12 payloads,
+both tray pins, six x64 binaries and four offline observer cases.
+Native Windows x64 CI pending.
+
+Physical PC temporarily offline. Defer SSH and interactive testing.
+On return verify installed version, upgrade the last observed 237 to
+254 and confirm hashes. Run the read-only
+`desktop254/observe254.ps1 -WatchSeconds 180` at startup for three
+consecutive system-mode launches without
+Geph or zapret. Check [the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
+admission, strategy changes and READY against the 237 baseline
+(170 s/4 closures and 72 s/2). The local `desktop254/compare_startups.py`
+takes the three observer JSON files in order. It rejects duplicate or
+overlapping sessions and separates clean starts from recoveries.
+Verify stickers and images. Take a single
+snapshot without the watch for the UDP pair within 40 s of joining.
+Real audio and video remain open. The 237 logs cannot prove the original cause.
+
 **253, private x64 candidate.** [Discord restart and cancellation](ROUTING_RESEARCH.md#desktop-253-restart).
 Includes 252's update handling and [Gateway checks](ROUTING_RESEARCH.md#desktop-251-admission).
 Reproduced false adapter conflicts when one of several disabled rows
@@ -19,20 +45,6 @@ passed at that commit. Matched 91 targeted tests including modal exit.
 Verified the CI installer, rollback, driver cleanup and three real
 Wintun cycles with the system reservation held. Windows reused the
 interface index on both restarts.
-
-Physical PC temporarily offline. Defer SSH and interactive testing.
-On return verify installed version, upgrade the last observed 237 to
-253 and confirm hashes. Run the read-only
-`desktop253/observe253.ps1 -WatchSeconds 180` at startup for three
-consecutive system-mode launches without
-Geph or zapret. Check [the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
-admission, strategy changes and READY against the 237 baseline
-(170 s/4 closures and 72 s/2). The local `desktop253/compare_startups.py`
-takes the three observer JSON files in order. It rejects duplicate or
-overlapping sessions and separates clean starts from recoveries.
-Verify stickers and images. Take a single
-snapshot without the watch for the UDP pair within 40 s of joining.
-Real audio and video remain open. The 237 logs cannot prove the original cause.
 
 **252, private x64 candidate.** Includes [251's Gateway fix](ROUTING_RESEARCH.md#desktop-251-admission).
 Discord can replace its version folder while Slipstream waits for

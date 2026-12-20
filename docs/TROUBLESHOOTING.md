@@ -144,6 +144,12 @@ the first recognized Gateway socket reaching the paired route. A later
 socket can finish its checks earlier. Wait for the first result before
 attributing a failure. Missing evidence cannot identify a failed login.
 
+Starting with [254](ROUTING_RESEARCH.md#desktop-254-owner), the paired
+session publishes changed Gateway markers on the 100 ms controller tick.
+Reopen the tray diagnostics for a fresh snapshot. Console reports still
+use a five-second interval. An owner check can expire while waiting
+for a worker even when the process itself is alive.
+
 | First marker suffix after `GatewayFirst` | What the first socket showed |
 |---|---|
 | `Paired`, `PairedOuter` | Client and destination confirmed. The latter used the public outer name. Check READY separately. |

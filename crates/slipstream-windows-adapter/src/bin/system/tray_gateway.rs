@@ -14,6 +14,26 @@ const UNVERIFIED: u8 = 4;
 const UNBOUND: u8 = 8;
 const DNS_MISS: u8 = 16;
 
+// The tray observes changes on the controller tick. Keep a pending
+// console update until the normal log interval or the final flush.
+#[derive(Default)]
+pub(super) struct Reports<T> {
+    last: Option<T>,
+    pending: bool,
+}
+
+impl<T: Eq> Reports<T> {
+    pub(super) fn observe(&mut self, current: T, console_due: bool) -> (bool, bool) {
+        let publish = self.last.as_ref() != Some(&current);
+        if publish {
+            self.last = Some(current);
+            self.pending = true;
+        }
+        let print = console_due && std::mem::take(&mut self.pending);
+        (publish, print)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Admission {
     flags: AtomicU8,
@@ -143,6 +163,20 @@ impl Candidate<'_> {
 mod tests {
     use super::*;
     use std::future::{pending, ready};
+
+    #[test]
+    fn desktop_key_gateway_tray_reports_before_console_and_flushes_once() {
+        let mut reports = Reports::default();
+        let failed = (Some("GatewayFirstPaired"), true, false);
+        let changed = (failed.0, true, true);
+        assert_eq!(reports.observe(failed, true), (true, true));
+        // The retry wrote its first record just after the five-second log.
+        assert_eq!(reports.observe(changed, false), (true, false));
+        assert_eq!(reports.observe(changed, false), (false, false));
+        // Next console interval or shutdown: print the latest state once.
+        assert_eq!(reports.observe(changed, true), (false, true));
+        assert_eq!(reports.observe(changed, true), (false, false));
+    }
 
     #[tokio::test]
     async fn desktop_key_gateway_requires_both_proofs_and_keeps_outer_separate() {

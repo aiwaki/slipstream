@@ -789,8 +789,8 @@ async fn pump_packets(
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let mut recent_voice = crate::wintun::RecentVoice::new();
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    let mut previous_gateway = Default::default();
-    let mut report_discovery = |udp: &Datagrams| {
+    let mut gateway_reports = crate::tray_gateway::Reports::default();
+    let mut report_discovery = |udp: &Datagrams, console_due: bool| {
         // Gateway login can fail before Discord creates any voice sockets.
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
         if gateway.voice_start {
@@ -800,15 +800,15 @@ async fn pump_packets(
                 gateway.count.paired_gateway.first(),
                 gateway.count.paired_gateway.flags(),
             );
-            if current != previous_gateway {
+            let (publish, print) = gateway_reports.observe(current, console_due);
+            if publish {
                 let (
                     (opens, end),
                     (fast_failure, changed),
                     first,
                     [paired, outer, invalid, unbound, miss],
                 ) = current;
-                let (_, largest, complete) = gateway.session.gateway_gaps();
-                let (before, after, resets) = gateway.session.discord_read_errors()[1];
+                let resets = gateway.session.discord_read_errors()[1].2;
                 let published = gateway_progress.publish([
                     ("GatewayOpen", opens > 0),
                     paired,
@@ -842,14 +842,21 @@ async fn pump_packets(
                 ]);
                 let first_ok = first.is_none_or(|name| gateway_first.publish([(name, true)]));
                 gateway_diagnostics.publish([("GatewayMarkerError", !published || !first_ok)]);
+            }
+            if print {
+                let (opens, end) = current.0;
+                let (_, largest, complete) = gateway.session.gateway_gaps();
+                let (before, after, resets) = gateway.session.discord_read_errors()[1];
                 let _ = writeln!(
                     io::stdout(),
                     "Discord Gateway | opens {opens} record gaps {} largest {largest} complete {complete} | EOF partial {} empty {} | read before {before} after {after} resets {resets} | upload {} delivery {} | socket timeout {} delivery timeout {} other timeout {}",
                     end.record_timeout, end.partial_eof, end.empty_eof, end.upload_error,
                     end.delivery_error, end.socket_record_timeout, end.delivery_timeout, end.other_timeout,
                 );
-                previous_gateway = current;
             }
+        }
+        if !console_due {
+            return;
         }
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
         if let Some(start) = &udp.voice_start {
@@ -949,6 +956,11 @@ async fn pump_packets(
             }
             if gateway.voice_start {
                 recent_voice.observe(udp.voice_observation(now));
+                // A retry can complete between console reports. Publish its
+                // markers without increasing the log or process scan rate.
+                if now < print {
+                    report_discovery(&udp, false);
+                }
                 // A verified result may be ready between route checks.
                 // Advance the full check once, never the process scan rate.
                 if now < check && discord_attached.is_none() {
@@ -1138,7 +1150,7 @@ async fn pump_packets(
                 udp.received,
                 udp.dropped
             );
-            report_discovery(&udp);
+            report_discovery(&udp, true);
             report_tls();
             print = now + Duration::from_secs(5);
         }
@@ -1148,7 +1160,7 @@ async fn pump_packets(
             tokio::time::sleep(Duration::from_millis(1)).await
         }
     }
-    report_discovery(&udp);
+    report_discovery(&udp, true);
     Ok(())
 }
 
