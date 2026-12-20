@@ -13,7 +13,14 @@ Local installer
 `2c5c43864a7bf96c3f4fea0c0d0c509db3a1e557a9a408803149d037022d7a3c`
 in `engine-native/continuity/desktop262/out/`. Verified 12 payloads,
 both tray pins, six x64 binaries and unchanged DLL imports. Startup and
-call observer fixtures passed. Native Windows CI pending on the branch.
+call observer fixtures passed. The local kit `desktop262/Slipstream-Windows-x64-262.zip`
+includes setup, both observers, comparison tool, guide and checksums.
+Matched 167 build inputs to `d2b883f13`. [Native Windows x64](https://github.com/aiwaki/slipstream/actions/runs/50685954196)
+passed at that commit on a separate CI build. Matched 141 named results
+including all nine regressions. Confirmed both driver cleanup paths,
+install, busy refusal, rollback, removal and three Wintun cycles.
+The host loopback also passed after 300.155 s of real time. See
+`desktop262/idle-lab.log` and `desktop262/queue-lab.log`.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
