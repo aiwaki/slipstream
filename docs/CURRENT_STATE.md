@@ -10,7 +10,15 @@ completed tasks at capacity and rejected late name hints. On the host,
 overlap and capacity tests passed. Windows Clippy passed. Installer
 `0c71b495bb855580c6b40bacb001ae40c4db81559bfc2424d597ab248d450cc6`
 in `engine-native/continuity/desktop265/out/`. Verified 12 payloads,
-both tray pins and six x64 binaries. Windows CI pending.
+both tray pins and six x64 binaries. The local kit
+`desktop265/Slipstream-Windows-x64-265.zip` has SHA-256
+`93992ebbdfd954d229a5e4f79d8a0f4a6c3589f03cd3d548b6132480def83844`.
+Matched 167 build inputs and reproduced both observer scripts byte
+for byte from `21963e167`. Eight startup and eight call fixtures passed.
+The [separate Windows build](https://github.com/aiwaki/slipstream/actions/runs/50691762107)
+passed at that commit. Checked 156 named test results, including the
+six new regressions. Confirmed both driver cleanup paths, install,
+busy refusal, rollback, removal and three Wintun cycles.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
