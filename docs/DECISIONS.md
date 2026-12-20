@@ -1,5 +1,25 @@
 # Decisions
 
+<a id="windows-desktop-243"></a>
+### 2026-12-20 — Preserve Gateway admission and recovery across overlapping I/O
+
+When an IPv4 owner table outgrows its buffer, allow up to 16 KiB of
+headroom on the next read. Keep the three-read and 4 MiB limits and
+require an exact unique owner on a complete snapshot.
+
+In the paired Gateway paths, reserve the two TCP observation windows
+for completed uploads after a reply. Idle replies and partial sends
+cannot establish a stall. Keep the existing confirmation requirements
+and startup limits.
+
+An upstream write can report a broken pipe or connection reset while
+Discord is still reading a previous reply. Apply the paired early
+failure rule only while the client is open, after actual reply delivery,
+before 60 seconds and below 32 KiB including buffered bytes. Finish
+the pending delivery. Only a new client connection can use a different
+strategy. Preserve peer selection, the one retry for independent
+progress and [paired admission](#windows-desktop-238).
+
 <a id="windows-desktop-242"></a>
 ### 2026-12-20 — Observe Discord startup and Wintun shutdown across restarts
 

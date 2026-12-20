@@ -33,27 +33,41 @@ fn tcp_owner(
     class: TCP_TABLE_CLASS,
     lookup: impl FnOnce(&[MIB_TCPROW_OWNER_PID]) -> Option<u32>,
 ) -> Option<u32> {
-    // Keep the common case to one call. The table may grow between retries.
-    let mut bytes = 16 * 1024u32;
+    read_owner_table(
+        |buffer, size| {
+            // SAFETY: the aligned writable buffer holds at least *size bytes.
+            // Both IPv4 OWNER_PID table classes return MIB_TCPTABLE_OWNER_PID.
+            unsafe {
+                GetExtendedTcpTable(
+                    buffer.as_mut_ptr().cast(),
+                    size,
+                    0,
+                    AF_INET.into(),
+                    class,
+                    0,
+                )
+            }
+        },
+        lookup,
+    )
+}
+
+fn read_owner_table(
+    mut read: impl FnMut(&mut [u32], &mut u32) -> u32,
+    lookup: impl FnOnce(&[MIB_TCPROW_OWNER_PID]) -> Option<u32>,
+) -> Option<u32> {
+    const INITIAL: u32 = 16 * 1024;
+    const LIMIT: u32 = 4 * 1024 * 1024;
+    let mut bytes = INITIAL;
     for _ in 0..3 {
-        if !(4..=4 * 1024 * 1024).contains(&bytes) {
-            return None;
-        }
         let mut buffer = vec![0u32; (bytes as usize).div_ceil(size_of::<u32>())];
         let mut size = bytes;
-        // Both IPv4 OWNER_PID table classes return MIB_TCPTABLE_OWNER_PID.
-        let result = unsafe {
-            GetExtendedTcpTable(
-                buffer.as_mut_ptr().cast(),
-                &mut size,
-                0,
-                AF_INET.into(),
-                class,
-                0,
-            )
-        };
-        match result {
-            ERROR_INSUFFICIENT_BUFFER if size > bytes => bytes = size,
+        match read(&mut buffer, &mut size) {
+            // Discord can open other connections between the size report
+            // and the next snapshot. Leave room without increasing retries.
+            ERROR_INSUFFICIENT_BUFFER if size > bytes && size <= LIMIT => {
+                bytes = (size + INITIAL).min(LIMIT);
+            }
             ERROR_SUCCESS if size <= bytes => {
                 return lookup(table_rows(&buffer, size as usize)?);
             }
@@ -112,6 +126,89 @@ fn match_listener(rows: &[MIB_TCPROW_OWNER_PID], port: u16) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_key_gateway_finds_the_same_owner_while_other_connections_open() {
+        let source = SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), 40123);
+        let peer = SocketAddrV4::new(Ipv4Addr::new(203, 0, 113, 32), 443);
+        let row = [
+            MIB_TCP_STATE_ESTAB as u32,
+            u32::from_ne_bytes(source.ip().octets()),
+            source.port().to_be().into(),
+            u32::from_ne_bytes(peer.ip().octets()),
+            peer.port().to_be().into(),
+            12,
+        ];
+        for duplicate in [false, true] {
+            // 683 rows just exceed 16 KiB. One more unrelated connection
+            // appears between each size report and the next snapshot.
+            let mut rows = 682;
+            let pid = read_owner_table(
+                |buffer, size| {
+                    rows += 1;
+                    let needed = 4 + rows * size_of::<MIB_TCPROW_OWNER_PID>() as u32;
+                    let offered = *size;
+                    *size = needed;
+                    if needed > offered {
+                        return ERROR_INSUFFICIENT_BUFFER;
+                    }
+                    buffer[0] = rows;
+                    buffer[1..7].copy_from_slice(&row);
+                    if duplicate {
+                        buffer[7..13].copy_from_slice(&row);
+                    }
+                    ERROR_SUCCESS
+                },
+                |snapshot| match_owner(snapshot, source, peer),
+            );
+            assert_eq!(pid, (!duplicate).then_some(12));
+            assert_eq!(rows, 684);
+        }
+    }
+
+    #[test]
+    fn desktop_key_tcp_owner_growth_stays_bounded() {
+        const LIMIT: u32 = 4 * 1024 * 1024;
+        for request in [0, 16384, LIMIT + 1, u32::MAX] {
+            let mut reads = 0;
+            let pid = read_owner_table(
+                |_, size| {
+                    reads += 1;
+                    *size = request;
+                    ERROR_INSUFFICIENT_BUFFER
+                },
+                |_| panic!("incomplete table"),
+            );
+            assert_eq!(pid, None);
+            assert_eq!(reads, 1);
+        }
+        let pid = read_owner_table(
+            |buffer, size| {
+                if *size == 16384 {
+                    *size = LIMIT - 24;
+                    return ERROR_INSUFFICIENT_BUFFER;
+                }
+                assert_eq!(*size, LIMIT);
+                assert_eq!(size_of_val(buffer), LIMIT as usize);
+                *size = 4;
+                ERROR_SUCCESS
+            },
+            |rows| Some(rows.len() as u32),
+        );
+        assert_eq!(pid, Some(0));
+
+        let mut reads = 0;
+        let pid = read_owner_table(
+            |_, size| {
+                reads += 1;
+                *size += 24;
+                ERROR_INSUFFICIENT_BUFFER
+            },
+            |_| panic!("exhausted attempts"),
+        );
+        assert_eq!(pid, None);
+        assert_eq!(reads, 3);
+    }
 
     #[test]
     fn exact_established_client_only() {

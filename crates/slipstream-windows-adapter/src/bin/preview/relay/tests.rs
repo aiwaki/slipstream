@@ -2976,6 +2976,101 @@ async fn paired_gateway_exchange(
 }
 
 #[cfg(feature = "media-engine")]
+#[test]
+fn paired_gateway_write_failure_requires_an_early_delivered_reply_and_open_client() {
+    use io::ErrorKind::{BrokenPipe, ConnectionReset, TimedOut};
+    let mut p = Progress {
+        replied: true,
+        upload_failed: true,
+        ..Default::default()
+    };
+    let early = Duration::from_secs(51);
+    let failed = |p: &Progress, error| p.paired_start_failed(early, Some(error), false);
+    assert!(!failed(&p, ConnectionReset));
+    p.downstream.record(&[23, 3, 3, 0, 1, 7]);
+    p.read_bytes = p.downstream.bytes;
+    for error in [ConnectionReset, BrokenPipe] {
+        assert!(failed(&p, error));
+        assert!(!p.paired_start_failed(GATEWAY_START_LIMIT, Some(error), false));
+        p.client_done = true;
+        assert!(!failed(&p, error));
+        p.client_done = false;
+        p.read_bytes = 32768;
+        assert!(!failed(&p, error));
+        p.read_bytes = p.downstream.bytes;
+    }
+    assert!(!failed(&p, TimedOut));
+    p.upload_failed = false;
+    p.download_failed = true;
+    assert!(!failed(&p, ConnectionReset));
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn paired_gateway_write_reset_advances_while_the_client_is_still_reading() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    for path in [TrialPath::PairedGateway, TrialPath::PairedOuterGateway] {
+        let s = session();
+        let policy = s.classify("gateway.discord.gg").unwrap();
+        let failures = AtomicU64::new(0);
+        let (outbound, (mut server, _)) = tokio::try_join!(
+            TcpStream::connect(listener.local_addr().unwrap()),
+            listener.accept()
+        )
+        .unwrap();
+        let (mut client, inbound) = tokio::io::duplex(128);
+        let relay = s.relay_trial(inbound, outbound, &policy, &failures, path);
+        let exchange = async {
+            let mut hello = [0; 155];
+            hello[..9].copy_from_slice(&[22, 3, 1, 0, 150, 1, 0, 0, 146]);
+            client.write_all(&hello).await.unwrap();
+            let mut flight = [0; 165];
+            server.read_exact(&mut flight).await.unwrap();
+            assert_eq!(flight[..5], [22, 3, 1, 0, 5]);
+            let mut reply = [0; 5000];
+            reply[..5].copy_from_slice(&[23, 3, 3, 0x13, 0x83]);
+            server.write_all(&reply).await.unwrap();
+            client.read_exact(&mut reply).await.unwrap();
+            // Hold the download pump inside a client write. The next
+            // upstream write, not a read, must observe the socket reset.
+            server.write_all(&reply).await.unwrap();
+            assert_eq!(client.read_u8().await.unwrap(), 23);
+            socket2::SockRef::from(&server)
+                .set_linger(Some(Duration::ZERO))
+                .unwrap();
+            drop(server);
+            while s.voice_gateway_stats().1.upload_error == 0 {
+                client.write_all(b"next").await.unwrap();
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert_eq!(s.voice_gateway_stats().1.upstream_read, 0);
+            assert_eq!(s.paired_gateway_progress(), (true, false));
+            // Discord can reconnect before the original delivery finishes.
+            paired_gateway_exchange(
+                &s,
+                &listener,
+                &failures,
+                path,
+                64,
+                &[23, 3, 3, 0, 1, 7],
+                GatewayEnd::Complete,
+            )
+            .await;
+            let mut tail = Vec::new();
+            client.read_to_end(&mut tail).await.unwrap();
+            assert!(!tail.is_empty() && reply[1..].starts_with(&tail));
+        };
+        timeout(Duration::from_secs(5), async {
+            tokio::join!(relay, exchange)
+        })
+        .await
+        .unwrap();
+        assert_eq!(failures.load(Ordering::Relaxed), 1);
+        assert_eq!(s.paired_gateway_progress(), (true, true));
+    }
+}
+
+#[cfg(feature = "media-engine")]
 #[tokio::test]
 async fn paired_gateway_previous_transfer_cannot_pin_repeated_failed_connections() {
     let good = TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -1724,6 +1724,19 @@ impl Progress {
         if self.server_eof {
             return self.server_first && !self.upload_failed && self.downstream.truncated();
         }
+        // The socket may report an abort to the writer while the reader
+        // is delivering an earlier block to Discord. Count the buffered
+        // bytes against the startup limit, but require actual delivery.
+        // Never learn from shutting down the writer after a client FIN.
+        #[cfg(all(feature = "media-engine", any(windows, test)))]
+        if self.upload_failed {
+            return self.downstream.bytes > 0
+                && self.read_bytes < 32 * 1024
+                && matches!(
+                    error,
+                    Some(io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe)
+                );
+        }
         self.server_failed
             && (error == Some(io::ErrorKind::ConnectionReset)
                 || ack_timeout

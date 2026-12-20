@@ -158,6 +158,10 @@ struct Outstanding {
 
 #[cfg(feature = "media-engine")]
 impl Outstanding {
+    fn completed_upload(p: &super::Progress) -> bool {
+        p.partial_upload.is_none() && p.last > p.last_reply
+    }
+
     fn from_snapshot(
         p: &super::Progress,
         sample: &Snapshot,
@@ -174,8 +178,7 @@ impl Outstanding {
             || info.BytesIn != p.read_bytes
             || p.read_bytes != p.downstream.bytes
             || !(16384..32768).contains(&p.read_bytes)
-            || p.partial_upload.is_some()
-            || p.last <= p.last_reply
+            || !Self::completed_upload(p)
         {
             return None;
         }
@@ -243,7 +246,7 @@ impl GatewayWatch<'_> {
         false
     }
 
-    fn poll(&mut self, cx: &mut Context<'_>, reader: &ReadHalf<'_>) -> bool {
+    fn poll(&mut self, cx: &mut Context<'_>, snapshot: impl FnOnce(Instant) -> Snapshot) -> bool {
         use std::future::Future;
         let mut p = self.progress.lock().unwrap();
         // The paired client can stay connected for hours. Retire the
@@ -277,17 +280,22 @@ impl GatewayWatch<'_> {
         let interval = std::time::Duration::from_secs(3);
         let last = p.last_transfer();
         let due = last + interval;
+        // A quiet reply or an unfinished write cannot prove a stalled upload.
+        // Keep waking to notice the next write, but save the paired client's
+        // two checks for uploads we can actually compare. Passive trial
+        // diagnostics still record silence in either direction.
+        let eligible = !self.path.paired_gateway() || Outstanding::completed_upload(&p);
         let timer = self
             .timer
             .get_or_insert_with(|| Box::pin(tokio::time::sleep_until(due)));
-        if p.quiet.is_none() && timer.deadline() != due {
+        if eligible && p.quiet.is_none() && timer.deadline() != due {
             timer.as_mut().reset(due);
         }
         if timer.as_mut().poll(cx).is_pending() {
             return false;
         }
-        if p.quiet.is_none() || self.pending.is_some() {
-            let sample = Snapshot::sample(last.into_std(), reader);
+        if eligible && (p.quiet.is_none() || self.pending.is_some()) {
+            let sample = snapshot(last.into_std());
             #[cfg(test)]
             let sample = ACK_SAMPLES
                 .try_with(|n| {
@@ -393,7 +401,7 @@ impl AsyncRead for Observed<'_> {
             && this
                 .gateway
                 .as_mut()
-                .is_some_and(|watch| watch.poll(cx, reader))
+                .is_some_and(|watch| watch.poll(cx, |last| Snapshot::sample(last, reader)))
         {
             // A real byte, EOF or socket error always wins. No second read.
             return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
@@ -485,6 +493,84 @@ mod tests {
             },
             error: 0,
             returned: size_of::<TCP_INFO_v0>() as u32,
+        }
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[tokio::test]
+    async fn paired_gateway_saves_ack_checks_until_a_completed_upload() {
+        use super::super::{Progress, DISCORD_PROGRESS_GAP};
+        use std::{future::poll_fn, time::Duration};
+        use tokio::time::{sleep_until, Instant};
+
+        // Drive an elapsed quiet timer without sleeping or querying Winsock.
+        // Even a skipped check must rearm it to notice later uploads.
+        async fn quiet(watch: &mut GatewayWatch<'_>, expect_sample: bool) {
+            let due = watch.progress.lock().unwrap().last_transfer() + Duration::from_secs(3);
+            assert!(due <= Instant::now());
+            watch.timer = Some(Box::pin(sleep_until(due)));
+            poll_fn(|cx| {
+                assert!(!watch.poll(cx, |_| {
+                    assert!(expect_sample, "sampled before a complete upload");
+                    stalled_upload()
+                }));
+                if watch.timer.as_ref().unwrap().deadline() > due {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
+        }
+
+        for path in [TrialPath::PairedGateway, TrialPath::PairedOuterGateway] {
+            let opened = Instant::now() - Duration::from_secs(18);
+            let progress = std::sync::Mutex::new(Progress::default());
+            let mut watch = GatewayWatch {
+                progress: &progress,
+                remaining: 2,
+                path,
+                opened,
+                pending: None,
+                timer: None,
+            };
+            for (seconds, size) in [(0, 16384u16), (4, 5317)] {
+                {
+                    let mut p = progress.lock().unwrap();
+                    let [hi, lo] = size.to_be_bytes();
+                    p.downstream.record(&[23, 3, 3, hi, lo]);
+                    p.downstream.record(&vec![1; usize::from(size)]);
+                    p.read_bytes = p.downstream.bytes;
+                    p.record(true);
+                    p.last = opened + Duration::from_secs(seconds);
+                    p.last_reply = p.last;
+                }
+                quiet(&mut watch, false).await;
+            }
+            {
+                let mut p = progress.lock().unwrap();
+                p.record(false);
+                p.last = opened + Duration::from_secs(8);
+                p.partial_upload = Some((1, p.last));
+            }
+            quiet(&mut watch, false).await;
+            assert_eq!(watch.remaining, 2);
+            {
+                let mut p = progress.lock().unwrap();
+                p.partial_upload = None;
+                p.record(false);
+                p.last = opened + Duration::from_secs(12);
+            }
+            quiet(&mut watch, true).await;
+            assert_eq!(watch.remaining, 1);
+            let first = watch.pending.unwrap();
+            let mut retry = stalled_upload();
+            retry.info.BytesOut += 139;
+            retry.info.BytesRetrans += 139;
+            let mut p = progress.lock().unwrap();
+            assert!(p.ack_stall.is_none());
+            assert!(watch.sample(&mut p, &retry, first.at + DISCORD_PROGRESS_GAP));
+            assert_eq!(p.ack_stall, Some((139, 139)));
         }
     }
 

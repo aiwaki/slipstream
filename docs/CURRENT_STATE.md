@@ -2,6 +2,12 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 20
 
+**243, private x64 in progress.** [Gateway recovery](ROUTING_RESEARCH.md#desktop-243-gateway)
+covers a growing TCP owner table, lost observation windows before an
+upload, and early write resets during delivery. All 11 paired Gateway
+tests passed 12 times locally. Native Windows and package checks pending.
+Keep 242 as the last verified candidate until these finish.
+
 **242, private x64 candidate.** [Discord startup and restart](ROUTING_RESEARCH.md#desktop-242-restart)
 now discard late adapter snapshots, collect completed launch checks
 between route polls and verify both IP families on shutdown. Installer
