@@ -9,7 +9,16 @@ datagram tests and a separate 75 s UDP loopback run with 60 s of voice
 silence and no drops. Both Clippy checks passed. Installer
 `f6fc40d3308141b9969a722acfff3489a5b663e7f300ecafc3ac30ac1c78101d`
 in `engine-native/continuity/desktop266/out/`. Verified 12 payloads,
-both tray pins and six x64 binaries. Windows CI pending.
+both tray pins and six x64 binaries. The local kit
+`desktop266/Slipstream-Windows-x64-266.zip` has SHA-256
+`1667eb1a846084abc739856bbfc4a4e8694792ac42d80b32ee2fd431b48fd495`.
+Matched 167 build inputs and reproduced both observer scripts byte
+for byte from `32a5e6097`. The [separate Windows build](https://github.com/aiwaki/slipstream/actions/runs/50693483444)
+passed at that commit. Checked 161 named results including the five
+new tests, both driver cleanup paths, install, busy refusal, rollback,
+removal and three Wintun cycles. Local mixed run verified 24 concurrent
+471,047-byte TCP bodies and voice resumption during simulated video.
+See the [load results and limits](ROUTING_RESEARCH.md#desktop-266).
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
