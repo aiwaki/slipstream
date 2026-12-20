@@ -116,7 +116,7 @@ describe TCP traffic. Voice socket attempts have separate UDP counters.
 |---|---|
 | `GatewayOpen` | Compare with READY. An open connection alone cannot confirm login. |
 | `GatewayPaired` | In 237 this only identified a visible Gateway name. Starting with 238 the socket must belong to the paired Discord process tree and its original peer must match the current DNS answer. Verify READY in Discord's own log. |
-| `GatewayOuter` (238+) | The intact ClientHello named the Gateway and carried the outer ECH extension. This also covers GREASE. The inner name is unknown. |
+| `GatewayOuter` (238+) | The complete ClientHello named the Gateway and carried the outer ECH extension. This also covers GREASE. The inner name is unknown. |
 | `GatewayUnverified`, `GatewayUnbound`, `GatewayDnsMiss` (238+) | Check for an ambiguous hello, an unverified process or socket, or an absent or mismatched DNS answer. These flows retain ordinary handling. |
 | `GatewayFastFailure`, `GatewayChanged` (238+) | The first flag records an eligible startup failure. The second requires a successful first write with a different strategy on a subsequent connection. In 241+ an empty reply can lead to `GatewayChanged` alone. Neither confirms READY. |
 | `GatewayMarkerError` (238+) | At least one progress marker could not be published. Missing flags are inconclusive. |
@@ -140,6 +140,13 @@ Check for `GatewayChanged` on a later connection. An upload error alone
 cannot identify a reset. The paired TCP observer saves its checks until
 the first completed upload after a reply. Idle periods before that upload
 cannot confirm a stalled connection.
+
+From [245](ROUTING_RESEARCH.md#desktop-245-gateway), a paired Gateway
+hello can span up to eight records. A short first fragment can keep the
+same length across strategies even when write timing changes. Use
+`GatewayChanged` to check the choice. If two connections overlap, a
+confirmed early failure can replace a pending retry on the same peer.
+An already started retry keeps its choice. Compare with READY separately.
 
 Starting with 238 the tray and elevated helper independently check whether the
 old interface has lost both IP bindings. A disabled row alone can

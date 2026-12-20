@@ -10,7 +10,10 @@ host/x64 Clippy). Five race tests passed 12 times. Installer SHA-256
 `315f6104d0d431b2b29f02ffe126121a2d07635299dfc2063fd2d9b6bffbbe58`
 in `engine-native/continuity/desktop245/out/`. Verified 12 payload files,
 six x64 binaries, both tray pins and four offline observer cases.
-Native Windows CI is pending for the source push.
+[Native x64](https://github.com/aiwaki/slipstream/actions/runs/50656398343)
+passed at `8d6343b5d`. Verified 21 targeted results, driver cleanup,
+the runner's install and rollback and three Wintun cycles in 1066 ms.
+Local fixtures exercised 98 TCP connections and five DNS queue comparisons.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
