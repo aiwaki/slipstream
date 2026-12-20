@@ -11,7 +11,11 @@ Installer SHA-256
 `0c12cf1c78c4fdb9ef40441f0013de6442e99ce5de0ce991827ee86d9763ceae`
 in `engine-native/continuity/desktop247/out/`. Verified 12 payload files,
 six x64 binaries, both tray pins and four offline observer cases.
-Native Windows CI pending.
+[Native x64](https://github.com/aiwaki/slipstream/actions/runs/50660495261)
+passed at `2a8d578b3`. Matched 46 targeted results including all eight
+new tests, both driver cleanup cases, installation and rollback, and
+three clean Wintun cycles in 1305 ms. On loopback, all four 51/55 s
+resets advanced the next attempt. Both 62 s idle controls resumed.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
