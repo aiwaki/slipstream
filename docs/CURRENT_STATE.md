@@ -11,7 +11,11 @@ files and four offline observer cases. Local tests passed (20 tray,
 8 launch/admission), formatting, actionlint and host/x64 Clippy.
 Replayed both 237 launches. Connections closed before readiness accounted
 for 126 of 170 s and 57 of 72 s. Startup timing tests passed locally.
-Native verification of three consecutive Wintun cycles and PowerShell pending.
+[Windows x64](https://github.com/aiwaki/slipstream/actions/runs/50651072316)
+passed at `864c2b654`, including all 28 targeted cases, driver cleanup,
+the runner's own installer and three Wintun cycles in 1480 ms.
+[Windows PowerShell and PowerShell 7](https://github.com/aiwaki/slipstream/actions/runs/50651501702)
+passed the launch timing checks at `8dbae8f18` with identical adapter source.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
