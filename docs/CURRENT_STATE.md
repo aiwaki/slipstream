@@ -11,7 +11,15 @@ Passed 69 stack, 55 Gateway/media and 8 browser control tests, host and
 x64 Clippy and format. Installer `731a5eebf3d815edb07bb33f7c1e9cacc8142a3be33d457733c593935990fe5b`
 in `engine-native/continuity/desktop258/out/`. Verified 12 payloads,
 both tray pins, six x64 binaries, unchanged imports and observer checks.
-Windows CI, lab comparison and 75-second UDP loopback pending.
+Matched 165 inputs to `0ba41fe21`. In the synthetic Gateway lab, 257
+missed the two-second deadline in seven of 15 cases. On 258 all 15
+passed in one sweep, plus 12 mixed TCP/UDP cases. The 75-second UDP
+loopback passed with no drops after one minute of voice silence.
+[Windows x64](https://github.com/aiwaki/slipstream/actions/runs/50678237504)
+passed at that commit. Matched 114 named tests including all three
+new ones. Verified cleanup after normal and forced exit and three
+Wintun cycles with IPv4 and IPv6 clear. Install, upgrade and rollback
+used the separate CI build. The local installer has not run on the PC.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
