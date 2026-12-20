@@ -11,7 +11,15 @@ Installer SHA-256
 `32403c24fa78e8df20b0b2cb023f31830d0c7259c1a15105a1e6d99927853600`
 in `engine-native/continuity/desktop252/out/`. Verified 12 payloads,
 both tray pins, six x64 binaries and four offline observer cases.
-Only the launcher and tray changed from 251. Native Windows x64 CI pending.
+Only the launcher and tray changed from 251. All 154 local Rust source
+and Cargo file hashes match the package input commit.
+[Windows x64](https://github.com/aiwaki/slipstream/actions/runs/50668055211)
+passed at `34f7959f2`. Matched 86 targeted test results, including an
+update replacing the version folder and an open writer. Verified the CI
+installer, rollback, driver cleanup and three clean Wintun cycles.
+On the local test rig all four partial and complete record scenarios
+with retries under load at 51 or 55 s changed strategy on the next
+connection. DNS answers and process ownership were simulated.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
@@ -33,7 +41,9 @@ formatting and host/x64 Clippy. Installer SHA-256
 `1a332a8bec88655de6e2dbe0605db023b087cbc38a1983e7318414eeda8fdde5`
 in `engine-native/continuity/desktop251/out/`. Verified 12 payloads,
 both tray pins, six x64 binaries and four offline observer cases.
-[Windows x64](https://github.com/aiwaki/slipstream/actions/runs/50667531339) at `08a7b27a6` pending verification.
+[Windows x64](https://github.com/aiwaki/slipstream/actions/runs/50667531339)
+passed at `08a7b27a6`. Matched 85 targeted test results, installation,
+rollback, both driver cleanup cases and three clean Wintun cycles.
 
 **250, private x64 candidate.** [UDP admission under load](ROUTING_RESEARCH.md#desktop-250-udp)
 keeps stalled reassembly and failed sends from occupying slots ahead
