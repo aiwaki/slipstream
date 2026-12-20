@@ -13,11 +13,14 @@ files and four offline observer cases. Native Windows CI pending.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
-241, confirm hashes, and use the read-only local `desktop241/observe241.ps1`
+241, confirm hashes, and use the read-only local
+`desktop241/observe241.ps1 -WatchSeconds 180` at startup
 for three consecutive system-mode launches without Geph or zapret.
-Compare READY time and closures with 237 (170 s/4 and 72 s/2). Check
+Compare [first observed flags](TROUBLESHOOTING.md#private-windows-x64-desktop)
+with READY time and closures on 237 (170 s/4 and 72 s/2). Check
 paired admission and strategy changes, rendered stickers and images,
-then the latest UDP pair within 40 s of joining. Real audio and video
+then take a single snapshot without the watch for the latest UDP pair
+within 40 s of joining. Real audio and video
 remain open. The 237 logs cannot prove the cause of the original delays.
 
 **240, private x64 candidate.** [Discord tray diagnostics](ROUTING_RESEARCH.md#desktop-240-tray)

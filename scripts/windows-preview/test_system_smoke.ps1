@@ -471,6 +471,44 @@ function Test-RunningDesktop {
         }
     }
 
+    # Watch the same helper through a failed check and a later successful
+    # connection. A clock tick stands in for one second on the runner.
+    function Start-Sleep([int]$Seconds) {
+        if ($Seconds -ne 1) { throw 'Unexpected sampling interval.' }
+        $ticks.Add($Seconds)
+    }
+    function Read-SlipstreamProgressFlag($Name) {
+        if ($Name -notlike '*-456-*') { throw 'Watched the wrong process.' }
+        if ($Name.EndsWith('-GatewayDnsMiss') -and ($case -ne 'lostMarker' -or !$ticks.Count)) { return 'observed' }
+        if ($Name.EndsWith('-GatewayReset')) { return 'unavailable' }
+        if ($Name.EndsWith('-GatewayPaired') -and $ticks.Count -ge 1) { return 'observed' }
+        if ($Name.EndsWith('-GatewayChanged') -and $ticks.Count -eq 2) { return 'observed' }
+        return 'not observed'
+    }
+    foreach ($case in 'complete','changed','otherLink','lostMarker') {
+        $calls = [Collections.Generic.List[string]]::new()
+        $ticks = [Collections.Generic.List[int]]::new()
+        $lines = [Collections.Generic.List[string]]::new()
+        $failed = $false
+        try { Read-SlipstreamDiscordProgress -WatchSeconds 2 | ForEach-Object { $lines.Add($_) } }
+        catch {
+            if ($case -eq 'complete') { throw }
+            $failed = $true
+        }
+        if ($case -ne 'complete') {
+            if (!$failed -or $lines.Count) { throw "Published an invalid timeline for $case." }
+            continue
+        }
+        $events = @($lines -cmatch '^Gateway sample ')
+        if ($ticks.Count -ne 2 -or $events.Count -ne 3 -or
+            $events[0] -cnotmatch '^Gateway sample 0 \d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} baseline=GatewayDnsMiss unreadable=GatewayReset$' -or
+            $events[1] -cnotmatch '^Gateway sample 1 .+ firstSeen=GatewayPaired$' -or
+            $events[2] -cnotmatch '^Gateway sample 2 .+ firstSeen=GatewayChanged$' -or
+            $lines -cnotcontains 'GatewayChanged=observed' -or $lines[-1] -cne 'UdpLatestPair=unavailable') {
+            throw 'Unexpected Gateway observation sequence.'
+        }
+    }
+
     # A missing state (including an older helper) is different from Idle.
     # The reader must not retain an earlier reply across a transition.
     function Read-SlipstreamProgressFlag($Name) {

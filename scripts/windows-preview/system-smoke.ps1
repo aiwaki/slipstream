@@ -15,7 +15,8 @@ param(
     [switch]$DiscordEdge,
     [switch]$DiscordThumbnails,
     [switch]$DiscordComparison,
-    [switch]$DiscordStandalone
+    [switch]$DiscordStandalone,
+    [ValidateRange(0,240)][int]$GatewayWatchSeconds = 0
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -28,6 +29,9 @@ if ($DiscordPair -and (!$RunningDesktop -or !$ExpectedTraySha256 -or !$ExpectedP
 }
 if ($DiscordPairProgress -and (!$DiscordPair -or $DiscordMedia -or $DiscordEdge -or $DiscordThumbnails)) {
     throw 'Read -DiscordPairProgress with -DiscordPair separately from browser or download checks.'
+}
+if ($GatewayWatchSeconds -and !$DiscordPairProgress) {
+    throw '-GatewayWatchSeconds requires -DiscordPairProgress.'
 }
 if (!$DiscordPair -and ($ExpectedTraySha256 -or $ExpectedPreviewSha256 -or $RequireOver300s)) {
     throw 'The additional hashes and age check require -DiscordPair.'
@@ -532,19 +536,51 @@ function Read-SlipstreamUdpSnapshot {
 }
 
 function Read-SlipstreamDiscordProgress {
+    param([ValidateRange(0,240)][int]$WatchSeconds = 0)
     # Unlike a standalone test, this snapshot is useful while the session's
     # driver is live. It makes no claim about isolation or complete responses.
     $systemId = 0
     $initial = Assert-SlipstreamDesktop $folder $ExpectedSha256 -SystemId ([ref]$systemId)
     $index = Get-SlipstreamDesktopIndex
-    $rows = foreach ($label in 'CdnRelay','CdnFlight','CdnOriginal','MirrorRelay','MirrorFlight','MirrorOriginal',
-                               'GatewayOpen','GatewayPaired','GatewayGap','GatewayPartialEof','GatewayEmptyEof','GatewayRead',
-                               'GatewayReset','GatewayAckStall','GatewayUpload','GatewayTimeout','GatewayDelivery',
-                               'GatewayOuter','GatewayUnverified','GatewayUnbound','GatewayDnsMiss',
-                               'GatewayFastFailure','GatewayChanged','GatewayMarkerError',
-                               'CheckedFour','PreparedFour','Limited','MediaMarkerError') {
-        $state = Read-SlipstreamProgressFlag "Global\Slipstream-VoiceProgress-$systemId-$label"
-        "$label=$state"
+    $gateway = @(
+        'GatewayOpen','GatewayPaired','GatewayGap','GatewayPartialEof','GatewayEmptyEof','GatewayRead'
+        'GatewayReset','GatewayAckStall','GatewayUpload','GatewayTimeout','GatewayDelivery'
+        'GatewayOuter','GatewayUnverified','GatewayUnbound','GatewayDnsMiss'
+        'GatewayFastFailure','GatewayChanged','GatewayMarkerError'
+    )
+    $all = @('CdnRelay','CdnFlight','CdnOriginal','MirrorRelay','MirrorFlight','MirrorOriginal') +
+        $gateway + @('CheckedFour','PreparedFour','Limited','MediaMarkerError')
+    # Timestamp a group only after reading it. Ordering within a sample
+    # is unknown. Do not publish anything until the identity recheck.
+    $seen = @{}
+    $unreadable = @{}
+    $timeline = for ($sample = 0; $sample -le $WatchSeconds; $sample++) {
+        if ($sample) { Start-Sleep -Seconds 1 }
+        $labels = if ($sample -eq $WatchSeconds) { $all } else { $gateway }
+        $fresh = @()
+        $errors = @()
+        $rows = foreach ($label in $labels) {
+            $state = Read-SlipstreamProgressFlag "Global\Slipstream-VoiceProgress-$systemId-$label"
+            if ($WatchSeconds -and $label -in $gateway) {
+                if ($state -eq 'observed' -and !$seen[$label]) {
+                    $seen[$label] = $true
+                    $fresh += $label
+                } elseif ($state -eq 'unavailable' -and !$unreadable[$label]) {
+                    $unreadable[$label] = $true
+                    $errors += $label
+                } elseif ($state -eq 'not observed' -and $seen[$label]) {
+                    throw 'A cumulative Gateway marker disappeared.'
+                }
+            }
+            "$label=$state"
+        }
+        if ($WatchSeconds -and (!$sample -or $fresh.Count -or $errors.Count -or $sample -eq $WatchSeconds)) {
+            $stamp = [datetime]::Now.ToString('yyyy-MM-dd HH:mm:ss.fff', [Globalization.CultureInfo]::InvariantCulture)
+            $kind = if ($sample) { 'firstSeen' } else { 'baseline' }
+            $note = if ($errors.Count) { " unreadable=$($errors -join ',')" } else { '' }
+            $value = if ($fresh.Count) { $fresh -join ',' } else { '-' }
+            "Gateway sample $sample $stamp $kind=$value$note"
+        }
     }
     $udp = Read-SlipstreamUdpSnapshot $systemId
     $null = Assert-SlipstreamDesktop $folder $ExpectedSha256 $initial
@@ -553,6 +589,7 @@ function Read-SlipstreamDiscordProgress {
     try { $tag = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes($initial)), 0, 8).Replace('-', '') }
     finally { $sha.Dispose() }
     "Discord session $tag, cumulative markers. Delivery, rendering, audio and isolation are unverified."
+    if ($WatchSeconds) { $timeline }
     $rows
     "UdpLatestPair=$udp"
 }
@@ -600,7 +637,7 @@ function Test-SlipstreamRunningDesktop {
 }
 
 if ($DiscordPairProgress) {
-    Read-SlipstreamDiscordProgress
+    Read-SlipstreamDiscordProgress -WatchSeconds $GatewayWatchSeconds
     return
 }
 $stun = [Net.Dns]::GetHostAddresses('stun.cloudflare.com.') |

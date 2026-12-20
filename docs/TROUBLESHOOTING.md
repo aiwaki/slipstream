@@ -80,6 +80,16 @@ while the session uses WinDivert and leaves the client running.
     -DiscordPairProgress
 ```
 
+For a slow launch, append `-GatewayWatchSeconds 180` to that command
+as soon as both helpers are running. The optional watch samples Gateway
+flags about once a second for up to 240 seconds. It prints the timeline
+after rechecking the session and adapter. Compare local timestamps with
+Discord's CONNECTED, CLOSED and READY events. `baseline` lists flags
+already present on the first read. `firstSeen` records when a flag was
+first observed. Events in one sample have no known order. An unreadable
+flag may have been set earlier. Repeated events on the same flag remain
+indistinguishable. Media and UDP still describe the final snapshot.
+
 Compare only matching session tags. Except for `UdpLatestPair`, markers accumulate until the system
 helper exits. A new `observed` flag
 shows activity since the earlier snapshot of the same session.
