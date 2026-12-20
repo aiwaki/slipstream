@@ -10,7 +10,14 @@ log coverage and consistent readiness timing. Nine synthetic tests
 passed, along with eight startup and eight call fixtures. Installer
 `1273d9f424e6df7cec0aa2333ce523b5f34bd7aa015f88d3604ce1ceab0615b9`
 in `engine-native/continuity/desktop264/out/`. Verified 12 payloads,
-both tray pins and six x64 binaries. Windows CI pending.
+both tray pins and six x64 binaries. The local kit
+`desktop264/Slipstream-Windows-x64-264.zip` has SHA-256
+`8c813edb411c51fbd4815cd7da3ce87bc06cb819a22ff57286f5ed3f90c05b2f`.
+Matched 167 build inputs and reproduced both observer scripts byte
+for byte from `9ac070bf4`. The [two-shell smoke test](https://github.com/aiwaki/slipstream/actions/runs/50690212733)
+and [separate Windows build](https://github.com/aiwaki/slipstream/actions/runs/50690212773)
+passed at that commit. Checked 150 named test results, both driver
+cleanup paths, install, busy refusal, rollback, removal and three Wintun cycles.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
