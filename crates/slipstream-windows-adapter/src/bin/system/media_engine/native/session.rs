@@ -648,7 +648,8 @@ impl Active {
                     desktop_probe(
                         (site, peer),
                         async |name| {
-                            interruptible(&active.cancel, wintun_media::endpoints(&[name])).await
+                            interruptible(&active.cancel, wintun_media::desktop_endpoints(name))
+                                .await
                         },
                         probe,
                     )

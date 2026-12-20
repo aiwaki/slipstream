@@ -1477,16 +1477,19 @@ impl Session {
                 } else {
                     attempt
                 };
+                let now = Instant::now();
                 let change = book.record_outcome(
                     policy,
                     attempt,
                     feedback,
-                    Instant::now(),
+                    now,
                     Transport {
                         received: p.downstream.bytes,
                         elapsed: started.elapsed(),
                         peer,
                         hint_id: p.hint_id,
+                        #[cfg(feature = "media-engine")]
+                        last_reply: paired_gateway.then_some(p.last_reply),
                     },
                     keep_peer_failure,
                 );
@@ -1494,7 +1497,7 @@ impl Session {
                 // Ordinary failures (e.g. empty EOF) can also advance the
                 // selector. Report the change only on the next first write.
                 if paired_gateway && change == Change::Advanced {
-                    book.mark_paired_gateway_retry(attempt);
+                    book.mark_paired_gateway_retry(attempt, now);
                 }
                 #[cfg(feature = "media-engine")]
                 if gateway_gap && matches!(change, Change::Advanced) {
@@ -1563,12 +1566,15 @@ impl Session {
                             eprintln!("discord peer={id} received >=256 KiB");
                         }
                         if let Some(peer) = peer {
-                            p.hint_id = learning.lock().unwrap().progressing(
-                                policy,
-                                attempt,
-                                Instant::now(),
-                                peer,
-                            );
+                            // A parallel failure may reserve a retry between
+                            // this delivery and acquiring the learning lock.
+                            let mut book = learning.lock().unwrap();
+                            let observed = if paired_gateway {
+                                p.last
+                            } else {
+                                Instant::now()
+                            };
+                            p.hint_id = book.progressing(policy, attempt, observed, peer);
                         }
                     } else if !p.upload_failed
                         && after > before

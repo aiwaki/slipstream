@@ -307,21 +307,35 @@ mod tests {
         static SLOTS: Semaphore = Semaphore::const_new(DNS_LIMIT);
         static BACKGROUND: Semaphore = Semaphore::const_new(DNS_LIMIT - 1);
         let peer = SocketAddr::from(([1, 1, 1, 1], 443));
-        for paired in [false, true] {
-            // Same eight slow lookups, no OS DNS calls. Ordinary mode
-            // exercises the original queue, which uses all eight slots.
+        // A single desktop media lookup outside the background queue
+        // defeats the reservation, even when every relay request uses it.
+        let pool = Some(&BACKGROUND);
+        for (relay, media, free) in [
+            (None, &[][..], 0),
+            (pool, &[][..], 1),
+            (pool, &[None][..], 0),
+            (pool, &[pool][..], 1),
+            (pool, &[pool, pool][..], 1),
+        ] {
             let (entered, mut started) = tokio::sync::mpsc::unbounded_channel();
             let mut workers = JoinSet::new();
             let mut release = Vec::new();
-            for _ in 0..DNS_LIMIT {
+            for index in 0..DNS_LIMIT {
+                let (host, queue) = match media.get(index) {
+                    Some(queue) => (
+                        ["cdn.discordapp.com.", "media.discordapp.net."][index],
+                        *queue,
+                    ),
+                    None => ("discord.com.", relay),
+                };
                 let (resume, wait) = std::sync::mpsc::channel();
                 release.push(resume);
                 let entered = entered.clone();
                 workers.spawn(resolve_with(
                     &SLOTS,
-                    paired.then_some(&BACKGROUND),
+                    queue,
                     Instant::now() + DNS_TIMEOUT,
-                    "cdn.discordapp.com.".into(),
+                    host.into(),
                     true,
                     move |_| {
                         entered.send(()).unwrap();
@@ -331,7 +345,6 @@ mod tests {
                     |_| panic!("unexpected recovery"),
                 ));
             }
-            let free = usize::from(paired);
             for _ in 0..DNS_LIMIT - free {
                 timeout(DNS_TIMEOUT, started.recv()).await.unwrap().unwrap();
             }
@@ -346,7 +359,7 @@ mod tests {
                 |_| panic!("unexpected recovery"),
             )
             .await;
-            if paired {
+            if free == 1 {
                 assert_eq!(gateway, Ok(vec![peer]));
             } else {
                 assert_eq!(gateway, Err("timeout"));
@@ -358,7 +371,7 @@ mod tests {
             while let Some(join) = workers.join_next().await {
                 assert!(join.unwrap_err().is_cancelled());
             }
-            if paired {
+            if relay.is_some() {
                 assert!(BACKGROUND.try_acquire().is_err());
             }
             let spare = timeout(DNS_TIMEOUT, SLOTS.acquire_many(free as u32))

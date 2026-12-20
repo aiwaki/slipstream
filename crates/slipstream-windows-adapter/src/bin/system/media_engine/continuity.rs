@@ -259,8 +259,8 @@ pub(super) async fn renew_pending<T, F: std::future::Future<Output = io::Result<
 }
 
 // Unlike the fixed /32 diagnostic, a desktop connection supplies only one
-// peer. Both DNS observations must contain that same site and address. The
-// resolver returns complete, validated answers from wintun_media::endpoints.
+// peer. Both DNS observations must contain that same site and address.
+// The desktop resolver returns complete, validated answers.
 // A DNS miss or an incomplete sample rejects the flow, never a sibling call.
 pub(super) async fn desktop_probe(
     endpoint: Endpoint,

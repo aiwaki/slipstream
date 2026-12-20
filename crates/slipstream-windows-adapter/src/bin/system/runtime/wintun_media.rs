@@ -184,6 +184,21 @@ pub(crate) async fn endpoints(sites: &[Site]) -> io::Result<Vec<crate::media_eng
     Ok(result)
 }
 
+// The tray's media worker has its own runtime but shares the system
+// relay's DNS permits. Keep the Gateway slot free on both sides of a probe.
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+pub(crate) async fn desktop_endpoints(
+    site: Site,
+) -> io::Result<Vec<crate::media_engine::Endpoint>> {
+    let all = connect::resolve_background(format!("{}.", site.host()), true, MEDIA_CONNECT)
+        .await
+        .map_err(io::Error::other)?;
+    Ok(checked_addresses(all)?
+        .into_iter()
+        .map(|peer| (site, peer))
+        .collect())
+}
+
 #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
 pub(super) async fn preflight(
     base: &Baseline,
@@ -264,6 +279,11 @@ pub(super) async fn addresses_for(
     let all = connect::resolve_for(format!("{host}."), true, budget)
         .await
         .map_err(io::Error::other)?;
+    checked_addresses(all)
+}
+
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+fn checked_addresses(all: Vec<SocketAddr>) -> io::Result<Vec<SocketAddrV4>> {
     // The common connector caps mixed IPv4/IPv6 lists. Never treat a
     // possibly truncated result as a complete desktop routing scope.
     if all.len() >= connect::MAX_ENDPOINTS {

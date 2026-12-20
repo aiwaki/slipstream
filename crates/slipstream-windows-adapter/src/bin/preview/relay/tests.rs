@@ -2874,6 +2874,7 @@ fn fixed_gateway_does_not_repeat_a_mode_after_upstream_write_reset() {
                 elapsed: Duration::from_secs(1),
                 peer: Some(peer),
                 hint_id: None,
+                last_reply: None,
             },
             skip(&p, ConnectionReset),
         );
@@ -3177,7 +3178,17 @@ async fn paired_gateway_write_reset_advances_while_the_client_is_still_reading()
 }
 
 #[cfg(feature = "media-engine")]
-async fn overlapping_paired_gateway(path: TrialPath, issue_retry: bool) {
+enum RetryWindow {
+    Pending,
+    Issued,
+    // Both uploads close after the failure. Only the second case has
+    // new downstream data after the reservation.
+    OldReply,
+    FreshReply,
+}
+
+#[cfg(feature = "media-engine")]
+async fn overlapping_paired_gateway(path: TrialPath, window: RetryWindow) {
     let s = session();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let policy = s.classify("gateway.discord.gg").unwrap();
@@ -3196,7 +3207,7 @@ async fn overlapping_paired_gateway(path: TrialPath, issue_retry: bool) {
         exchange_test_hello(&mut client, &mut server).await;
         let mut partial = [0; 8192];
         partial[..5].copy_from_slice(&[23, 3, 3, 64, 0]);
-        paired_gateway_exchange(
+        let reserve = paired_gateway_exchange(
             &s,
             &listener,
             &failures,
@@ -3204,10 +3215,44 @@ async fn overlapping_paired_gateway(path: TrialPath, issue_retry: bool) {
             5,
             &partial[..5000],
             GatewayEnd::ClientFin,
-        )
-        .await;
+        );
+        if matches!(window, RetryWindow::OldReply | RetryWindow::FreshReply) {
+            let (out, (mut peer, _)) = tokio::try_join!(
+                TcpStream::connect(listener.local_addr().unwrap()),
+                listener.accept()
+            )
+            .unwrap();
+            let (mut user, stream) = tokio::io::duplex(8192);
+            let parallel = s.relay_trial(stream, out, &policy, &failures, path);
+            let close = async {
+                exchange_test_hello(&mut user, &mut peer).await;
+                let mut record = vec![0; 16_384];
+                record[..5].copy_from_slice(&[23, 3, 3, 63, 251]);
+                let mut delivered = vec![0; record.len()];
+                for _ in 0..2 {
+                    tokio::try_join!(peer.write_all(&record), user.read_exact(&mut delivered))
+                        .unwrap();
+                    assert_eq!(delivered, record);
+                }
+                if matches!(window, RetryWindow::FreshReply) {
+                    reserve.await;
+                    peer.write_all(&complete).await.unwrap();
+                    user.read_exact(&mut [0; 6]).await.unwrap();
+                    peer.shutdown().await.unwrap();
+                    assert_eq!(user.read(&mut [0]).await.unwrap(), 0);
+                } else {
+                    peer.shutdown().await.unwrap();
+                    assert_eq!(user.read(&mut [0]).await.unwrap(), 0);
+                    reserve.await;
+                }
+                user.shutdown().await.unwrap();
+            };
+            tokio::join!(parallel, close);
+        } else {
+            reserve.await;
+        }
         assert_eq!(s.paired_gateway_progress(), (false, false));
-        if issue_retry {
+        if matches!(window, RetryWindow::Issued) {
             paired_gateway_exchange(
                 &s,
                 &listener,
@@ -3232,31 +3277,41 @@ async fn overlapping_paired_gateway(path: TrialPath, issue_retry: bool) {
     .unwrap();
     assert_eq!(failures.load(Ordering::Relaxed), 2);
     assert_eq!(s.paired_gateway_progress(), (true, false));
+    let advance = matches!(window, RetryWindow::Pending | RetryWindow::OldReply);
     paired_gateway_exchange(
         &s,
         &listener,
         &failures,
         path,
-        if issue_retry { 5 } else { 64 },
+        if advance { 64 } else { 5 },
         &complete,
         GatewayEnd::Complete,
     )
     .await;
-    assert_eq!(s.paired_gateway_progress(), (true, !issue_retry));
+    assert_eq!(s.paired_gateway_progress(), (true, advance));
 }
 
 #[cfg(feature = "media-engine")]
 #[tokio::test]
 async fn paired_gateway_early_failure_replaces_only_an_unissued_same_mode_retry() {
-    overlapping_paired_gateway(TrialPath::PairedGateway, true).await;
-    overlapping_paired_gateway(TrialPath::PairedGateway, false).await;
+    overlapping_paired_gateway(TrialPath::PairedGateway, RetryWindow::Issued).await;
+    overlapping_paired_gateway(TrialPath::PairedGateway, RetryWindow::Pending).await;
 }
 
 #[cfg(feature = "media-engine")]
 #[tokio::test]
 async fn paired_gateway_outer_early_failure_replaces_only_an_unissued_same_mode_retry() {
-    overlapping_paired_gateway(TrialPath::PairedOuterGateway, true).await;
-    overlapping_paired_gateway(TrialPath::PairedOuterGateway, false).await;
+    overlapping_paired_gateway(TrialPath::PairedOuterGateway, RetryWindow::Issued).await;
+    overlapping_paired_gateway(TrialPath::PairedOuterGateway, RetryWindow::Pending).await;
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn paired_gateway_delayed_client_fin_does_not_make_an_old_reply_fresh() {
+    for path in [TrialPath::PairedGateway, TrialPath::PairedOuterGateway] {
+        overlapping_paired_gateway(path, RetryWindow::FreshReply).await;
+        overlapping_paired_gateway(path, RetryWindow::OldReply).await;
+    }
 }
 
 #[cfg(feature = "media-engine")]

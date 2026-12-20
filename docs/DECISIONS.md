@@ -1,5 +1,21 @@
 # Decisions
 
+<a id="windows-desktop-249"></a>
+### 2026-12-20 — Keep the paired Gateway retry tied to delivery
+
+The [paired DNS reservation](#windows-desktop-248) covers both the
+system relay and the separate runtime that checks a Discord media
+endpoint before and after a desktop probe. They share the seven
+background slots. Keep both address checks and the original deadlines.
+Other modes retain their existing budgets.
+
+In the paired Gateway session, a previous attempt can protect a pending
+same-mode retry only with data delivered after that retry was reserved.
+Compare delivery and reservation on the same monotonic clock. Neither
+a delayed client FIN nor a delayed lock acquisition proves new progress.
+Keep the existing thresholds for complete replies and live transfers,
+the original peer and separate histories for clear and outer names.
+
 <a id="windows-desktop-248"></a>
 ### 2026-12-20 — Distinguish the first paired Gateway attempt
 

@@ -2,6 +2,24 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 20
 
+**249, private x64 candidate.** [Gateway retries under media load](ROUTING_RESEARCH.md#desktop-249-overlap)
+shares the background DNS queue with the desktop media worker. Late
+client shutdown or a delayed progress report cannot suppress a pending
+strategy change using old bytes. Reproduced both races locally.
+Local checks passed (93 preview, 65 system, 36 browser, focused
+recheck of 21 overlapping tests, formatting and host/x64 Clippy).
+Packaging and native Windows verification pending.
+
+Physical PC temporarily offline. Defer SSH and interactive testing.
+On return verify installed version, upgrade the last observed 237 to
+the latest qualified candidate and confirm hashes. Run the read-only
+observer at startup for three consecutive system-mode launches without
+Geph or zapret. Check [the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
+admission, strategy changes and READY against the 237 baseline
+(170 s/4 closures and 72 s/2). Verify stickers and images. Take a single
+snapshot without the watch for the UDP pair within 40 s of joining.
+Real audio and video remain open. The 237 logs cannot prove the original cause.
+
 **248, private x64 candidate.** [First Gateway attempt](ROUTING_RESEARCH.md#desktop-248-admission)
 reserves DNS capacity for admission and rechecks both live processes
 after DNS. Tray and PowerShell distinguish the first recognized socket
@@ -17,17 +35,6 @@ passed at `4d677a6dc`. Matched 61 targeted results, installation,
 rollback, both driver cleanup cases and three clean Wintun cycles.
 In the local eight-lookup burst, the reserved slot allowed a strategy
 change on the first retry. A mismatched address still failed admission.
-
-Physical PC temporarily offline. Defer SSH and interactive testing.
-On return verify installed version, upgrade the last observed 237 to
-248 and confirm hashes. Run the read-only
-`desktop248/observe248.ps1 -WatchSeconds 180` at startup for three
-consecutive system-mode launches without
-Geph or zapret. Check [the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
-admission, strategy changes and READY against the 237 baseline
-(170 s/4 closures and 72 s/2). Verify stickers and images. Take a single
-snapshot without the watch for the UDP pair within 40 s of joining.
-Real audio and video remain open. The 237 logs cannot prove the original cause.
 
 **247, private x64 candidate.** [Paired restart and updater EOF](ROUTING_RESEARCH.md#desktop-247-restart)
 adds a cancellable Discord exit wait, checks both parent links across
