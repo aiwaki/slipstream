@@ -11,8 +11,17 @@ A complete slow response took 44 s and a tail after client FIN took
 checks, host/x64 Clippy and format. Installer
 `3f523dd8495cb74c867e2fbb82d0d6113457856fd42b9b8ef6ea91a05bc7e7a3`
 in `engine-native/continuity/desktop259/out/`. Verified 12 payloads,
-both tray pins, six x64 binaries and unchanged imports. Windows CI and
-the new startup observer controls are pending.
+both tray pins, six x64 binaries and unchanged imports. Matched 165
+inputs to `19ee4c265`. Replayed 237 timings. The private observer
+rejected rotated logs and inconsistent samples. A watch ending at
+READY no longer counts as a clean launch.
+
+[Windows x64 CI](https://github.com/aiwaki/slipstream/actions/runs/50680208102)
+passed at that commit. Matched 118 named results, including the four
+new Gateway tests. Driver cleanup passed after normal and forced exit.
+All three Wintun cycles cleared IPv4 and IPv6, twice reusing the index.
+Install, upgrade, busy refusal, rollback and removal used a separate CI
+build. The local installer has not run on the physical PC.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to

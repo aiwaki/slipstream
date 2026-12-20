@@ -126,7 +126,7 @@ describe TCP traffic. Voice socket attempts have separate UDP counters.
 | `GatewayMarkerError` (238+) | At least one progress marker could not be published. Missing flags are inconclusive. |
 | `GatewayAckStall` (237+) | Two TCP samples confirmed stalled delivery of an early upload. Discord's own heartbeat timeout is a separate signal. |
 | `GatewayRead`, `GatewayReset` | The relay saw an upstream read error. Reset identifies a connection reset, without identifying who sent it. |
-| `GatewayGap`, `GatewayTimeout` | Distinguish the partial TLS record deadline from a socket or other timeout. |
+| `GatewayGap`, `GatewayTimeout` | `GatewayGap` means the relay stopped waiting for an incomplete TLS record. On [259+](DECISIONS.md#windows-desktop-259) either a pause in reads or slow progress within the record can trigger it. The marker alone cannot distinguish the two. `GatewayTimeout` covers socket and other timeouts. |
 | `GatewayPartialEof`, `GatewayEmptyEof` | Check whether the upstream stream ended inside a record or without a reply. |
 | `GatewayUpload`, `GatewayDelivery` | Check the client-to-server path or delivery back to the client, respectively. For 248+ use the upload stages below. |
 
