@@ -472,3 +472,52 @@ function Test-RunningDesktop {
 }
 Test-RunningDesktop
 'Offline running desktop traffic and paired progress checks passed.'
+
+function Test-DiscordStartup {
+    $select = Join-Path $PSScriptRoot 'select_discord_gateway.ps1'
+    $measure = Join-Path $PSScriptRoot 'measure_discord_startup.ps1'
+    $interval = @{ FromLocal = '2026-12-19 23:59:55'; ThroughLocal = '2026-12-20 00:01:07' }
+    # Same intervals as the second slow startup on 237, across midnight.
+    $events = @(
+        '2026-12-19 23:59:54 [GatewaySocket] [READY]'
+        '2026-12-19 23:59:59 [GatewaySocket] [CONNECTED]'
+        '2026-12-20 00:00:50 [GatewaySocket] closed 1006'
+        '2026-12-20 00:00:51 [GatewaySocket] [CONNECTED]'
+        '2026-12-20 00:00:57 [GatewaySocket] closed 1006'
+        '2026-12-20 00:01:07 [GatewaySocket] [CONNECTED]'
+        '2026-12-20 00:01:07 [GatewaySocket] [READY] omit this'
+        '2026-12-20 00:01:07 [GatewaySocket] closed'
+    )
+    $answer = $events | & $select @interval | & $measure @interval
+    if ($answer.Outcome -ne 'Recovered' -or $answer.FirstReadiness -ne 'READY' -or
+        $answer.SecondsToReadiness -ne 72 -or $answer.ConnectsBeforeReadiness -ne 3 -or
+        $answer.ClosesBeforeReadiness -ne 2 -or $answer.ClosesAfterReadiness -ne 1 -or
+        ($answer | ConvertTo-Json) -match 'omit this') { throw 'Incorrect startup recovery or redaction.' }
+    foreach ($case in @(
+        @{ Input = @(); Result = 'NoReadinessObserved' }
+        @{ Input = @('CONNECTED','CLOSED'); Result = 'NoReadinessObserved' }
+        @{ Input = @('READY'); Result = 'MissingConnect' }
+        @{ Input = @('CONNECTED','CLOSED','READY'); Result = 'MissingConnect' }
+        @{ Input = @('CONNECTED','CONNECTED','READY'); Result = 'MultipleConnects' }
+        @{ Input = @('CONNECTED','RESUMED','CLOSED','CONNECTED','READY'); Result = 'SingleConnect' }
+    )) {
+        $result = $case.Input | ForEach-Object { "$($interval.FromLocal) $_" } | & $measure @interval
+        if ($result.Outcome -ne $case.Result) { throw 'Uncertain startup classified incorrectly.' }
+        if ($case.Result -eq 'NoReadinessObserved' -and $null -ne $result.SecondsToReadiness) {
+            throw 'Missing readiness received a timestamp.'
+        }
+        if ($case.Result -eq 'SingleConnect' -and ($result.SecondsToReadiness -ne 0 -or
+            $result.FirstReadiness -ne 'RESUMED' -or $result.ClosesAfterReadiness -ne 1)) {
+            throw 'A later event replaced the initial resume.'
+        }
+    }
+    foreach ($bad in '2026-12-19 23:59:56 READY','2026-12-20 00:01:08 READY',
+            '2026-12-19 23:59:59 READY omit this','2026-12-19 23:59:59 [GatewaySocket] [READY]') {
+        $rejected = $false
+        try { @('2026-12-19 23:59:58 CONNECTED', $bad) | & $measure @interval | Out-Null }
+        catch { $rejected = $_.Exception.Message -like 'Gateway events*' -or $_.Exception.Message -like 'Expected only*' }
+        if (!$rejected) { throw 'Bad input accepted or echoed.' }
+    }
+}
+Test-DiscordStartup
+'Offline Gateway startup checks passed.'

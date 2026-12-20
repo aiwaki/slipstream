@@ -9,11 +9,15 @@ on:
       - ".github/workflows/windows-desktop-smoke.yml"
       - "scripts/windows-preview/system-smoke.ps1"
       - "scripts/windows-preview/test_system_smoke.ps1"
+      - "scripts/windows-preview/measure_discord_startup.ps1"
+      - "scripts/windows-preview/select_discord_gateway.ps1"
   pull_request:
     paths:
       - ".github/workflows/windows-desktop-smoke.yml"
       - "scripts/windows-preview/system-smoke.ps1"
       - "scripts/windows-preview/test_system_smoke.ps1"
+      - "scripts/windows-preview/measure_discord_startup.ps1"
+      - "scripts/windows-preview/select_discord_gateway.ps1"
 
 permissions:
   contents: read

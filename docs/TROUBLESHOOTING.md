@@ -685,6 +685,25 @@ Preserve line order within each file. Sorting the result as text puts
 order during the same second. Overlapping log files cannot establish
 the order of events across connections.
 
+For a startup measurement, choose **one** renderer log covering the
+entire launch. Set the interval from the paired preview process start
+through the last observation on the same PC. Use the same bounds for
+both commands and keep the raw log local.
+
+```powershell
+$interval = @{ FromLocal = '2026-12-19 23:59:55'; ThroughLocal = '2026-12-20 00:01:07' }
+Get-Content -LiteralPath "$env:APPDATA\discord\logs\renderer_js.log" -ErrorAction Stop |
+    .\scripts\windows-preview\select_discord_gateway.ps1 @interval |
+    .\scripts\windows-preview\measure_discord_startup.ps1 @interval
+```
+
+`SingleConnect` means one observed connection before the first
+`READY` or `RESUMED` with no earlier close. `Recovered` means a close
+preceded a successful connection. Check `ClosesAfterReadiness` separately.
+`NoReadinessObserved`, `MissingConnect` and `MultipleConnects` cannot
+confirm first-try success. Compare runs only after checking the build,
+session tag, adapter and absence of external clients.
+
 A session can now stop before selection with `a Slipstream adapter is still
 listed` even when the IPv4 address is free. The previous disabled link
 can remain visible to IP Helper after a clean PowerShell check. Wait for
