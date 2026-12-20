@@ -209,6 +209,7 @@ struct Stop {
     key: String,
     event: OwnedHandle,
     geph: OnceLock<managed_child::Shutdown>,
+    discord: OnceLock<Arc<Owner>>,
 }
 
 impl Stop {
@@ -235,6 +236,7 @@ impl Stop {
             key,
             event,
             geph: OnceLock::new(),
+            discord: OnceLock::new(),
         })
     }
     fn signal(&self) {
@@ -339,10 +341,16 @@ impl Owner {
         }
     }
     fn marker(&self, name: &str) -> io::Result<bool> {
-        let name = wide(OsStr::new(&format!(
-            r"Local\Slipstream-{name}-{}",
+        Self::read_marker(&format!(r"Local\Slipstream-{name}-{}", self.pid))
+    }
+    fn progress(&self, label: &str) -> io::Result<bool> {
+        Self::read_marker(&format!(
+            r"Global\Slipstream-VoiceProgress-{}-{label}",
             self.pid
-        )));
+        ))
+    }
+    fn read_marker(name: &str) -> io::Result<bool> {
+        let name = wide(OsStr::new(name));
         let h = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr()) };
         if !h.is_null() {
             drop(unsafe { OwnedHandle::from_raw_handle(h) });
@@ -380,7 +388,7 @@ impl Owner {
 fn supervise(
     mode: Mode,
     bundle: &Bundle,
-    owner: &Owner,
+    owner: &Arc<Owner>,
     client: &mut Option<Child>,
     geph: Option<&managed_child::Managed>,
     stop: &Stop,
@@ -447,6 +455,11 @@ fn supervise(
             }
             Step::Attached => {
                 phase = Phase::Attached(mode);
+                if mode == Mode::Discord {
+                    // Share the actual launched process only after pairing.
+                    // Progress markers never select or authorize an owner.
+                    let _ = stop.discord.set(Arc::clone(owner));
+                }
                 let _ = tx.send(match mode {
                     Mode::System => "Системный режим включён (IPv4)",
                     Mode::Geph => GEPH_READY,
@@ -530,7 +543,7 @@ fn worker(mode: Mode, stop: Arc<Stop>, tx: Sender<&'static str>) -> io::Result<(
         return Ok(());
     }
     let _ = tx.send("Ожидание подтверждения Windows");
-    let owner = Owner::launch(&bundle.dir, &stop.key, mode, geph.as_ref())?;
+    let owner = Arc::new(Owner::launch(&bundle.dir, &stop.key, mode, geph.as_ref())?);
     let _ = tx.send("Подготовка маршрутов IPv4");
     let mut client = None;
     let outcome = supervise(
@@ -580,6 +593,29 @@ struct Running {
     job: JoinHandle<io::Result<()>>,
     changes: Receiver<&'static str>,
     status: &'static str,
+}
+
+impl Running {
+    fn discord_snapshot(&self, read: impl FnOnce(&Owner) -> String) -> Option<String> {
+        if self.mode != Mode::Discord {
+            return None;
+        }
+        let owner = self.stop.discord.get()?;
+        // The helper may start teardown while the tray reads progress. Never
+        // cache those markers or attach a partial snapshot to another session.
+        let active = || {
+            matches!(owner.marker(Mode::Discord.ready_marker()), Ok(true))
+                && matches!(owner.marker("DiscordAttached"), Ok(true))
+                && matches!(owner.ended(), Ok(false))
+                && !self.stop.cancelled()
+                && !self.job.is_finished()
+        };
+        if !active() {
+            return None;
+        }
+        let text = read(owner);
+        active().then_some(text)
+    }
 }
 
 impl Drop for App {
@@ -659,6 +695,13 @@ impl App {
         if let Some(r) = &self.running {
             text.push_str(&format!("\n{}", description(r.mode, r.started.elapsed())));
             if r.mode == Mode::Discord {
+                if let Some(snapshot) = r.discord_snapshot(|owner| {
+                    super::diagnostics::describe(|label| owner.progress(label))
+                }) {
+                    text.push_str("\n\nDiscord на момент открытия окна\n");
+                    text.push_str(&snapshot);
+                    text.push('\n');
+                }
                 text.push_str("\nПосле остановки Slipstream перезапусти Discord.");
             }
         } else if let Some(last) = &self.last_session {
@@ -720,6 +763,111 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mutex(name: &str) -> OwnedHandle {
+        let name = wide(OsStr::new(name));
+        let raw = unsafe { CreateMutexW(ptr::null(), 0, name.as_ptr()) };
+        assert!(!raw.is_null());
+        unsafe { OwnedHandle::from_raw_handle(raw) }
+    }
+
+    fn discord_fixture(owner: Owner) -> App {
+        let stop = Arc::new(Stop::new().unwrap());
+        assert!(stop.discord.set(Arc::new(owner)).is_ok());
+        let worker = Arc::clone(&stop);
+        let job = thread::spawn(move || {
+            // Drop for App signals this event even on assertion failure.
+            unsafe { WaitForSingleObject(worker.event.as_raw_handle(), 10_000) };
+            Ok(())
+        });
+        App {
+            running: Some(Running {
+                mode: Mode::Discord,
+                started: Instant::now(),
+                stop,
+                job,
+                changes: channel().1,
+                status: PREPARE,
+            }),
+            error: None,
+            last_session: None,
+        }
+    }
+
+    #[test]
+    fn desktop_discord_diagnostics_read_only_current_live_progress_on_open() {
+        use windows_sys::Win32::System::Threading::OpenProcess;
+        let pid = std::process::id();
+        let raw = unsafe { OpenProcess(SYNCHRONIZATION_SYNCHRONIZE, 0, pid) };
+        assert!(!raw.is_null());
+        let mut app = discord_fixture(Owner {
+            handle: unsafe { OwnedHandle::from_raw_handle(raw) },
+            pid,
+        });
+        let _foreign = mutex(r"Global\Slipstream-VoiceProgress-0-GatewayPaired");
+        let _ready = mutex(&format!(r"Local\Slipstream-VoiceReady-{pid}"));
+        assert!(!app.diagnostics().contains("Gateway за сеанс"));
+        let attached = mutex(&format!(r"Local\Slipstream-DiscordAttached-{pid}"));
+        let first = app.diagnostics();
+        assert!(first.contains("Gateway за сеанс"));
+        assert!(!first.contains("клиент и адрес подтверждены"));
+
+        let paired_name = format!(r"Global\Slipstream-VoiceProgress-{pid}-GatewayPaired");
+        let paired = mutex(&paired_name);
+        let _changed = mutex(&format!(
+            r"Global\Slipstream-VoiceProgress-{pid}-GatewayChanged"
+        ));
+        let _udp = mutex(&format!(
+            r"Global\Slipstream-VoiceProgress-{pid}-UdpExchanged"
+        ));
+        let next = app.diagnostics();
+        assert!(next.contains("клиент и адрес подтверждены"));
+        assert!(next.contains("применена другая стратегия"));
+        assert!(next.contains("ответ принят"));
+
+        // A different object type in the same namespace is a read error.
+        // Creating it also proves that the previous snapshot closed its handle.
+        drop(paired);
+        let name = wide(OsStr::new(&paired_name));
+        let raw = unsafe { CreateEventW(ptr::null(), 1, 0, name.as_ptr()) };
+        assert!(!raw.is_null());
+        let _collision = unsafe { OwnedHandle::from_raw_handle(raw) };
+        assert!(app.diagnostics().contains("данные недоступны"));
+        assert!(app.can_stop());
+
+        let running = app.running.as_ref().unwrap();
+        assert!(running
+            .discord_snapshot(|_| {
+                drop(attached);
+                "obsolete".to_owned()
+            })
+            .is_none());
+        let _again = mutex(&format!(r"Local\Slipstream-DiscordAttached-{pid}"));
+        assert!(app.diagnostics().contains("Gateway за сеанс"));
+        app.stop();
+        assert!(!app.diagnostics().contains("Gateway за сеанс"));
+    }
+
+    #[test]
+    fn desktop_discord_diagnostics_ignore_markers_left_after_process_exit() {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        assert!(child.wait().unwrap().success());
+        let app = discord_fixture(Owner {
+            handle: child.into(),
+            pid,
+        });
+        let _ready = mutex(&format!(r"Local\Slipstream-VoiceReady-{pid}"));
+        let _attached = mutex(&format!(r"Local\Slipstream-DiscordAttached-{pid}"));
+        let _paired = mutex(&format!(
+            r"Global\Slipstream-VoiceProgress-{pid}-GatewayPaired"
+        ));
+        assert!(!app.diagnostics().contains("Gateway за сеанс"));
+    }
 
     #[test]
     fn desktop_geph_requires_a_matching_private_kit_before_elevation() {

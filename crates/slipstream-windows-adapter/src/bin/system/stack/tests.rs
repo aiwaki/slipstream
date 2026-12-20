@@ -2443,6 +2443,136 @@ fn voice_start_expired_single_cannot_take_a_port_from_a_fresh_pair() -> io::Resu
     arrived.sort_unstable();
     assert_eq!(before.len(), 3);
     assert_eq!(arrived, [0, 6, 6]);
+    use crate::datagrams::VoiceObservation::*;
+    let approved = start + Duration::from_millis(125);
+    assert_eq!(relay.voice_observation(approved), Some(Waiting));
+    assert_eq!(
+        relay.voice_observation(approved + Duration::from_secs(30)),
+        Some(Expired)
+    );
+    assert_eq!(
+        relay.voice_observation(approved + Duration::from_secs(40)),
+        None
+    );
+    Ok(())
+}
+
+#[cfg(feature = "media-engine")]
+#[test]
+fn voice_observation_rejects_an_owned_pair_with_a_changed_queue() -> io::Result<()> {
+    use crate::datagrams::Datagrams;
+    use crate::media_engine::voice_start::{Decision, Gate};
+    use std::net::UdpSocket;
+    let sink = UdpSocket::bind("127.0.0.1:0")?;
+    let mut relay = Datagrams::default();
+    relay.voice_start = Some(Gate::fixture([47000, 47001]));
+    let mut stack = Stack::new(SOURCE);
+    let now = Instant::now();
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let (request, _) = discovery_packets();
+    for port in [47000, 47001, 47001] {
+        stack
+            .datagrams
+            .push((SocketAddrV4::new(SOURCE, port), peer, request.to_vec()));
+    }
+    relay.pump(&mut stack, now, |_| {
+        let socket = UdpSocket::bind("127.0.0.1:0")?;
+        socket.connect(sink.local_addr()?)?;
+        socket.set_nonblocking(true)?;
+        Ok(socket)
+    })?;
+    assert_eq!(
+        relay.voice_start.as_ref().unwrap().counts.decisions[0],
+        Decision::QueueChanged
+    );
+    assert_eq!(relay.discovery.sent, 3);
+    assert_eq!(relay.voice_observation(now), None);
+    Ok(())
+}
+
+#[cfg(feature = "media-engine")]
+#[test]
+fn voice_observation_matches_only_the_latest_approved_pair_and_original_key() -> io::Result<()> {
+    use crate::datagrams::{Datagrams, VoiceObservation::*};
+    use crate::media_engine::voice_start::Gate;
+    use std::net::UdpSocket;
+    let sink = UdpSocket::bind("127.0.0.1:0")?;
+    sink.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let mut stack = Stack::new(SOURCE);
+    let mut client = Client::new();
+    let mut relay = Datagrams::default();
+    let (request, reply) = discovery_packets();
+    let start = Instant::now();
+    relay.voice_start = Some(Gate::fixture([47000, 47001]));
+    let mut endpoints = Vec::new();
+    for (i, ports) in [[47000, 47001], [47002, 47003]].into_iter().enumerate() {
+        relay.voice_start.as_mut().unwrap().prove(ports);
+        for port in ports {
+            let handle = client.udp(port);
+            client
+                .sockets
+                .get_mut::<udp::Socket>(handle)
+                .send_slice(&request, peer)
+                .unwrap();
+        }
+        client.step(&mut stack);
+        relay.pump(&mut stack, start + Duration::from_secs(i as u64), |_| {
+            let socket = UdpSocket::bind("127.0.0.1:0")?;
+            socket.connect(sink.local_addr()?)?;
+            socket.set_nonblocking(true)?;
+            Ok(socket)
+        })?;
+        for _ in 0..14 {
+            let mut data = [0; 128];
+            let (n, from) = sink.recv_from(&mut data)?;
+            if data[..n] == request {
+                endpoints.push(from);
+            }
+        }
+        assert_eq!(endpoints.len(), 2 * (i + 1));
+    }
+
+    let now = start + Duration::from_secs(2);
+    let receive =
+        |relay: &mut Datagrams, stack: &mut Stack, index: usize, data: &[u8]| -> io::Result<()> {
+            let before = relay.received;
+            sink.send_to(data, endpoints[index])?;
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while relay.received == before {
+                assert!(Instant::now() < deadline);
+                relay.pump(stack, now, |_| panic!("new socket"))?;
+            }
+            Ok(())
+        };
+    // The old reply is genuinely delivered. Its SSRC matches both new
+    // requests but must never upgrade the current pair.
+    receive(&mut relay, &mut stack, 0, &reply)?;
+    assert_eq!(relay.discovery.queued, 1);
+    receive(&mut relay, &mut stack, 2, b"ordinary UDP")?;
+    let mut wrong = reply;
+    wrong[7] ^= 1;
+    receive(&mut relay, &mut stack, 3, &wrong)?;
+    assert_eq!(relay.voice_observation(now), Some(Waiting));
+
+    // Even the same SSRC on the same socket can denote another request.
+    // Find the affected mapping by its observed endpoint, not arrival order.
+    let mut changed = request;
+    changed[73] ^= 1;
+    stack
+        .datagrams
+        .push((SocketAddrV4::new(SOURCE, 47002), peer, changed.to_vec()));
+    relay.pump(&mut stack, now, |_| panic!("new socket"))?;
+    let (_, from) = sink.recv_from(&mut [0; 128])?;
+    let changed = endpoints.iter().position(|&addr| addr == from).unwrap();
+    assert!(matches!(changed, 2 | 3));
+    receive(&mut relay, &mut stack, changed, &reply)?;
+    assert_eq!(relay.discovery.queued, 2);
+    assert_eq!(relay.voice_observation(now), Some(Unknown));
+    receive(&mut relay, &mut stack, changed ^ 1, &reply)?;
+    assert_eq!(relay.discovery.queued, 3);
+    assert_eq!(relay.voice_observation(now), Some(Exchanged));
+    assert_eq!(relay.voice_observation(now + Duration::from_secs(39)), None);
     Ok(())
 }
 
@@ -2474,6 +2604,7 @@ fn voice_start_rapid_rejoins_follow_228_cadence_on_loopback() -> io::Result<()> 
 
 #[cfg(feature = "media-engine")]
 fn exercise_voice_joins<const N: usize>(offsets: [Duration; N]) -> io::Result<()> {
+    use crate::datagrams::VoiceObservation::*;
     use crate::{datagrams::Datagrams, media_engine::voice_start::Gate};
     use std::net::UdpSocket;
     // Simulated ownership, new client ports and a fixed synthetic peer.
@@ -2510,6 +2641,7 @@ fn exercise_voice_joins<const N: usize>(offsets: [Duration; N]) -> io::Result<()
             Ok(socket)
         })?;
         let n = i + 1;
+        assert_eq!(relay.voice_observation(t), Some(Waiting));
         let stats = relay.voice_start.as_ref().unwrap().counts;
         assert_eq!(stats.admitted, 2 * n, "attempt {n} at +{offset:?}");
         assert_eq!(stats.sent, 12 * n);
@@ -2537,6 +2669,10 @@ fn exercise_voice_joins<const N: usize>(offsets: [Duration; N]) -> io::Result<()
                 panic!("new socket")
             })?;
         }
+        assert_eq!(
+            relay.voice_observation(t + Duration::from_millis(10)),
+            Some(Exchanged)
+        );
         client.step(&mut stack);
         client.step(&mut stack);
         for handle in handles {
@@ -2559,6 +2695,7 @@ fn exercise_voice_joins<const N: usize>(offsets: [Duration; N]) -> io::Result<()
 #[cfg(feature = "media-engine")]
 #[test]
 fn voice_start_is_once_per_matching_socket_and_preserves_client_bytes() -> io::Result<()> {
+    use crate::datagrams::VoiceObservation::*;
     use crate::{datagrams::Datagrams, media_engine::voice_start::Gate};
     use std::net::UdpSocket;
     let sink = UdpSocket::bind("127.0.0.1:0")?;
@@ -2586,6 +2723,7 @@ fn voice_start_is_once_per_matching_socket_and_preserves_client_bytes() -> io::R
             relay.pump(&mut stack, start + Duration::from_millis(i as u64), open)?;
             if i == 0 {
                 assert_eq!(relay.sent, 0);
+                assert_eq!(relay.voice_observation(start), None);
             }
         }
         let repeats = if admitted { 6 } else { 0 };
@@ -2623,6 +2761,13 @@ fn voice_start_is_once_per_matching_socket_and_preserves_client_bytes() -> io::R
             assert!(Instant::now() < deadline);
             relay.pump(&mut stack, start + Duration::from_millis(10), open)?;
         }
+        // No stack mappings were registered for these injected requests.
+        // Matching on the wire alone is insufficient even for an approved pair.
+        assert_eq!(relay.discovery.queued, 0);
+        assert_eq!(
+            relay.voice_observation(start + Duration::from_millis(10)),
+            admitted.then_some(Unknown)
+        );
         for port in ports {
             stack
                 .datagrams

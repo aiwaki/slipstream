@@ -22,6 +22,79 @@ const RETRY_AFTER: Duration = Duration::from_millis(750);
 // One grace period per silent flow, never extended by another retry.
 const LATE_REPLY_GRACE: Duration = Duration::from_secs(2);
 
+/// Evidence for the last owner-checked pair only. Exchanged means that
+/// one matching IP discovery reply entered the stack, not that audio works.
+#[cfg(all(
+    feature = "media-engine",
+    any(test, all(windows, target_arch = "x86_64"))
+))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VoiceObservation {
+    Prepared,
+    Waiting,
+    Exchanged,
+    Expired,
+    Unknown,
+}
+
+#[cfg(all(
+    feature = "media-engine",
+    any(test, all(windows, target_arch = "x86_64"))
+))]
+struct VoiceAttempt {
+    approved: Instant,
+    pairs: [Pair; 2],
+    keys: [crate::voice_protocol::DiscoveryKey; 2],
+    states: [VoiceObservation; 2],
+}
+
+#[cfg(all(
+    feature = "media-engine",
+    any(test, all(windows, target_arch = "x86_64"))
+))]
+impl VoiceAttempt {
+    // Bound the *whole* observation, even if client retries keep refreshing
+    // an individual Exchange. Forget it before either mapping can be reused.
+    const WINDOW: Duration = Duration::from_secs(30);
+    const KEEP: Duration = Duration::from_secs(40);
+
+    fn active_leg(&self, pair: Pair, now: Instant) -> Option<usize> {
+        if now.checked_duration_since(self.approved)? >= Self::WINDOW {
+            return None;
+        }
+        self.pairs.iter().position(|&p| p == pair)
+    }
+
+    fn sent(&mut self, pair: Pair, data: &[u8], now: Instant) {
+        use VoiceObservation::*;
+        let Some(i) = self.active_leg(pair, now) else {
+            return;
+        };
+        if matches!(self.states[i], Prepared | Waiting) {
+            // A reply echoes only the SSRC. After a different request on
+            // this mapping it can no longer prove the original exchange.
+            self.states[i] = if initial_request(data) == Some(self.keys[i]) {
+                Waiting
+            } else {
+                Unknown
+            };
+        }
+    }
+
+    fn matched(&mut self, pair: Pair, queued: bool, now: Instant) {
+        let Some(i) = self.active_leg(pair, now) else {
+            return;
+        };
+        if self.states[i] == VoiceObservation::Waiting {
+            self.states[i] = if queued {
+                VoiceObservation::Exchanged
+            } else {
+                VoiceObservation::Unknown
+            };
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Discovery {
     pub(super) requests: u64,
@@ -181,9 +254,38 @@ pub(super) struct Datagrams {
         any(test, all(windows, target_arch = "x86_64"))
     ))]
     pub(super) voice_start: Option<crate::media_engine::voice_start::Gate>,
+    #[cfg(all(
+        feature = "media-engine",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    voice_attempt: Option<VoiceAttempt>,
 }
 
 impl Datagrams {
+    #[cfg(all(
+        feature = "media-engine",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    pub(crate) fn voice_observation(&self, now: Instant) -> Option<VoiceObservation> {
+        use VoiceObservation::*;
+        let attempt = self.voice_attempt.as_ref()?;
+        let age = now.checked_duration_since(attempt.approved)?;
+        if age >= VoiceAttempt::KEEP {
+            return None;
+        }
+        Some(if attempt.states.contains(&Exchanged) {
+            Exchanged
+        } else if attempt.states.contains(&Unknown) {
+            Unknown
+        } else if age >= VoiceAttempt::WINDOW {
+            Expired
+        } else if attempt.states.contains(&Waiting) {
+            Waiting
+        } else {
+            Prepared
+        })
+    }
+
     /// Called once per tick, including when only the remote end is sending.
     /// The caller connects each new socket to its peer on the original uplink.
     /// A failed socket is local to this tuple, never fatal to unrelated calls.
@@ -282,19 +384,25 @@ impl Datagrams {
         ))]
         let approved = self.voice_start.as_mut().and_then(|start| {
             let pairs = start.poll(now)?;
-            let clean = pairs.iter().all(|pair| {
-                self.flows.get(pair).is_some_and(|f| {
-                    f.may_rebind
-                        && f.discovery.pending().is_none()
-                        && f.pending.len() == 1
-                        && initial_request(&f.pending[0]).is_some()
-                        && f.receive_queue_empty()
-                })
-            });
-            if !clean {
+            let clean_key = |pair: &Pair| {
+                let f = self.flows.get(pair)?;
+                if !f.may_rebind || f.discovery.pending().is_some() || f.pending.len() != 1 {
+                    return None;
+                }
+                let key = initial_request(&f.pending[0])?;
+                f.receive_queue_empty().then_some(key)
+            };
+            let checked = || Some([clean_key(&pairs[0])?, clean_key(&pairs[1])?]);
+            let Some(keys) = checked() else {
                 start.reject_queue();
                 return None;
-            }
+            };
+            self.voice_attempt = Some(VoiceAttempt {
+                approved: now,
+                pairs,
+                keys,
+                states: [VoiceObservation::Prepared; 2],
+            });
             Some(pairs)
         });
 
@@ -304,6 +412,10 @@ impl Datagrams {
         ))]
         if let Some(pairs) = approved {
             self.rotation.prioritize(pairs);
+        } else if self.voice_attempt.as_ref().is_some_and(|attempt| {
+            now.saturating_duration_since(attempt.approved) >= VoiceAttempt::KEEP
+        }) {
+            self.voice_attempt = None;
         }
 
         let mut buf = [0; UDP_PAYLOAD + 1];
@@ -354,6 +466,13 @@ impl Datagrams {
                                 self.retry_skips.early = self.retry_skips.early.saturating_add(1);
                             }
                             flow.discovery.sent(key, now);
+                            #[cfg(all(
+                                feature = "media-engine",
+                                any(test, all(windows, target_arch = "x86_64"))
+                            ))]
+                            if let Some(attempt) = &mut self.voice_attempt {
+                                attempt.sent(pair, data, now);
+                            }
                             self.discovery.sent = self.discovery.sent.saturating_add(1);
                         }
                     }
@@ -388,7 +507,17 @@ impl Datagrams {
                             // neither consume the pending match nor stop delivery.
                             self.discovery.unmatched = self.discovery.unmatched.saturating_add(1);
                         }
-                        if stack.reply_udp(pair.0, pair.1, data) {
+                        let queued = stack.reply_udp(pair.0, pair.1, data);
+                        #[cfg(all(
+                            feature = "media-engine",
+                            any(test, all(windows, target_arch = "x86_64"))
+                        ))]
+                        if matched {
+                            if let Some(attempt) = &mut self.voice_attempt {
+                                attempt.matched(pair, queued, now);
+                            }
+                        }
+                        if queued {
                             flow.last = now;
                             self.received = self.received.saturating_add(1);
                             if matched {
@@ -493,6 +622,36 @@ mod tests {
             client,
             SocketAddrV4::new([192, 0, 2, 2].into(), 50000 + port),
         )
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[test]
+    fn voice_observation_requires_a_full_send_and_retries_do_not_extend_it() {
+        use VoiceObservation::*;
+        let approved = Instant::now();
+        let mut data = [0; 74];
+        data[..8].copy_from_slice(&[0, 1, 0, 70, 1, 2, 3, 4]);
+        let mut relay = Datagrams {
+            voice_attempt: Some(VoiceAttempt {
+                approved,
+                pairs: [pair(1), pair(2)],
+                keys: [initial_request(&data).unwrap(); 2],
+                states: [Prepared; 2],
+            }),
+            ..Datagrams::default()
+        };
+        let expiry = approved + VoiceAttempt::WINDOW;
+        relay
+            .voice_attempt
+            .as_mut()
+            .unwrap()
+            .matched(pair(1), true, approved);
+        assert_eq!(relay.voice_observation(approved), Some(Prepared));
+        let attempt = relay.voice_attempt.as_mut().unwrap();
+        attempt.sent(pair(1), &data, approved);
+        attempt.sent(pair(1), &data, expiry - Duration::from_millis(1));
+        attempt.matched(pair(1), true, expiry);
+        assert_eq!(relay.voice_observation(expiry), Some(Expired));
     }
 
     #[cfg(feature = "media-engine")]

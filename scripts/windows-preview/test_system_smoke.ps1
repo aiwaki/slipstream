@@ -365,7 +365,7 @@ Test-DesktopIdentity
 
 function Test-RunningDesktop {
     foreach ($name in 'Test-SlipstreamRunningDesktop','Test-SlipstreamTraffic','Get-SlipstreamDesktopIndex',
-                      'Read-SlipstreamDiscordProgress','Read-SlipstreamProgressFlag') {
+                      'Read-SlipstreamDiscordProgress','Read-SlipstreamUdpSnapshot','Read-SlipstreamProgressFlag') {
         $definition = $ast.Find({
             param($node)
             $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
@@ -432,7 +432,7 @@ function Test-RunningDesktop {
         if (!$Name.StartsWith($prefix)) { throw 'Wrong owner.' }
         $label = $Name.Substring($prefix.Length)
         $calls.Add($label)
-        if ($label -in 'CdnFlight','GatewayOpen','GatewayRead','GatewayReset') { return 'observed' }
+        if ($label -in 'CdnFlight','GatewayOpen','GatewayRead','GatewayReset','UdpExchanged') { return 'observed' }
         if ($label -in 'MirrorRelay','GatewayDelivery') { return 'unavailable' }
         return 'not observed'
     }
@@ -446,10 +446,11 @@ function Test-RunningDesktop {
         'GatewayAckStall=not observed','GatewayUpload=not observed','GatewayTimeout=not observed','GatewayDelivery=unavailable'
         'GatewayOuter=not observed','GatewayUnverified=not observed','GatewayUnbound=not observed','GatewayDnsMiss=not observed'
         'GatewayFastFailure=not observed','GatewayChanged=not observed','GatewayMarkerError=not observed'
-        'CheckedFour=not observed','PreparedFour=not observed','Limited=not observed'
+        'CheckedFour=not observed','PreparedFour=not observed','Limited=not observed','MediaMarkerError=not observed'
     )
-    $reads = ($expectedRows -replace '=.*$', '') -join ','
-    $expectedLines = @($header) + $expectedRows
+    $udpReads = 'UdpIdle,UdpPrepared,UdpWaiting,UdpExchanged,UdpExpired,UdpUnknown,UdpMarkerError'
+    $reads = (($expectedRows -replace '=.*$', '') -join ',') + ",$udpReads,$udpReads"
+    $expectedLines = @($header) + $expectedRows + 'UdpLatestPair=Exchanged'
     foreach ($case in 'complete','noLink','lostLink','otherLink','changed') {
         $calls = [Collections.Generic.List[string]]::new()
         $lines = [Collections.Generic.List[string]]::new()
@@ -469,6 +470,40 @@ function Test-RunningDesktop {
             throw 'Unexpected paired progress output.'
         }
     }
+
+    # A missing state (including an older helper) is different from Idle.
+    # The reader must not retain an earlier reply across a transition.
+    function Read-SlipstreamProgressFlag($Name) {
+        $prefix = 'Global\Slipstream-VoiceProgress-456-Udp'
+        if (!$Name.StartsWith($prefix)) { throw 'Wrong UDP snapshot owner.' }
+        $label = $Name.Substring($prefix.Length)
+        if ($label -eq 'Idle') { $calls.Add('pass') }
+        $flags = $snapshots[$calls.Count - 1]
+        if ($flags[$label]) { return $flags[$label] }
+        return 'not observed'
+    }
+    foreach ($value in 'Idle','Prepared','Waiting','Exchanged','Expired','Unknown') {
+        $calls.Clear()
+        $snapshots = @(@{ $value = 'observed' }, @{ $value = 'observed' })
+        if ((Read-SlipstreamUdpSnapshot 456) -cne $value -or $calls.Count -ne 2) {
+            throw "Incorrect UDP observation for $value."
+        }
+    }
+    $valid = @{ Exchanged = 'observed' }
+    foreach ($invalid in @{}, @{ Waiting = 'observed' },
+        @{ Exchanged = 'observed'; Waiting = 'observed' },
+        @{ Exchanged = 'observed'; Idle = 'unavailable' },
+        @{ Exchanged = 'observed'; MarkerError = 'observed' },
+        @{ Exchanged = 'observed'; MarkerError = 'unavailable' }) {
+        $calls.Clear()
+        $snapshots = @($valid, $invalid)
+        if ((Read-SlipstreamUdpSnapshot 456) -cne 'unavailable') {
+            throw 'Accepted an incomplete or changing UDP observation.'
+        }
+    }
+    $calls.Clear()
+    $snapshots = @(@{}, @{})
+    if ((Read-SlipstreamUdpSnapshot 456) -cne 'unavailable') { throw 'Guessed a state for an older helper.' }
 }
 Test-RunningDesktop
 'Offline running desktop traffic and paired progress checks passed.'

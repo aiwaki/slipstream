@@ -510,6 +510,27 @@ function Read-SlipstreamProgressFlag {
     }
 }
 
+function Read-SlipstreamUdpSnapshot {
+    param([int]$SystemId)
+    # This marker is replaced on a new attempt or expiry. Old helpers
+    # publish none. Accept only one state, stable over two complete reads.
+    $prefix = "Global\Slipstream-VoiceProgress-$SystemId-Udp"
+    $previous = $null
+    foreach ($pass in 1,2) {
+        $current = $null
+        foreach ($state in 'Idle','Prepared','Waiting','Exchanged','Expired','Unknown') {
+            $flag = Read-SlipstreamProgressFlag "$prefix$state"
+            if ($flag -eq 'not observed') { continue }
+            if ($flag -ne 'observed' -or $current) { return 'unavailable' }
+            $current = $state
+        }
+        if ((Read-SlipstreamProgressFlag ($prefix + 'MarkerError')) -ne 'not observed' -or
+            !$current -or ($pass -eq 2 -and $current -ne $previous)) { return 'unavailable' }
+        $previous = $current
+    }
+    return $previous
+}
+
 function Read-SlipstreamDiscordProgress {
     # Unlike a standalone test, this snapshot is useful while the session's
     # driver is live. It makes no claim about isolation or complete responses.
@@ -521,10 +542,11 @@ function Read-SlipstreamDiscordProgress {
                                'GatewayReset','GatewayAckStall','GatewayUpload','GatewayTimeout','GatewayDelivery',
                                'GatewayOuter','GatewayUnverified','GatewayUnbound','GatewayDnsMiss',
                                'GatewayFastFailure','GatewayChanged','GatewayMarkerError',
-                               'CheckedFour','PreparedFour','Limited') {
+                               'CheckedFour','PreparedFour','Limited','MediaMarkerError') {
         $state = Read-SlipstreamProgressFlag "Global\Slipstream-VoiceProgress-$systemId-$label"
         "$label=$state"
     }
+    $udp = Read-SlipstreamUdpSnapshot $systemId
     $null = Assert-SlipstreamDesktop $folder $ExpectedSha256 $initial
     if ($index -ne (Get-SlipstreamDesktopIndex)) { throw 'Slipstream IPv4 adapter changed during the check.' }
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -532,6 +554,7 @@ function Read-SlipstreamDiscordProgress {
     finally { $sha.Dispose() }
     "Discord session $tag, cumulative markers. Delivery, rendering, audio and isolation are unverified."
     $rows
+    "UdpLatestPair=$udp"
 }
 
 function Test-SlipstreamTraffic {

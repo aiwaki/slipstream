@@ -439,6 +439,7 @@ pub(super) fn run(mut app: App) -> io::Result<()> {
                 START_DISCORD if app.can_start() => error = app.start().err(),
                 STOP if app.can_stop() => app.stop(),
                 DIAGNOSTICS => {
+                    app.tick();
                     let text: Vec<u16> = app.diagnostics().encode_utf16().chain([0]).collect();
                     // SAFETY: the snapshot outlives the dialog, even if a tick
                     // completes startup or cleanup while the user reads it.

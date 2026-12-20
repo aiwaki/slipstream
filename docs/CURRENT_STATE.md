@@ -2,6 +2,20 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 20
 
+**240, private x64 candidate.** [Discord tray diagnostics](ROUTING_RESEARCH.md#desktop-240-tray)
+and the paired PowerShell report separate cumulative Gateway/media events
+from the last verified UDP exchange. Installer SHA-256
+`f1a185a6d08337f332ff982481e5fe97ee34aec83b44d5d04d21d12e4137837b`
+in `engine-native/continuity/desktop240/out/`. Verified all 12 extracted
+files. Local checks passed (67 system, 75 s UDP loopback, 18 tray,
+8 PowerShell groups, formatting and host/x64 Clippy). Native CI pending.
+Physical PC temporarily offline. Defer SSH and interactive testing.
+On return verify installed version, upgrade the last observed 237 to
+240, confirm hashes, and measure three consecutive system-mode launches
+without Geph or zapret. Compare time to READY, closures, paired admission
+and strategy changes. Check rendered stickers and images, then the
+latest UDP pair within 40 s of joining. Real audio and video remain open.
+
 **239, private x64 candidate.** Installer SHA-256
 `857f9cacfd6a8384010aa3b8ad508197af5030256402cfb9e0aee44cbe392c5c`
 in `engine-native/continuity/desktop239/out/`. The 12 extracted payload
@@ -18,11 +32,6 @@ cycles in 832 ms combined. The runner built its own package.
 [Startup measurement](https://github.com/aiwaki/slipstream/actions/runs/50636061587)
 passed on `aca5ddd4f` in Windows PowerShell and PowerShell 7 with the same
 adapter tree. Replaying 237 logs gave 170 s and 72 s to READY.
-Next on the physical PC, check the installed version, upgrade from the
-last observed 237 to 239, confirm payload hashes and verify three consecutive
-Discord launches in system mode with Geph and zapret absent. Record
-the time to READY, closures and changed-strategy flags per launch.
-Real two-way audio and a viewer stream remain separate checks.
 
 **238, private x64 candidate.** Built from the Windows worktree.
 Installer SHA-256 `7f628fc4e54f2b0edfcfa155f6480f95e3f55310886f08769bd9bb4cd9e9a4c1`

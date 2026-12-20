@@ -6,6 +6,8 @@
 mod companion;
 #[cfg(windows)]
 mod control;
+#[cfg(any(windows, test))]
+mod diagnostics;
 #[cfg(windows)]
 #[path = "../system/wintun/directories.rs"]
 mod directories;

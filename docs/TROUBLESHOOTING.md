@@ -25,6 +25,11 @@ and shortcut. Leave unrelated startup entries in place.
 * **Состояние и диагностика…** shows a snapshot. Reopen it for a fresh
   reading. If startup failed, the last result remains available until the
   next session finishes or the tray exits.
+  In private build 240, once the tray has attached Discord, look for three
+  separate lines. Gateway shows whether Slipstream verified the client and
+  destination and tried another strategy. Media lists routes that carried
+  response bytes. Voice shows only the latest verified pair of UDP sockets
+  within 40 seconds. Check login, complete images and sound in Discord.
 * **Остановить Slipstream** releases routing. Restart Discord afterwards
   if you launched it through Slipstream and want to keep using it. To
   replace the installation, exit the tray too.
@@ -75,12 +80,23 @@ while the session uses WinDivert and leaves the client running.
     -DiscordPairProgress
 ```
 
-Compare only matching session tags. Markers accumulate until the system
+Compare only matching session tags. Except for `UdpLatestPair`, markers accumulate until the system
 helper exits. A new `observed` flag
 shows activity since the earlier snapshot of the same session.
 `not observed` means the marker is absent. `unavailable` means the read
 failed. Check the images in Discord separately. The snapshot cannot
 establish which file triggered a flag or whether another driver was active.
+
+On 240, `MediaMarkerError` means media observations are incomplete.
+Read `UdpLatestPair` just after joining. `Prepared` means ownership and
+queues were verified. `Waiting` also requires a complete discovery send.
+`Exchanged` confirms that at least one matching reply entered the local
+queue. `Expired` means no confirmed exchange within 30 seconds. A new
+verified pair replaces that result. An unverified attempt cannot replace
+it. After 40 seconds the helper reports `Idle`, even during a healthy call.
+`Unknown` means the exchange is ambiguous. `unavailable` means the helper
+is older, the snapshot changed during the read or the markers could not
+be read reliably. None of these states confirms two-way audio or video.
 
 For a slow Discord start, compare the [paired snapshots](ROUTING_RESEARCH.md#desktop-236-tray)
 with the client's CONNECTED, CLOSED and READY times. These Gateway flags

@@ -238,6 +238,48 @@ impl<const N: usize> VoiceProgress<N> {
     }
 }
 
+// Unlike cumulative progress, the last approved pair can be superseded
+// or age out while the helper remains attached. Keep just one state live.
+// The reader rejects missing, changing or overlapping observations.
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+pub(super) struct RecentVoice {
+    label: Option<&'static str>,
+    state: VoiceProgress<1>,
+    fault: VoiceProgress<1>,
+}
+
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+impl RecentVoice {
+    pub(super) fn new() -> Self {
+        Self {
+            label: None,
+            state: VoiceProgress::new(),
+            fault: VoiceProgress::new(),
+        }
+    }
+
+    pub(super) fn observe(&mut self, observation: Option<crate::datagrams::VoiceObservation>) {
+        use crate::datagrams::VoiceObservation::*;
+        let label = match observation {
+            None => "UdpIdle",
+            Some(Prepared) => "UdpPrepared",
+            Some(Waiting) => "UdpWaiting",
+            Some(Exchanged) => "UdpExchanged",
+            Some(Expired) => "UdpExpired",
+            Some(Unknown) => "UdpUnknown",
+        };
+        if self.label == Some(label) {
+            return;
+        }
+        self.label = Some(label);
+        self.state = VoiceProgress::new();
+        if !self.state.publish([(label, true)]) {
+            // A pre-existing name cannot be trusted in this session.
+            self.fault.publish([("UdpMarkerError", true)]);
+        }
+    }
+}
+
 #[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
 pub(super) struct Tun {
     api: Api,
@@ -727,6 +769,52 @@ mod tests {
         assert!(!collision.publish(labels));
         drop(flags);
         assert!(collision.publish(labels));
+    }
+
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    #[test]
+    fn recent_voice_replaces_previous_reply_and_marks_collisions_until_exit() {
+        use crate::datagrams::VoiceObservation::*;
+        let reserve = |label: &str| {
+            acquire(&format!(
+                r"Global\Slipstream-VoiceProgress-{}-{label}",
+                std::process::id()
+            ))
+        };
+        let in_use = |label: &str| {
+            assert_eq!(
+                reserve(label).unwrap_err().kind(),
+                io::ErrorKind::AlreadyExists
+            )
+        };
+        let mut recent = RecentVoice::new();
+        recent.observe(None);
+        in_use("UdpIdle");
+        for (observation, label) in [
+            (Prepared, "UdpPrepared"),
+            (Waiting, "UdpWaiting"),
+            (Exchanged, "UdpExchanged"),
+            (Waiting, "UdpWaiting"),
+            (Expired, "UdpExpired"),
+            (Unknown, "UdpUnknown"),
+        ] {
+            let previous = recent.label.unwrap();
+            recent.observe(Some(observation));
+            recent.observe(Some(observation));
+            drop(reserve(previous).unwrap());
+            in_use(label);
+        }
+        drop(reserve("UdpMarkerError").unwrap());
+        let occupied = reserve("UdpExchanged").unwrap();
+        recent.observe(Some(Exchanged));
+        in_use("UdpMarkerError");
+        drop(occupied);
+        recent.observe(None);
+        in_use("UdpIdle");
+        in_use("UdpMarkerError");
+        drop(recent);
+        drop(reserve("UdpIdle").unwrap());
+        drop(reserve("UdpMarkerError").unwrap());
     }
 
     #[test]

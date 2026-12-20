@@ -770,6 +770,10 @@ async fn pump_packets(
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let mut media_progress = crate::wintun::VoiceProgress::new();
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let mut media_diagnostics = crate::wintun::VoiceProgress::new();
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let mut recent_voice = crate::wintun::RecentVoice::new();
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let mut previous_gateway = Default::default();
     let mut report_discovery = |udp: &Datagrams| {
         // Gateway login can fail before Discord creates any voice sockets.
@@ -920,6 +924,9 @@ async fn pump_packets(
             if !gateway.controller_active()? {
                 break;
             }
+            if gateway.voice_start {
+                recent_voice.observe(udp.voice_observation(now));
+            }
             next_controller_check = now + Duration::from_millis(100);
         }
         if now >= check {
@@ -936,7 +943,8 @@ async fn pump_packets(
                 }
                 if let Some(media) = &gateway.media {
                     media.observe(paired.as_ref().ok_or(io::ErrorKind::InvalidData)?)?;
-                    media_progress.publish(media.progress());
+                    let published = media_progress.publish(media.progress());
+                    media_diagnostics.publish([("MediaMarkerError", !published)]);
                 }
                 // Don't release the waiting launcher before the first
                 // route and monitor checks or while shutting down.
