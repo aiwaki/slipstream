@@ -11,7 +11,11 @@ after 60 s of silence with two sockets and no drops. Installer SHA-256
 `ce68ae75aedd8513d47147b5b80e21ae6393a8c4e3c7bb9934e6a39748c5e7ff`
 in `engine-native/continuity/desktop246/out/`. Verified 12 payload files,
 six x64 binaries, both tray pins and four offline observer cases.
-Native x64 verification pending for the branch push.
+[Native x64](https://github.com/aiwaki/slipstream/actions/runs/50658541369)
+passed at `59054dfab`. Verified 33 targeted results including all nine
+new tests, driver cleanup, the runner's install and rollback, and
+three Wintun cycles in 1361 ms. The same 4332 local boundary cases
+lost 680 of 8664 replies in 245 and none in 246.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
