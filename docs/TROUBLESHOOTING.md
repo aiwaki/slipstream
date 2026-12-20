@@ -124,7 +124,7 @@ describe TCP traffic. Voice socket attempts have separate UDP counters.
 | `GatewayRead`, `GatewayReset` | The relay saw an upstream read error. Reset identifies a connection reset, without identifying who sent it. |
 | `GatewayGap`, `GatewayTimeout` | Distinguish the partial TLS record deadline from a socket or other timeout. |
 | `GatewayPartialEof`, `GatewayEmptyEof` | Check whether the upstream stream ended inside a record or without a reply. |
-| `GatewayUpload`, `GatewayDelivery` | Check the write toward the server or delivery back to the client, respectively. |
+| `GatewayUpload`, `GatewayDelivery` | Check the client-to-server path or delivery back to the client, respectively. For 248+ use the upload stages below. |
 
 In 239 a slow first process check has its own deadline. A connection
 without both proofs can no longer spend the paired client's retry.
@@ -153,6 +153,14 @@ read from Discord, `GatewayWriteError` for a write to the upstream and
 `GatewayShutdownError` for a failure ending that write after client FIN.
 These counts cover the session. A result on one socket cannot explain
 an error on another without separate evidence.
+
+In [249](ROUTING_RESEARCH.md#desktop-249-overlap), a first DNS miss
+during image loading still means the address could not be verified.
+Both media checks now share the background limit. The marker alone
+cannot distinguish a slow lookup from a mismatched answer. If
+`GatewayFastFailure` appears without `GatewayChanged`, check whether
+Discord opened another verified socket. Fresh data on a parallel
+connection may preserve one retry. A delayed close alone cannot do so.
 
 From 243, an early upstream write reset or broken pipe after reply
 delivery can set `GatewayFastFailure` along with `GatewayUpload`.

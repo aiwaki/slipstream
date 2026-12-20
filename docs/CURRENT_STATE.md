@@ -8,12 +8,21 @@ client shutdown or a delayed progress report cannot suppress a pending
 strategy change using old bytes. Reproduced both races locally.
 Local checks passed (93 preview, 65 system, 36 browser, focused
 recheck of 21 overlapping tests, formatting and host/x64 Clippy).
-Packaging and native Windows verification pending.
+Installer SHA-256
+`fdde72c50d949c2b797d720e339f4955f81a536f16b6d9004917fe8a962a82cc`
+in `engine-native/continuity/desktop249/out/`. Verified 12 payloads,
+both tray pins, six x64 binaries and four offline observer cases.
+[Windows x64](https://github.com/aiwaki/slipstream/actions/runs/50663760998)
+passed at `dec6597d7`. Matched 69 targeted results, installation,
+rollback, both driver cleanup cases and three clean Wintun cycles.
+On loopback, all 80 overlap and cancellation cases and 12 timed
+resets at 51, 55 and 62 seconds matched the expected retry decision.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
-the latest qualified candidate and confirm hashes. Run the read-only
-observer at startup for three consecutive system-mode launches without
+249 and confirm hashes. Run the read-only
+`desktop249/observe249.ps1 -WatchSeconds 180` at startup for three
+consecutive system-mode launches without
 Geph or zapret. Check [the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
 admission, strategy changes and READY against the 237 baseline
 (170 s/4 closures and 72 s/2). Verify stickers and images. Take a single
