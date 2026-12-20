@@ -22,6 +22,10 @@ and shortcut. Leave unrelated startup entries in place.
 * For Discord, quit the previous Discord from its tray icon first. Choose
   **Запустить Discord и включить системный режим**. Wait for the channel
   list. A client launch alone cannot establish that calls or streaming work.
+  From private build 251, if the tray says Discord is still updating,
+  let the update finish and launch again through Slipstream. A signature
+  error means verification failed. Check the installed Discord client
+  before retrying. Neither message indicates a Gateway connection attempt.
 * **Состояние и диагностика…** shows a snapshot. Reopen it for a fresh
   reading. If startup failed, the last result remains available until the
   next session finishes or the tray exits.

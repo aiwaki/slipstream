@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 use std::ptr::{addr_of, null, null_mut};
 use std::slice;
 use windows_sys::Win32::Foundation::{
-    GetLastError, LocalFree, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
-    GENERIC_ALL, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
+    LocalFree, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, GENERIC_ALL,
+    GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
@@ -242,6 +242,19 @@ pub(crate) fn open_readonly(
     desired_access: u32,
     share_mode: u32,
 ) -> Result<File, NativeEvidenceError> {
+    open_readonly_io(path, desired_access, share_mode).map_err(|error| {
+        match error.raw_os_error().map(|code| code as u32) {
+            Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => NativeEvidenceError::Missing,
+            _ => NativeEvidenceError::Inaccessible,
+        }
+    })
+}
+
+pub(crate) fn open_readonly_io(
+    path: &Path,
+    desired_access: u32,
+    share_mode: u32,
+) -> std::io::Result<File> {
     let wide_path: Vec<u16> = path
         .as_os_str()
         .encode_wide()
@@ -259,14 +272,7 @@ pub(crate) fn open_readonly(
         )
     };
     if handle == INVALID_HANDLE_VALUE {
-        let code = unsafe { GetLastError() };
-        return Err(
-            if code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND {
-                NativeEvidenceError::Missing
-            } else {
-                NativeEvidenceError::Inaccessible
-            },
-        );
+        return Err(std::io::Error::last_os_error());
     }
     Ok(unsafe { File::from_raw_handle(handle) })
 }

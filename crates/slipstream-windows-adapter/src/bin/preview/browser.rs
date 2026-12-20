@@ -168,7 +168,10 @@ fn sticker_page_has_twelve_distinct_thumbnails_without_success_markers() {
     assert_eq!(page.matches("<img alt='pending'").count(), 12);
     assert!(!page.contains("160x160"));
 }
-#[cfg(all(windows, feature = "media-engine", target_arch = "x86_64"))]
+#[cfg(all(
+    feature = "media-engine",
+    any(test, all(windows, target_arch = "x86_64"))
+))]
 #[path = "browser/discord.rs"]
 mod discord;
 
@@ -365,7 +368,9 @@ mod native {
     ) -> io::Result<Browser> {
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
         if pages == crate::Pages::DiscordClient {
-            let root = known_folder(&FOLDERID_LocalAppData)?.join("Discord");
+            let root = known_folder(&FOLDERID_LocalAppData)
+                .map_err(|_| crate::discord_start::Failure::Folder.error())?
+                .join("Discord");
             return Ok(Browser {
                 child: super::discord::launch(&root, port, controller)?,
                 profile: None,

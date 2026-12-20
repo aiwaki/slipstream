@@ -7,6 +7,13 @@ mod adaptive;
 mod browser;
 #[cfg(any(windows, test))]
 mod connect;
+#[cfg(all(
+    feature = "media-engine",
+    any(test, all(windows, target_arch = "x86_64"))
+))]
+#[path = "../desktop/discord_start.rs"]
+#[allow(dead_code)]
+mod discord_start;
 #[cfg(windows)]
 mod dns_tcp;
 #[cfg(any(windows, test))]
@@ -487,11 +494,14 @@ fn main() {
             result
         });
     if let Err(error) = result {
-        if check
-            || std::env::args_os()
-                .nth(1)
-                .is_some_and(|s| s == "--desktop-discord-client")
-        {
+        let desktop = std::env::args_os()
+            .nth(1)
+            .is_some_and(|s| s == "--desktop-discord-client");
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        if desktop {
+            std::process::exit(discord_start::Failure::exit_code(&error));
+        }
+        if check || desktop {
             // A machine-readable check must never wait for a modal dialog.
             std::process::exit(1);
         }

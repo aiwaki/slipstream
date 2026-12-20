@@ -1,5 +1,22 @@
 # Decisions
 
+<a id="windows-desktop-251"></a>
+### 2026-12-21 — Keep paired media ownership checks off the Gateway queue
+
+Use one TCP table reader for media per paired Windows session. Up to
+256 waiting requests can share a fresh snapshot. Each needs its own
+unique established tuple, the pinned launcher PID and a live pair.
+Never reuse the snapshot for a later request. The 500 ms deadline
+includes queueing. Drop cancelled and expired requests. Wait for the
+blocking reader to finish even if every caller times out. Gateway keeps
+its independent owner and DNS proofs.
+
+Launch Discord only from the newest numeric version directory. Allow
+three seconds for a missing or busy executable and at most one move to
+a newer directory. Pin and verify again before launch. Reject redirects,
+downgrades and failed signature checks. Only fixed failure codes pass
+from the launcher to the tray.
+
 <a id="windows-desktop-250"></a>
 ### 2026-12-20 — Allocate Windows UDP reply ports after reassembly
 

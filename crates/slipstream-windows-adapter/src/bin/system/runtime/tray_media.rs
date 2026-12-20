@@ -3,6 +3,7 @@
 use super::{tls, Gateway, Site};
 use crate::media_engine::{
     foreground::{gateway_owner, wait_for_launcher, Launcher, Monitor},
+    media_owners::MediaOwners,
     Decision, Endpoint, SessionLink, Trial,
 };
 use slipstream_core::routing_policy::RoutePolicyResult;
@@ -17,6 +18,7 @@ use std::{
 use tokio::{io::copy_bidirectional, sync::watch};
 
 pub(super) struct PairedMedia {
+    owners: MediaOwners,
     link: SessionLink,
     launcher: watch::Sender<Option<Launcher>>,
     // Only the paired downstream stream writes these. Probe traffic
@@ -27,6 +29,7 @@ pub(super) struct PairedMedia {
 impl PairedMedia {
     pub(super) fn new(link: SessionLink) -> Self {
         Self {
+            owners: MediaOwners::start(crate::owner::media_owners),
             link,
             launcher: watch::channel(None).0,
             responses: Default::default(),
@@ -89,7 +92,10 @@ impl PairedMedia {
         owner: &Arc<crate::lease::Monitor>,
     ) -> io::Result<()> {
         let launcher = wait_for_launcher(self.launcher.subscribe()).await?;
-        if !launcher.owns_tcp(Some(source), endpoint.1).await {
+        if !launcher
+            .owns_tcp(&self.owners, Some(source), endpoint.1)
+            .await
+        {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let owner = owner.clone();

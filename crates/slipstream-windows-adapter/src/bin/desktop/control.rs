@@ -2,7 +2,9 @@
 //! executable can request elevation. Neither helper receives a command
 //! or executable path from another process.
 use super::{
-    companion, directories, lease, managed_child, processes, retiring,
+    companion, directories,
+    discord_start::Failure,
+    lease, managed_child, processes, retiring,
     session::{Mode, Phase, Step},
 };
 use sha2::{Digest, Sha256};
@@ -407,7 +409,11 @@ fn supervise(
         };
         let client_alive = match client {
             None => false,
-            Some(child) => child.try_wait()?.is_none(),
+            Some(child) => match child.try_wait()? {
+                // wait() below delivers the specific launch error once.
+                Some(exit) if exit.code().and_then(Failure::from_code).is_some() => return Ok(()),
+                status => status.is_none(),
+            },
         };
         let step = phase.step(
             since.elapsed(),
@@ -582,9 +588,12 @@ fn worker(mode: Mode, stop: Arc<Stop>, tx: Sender<&'static str>) -> io::Result<(
     stop.signal();
     let cleanup = owner.finish();
     let proxy = match client.map(|mut child| child.wait()).transpose() {
-        Ok(Some(exit)) if !exit.success() => Err(io::Error::other(format!(
-            "Локальный прокси Discord завершился с ошибкой ({exit}). Перезапусти Discord."
-        ))),
+        Ok(Some(exit)) if !exit.success() => Err(match exit.code().and_then(Failure::from_code) {
+            Some(failure) => failure.error(),
+            None => io::Error::other(format!(
+                "Локальный прокси Discord завершился с ошибкой ({exit}). Перезапусти Discord."
+            )),
+        }),
         Ok(_) => Ok(()),
         Err(e) => Err(e),
     };

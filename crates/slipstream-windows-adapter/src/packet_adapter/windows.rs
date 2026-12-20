@@ -216,6 +216,15 @@ fn open_artifact(
 ) -> Result<OpenedArtifact, WindowsPacketAdapterCollectorError> {
     let file = open_readonly(path, GENERIC_READ, FILE_SHARE_READ)
         .map_err(|error| map_file_error(kind, error))?;
+    validate_artifact(kind, path, maximum_size, file)
+}
+
+fn validate_artifact(
+    kind: WindowsPacketAdapterArtifactKind,
+    path: &Path,
+    maximum_size: u64,
+    file: File,
+) -> Result<OpenedArtifact, WindowsPacketAdapterCollectorError> {
     let length =
         validate_regular_file(&file, maximum_size).map_err(|error| map_file_error(kind, error))?;
     if !final_path_matches(&file, path).map_err(|error| map_file_error(kind, error))? {
@@ -371,10 +380,15 @@ pub fn open_signed_discord_client(path: &Path) -> std::io::Result<File> {
     if !discord_client_path(path) {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
-    let mut artifact = open_artifact(
+    // Keep an updater's sharing violation distinguishable from a failed
+    // signature check. Retain the same read-only pin and path validation.
+    let file =
+        crate::service_ownership::windows::open_readonly_io(path, GENERIC_READ, FILE_SHARE_READ)?;
+    let mut artifact = validate_artifact(
         WindowsPacketAdapterArtifactKind::Dll,
         path,
         MAX_CLIENT_BYTES,
+        file,
     )
     .map_err(error)?;
     if !discord_client_path(&artifact.path) {

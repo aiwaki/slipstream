@@ -11,6 +11,9 @@ mod diagnostics;
 #[cfg(windows)]
 #[path = "../system/wintun/directories.rs"]
 mod directories;
+#[cfg(any(windows, test))]
+#[allow(dead_code)]
+mod discord_start;
 #[cfg(windows)]
 #[path = "../preview/ip_table.rs"]
 mod ip_table;

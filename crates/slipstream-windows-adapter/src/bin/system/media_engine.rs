@@ -6,6 +6,7 @@ use crate::driver;
 mod continuity;
 mod flight;
 pub(super) mod foreground;
+pub(crate) mod media_owners;
 mod origins;
 pub(crate) use origins::DiscordOrigins;
 mod schedule;

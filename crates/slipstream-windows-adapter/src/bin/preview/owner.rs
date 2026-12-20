@@ -35,6 +35,9 @@ pub(super) fn belongs_to_browser(
 
 #[path = "tcp_owners.rs"]
 mod tcp_owners;
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+#[allow(unused_imports)]
+pub(crate) use tcp_owners::media_owners;
 pub(crate) use tcp_owners::{connection_owner, listener_owner};
 
 // Match the original TCP tuple to a live, pinned process. Callers decide

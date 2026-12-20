@@ -65,7 +65,7 @@ impl Phase {
             }
             WaitingForRoutes(Mode::System | Mode::Geph) if marker => Step::Attached,
             WaitingForRoutes(Mode::Discord) if marker => Step::Launch,
-            WaitingForDiscord if !client_alive => Step::Failed("Discord закрылся до подключения. Проверь установку Discord и запусти его снова через Slipstream."),
+            WaitingForDiscord if !client_alive => Step::Failed("Не удалось подтвердить запуск Discord. Если он уже открыт, выйди через трей и запусти его снова через Slipstream."),
             WaitingForDiscord if age >= Duration::from_secs(90) => {
                 Step::Failed("Не удалось подтвердить запуск Discord за 90 секунд.")
             }

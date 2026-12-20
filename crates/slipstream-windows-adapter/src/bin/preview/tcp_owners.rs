@@ -28,10 +28,23 @@ pub(crate) fn listener_owner(port: u16) -> Option<u32> {
     })
 }
 
-fn tcp_owner(
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+#[allow(dead_code)]
+pub(crate) fn media_owners(pairs: &[(SocketAddrV4, SocketAddrV4)]) -> Option<Vec<Option<u32>>> {
+    tcp_owner(TCP_TABLE_OWNER_PID_CONNECTIONS, |rows| {
+        Some(
+            pairs
+                .iter()
+                .map(|&(local, remote)| match_owner(rows, local, remote))
+                .collect(),
+        )
+    })
+}
+
+fn tcp_owner<T>(
     class: TCP_TABLE_CLASS,
-    lookup: impl FnOnce(&[MIB_TCPROW_OWNER_PID]) -> Option<u32>,
-) -> Option<u32> {
+    lookup: impl FnOnce(&[MIB_TCPROW_OWNER_PID]) -> Option<T>,
+) -> Option<T> {
     read_owner_table(
         |buffer, size| {
             // SAFETY: the aligned writable buffer holds at least *size bytes.
@@ -51,10 +64,10 @@ fn tcp_owner(
     )
 }
 
-fn read_owner_table(
+fn read_owner_table<T>(
     read: impl FnMut(&mut [u32], &mut u32) -> u32,
-    lookup: impl FnOnce(&[MIB_TCPROW_OWNER_PID]) -> Option<u32>,
-) -> Option<u32> {
+    lookup: impl FnOnce(&[MIB_TCPROW_OWNER_PID]) -> Option<T>,
+) -> Option<T> {
     let (buffer, used) = crate::ip_table::read(16 * 1024, read).ok()?;
     lookup(table_rows(&buffer, used)?)
 }
@@ -110,6 +123,30 @@ mod tests {
     use super::*;
     use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
 
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    #[test]
+    fn desktop_key_media_owners_check_each_tuple_in_one_snapshot() {
+        use std::net::{SocketAddr, TcpListener, TcpStream};
+        let listen = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let SocketAddr::V4(peer) = listen.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let connect = || {
+            let client = TcpStream::connect(peer).unwrap();
+            let (server, SocketAddr::V4(local)) = listen.accept().unwrap() else {
+                unreachable!()
+            };
+            (local, (client, server))
+        };
+        let (a, _first) = connect();
+        let (b, _second) = connect();
+        let pid = Some(std::process::id());
+        assert_eq!(
+            media_owners(&[(a, peer), (a, b), (b, peer)]),
+            Some(vec![pid, None, pid])
+        );
+    }
+
     #[test]
     fn desktop_key_gateway_finds_the_same_owner_while_other_connections_open() {
         let source = SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), 40123);
@@ -154,7 +191,7 @@ mod tests {
         const LIMIT: u32 = 4 * 1024 * 1024;
         for request in [0, 16384, LIMIT + 1, u32::MAX] {
             let mut reads = 0;
-            let pid = read_owner_table(
+            let pid: Option<u32> = read_owner_table(
                 |_, size| {
                     reads += 1;
                     *size = request;
@@ -165,7 +202,7 @@ mod tests {
             assert_eq!(pid, None);
             assert_eq!(reads, 1);
         }
-        let pid = read_owner_table(
+        let pid: Option<u32> = read_owner_table(
             |buffer, size| {
                 if *size == 16384 {
                     *size = LIMIT - 24;
@@ -181,7 +218,7 @@ mod tests {
         assert_eq!(pid, Some(0));
 
         let mut reads = 0;
-        let pid = read_owner_table(
+        let pid: Option<u32> = read_owner_table(
             |_, size| {
                 reads += 1;
                 *size += 24;

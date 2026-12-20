@@ -72,17 +72,20 @@ impl Launcher {
 
     pub(crate) async fn owns_tcp(
         &self,
+        owners: &super::media_owners::MediaOwners,
         source: Option<SocketAddrV4>,
         original: SocketAddrV4,
     ) -> bool {
+        let Some(source) = source else { return false };
         if !self.active() {
             return false;
         }
-        // Reuse the same bounded exact ESTABLISHED tuple lookup. The
-        // callback checks this launch only, with no route or name fallback.
-        crate::owner::desktop_tcp_owner(source, original, |pid| Some(self.matches_owner(pid)))
+        // Check the exact ESTABLISHED tuple, then recheck this launch
+        // before admitting the connection. No route or name fallback.
+        owners
+            .lookup(source, original)
             .await
-            .unwrap_or(false)
+            .is_some_and(|pid| self.matches_owner(pid))
     }
 
     // Gateway is DIRECT in the desktop PAC. Its TCP owner must belong to
@@ -309,16 +312,17 @@ async fn desktop_key_launcher_requires_its_exact_live_tcp_tuple() -> io::Result<
     else {
         unreachable!();
     };
-    assert!(launcher.owns_tcp(Some(source), dest).await);
+    let owners = super::media_owners::MediaOwners::start(crate::owner::media_owners);
+    assert!(launcher.owns_tcp(&owners, Some(source), dest).await);
     assert!(launcher.owns_discord_tcp(source, dest).await);
     assert!(!launcher.matches_owner(0));
     assert!(!launcher.matches_owner(std::process::id().wrapping_add(1)));
-    assert!(!launcher.owns_tcp(None, dest).await);
+    assert!(!launcher.owns_tcp(&owners, None, dest).await);
     let other = Ipv4Addr::new(127, 0, 0, 2);
     let wrong_source = SocketAddrV4::new(other, source.port());
     let wrong_dest = SocketAddrV4::new(other, dest.port());
-    assert!(!launcher.owns_tcp(Some(wrong_source), dest).await);
-    assert!(!launcher.owns_tcp(Some(source), wrong_dest).await);
+    assert!(!launcher.owns_tcp(&owners, Some(wrong_source), dest).await);
+    assert!(!launcher.owns_tcp(&owners, Some(source), wrong_dest).await);
     assert!(!launcher.owns_discord_tcp(wrong_source, dest).await);
     assert!(!launcher.owns_discord_tcp(source, wrong_dest).await);
     Ok(())

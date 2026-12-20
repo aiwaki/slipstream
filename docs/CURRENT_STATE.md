@@ -1,6 +1,28 @@
 # Current Project State
 
-## Windows — System Preview 0.1.8 candidate, December 20
+## Windows — System Preview 0.1.8 candidate, December 21
+
+**251, private x64 candidate.** [Gateway under load and Discord updates](ROUTING_RESEARCH.md#desktop-251-admission).
+A paired media burst could starve both Gateway checks on 250. In the
+same synthetic workload 251 admitted all ten media connections and
+both Gateway checks. The launcher waits for an update in progress
+and reports specific failures to the tray. Passed 59 focused host tests,
+formatting and host/x64 Clippy. Installer SHA-256
+`1a332a8bec88655de6e2dbe0605db023b087cbc38a1983e7318414eeda8fdde5`
+in `engine-native/continuity/desktop251/out/`. Verified 12 payloads,
+both tray pins, six x64 binaries and four offline observer cases.
+Native Windows x64 CI pending.
+
+Physical PC temporarily offline. Defer SSH and interactive testing.
+On return verify installed version, upgrade the last observed 237 to
+251 and confirm hashes. Run the read-only
+`desktop251/observe251.ps1 -WatchSeconds 180` at startup for three
+consecutive system-mode launches without
+Geph or zapret. Check [the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
+admission, strategy changes and READY against the 237 baseline
+(170 s/4 closures and 72 s/2). Verify stickers and images. Take a single
+snapshot without the watch for the UDP pair within 40 s of joining.
+Real audio and video remain open. The 237 logs cannot prove the original cause.
 
 **250, private x64 candidate.** [UDP admission under load](ROUTING_RESEARCH.md#desktop-250-udp)
 keeps stalled reassembly and failed sends from occupying slots ahead
@@ -19,17 +41,6 @@ clean Wintun cycles. Local matrices passed across payloads of 0–4068
 bytes (24,414 ingress and 8,664 egress datagrams). In a 310-second
 loopback run, voice resumed on the same socket after 295 seconds of
 silence while all 15,501 maximum-size video packets arrived intact.
-
-Physical PC temporarily offline. Defer SSH and interactive testing.
-On return verify installed version, upgrade the last observed 237 to
-250 and confirm hashes. Run the read-only
-`desktop250/observe250.ps1 -WatchSeconds 180` at startup for three
-consecutive system-mode launches without
-Geph or zapret. Check [the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
-admission, strategy changes and READY against the 237 baseline
-(170 s/4 closures and 72 s/2). Verify stickers and images. Take a single
-snapshot without the watch for the UDP pair within 40 s of joining.
-Real audio and video remain open. The 237 logs cannot prove the original cause.
 
 **249, private x64 candidate.** [Gateway retries under media load](ROUTING_RESEARCH.md#desktop-249-overlap)
 shares the background DNS queue with the desktop media worker. Late
