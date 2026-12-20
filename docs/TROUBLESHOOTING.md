@@ -112,6 +112,12 @@ it. After 40 seconds the helper reports `Idle`, even during a healthy call.
 is older, the snapshot changed during the read or the markers could not
 be read reliably. None of these states confirms two-way audio or video.
 
+If a call goes silent during a download, check whether packets arrive
+in a burst when the load ends. Zero relay drops can coexist with a
+backlog on the native socket. See the [260 shared-port test](ROUTING_RESEARCH.md#desktop-260-udp).
+Check both directions during the load and again after a minute of
+silence. A previous discovery reply cannot prove current delivery.
+
 For a slow Discord start, compare the [paired snapshots](ROUTING_RESEARCH.md#desktop-236-tray)
 with the client's CONNECTED, CLOSED and READY times. These Gateway flags
 describe TCP traffic. Voice socket attempts have separate UDP counters.

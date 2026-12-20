@@ -14,7 +14,17 @@ Installer `c5ac41fcbe7a37bcca4c68392490e025de54e46f1a246171b7cc9f3a2523b35e`
 in `engine-native/continuity/desktop260/out/`. Verified 12 payloads,
 both tray pins, six x64 binaries and unchanged imports. Replayed 237
 timings and seven observer fixtures. Format, host and x64 Clippy and
-targeted host tests passed. Windows CI pending.
+targeted host tests passed. Matched 165 inputs to `aa1a169b6`.
+
+[Windows x64 CI](https://github.com/aiwaki/slipstream/actions/runs/50682380341)
+passed at that commit. Matched 126 named results, including eight new
+tests. Checked driver cleanup after both exits and three Wintun cycles
+with IPv4/IPv6 clear. Install, busy refusal, upgrade, rollback and
+removal used a separate CI build. The local installer is untested on
+the PC. Local `desktop260/live-lab-comparison.json` covers eight UDP
+load runs and 12 real-time loopback reconnects comparing 259 and 260.
+At 302 s only 260 retained the mode after 256 KiB delivered by 298 s
+and let a delayed FIN expire without renewing a stale mode.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
