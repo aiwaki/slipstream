@@ -11,9 +11,15 @@ Defer SSH and interactive testing until it returns.
 Reproduced [shared Gateway learning](ROUTING_RESEARCH.md#desktop-239-tray)
 on loopback and isolated unverified sockets. Separated attachment and
 TCP verification deadlines. The tray waits for multiple inactive rows
-to retire without authorizing startup while two remain. Check the
-native x64 workflow including the two-cycle Wintun test. Next on the
-physical PC, recheck installed hashes and verify three consecutive
+to retire without authorizing startup while two remain.
+[Native x64 CI](https://github.com/aiwaki/slipstream/actions/runs/50635849563)
+passed on `56bc40bc0` including installer, driver cleanup and two Wintun
+cycles in 832 ms combined. The runner built its own package.
+[Startup measurement](https://github.com/aiwaki/slipstream/actions/runs/50636061587)
+passed on `aca5ddd4f` in Windows PowerShell and PowerShell 7 with the same
+adapter tree. Replaying 237 logs gave 170 s and 72 s to READY.
+Next on the physical PC, check the installed version, upgrade from the
+last observed 237 to 239, confirm payload hashes and verify three consecutive
 Discord launches in system mode with Geph and zapret absent. Record
 the time to READY, closures and changed-strategy flags per launch.
 Real two-way audio and a viewer stream remain separate checks.
