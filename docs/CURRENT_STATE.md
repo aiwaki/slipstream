@@ -9,7 +9,11 @@ diagnostics. Local tests passed (51 relay/learning, 6 admission/ownership,
 5 tray diagnostics), formatting and host/x64 Clippy. Installer SHA-256
 `1859e3cf434de96795c03ce735dd01a6aa3c72f1ca3bc2750539aa0084f6f34a`
 in `engine-native/continuity/desktop241/out/`. Verified 12 extracted
-files and four offline observer cases. Native Windows CI pending.
+files and four offline observer cases. [Native x64](https://github.com/aiwaki/slipstream/actions/runs/50649335544)
+passed at `0fbd07644` with its own installer. Checked driver cleanup,
+upgrade, rollback and two Wintun cycles (1789 ms combined).
+[Windows PowerShell and PowerShell 7](https://github.com/aiwaki/slipstream/actions/runs/50649716187)
+passed the optional Gateway watch at `fc0563449` with identical adapter source.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
@@ -17,11 +21,12 @@ On return verify installed version, upgrade the last observed 237 to
 `desktop241/observe241.ps1 -WatchSeconds 180` at startup
 for three consecutive system-mode launches without Geph or zapret.
 Compare [first observed flags](TROUBLESHOOTING.md#private-windows-x64-desktop)
-with READY time and closures on 237 (170 s/4 and 72 s/2). Check
+with that launch's READY timestamp. Use 237 as the baseline for time
+and closures (170 s/4 and 72 s/2). Check
 paired admission and strategy changes, rendered stickers and images,
 then take a single snapshot without the watch for the latest UDP pair
-within 40 s of joining. Real audio and video
-remain open. The 237 logs cannot prove the cause of the original delays.
+within 40 s of joining. Real audio and video remain open. The 237 logs
+cannot prove the cause of the original delays.
 
 **240, private x64 candidate.** [Discord tray diagnostics](ROUTING_RESEARCH.md#desktop-240-tray)
 and the paired PowerShell report separate cumulative Gateway/media events
