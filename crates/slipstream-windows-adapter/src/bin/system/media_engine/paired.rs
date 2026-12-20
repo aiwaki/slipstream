@@ -2,13 +2,16 @@
 use crate::wintun::pin_directories;
 use std::fs::File;
 use std::io;
+use std::net::SocketAddrV4;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use windows_sys::Win32::{
     Foundation::{FILETIME, WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::Threading::{
-        GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
-        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        GetProcessId, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
+        WaitForSingleObject, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SYNCHRONIZE,
     },
 };
 
@@ -44,6 +47,43 @@ pub(super) struct Pair {
     discord_image: Vec<u16>,
     _client_file: File,
     _directories: Vec<File>,
+}
+
+// The signed Discord tree owns the loopback client. Its paired launcher
+// alone owns the outgoing TCP connection seen by the system adapter.
+#[derive(Clone)]
+pub(crate) struct Launcher(Arc<Pair>);
+
+impl Launcher {
+    pub(super) fn new(pair: &Arc<Pair>) -> Self {
+        Self(Arc::clone(pair))
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        pair_alive(&self.0).unwrap_or(false)
+    }
+
+    fn matches_owner(&self, pid: u32) -> bool {
+        // SAFETY: the pair retains the original process handle with query
+        // access. Check both handles again after the TCP table snapshot.
+        let launcher = unsafe { GetProcessId(self.0.launcher.as_raw_handle()) };
+        pid != 0 && pid == launcher && self.active()
+    }
+
+    pub(crate) async fn owns_tcp(
+        &self,
+        source: Option<SocketAddrV4>,
+        original: SocketAddrV4,
+    ) -> bool {
+        if !self.active() {
+            return false;
+        }
+        // Reuse the same bounded exact ESTABLISHED tuple lookup. The
+        // callback checks this launch only, with no route or name fallback.
+        crate::owner::desktop_tcp_owner(source, original, |pid| Some(self.matches_owner(pid)))
+            .await
+            .unwrap_or(false)
+    }
 }
 
 fn alive(process: &OwnedHandle) -> io::Result<bool> {
@@ -228,6 +268,57 @@ pub(super) fn own_test_process() -> io::Result<Pair> {
         _client_file: File::open(std::env::current_exe()?)?,
         _directories: vec![],
     })
+}
+
+#[cfg(test)]
+#[tokio::test(flavor = "current_thread")]
+async fn desktop_key_launcher_requires_its_exact_live_tcp_tuple() -> io::Result<()> {
+    use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+
+    let launcher = Launcher::new(&Arc::new(own_test_process()?));
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let client = TcpStream::connect(listener.local_addr()?)?;
+    let (_peer, _) = listener.accept()?;
+    let (SocketAddr::V4(source), SocketAddr::V4(dest)) =
+        (client.local_addr()?, client.peer_addr()?)
+    else {
+        unreachable!();
+    };
+    assert!(launcher.owns_tcp(Some(source), dest).await);
+    assert!(!launcher.matches_owner(0));
+    assert!(!launcher.matches_owner(std::process::id().wrapping_add(1)));
+    assert!(!launcher.owns_tcp(None, dest).await);
+    let other = Ipv4Addr::new(127, 0, 0, 2);
+    let wrong_source = SocketAddrV4::new(other, source.port());
+    let wrong_dest = SocketAddrV4::new(other, dest.port());
+    assert!(!launcher.owns_tcp(Some(wrong_source), dest).await);
+    assert!(!launcher.owns_tcp(Some(source), wrong_dest).await);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn desktop_key_launcher_rejects_either_exited_handle_even_with_matching_pid() -> io::Result<()> {
+    use std::os::windows::io::AsHandle;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new(std::env::current_exe()?)
+        .arg("--list")
+        .stdout(Stdio::null())
+        .spawn()?;
+    let exited = child.as_handle().try_clone_to_owned()?;
+    assert!(child.wait()?.success());
+    let mut pair = own_test_process()?;
+    pair.discord = exited.try_clone()?;
+    let launcher = Launcher::new(&Arc::new(pair));
+    assert!(!launcher.active());
+    assert!(!launcher.matches_owner(std::process::id()));
+    let mut pair = own_test_process()?;
+    pair.launcher = exited;
+    let stale = Launcher::new(&Arc::new(pair));
+    assert!(!stale.active());
+    assert!(!stale.matches_owner(child.id()));
+    Ok(())
 }
 
 // Run explicitly beside an already checked, active private kit over SSH.

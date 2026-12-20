@@ -284,7 +284,9 @@ impl Observer {
         );
         let mss = info
             .validated_info()
-            .ok_or_else(|| io::Error::other("Media socket MSS unavailable"))?
+            .ok_or_else(|| {
+                DeliveryError::SocketFailure(io::Error::other("Media socket MSS unavailable"))
+            })?
             .Mss;
         let (first, last, rest) = match trial {
             super::Trial::Original => {
@@ -293,9 +295,7 @@ impl Observer {
             }
             super::Trial::Flight => super::flight::split(record, mss as usize, origin)?,
         };
-        if socket.local_addr()? != flow.local.into() || socket.peer_addr()? != flow.peer.into() {
-            return Err(io::Error::other("Wrong media socket").into());
-        }
+        flow.check_socket(socket.local_addr(), socket.peer_addr())?;
         socket
             .write_all(first)
             .await

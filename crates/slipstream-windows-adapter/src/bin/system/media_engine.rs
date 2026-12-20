@@ -27,7 +27,7 @@ mod paired;
 #[cfg(not(test))]
 mod stage;
 #[cfg(not(test))]
-pub(super) use native::{compare, lifecycle, select, SessionLink, Verified};
+pub(super) use native::{begin_desktop_media, compare, lifecycle, select, SessionLink, Verified};
 #[cfg(not(test))]
 pub(super) fn guard(dir: &std::path::Path) -> std::io::Result<()> {
     owner::guard(dir)
@@ -42,10 +42,12 @@ use std::{
 };
 // Use only the DNS answer of one fixed site, never a subnet or a
 // configured list. Reject unusable or oversized sets without truncation.
+const MAX_MEDIA_PEERS: usize = 8;
+
 pub(crate) fn peers(mut addresses: Vec<SocketAddrV4>) -> io::Result<Vec<SocketAddrV4>> {
     addresses.sort_unstable();
     addresses.dedup();
-    if !(1..=8).contains(&addresses.len())
+    if !(1..=MAX_MEDIA_PEERS).contains(&addresses.len())
         || addresses
             .iter()
             .any(|a| a.port() != 443 || !crate::public_ip(*a.ip()))
@@ -781,6 +783,19 @@ impl ProbePurpose {
 
 type Selection = (Option<Trial>, Duration, Instant);
 
+// Only this outcome means all measurements and cleanup completed normally
+// without a verified body. Never classify OS or cleanup errors by their text.
+#[derive(Debug)]
+struct NoVerifiedSelection;
+
+impl std::fmt::Display for NoVerifiedSelection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("No strategy verified the full public sticker")
+    }
+}
+
+impl std::error::Error for NoVerifiedSelection {}
+
 const SELECTION_LIFETIME: Duration = Duration::from_secs(36);
 
 const TRIAL_WINDOW: Duration = Duration::from_secs(26);
@@ -872,9 +887,7 @@ async fn choose_with_gate(
             return Ok((None, sample.elapsed, sample.completed_at));
         }
     }
-    Err(io::Error::other(
-        "No strategy verified the full public sticker",
-    ))
+    Err(io::Error::other(NoVerifiedSelection))
 }
 
 // Even after dropping the probe, Windows can still report an active FIN.

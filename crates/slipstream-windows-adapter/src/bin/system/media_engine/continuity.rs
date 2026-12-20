@@ -1,18 +1,22 @@
 //! A session may renew two queued endpoints with one driver owner. A new
 //! connection needs a fresh proof, while an admitted handshake has a short
 //! margin for its TCP open and owner startup.
-use super::{Decision, Endpoint, Selection, Strategies, SELECTION_LIFETIME};
-use std::io;
+use super::{
+    Decision, Endpoint, NoVerifiedSelection, Sample, Selection, Site, Strategies, MAX_MEDIA_PEERS,
+    SELECTION_LIFETIME,
+};
 use std::time::{Duration, Instant};
+use std::{io, net::SocketAddr};
 
 pub(super) const SESSION_WINDOW: Duration = Duration::from_secs(90);
 const REFRESH_AFTER: Duration = Duration::from_secs(26);
 
-// Driver calls can surface the same OS error as a TCP socket. Only the
-// write itself can establish that a reset belongs to a single stream.
+// Driver calls can surface the same OS error as a TCP socket. Only a
+// socket operation can establish that a failure belongs to a single stream.
 #[derive(Debug)]
 pub(super) enum DeliveryError {
     SocketReset(io::Error),
+    SocketFailure(io::Error),
     Session(io::Error),
 }
 
@@ -25,17 +29,76 @@ impl From<io::Error> for DeliveryError {
 impl From<DeliveryError> for io::Error {
     fn from(error: DeliveryError) -> Self {
         match error {
-            DeliveryError::Session(e) | DeliveryError::SocketReset(e) => e,
+            DeliveryError::Session(e)
+            | DeliveryError::SocketReset(e)
+            | DeliveryError::SocketFailure(e) => e,
         }
     }
 }
 
 impl DeliveryError {
+    pub(super) fn socket(error: io::Error) -> Self {
+        use io::ErrorKind::*;
+        match error.kind() {
+            ConnectionReset | ConnectionAborted | BrokenPipe | NotConnected | TimedOut
+            | WriteZero => Self::SocketFailure(error),
+            _ => Self::Session(error),
+        }
+    }
+
     pub(super) fn write(error: io::Error) -> Self {
+        // Only a reset on a write counts in the fixed diagnostic.
         if error.kind() == io::ErrorKind::ConnectionReset {
             Self::SocketReset(error)
         } else {
-            Self::Session(error)
+            Self::socket(error)
+        }
+    }
+}
+
+impl super::Flow {
+    // A disconnected socket can lose its peer while queued for the owner.
+    // An actual address mismatch still invalidates the entire session.
+    pub(super) fn check_socket(
+        &self,
+        local: io::Result<SocketAddr>,
+        peer: io::Result<SocketAddr>,
+    ) -> Result<(), DeliveryError> {
+        if local.map_err(DeliveryError::socket)? != self.local.into()
+            || peer.map_err(DeliveryError::socket)? != self.peer.into()
+        {
+            return Err(io::Error::other("Media engine socket mismatch").into());
+        }
+        Ok(())
+    }
+}
+
+// A tray probe uses a disposable socket. A failed write must never vote for
+// this candidate, even if the response verifier returned first. Driver errors
+// (including a failed transmit close) take precedence over a concurrent stop.
+pub(super) fn probe_sample(
+    desktop: bool,
+    delivery: Option<Result<(), DeliveryError>>,
+    sample: io::Result<Sample>,
+) -> io::Result<Sample> {
+    match delivery {
+        Some(Ok(())) => sample,
+        Some(Err(DeliveryError::SocketReset(error) | DeliveryError::SocketFailure(error)))
+            if desktop =>
+        {
+            let mut sample = sample?;
+            sample.response = Err(error);
+            Ok(sample)
+        }
+        Some(Err(error)) => Err(error.into()),
+        None => {
+            let sample = sample?;
+            if desktop
+                && matches!(&sample.response, Err(error) if error.kind() == io::ErrorKind::TimedOut)
+            {
+                return Ok(sample);
+            }
+            Err(io::Error::other("No confirmed TCP delivery"))
         }
     }
 }
@@ -50,10 +113,15 @@ impl WriteResets {
         &mut self,
         sent: Result<(), DeliveryError>,
         admission: &mut io::Result<()>,
+        desktop: bool,
     ) -> io::Result<()> {
         match sent {
             Err(DeliveryError::SocketReset(error)) => {
                 self.0 += 1;
+                *admission = Err(error);
+                Ok(())
+            }
+            Err(DeliveryError::SocketFailure(error)) if desktop => {
                 *admission = Err(error);
                 Ok(())
             }
@@ -173,12 +241,12 @@ pub(super) async fn next_request<T>(
 // Only requests already waiting for a fresh proof participate. Never
 // hold up a single caller to fill the second slot. As in preflight,
 // abandoning a sibling on error could drop a live driver operation.
-pub(super) async fn renew_pending<F: std::future::Future<Output = io::Result<Selection>>>(
+pub(super) async fn renew_pending<T, F: std::future::Future<Output = io::Result<T>>>(
     first: Endpoint,
     next: Option<Endpoint>,
     probe: impl Fn(Endpoint) -> F,
     checked: impl std::future::Future<Output = io::Result<()>>,
-) -> io::Result<Vec<(Endpoint, Selection)>> {
+) -> io::Result<Vec<(Endpoint, T)>> {
     let select = async |peer| probe(peer).await.map(|proof| (peer, proof));
     let results = match next {
         Some(second) if first != second => {
@@ -190,11 +258,47 @@ pub(super) async fn renew_pending<F: std::future::Future<Output = io::Result<Sel
     super::finish_batch(results, checked.await)
 }
 
+// Unlike the fixed /32 diagnostic, a desktop connection supplies only one
+// peer. Both DNS observations must contain that same site and address. The
+// resolver returns complete, validated answers from wintun_media::endpoints.
+// A DNS miss or an incomplete sample rejects the flow, never a sibling call.
+pub(super) async fn desktop_probe(
+    endpoint: Endpoint,
+    resolve: impl AsyncFn(Site) -> io::Result<Vec<Endpoint>>,
+    probe: impl std::future::Future<Output = io::Result<Selection>>,
+) -> io::Result<Option<Selection>> {
+    let (site, peer) = endpoint;
+    if peer.port() != 443 || !crate::public_ip(*peer.ip()) {
+        return Ok(None);
+    }
+    let present = async || match resolve(site).await {
+        Ok(peers) => Ok(peers.contains(&endpoint)),
+        Err(e) if is_stop(&e) => Err(e),
+        Err(_) => Ok(false),
+    };
+    if !present().await? {
+        return Ok(None);
+    }
+    let sample = match probe.await {
+        Ok(sample) => sample,
+        Err(e)
+            if e.get_ref()
+                .is_some_and(|inner| inner.is::<NoVerifiedSelection>()) =>
+        {
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    };
+    Ok(present().await?.then_some(sample))
+}
+
 pub(super) struct Book {
-    // At most sixteen entries. Refreshing can only replace an existing slot.
+    // At most eight per site. The fixed diagnostic can only refresh an
+    // existing slot. The tray can add a newly checked address after rotation.
     strategies: Strategies,
     index: u32,
-    // Only the explicit paired foreground mode has no overall end time.
+    desktop: bool,
+    // A long-running session never extends the lifetime of a single grant.
     deadline: Option<Instant>,
 }
 
@@ -203,8 +307,20 @@ impl Book {
         Self {
             strategies,
             index,
+            desktop: false,
             deadline,
         }
+    }
+
+    pub(super) fn desktop(index: u32) -> Self {
+        Self {
+            desktop: true,
+            ..Self::new(Strategies::default(), index, None)
+        }
+    }
+
+    pub(super) fn is_desktop(&self) -> bool {
+        self.desktop
     }
 
     // A grant's deadline is stable across reads and concurrent handoffs.
@@ -235,11 +351,39 @@ impl Book {
     }
 
     pub(super) fn current(&self, endpoint: Endpoint, now: Instant) -> io::Result<Option<Ticket>> {
+        if self.desktop && self.strategies.decision(endpoint).is_none() {
+            return Ok(None);
+        }
         let ticket = self.ticket(endpoint)?;
         if self.deadline.is_none() && now >= ticket.deadline && ticket.index != 0 {
             return Ok(None);
         }
         Ok((ticket.age(now)? < REFRESH_AFTER).then_some(ticket))
+    }
+
+    // Both probes drain before publication. A slow sibling can consume
+    // the first sample's lifetime. Retire only that exact desktop proof,
+    // including any ticket still waiting for its TCP connection.
+    pub(super) fn record_probe(
+        &mut self,
+        endpoint: Endpoint,
+        sample: Option<Selection>,
+        now: Instant,
+    ) -> io::Result<bool> {
+        if self.desktop
+            && sample.is_none_or(|(_, _, completed)| {
+                now.saturating_duration_since(completed) >= REFRESH_AFTER
+            })
+        {
+            self.strategies.verified.retain(|p| p.endpoint != endpoint);
+            return Ok(false);
+        }
+        self.record(
+            endpoint,
+            sample.ok_or_else(|| io::Error::other("Missing media result"))?,
+            now,
+        )?;
+        Ok(true)
     }
 
     pub(super) fn record(
@@ -248,17 +392,37 @@ impl Book {
         sample: Selection,
         now: Instant,
     ) -> io::Result<Ticket> {
-        let previous = self.ticket(endpoint)?;
+        let fresh_slot = self.desktop && self.strategies.decision(endpoint).is_none();
+        let previous = if fresh_slot {
+            None
+        } else {
+            Some(self.ticket(endpoint)?.completed_at)
+        };
         let (selected, elapsed, completed_at) = sample;
         let ticket = Ticket {
+            endpoint,
             decision: selected.map_or(Decision::Relay, Decision::Engine),
             completed_at,
+            index: self.index,
             deadline: self.grant_deadline(completed_at),
-            ..previous
         };
         // Neither waiting in the queue nor finishing cleanup renews a proof.
-        if completed_at <= previous.completed_at || ticket.age(now)? >= REFRESH_AFTER {
+        if previous.is_some_and(|old| completed_at <= old) || ticket.age(now)? >= REFRESH_AFTER {
             return Err(io::Error::other("Stale Discord media refresh"));
+        }
+        if fresh_slot {
+            // Proofs are ordered by completion. Evict only within this site,
+            // so changing CDN answers cannot invalidate a mirror handoff.
+            let proofs = &mut self.strategies.verified;
+            let mut matching = proofs
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.endpoint.0 == endpoint.0);
+            if let Some((oldest, _)) = matching.next() {
+                if matching.count() >= MAX_MEDIA_PEERS - 1 {
+                    proofs.remove(oldest);
+                }
+            }
         }
         self.strategies
             .record_at(endpoint, selected, elapsed, completed_at);
@@ -293,6 +457,156 @@ mod tests {
         choices.record_at(CDN, None, Duration::ZERO, start);
         choices.record_at(MIRROR, Some(Trial::Flight), Duration::ZERO, start);
         Book::new(choices, INDEX, Some(start + SESSION_WINDOW))
+    }
+
+    #[test]
+    fn desktop_key_media_requires_fresh_independent_proofs_and_keeps_fixed_scope_closed() {
+        let start = Instant::now();
+        let mut fixed = Book::new(Strategies::default(), INDEX, None);
+        assert!(fixed.current(CDN, start).is_err());
+        let sample = (Some(Trial::Flight), TICK, start);
+        assert!(fixed.record(CDN, sample, start).is_err());
+
+        let mut book = Book::desktop(INDEX);
+        assert!(book.is_desktop());
+        assert!(book.current(CDN, start).unwrap().is_none());
+        let grant = book.record(CDN, sample, start).unwrap();
+        assert_eq!(book.current(CDN, start).unwrap(), Some(grant));
+        assert!(book.current(MIRROR, start).unwrap().is_none());
+        let mirror = book.record(MIRROR, (None, TICK, start), start).unwrap();
+        assert_eq!(mirror.decision, Decision::Relay);
+        assert!(grant.check(MIRROR, INDEX, start).is_err());
+        assert!(grant.check(CDN, INDEX + 1, start).is_err());
+        assert!(book.current(CDN, start + REFRESH_AFTER).unwrap().is_none());
+        assert!(book.validate(grant, start + SELECTION_LIFETIME).is_err());
+        let later = start + Duration::from_secs(310);
+        assert!(book.current(CDN, later).unwrap().is_none());
+        assert!(book.record(CDN, sample, later).is_err());
+        let update = book.record(CDN, (None, TICK, later), later).unwrap();
+        assert_eq!(update.decision, Decision::Relay);
+        assert!(book.validate(grant, later).is_err());
+        assert!(book.current(MIRROR, later).unwrap().is_none());
+    }
+
+    #[test]
+    fn desktop_key_media_slow_sibling_or_dns_loss_retires_only_the_failed_peer() {
+        let start = Instant::now();
+        let mut desktop = Book::desktop(INDEX);
+        let old = desktop.record(CDN, (None, TICK, start), start).unwrap();
+        let later = start + REFRESH_AFTER;
+        assert!(desktop.validate(old, later).is_ok());
+        assert!(!desktop.record_probe(CDN, None, later).unwrap());
+        assert!(desktop.validate(old, later).is_err());
+        let sample = Some((None, TICK, later));
+        let finish = later + REFRESH_AFTER;
+        assert!(!desktop.record_probe(CDN, sample, finish).unwrap());
+        assert!(desktop
+            .record_probe(MIRROR, Some((Some(Trial::Flight), TICK, finish)), finish)
+            .unwrap());
+        assert!(desktop.current(CDN, finish).unwrap().is_none());
+        assert!(desktop.current(MIRROR, finish).unwrap().is_some());
+        assert!(book(start).record_probe(CDN, sample, finish).is_err());
+    }
+
+    #[test]
+    fn desktop_key_media_rotating_dns_bounds_history_per_site_and_retires_old_tickets() {
+        let start = Instant::now();
+        let mut book = Book::desktop(INDEX);
+        let old = book.record(CDN, (None, TICK, start), start).unwrap();
+        let mirror = book.record(MIRROR, (None, TICK, start), start).unwrap();
+        for i in 2..=32 {
+            let now = start + Duration::from_millis(i);
+            let peer = SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, i as u8), 443);
+            let ticket = book
+                .record((Site::Cdn, peer), (None, TICK, now), now)
+                .unwrap();
+            book.validate(ticket, now).unwrap();
+            book.validate(mirror, now).unwrap();
+            assert!(book.strategies.verified.len() <= MAX_MEDIA_PEERS + 1);
+        }
+        let now = start + Duration::from_secs(1);
+        assert!(book.current(CDN, now).unwrap().is_none());
+        assert!(book.validate(old, now).is_err());
+    }
+
+    #[tokio::test]
+    async fn desktop_key_media_checks_membership_twice_and_never_uses_another_hosts_address() {
+        let sample = (Some(Trial::Flight), TICK, Instant::now());
+        let attempts = std::cell::Cell::new(0);
+        let measure = async || {
+            attempts.set(attempts.get() + 1);
+            Ok(sample)
+        };
+        for endpoint in [
+            CDN,
+            (Site::Cdn, SocketAddrV4::new(Ipv4Addr::LOCALHOST, 443)),
+            (Site::Cdn, SocketAddrV4::new(*PEER.ip(), 80)),
+        ] {
+            assert!(
+                desktop_probe(endpoint, async |_| Ok(vec![MIRROR]), measure())
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert_eq!(attempts.get(), 0);
+        let checked = std::cell::Cell::new(false);
+        let changed = async |site| {
+            assert_eq!(site, Site::Cdn);
+            Ok(if checked.replace(true) {
+                vec![]
+            } else {
+                vec![CDN]
+            })
+        };
+        assert!(desktop_probe(CDN, changed, measure())
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(attempts.get(), 1);
+        assert_eq!(
+            desktop_probe(CDN, async |_| Ok(vec![CDN]), measure())
+                .await
+                .unwrap(),
+            Some(sample)
+        );
+        assert_eq!(attempts.get(), 2);
+    }
+
+    #[tokio::test]
+    async fn desktop_key_media_failure_is_local_but_route_cleanup_or_stop_errors_are_fatal() {
+        let resolve = async |_| Ok(vec![CDN]);
+        let measure = async { Err(io::Error::other(NoVerifiedSelection)) };
+        assert!(desktop_probe(CDN, resolve, measure)
+            .await
+            .unwrap()
+            .is_none());
+        let failed = async { Err(io::Error::other("owner cleanup failed")) };
+        let err = desktop_probe(CDN, resolve, failed).await.unwrap_err();
+        assert_eq!(err.to_string(), "owner cleanup failed");
+        let dns = async |_| Err(io::ErrorKind::TimedOut.into());
+        assert!(desktop_probe(CDN, dns, async { unreachable!() })
+            .await
+            .unwrap()
+            .is_none());
+        let stop = async |_| Err(io::ErrorKind::Interrupted.into());
+        assert!(is_stop(
+            &desktop_probe(CDN, stop, async { unreachable!() })
+                .await
+                .unwrap_err()
+        ));
+
+        let sample = (Some(Trial::Original), TICK, Instant::now());
+        let pair = |key| async move { Ok((key == MIRROR).then_some(sample)) };
+        let proofs = renew_pending(CDN, Some(MIRROR), pair, async { Ok(()) })
+            .await
+            .unwrap();
+        assert_eq!(proofs, vec![(CDN, None), (MIRROR, Some(sample))]);
+        assert!(renew_pending(CDN, Some(MIRROR), pair, async {
+            Err(io::Error::other("route"))
+        })
+        .await
+        .is_err());
     }
 
     #[test]
@@ -365,7 +679,7 @@ mod tests {
     async fn renewal_of_the_same_peer_uses_one_measurement_without_a_wait() {
         for other in [None, Some(CDN)] {
             let calls = std::cell::Cell::new(0);
-            let result = renew_pending(
+            let result = renew_pending::<Selection, _>(
                 CDN,
                 other,
                 async |endpoint| {
@@ -385,7 +699,7 @@ mod tests {
     async fn renewal_stop_never_wraps_a_clean_stop_or_hides_a_cleanup_failure() {
         for other in [None, Some(MIRROR)] {
             for cleanup in [false, true] {
-                let result = renew_pending(
+                let result = renew_pending::<Selection, _>(
                     CDN,
                     other,
                     async |ep| {
@@ -413,7 +727,7 @@ mod tests {
     #[tokio::test]
     async fn renewal_drains_a_sibling_and_reports_cleanup_on_failure() {
         let drained = std::cell::Cell::new(false);
-        let error = renew_pending(
+        let error = renew_pending::<Selection, _>(
             CDN,
             Some(MIRROR),
             async |endpoint| {
@@ -609,6 +923,112 @@ mod tests {
         engine.check_handoff(MIRROR, INDEX, expiry + TICK).unwrap();
     }
 
+    #[tokio::test]
+    async fn desktop_key_media_probe_reset_leaves_the_driver_gate_open_for_the_next_trial() {
+        let gate = tokio::sync::Mutex::new(true);
+        let peer = desktop_probe(
+            CDN,
+            async |_| Ok(vec![CDN]),
+            super::super::choose_with_gate(
+                async { Ok(Sample::new(TICK, Err(io::ErrorKind::TimedOut.into()))) },
+                async |trial| {
+                    let sent = match trial {
+                        Trial::Flight => {
+                            Err(DeliveryError::write(io::ErrorKind::ConnectionReset.into()))
+                        }
+                        Trial::Original => Ok(()),
+                    };
+                    probe_sample(true, Some(sent), Ok(Sample::new(TICK, Ok(()))))
+                },
+                super::super::ProbePlan::default(),
+                &gate,
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(peer.0, Some(Trial::Original));
+    }
+
+    #[test]
+    fn desktop_key_media_closed_socket_is_not_an_address_mismatch_or_a_write_reset() {
+        let local = SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 5), 51221);
+        let flow = super::super::Flow::new(INDEX, *local.ip(), local, PEER).unwrap();
+        let check = |peer| flow.check_socket(Ok(local.into()), peer);
+        check(Ok(PEER.into())).unwrap();
+        assert!(matches!(
+            check(Ok(local.into())),
+            Err(DeliveryError::Session(_))
+        ));
+        for kind in [io::ErrorKind::NotConnected, io::ErrorKind::ConnectionReset] {
+            let closed = || check(Err(kind.into()));
+            assert!(matches!(closed(), Err(DeliveryError::SocketFailure(_))));
+            let mut resets = WriteResets::default();
+            let mut admission = Ok(());
+            resets.scope_send(closed(), &mut admission, true).unwrap();
+            assert_eq!(admission.unwrap_err().kind(), kind);
+            assert!(resets.scope_send(closed(), &mut Ok(()), false).is_err());
+            resets.finish().unwrap();
+        }
+    }
+
+    #[test]
+    fn desktop_key_media_scopes_broken_writes_but_preserves_driver_failures() {
+        use io::ErrorKind::*;
+        let sample = || Ok(Sample::new(TICK, Ok(())));
+        for kind in [
+            ConnectionReset,
+            ConnectionAborted,
+            BrokenPipe,
+            NotConnected,
+            TimedOut,
+            WriteZero,
+        ] {
+            let write = || Err(DeliveryError::write(kind.into()));
+            let driver = || Err(DeliveryError::from(io::Error::from(kind)));
+            let probe = probe_sample(true, Some(write()), sample()).unwrap();
+            assert_eq!(probe.response.unwrap_err().kind(), kind);
+            assert!(probe_sample(false, Some(write()), sample()).is_err());
+            assert!(probe_sample(true, Some(driver()), sample()).is_err());
+
+            let mut resets = WriteResets::default();
+            let mut admission = Ok(());
+            let result = resets.scope_send(write(), &mut admission, true);
+            assert_eq!(
+                finish_delivery(admission, result)
+                    .unwrap()
+                    .unwrap_err()
+                    .kind(),
+                kind
+            );
+            let mut next = Ok(());
+            resets.scope_send(Ok(()), &mut next, true).unwrap();
+            next.unwrap();
+            assert!(resets.scope_send(driver(), &mut Ok(()), true).is_err());
+            if kind != ConnectionReset {
+                assert!(resets.scope_send(write(), &mut Ok(()), false).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_key_media_probe_deadline_cannot_hide_a_driver_or_shutdown_error() {
+        let deadline = || Ok(Sample::new(TICK, Err(io::ErrorKind::TimedOut.into())));
+        let timed_out = probe_sample(true, None, deadline()).unwrap();
+        assert_eq!(
+            timed_out.response.unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert!(probe_sample(false, None, deadline()).is_err());
+        assert!(probe_sample(true, None, Ok(Sample::new(TICK, Ok(())))).is_err());
+        let stop = || Err(io::ErrorKind::Interrupted.into());
+        assert!(matches!(probe_sample(true, None, stop()), Err(error) if is_stop(&error)));
+        let cleanup = Some(Err(DeliveryError::from(io::Error::other("transmit close"))));
+        assert!(
+            matches!(probe_sample(true, cleanup, stop()), Err(error) if error.to_string() == "transmit close")
+        );
+    }
+
     #[test]
     fn a_reset_during_a_socket_write_fails_one_request_then_the_worker_can_continue() {
         let mut errors = WriteResets::default();
@@ -616,7 +1036,7 @@ mod tests {
         let mut results = Vec::new();
         for sent in [Err(DeliveryError::write(reset.into())), Ok(())] {
             let mut admission = Ok(());
-            let session = errors.scope_send(sent, &mut admission);
+            let session = errors.scope_send(sent, &mut admission, false);
             let reply = finish_delivery(admission, session).expect("worker stays alive");
             results.push(reply.err().map(|e| e.kind()));
         }
@@ -631,7 +1051,11 @@ mod tests {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let reset = io::ErrorKind::ConnectionReset;
         errors
-            .scope_send(Err(DeliveryError::write(reset.into())), &mut admission)
+            .scope_send(
+                Err(DeliveryError::write(reset.into())),
+                &mut admission,
+                false,
+            )
             .unwrap();
         tx.send(finish_delivery(admission, Ok(())).unwrap())
             .unwrap();
@@ -650,11 +1074,13 @@ mod tests {
             DeliveryError::from(io::Error::from(reset)),
             DeliveryError::write(io::ErrorKind::PermissionDenied.into()),
         ] {
-            assert!(errors.scope_send(Err(failure), &mut admission).is_err());
+            assert!(errors
+                .scope_send(Err(failure), &mut admission, false)
+                .is_err());
             assert!(admission.is_ok());
         }
         let failure = Err(DeliveryError::write(io::Error::new(reset, "TCP reset")));
-        errors.scope_send(failure, &mut admission).unwrap();
+        errors.scope_send(failure, &mut admission, false).unwrap();
         let cleanup = Err(io::Error::new(reset, "observer cleanup"));
         let fatal = finish_delivery(admission, cleanup).unwrap_err();
         assert!(fatal.to_string().contains("observer cleanup"));

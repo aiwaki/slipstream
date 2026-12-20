@@ -94,7 +94,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Resul
                 || args.next().is_some()
             {
                 return Err(std::io::Error::other(
-                    "SLIPSTREAM_DESKTOP_CLIENT_V1 requires one session",
+                    "SLIPSTREAM_DESKTOP_CLIENT_V1 SLIPSTREAM_DESKTOP_CLIENT_V2 requires one session",
                 ));
             }
             return Ok(Options {
@@ -353,7 +353,11 @@ async fn run(options: Options) -> std::io::Result<()> {
     let token = random_id()?;
     let session = Arc::new(match pages {
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-        Pages::DiscordClient => relay::Session::discord_client(local, &token),
+        Pages::DiscordClient => {
+            let mut session = relay::Session::discord_client(local, &token);
+            session.desktop = desktop;
+            session
+        }
         Pages::ScopedGallery => relay::Session::media_only(local, &token),
         _ => relay::Session::new(local, &token, geph),
     });
@@ -363,10 +367,12 @@ async fn run(options: Options) -> std::io::Result<()> {
         &token,
         pages,
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-        desktop.as_ref(),
+        session.desktop.as_ref(),
     ) {
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-        Err(e) if e.kind() == io::ErrorKind::Interrupted && desktop.is_some() => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::Interrupted && session.desktop.is_some() => {
+            return Ok(())
+        }
         result => result?,
     };
     let pid = browser.child.id();
@@ -396,7 +402,7 @@ async fn run(options: Options) -> std::io::Result<()> {
         tokio::select! {
             _ = check.tick() => {
                 #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-                if let Some(monitor) = &desktop {
+                if let Some(monitor) = &session.desktop {
                     if !monitor.active()? {
                         // Release only this session's listener and relays.
                         // The running Discord client belongs to the user.

@@ -3653,8 +3653,39 @@ async fn measured_media_rejects_hosts_and_policies_outside_the_two_local_assets(
     assert_eq!((stats.opened, stats.geph, stats.unsupported), (0, 0, 5));
 }
 
+#[test]
+fn paired_media_reserves_cold_selection_time_only_for_the_first_reply() {
+    let class = RouteClass::LocalBypass;
+    let first_byte = Framing::PairedMedia.first_response_limit(class);
+    assert_eq!(first_byte, Duration::from_secs(30));
+    assert_eq!(
+        Framing::SystemHandoff.first_response_limit(class),
+        RECORD_GAP
+    );
+    assert_eq!(
+        Framing::Adaptive.first_response_limit(class),
+        LOCAL_HELLO_TIMEOUT
+    );
+    let mut progress = Progress {
+        first_byte,
+        ..Default::default()
+    };
+    progress.record(false);
+    let deadline = progress.last + first_byte;
+    progress.record(false);
+    assert_eq!(progress.deadline(), deadline);
+    progress.record(true);
+    assert!(progress.waiting.is_none());
+}
+
 #[tokio::test]
 async fn adapter_handoff_keeps_the_hello_intact_and_does_not_teach_browser_framing() {
+    for paired in [false, true] {
+        check_adapter_handoff(paired).await;
+    }
+}
+
+async fn check_adapter_handoff(paired: bool) {
     for name in ["cdn.discordapp.com", "media.discordapp.net"] {
         let s = session();
         let policy = s.classify(name).unwrap();
@@ -3667,7 +3698,12 @@ async fn adapter_handoff_keeps_the_hello_intact_and_does_not_teach_browser_frami
         let reply = record.repeat(16);
         let mut received = vec![0; reply.len()];
         timeout(Duration::from_secs(5), async {
-            let relay = s.transfer(inbound, outbound, &policy, Framing::SystemHandoff, None);
+            let mode = if paired {
+                Framing::PairedMedia
+            } else {
+                Framing::SystemHandoff
+            };
+            let relay = s.transfer(inbound, outbound, &policy, mode, None);
             tokio::join!(relay, async {
                 client.write_all(&hello).await.unwrap();
                 client.shutdown().await.unwrap();

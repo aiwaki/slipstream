@@ -1,17 +1,30 @@
-//! Read-only hint for an already connected browser socket. A matching
+//! A transfer-scoped hint for an already connected socket. A matching
 //! interface name does not authorize routing or certify an adapter owner.
 use slipstream_core::routing_policy::RoutePolicyResult;
 #[cfg(any(windows, test))]
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use tokio::net::TcpStream;
 
+pub(super) enum Handoff<T> {
+    ExactRoute,
+    Paired(T),
+}
+
 #[cfg(not(windows))]
-pub(super) fn handles(_: &TcpStream, _: &RoutePolicyResult) -> bool {
-    false
+pub(super) fn handoff(
+    _: &super::Session,
+    _: &TcpStream,
+    _: &RoutePolicyResult,
+) -> Option<Handoff<()>> {
+    None
 }
 
 #[cfg(windows)]
-pub(super) fn handles(remote: &TcpStream, policy: &RoutePolicyResult) -> bool {
+pub(super) fn handoff(
+    session: &super::Session,
+    remote: &TcpStream,
+    policy: &RoutePolicyResult,
+) -> Option<Handoff<std::os::windows::io::OwnedHandle>> {
     use slipstream_windows_adapter::packet_egress::observe_windows_packet_route;
     use windows_sys::Win32::{
         Foundation::ERROR_SUCCESS,
@@ -22,27 +35,21 @@ pub(super) fn handles(remote: &TcpStream, policy: &RoutePolicyResult) -> bool {
     };
 
     if !super::discord_asset(policy) {
-        return false;
+        return None;
     }
-    let (Ok(local), Ok(peer)) = (remote.local_addr(), remote.peer_addr()) else {
-        return false;
-    };
+    let (local, peer) = (remote.local_addr().ok()?, remote.peer_addr().ok()?);
     if !eligible(local.ip(), peer) {
-        return false;
+        return None;
     }
-    let Ok(route) = observe_windows_packet_route(peer.ip()) else {
-        return false;
-    };
-    if !exact_route(
+    let route = observe_windows_packet_route(peer.ip()).ok()?;
+    let scope = observed_route(
         local.ip(),
         peer.ip(),
         route.source_address(),
         route.destination(),
         route.route_prefix(),
         route.route_is_loopback(),
-    ) {
-        return false;
-    }
+    )?;
     let luid = NET_LUID_LH {
         Value: route.egress_interface().luid,
     };
@@ -50,7 +57,24 @@ pub(super) fn handles(remote: &TcpStream, policy: &RoutePolicyResult) -> bool {
     // SAFETY: the observer validated the LUID. The buffer is writable for
     // the supplied count of UTF-16 code units, including the terminator.
     let status = unsafe { ConvertInterfaceLuidToAlias(&luid, alias.as_mut_ptr(), alias.len()) };
-    status == ERROR_SUCCESS && slipstream_alias(&alias)
+    if status != ERROR_SUCCESS || !slipstream_alias(&alias) {
+        return None;
+    }
+
+    select(session.scope, scope, || {
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        {
+            let (SocketAddr::V4(source), SocketAddr::V4(dest)) = (local, peer) else {
+                return None;
+            };
+            session
+                .desktop
+                .as_ref()?
+                .announce_media(source, dest, &policy.host)
+        }
+        #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
+        None
+    })
 }
 
 #[cfg(any(windows, test))]
@@ -62,15 +86,47 @@ fn eligible(local: IpAddr, peer: SocketAddr) -> bool {
 }
 
 #[cfg(any(windows, test))]
-fn exact_route(
+#[derive(Debug, PartialEq, Eq)]
+enum Route {
+    Exact,
+    Shared,
+}
+
+#[cfg(any(windows, test))]
+fn observed_route(
     local: IpAddr,
     peer: IpAddr,
     source: IpAddr,
     destination: IpAddr,
     prefix: &str,
     loopback: bool,
-) -> bool {
-    !loopback && source == local && destination == peer && prefix == format!("{peer}/32")
+) -> Option<Route> {
+    if loopback || source != local || destination != peer {
+        return None;
+    }
+    // The Windows observer already checked a canonical prefix covering
+    // this peer. A default route is never part of the desktop plan.
+    if prefix == format!("{peer}/32") {
+        return Some(Route::Exact);
+    }
+    let (_, bits) = prefix.split_once('/')?;
+    (1..32)
+        .contains(&bits.parse::<u8>().ok()?)
+        .then_some(Route::Shared)
+}
+
+#[cfg(any(windows, test))]
+fn select<T>(
+    scope: super::Scope,
+    route: Route,
+    announce: impl FnOnce() -> Option<T>,
+) -> Option<Handoff<T>> {
+    if scope == super::Scope::DiscordClient {
+        if let Some(marker) = announce() {
+            return Some(Handoff::Paired(marker));
+        }
+    }
+    (route == Route::Exact).then_some(Handoff::ExactRoute)
 }
 
 #[cfg(any(windows, test))]
@@ -115,16 +171,52 @@ mod tests {
         let peer = IpAddr::from([1, 1, 1, 1]);
         let other = IpAddr::from([8, 8, 8, 8]);
         let prefix = "1.1.1.1/32";
-        assert!(exact_route(local, peer, local, peer, prefix, false));
+        assert_eq!(
+            observed_route(local, peer, local, peer, prefix, false),
+            Some(Route::Exact)
+        );
+        assert_eq!(
+            observed_route(local, peer, local, peer, "1.1.1.0/24", false),
+            Some(Route::Shared)
+        );
         for (src, dst, net, loopback) in [
             (other, peer, prefix, false),
             (local, other, prefix, false),
-            (local, peer, "1.1.1.0/24", false),
+            (local, peer, "0.0.0.0/0", false),
+            (other, peer, "1.1.1.0/24", false),
+            (local, other, "1.1.1.0/24", false),
+            (local, peer, "1.1.1.0/24", true),
             (local, peer, "8.8.8.8/32", false),
             (local, peer, prefix, true),
         ] {
-            assert!(!exact_route(local, peer, src, dst, net, loopback));
+            assert!(observed_route(local, peer, src, dst, net, loopback).is_none());
         }
+    }
+
+    #[test]
+    fn shared_route_only_hands_off_while_the_paired_discord_transfer_owns_its_marker() {
+        use super::super::Scope;
+        use std::{rc::Rc, rc::Weak};
+        for scope in [Scope::Preview, Scope::Gallery] {
+            let forbidden = || -> Option<()> { panic!("ordinary browser sessions cannot publish") };
+            assert!(select(scope, Route::Shared, forbidden).is_none());
+            assert!(matches!(
+                select(scope, Route::Exact, forbidden),
+                Some(Handoff::ExactRoute)
+            ));
+        }
+        assert!(select(Scope::DiscordClient, Route::Shared, || None::<()>).is_none());
+        assert!(matches!(
+            select(Scope::DiscordClient, Route::Exact, || None::<()>),
+            Some(Handoff::ExactRoute)
+        ));
+        let marker = Rc::new(());
+        let weak = Rc::downgrade(&marker);
+        let transfer = select(Scope::DiscordClient, Route::Shared, || Some(marker));
+        assert!(matches!(transfer, Some(Handoff::Paired(_))));
+        assert_eq!(Weak::strong_count(&weak), 1);
+        drop(transfer);
+        assert_eq!(Weak::strong_count(&weak), 0);
     }
 
     #[test]

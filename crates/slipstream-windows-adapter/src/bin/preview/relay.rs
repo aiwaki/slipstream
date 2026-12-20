@@ -344,6 +344,8 @@ pub(super) struct Session {
     prefix: String,
     tables: RoutingPolicyTables,
     scope: Scope,
+    #[cfg(all(windows, feature = "media-engine", target_arch = "x86_64"))]
+    pub(super) desktop: Option<crate::lease::Monitor>,
     stats: Mutex<Stats>,
     // Only the single public sticker check owns this slot.
     #[cfg(all(windows, feature = "system-preview"))]
@@ -421,6 +423,7 @@ pub(crate) struct LoginStats {
 enum Framing<'a> {
     Adaptive,
     SystemHandoff,
+    PairedMedia,
     #[cfg(feature = "media-engine")]
     GatewayHandoff(Instant),
     #[cfg_attr(not(feature = "media-engine"), allow(dead_code))]
@@ -428,6 +431,19 @@ enum Framing<'a> {
     #[cfg(any(test, feature = "system-preview"))]
     #[cfg_attr(not(test), allow(dead_code))] // Selected only by the system binary.
     MeasuredMedia,
+}
+
+impl Framing<'_> {
+    fn first_response_limit(&self, class: RouteClass) -> Duration {
+        match self {
+            // A cold paired transfer may wait for two eight-second trials
+            // and DNS validation. Do not extend an in-progress record.
+            Self::PairedMedia => IO_TIMEOUT,
+            Self::SystemHandoff => RECORD_GAP,
+            _ if class == RouteClass::LocalBypass => LOCAL_HELLO_TIMEOUT,
+            _ => RECORD_GAP,
+        }
+    }
 }
 
 impl Session {
@@ -604,6 +620,8 @@ impl Session {
             prefix: format!("/{token}/"),
             tables: bundled_policy_v1(),
             scope: Scope::Preview,
+            #[cfg(all(windows, feature = "media-engine", target_arch = "x86_64"))]
+            desktop: None,
             stats: Mutex::new(Stats {
                 geph_enabled: geph.is_some(),
                 ..Stats::default()
@@ -960,10 +978,13 @@ impl Session {
         remote: TcpStream,
         policy: &RoutePolicyResult,
     ) {
-        let framing = if system_media::handles(&remote, policy) {
-            Framing::SystemHandoff
-        } else {
-            Framing::Adaptive
+        // Publish before the first TLS byte. Keep the handle in this
+        // future until completion or cancellation of this exact transfer.
+        let handoff = system_media::handoff(self, &remote, policy);
+        let framing = match &handoff {
+            Some(system_media::Handoff::Paired(_)) => Framing::PairedMedia,
+            Some(system_media::Handoff::ExactRoute) => Framing::SystemHandoff,
+            None => Framing::Adaptive,
         };
         self.transfer(client, remote, policy, framing, None).await
     }
@@ -1076,7 +1097,7 @@ impl Session {
         }
         // Only a learned choice can earn or revoke a hint. Both isolated
         // paths still validate TLS records and report transfer outcomes.
-        let system = matches!(framing, Framing::SystemHandoff);
+        let system = matches!(framing, Framing::SystemHandoff | Framing::PairedMedia);
         let desktop_direct = matches!(trial, Some((_, TrialPath::DesktopDirect)));
         let learning = match trial {
             #[cfg(feature = "media-engine")]
@@ -1113,7 +1134,9 @@ impl Session {
                         .begin_scoped(policy, Instant::now(), desktop_direct);
                 (ticket, ticket.and_then(|a| a.mode.cap()), None)
             }
-            Framing::SystemHandoff if discord_asset(policy) => (None, None, None),
+            Framing::SystemHandoff | Framing::PairedMedia if discord_asset(policy) => {
+                (None, None, None)
+            }
             #[cfg(feature = "media-engine")]
             Framing::GatewayHandoff(started)
                 if gateway
@@ -1180,14 +1203,7 @@ impl Session {
             session_gateway: gateway,
             stats: &self.stats,
             progress: Mutex::new(Progress {
-                // The system adapter must sometimes refresh the exact
-                // media peer before it can forward this ClientHello. Use
-                // the normal 12 s window for this verified handoff only.
-                first_byte: if policy.route_class == RouteClass::LocalBypass && !system {
-                    LOCAL_HELLO_TIMEOUT
-                } else {
-                    RECORD_GAP
-                },
+                first_byte: framing.first_response_limit(policy.route_class),
                 waiting: handoff,
                 last: started,
                 #[cfg(feature = "media-engine")]

@@ -37,17 +37,17 @@ pub(super) fn belongs_to_browser(
 mod tcp_owners;
 pub(crate) use tcp_owners::{connection_owner, listener_owner};
 
-// Only the desktop system helper needs to separate the pinned client's
-// own transport from application requests to the same geo-exit host.
+// Match the original TCP tuple to a live, pinned process. Callers decide
+// separately what that identity permits for Discord media or Geph.
 #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) async fn desktop_geph_transport(
+pub(crate) async fn desktop_tcp_owner(
     source: Option<std::net::SocketAddrV4>,
     destination: std::net::SocketAddrV4,
     pinned: impl FnOnce(u32) -> Option<bool>,
 ) -> std::io::Result<bool> {
     use std::{io, time::Duration};
-    let unknown = || io::Error::other("Cannot verify desktop TCP owner or Geph process");
+    let unknown = || io::Error::other("Cannot verify desktop TCP owner or pinned process");
     let source = source.ok_or_else(unknown)?;
     // Keep table enumeration off the adapter thread. No direct or SOCKS
     // fallback when a flow disappeared or the selected process died.
@@ -172,7 +172,7 @@ mod tests {
             unreachable!()
         };
         for expected in [Some(true), Some(false), None] {
-            let result = desktop_geph_transport(Some(source), remote, |pid| {
+            let result = desktop_tcp_owner(Some(source), remote, |pid| {
                 assert_eq!(pid, std::process::id());
                 expected
             })
@@ -180,7 +180,7 @@ mod tests {
             assert_eq!(result.ok(), expected);
         }
         for absent in [None, Some(remote)] {
-            assert!(desktop_geph_transport(absent, remote, |_| unreachable!())
+            assert!(desktop_tcp_owner(absent, remote, |_| unreachable!())
                 .await
                 .is_err());
         }

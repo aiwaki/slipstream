@@ -19,6 +19,12 @@ $link = Join-Path ([Environment]::GetFolderPath('Programs')) "$product.lnk"
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SlipstreamDesktopPrivate'
 $tray = Join-Path $folder 'slipstream-windows-desktop.exe'
 $remove = Join-Path $folder 'Uninstall.exe'
+$driverDir = Join-Path $folder 'media-driver'
+$driverPins = @{
+    'WinDivert.dll' = 'c1e060ee19444a259b2162f8af0f3fe8c4428a1c6f694dce20de194ac8d7d9a2'
+    'WinDivert64.sys' = '8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2'
+    'LICENSE' = '14a0cb5214d536e4fdae6aa3f5696f981eeda106cd026e9794bba489ee79d628'
+}
 $mutexName = 'Local\Slipstream-Desktop-x64'
 $runPath = 'Software\Microsoft\Windows\CurrentVersion\Run'
 $runName = 'SlipstreamDesktop'
@@ -70,6 +76,24 @@ function Invoke-CheckedProgram([string]$File, [string]$Argument, [int]$Expected)
     } finally { $process.Dispose() }
 }
 
+function Assert-DriverFiles([string]$Directory) {
+    $item = Get-Item -LiteralPath $Directory -Force
+    if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Missing or redirected media driver directory.'
+    }
+    $files = @(Get-ChildItem -LiteralPath $Directory -Force)
+    if ($files.Count -ne $driverPins.Count -or
+        ($files | Where-Object { $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }) -or
+        (Compare-Object @($driverPins.Keys) $files.Name -CaseSensitive)) {
+        throw 'Unexpected media driver files.'
+    }
+    foreach ($file in $files) {
+        if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne $driverPins[$file.Name]) {
+            throw 'Unexpected media driver file hash.'
+        }
+    }
+}
+
 function Assert-DesktopInstalled($Login) {
     $entry = Get-ItemProperty -LiteralPath $key
     if ($entry.DisplayName -ne $product -or $entry.InstallLocation -ne $folder -or
@@ -80,12 +104,14 @@ function Assert-DesktopInstalled($Login) {
     }
     $expected = @('slipstream-windows-desktop.exe', 'slipstream-windows-system.exe',
         'slipstream-windows-preview.exe', 'Uninstall.exe', 'wintun.dll', 'wintun-0.14.1.zip',
-        'LICENSE.txt', 'SLIPSTREAM-LICENSE.txt', 'THIRD_PARTY_NOTICES.md', 'zapret-LICENSE.txt')
+        'LICENSE.txt', 'SLIPSTREAM-LICENSE.txt', 'THIRD_PARTY_NOTICES.md', 'zapret-LICENSE.txt', 'media-driver')
     $actual = @(Get-ChildItem -LiteralPath $folder -Force)
-    if (($actual | Where-Object { $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }) -or
-        (Compare-Object -ReferenceObject $expected -DifferenceObject $actual.Name)) {
+    if (($actual | Where-Object { ($_.PSIsContainer -and $_.Name -cne 'media-driver') -or
+            ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }) -or
+        (Compare-Object -ReferenceObject $expected -DifferenceObject $actual.Name -CaseSensitive)) {
         throw 'Unexpected installed files, directory or link.'
     }
+    Assert-DriverFiles $driverDir
     if (-not (Test-Path -LiteralPath $link -PathType Leaf)) { throw 'Missing Start menu shortcut.' }
     $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
     if ($shortcut.TargetPath -ne $tray -or $shortcut.Arguments) { throw 'Wrong desktop shortcut.' }
@@ -120,6 +146,7 @@ function Install-ReadOnlyTestCopy {
     Set-Content -LiteralPath (Join-Path $scratch 'desktop.nsi') -Value $test -Encoding utf8
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../../app-tauri/src-tauri/icons/icon.ico') -Destination $scratch
     Get-ChildItem -LiteralPath $folder -File | Where-Object Name -ne 'Uninstall.exe' | Copy-Item -Destination $scratch
+    Copy-Item -LiteralPath $driverDir -Destination $scratch -Recurse
     Push-Location $scratch
     try {
         & makensis.exe /NOCONFIG /WX /V2 /DVERSION=0.0.1 /INPUTCHARSET UTF8 desktop.nsi
@@ -140,11 +167,47 @@ function Test-BusyDesktop($Login) {
     if ((Get-ItemProperty -LiteralPath $key).FilesID -cne $oldID) {
         throw 'Busy setup changed the existing files.'
     }
+    $lock = [IO.File]::Open((Join-Path $driverDir 'WinDivert64.sys'), 'Open', 'Read', 'None')
+    try {
+        Invoke-CheckedProgram $setup.FullName '/S' 2
+        Invoke-UninstallerCopy 2
+    } finally { $lock.Dispose() }
+    if ((Get-ItemProperty -LiteralPath $key).FilesID -cne $oldID) {
+        throw 'Busy media driver changed the existing files.'
+    }
     # An unreadable helper must fail verification before any interactive launch.
     $lock = [IO.File]::Open((Join-Path $folder 'slipstream-windows-preview.exe'), 'Open', 'Read', 'None')
     try {
         Invoke-CheckedProgram $tray '--check-desktop' 1
     } finally { $lock.Dispose() }
+    Assert-DesktopInstalled $Login
+}
+
+function Test-LegacyLayoutUpgrade($Login) {
+    # Model the pre-media layout using only the disposable installation.
+    # Preserve the first eight and last two identities, including the leading '|'.
+    $fullID = (Get-ItemProperty -LiteralPath $key).FilesID
+    $parts = $fullID.Split('|')
+    if ($parts.Count -ne 14 -or $parts[0]) { throw 'Unexpected desktop identity format.' }
+    $legacyID = ($parts[0..8] + $parts[12..13]) -join '|'
+    $backup = Join-Path $folder ([guid]::NewGuid())
+    Set-ItemProperty -LiteralPath $key -Name FilesID -Value $legacyID
+    try {
+        # A pre-existing directory outside the recorded file set is a conflict.
+        Invoke-CheckedProgram $setup.FullName '/S' 2
+        Assert-DriverFiles $driverDir
+        [IO.Directory]::Move($driverDir, $backup)
+        Invoke-CheckedProgram $setup.FullName '/S' 0
+    } finally {
+        if ((Get-ItemProperty -LiteralPath $key).FilesID -ceq $legacyID) {
+            if (Test-Path -LiteralPath $backup) { [IO.Directory]::Move($backup, $driverDir) }
+            Set-ItemProperty -LiteralPath $key -Name FilesID -Value $fullID
+        }
+    }
+    # The installer must leave unrelated files in the tree untouched.
+    Assert-DriverFiles $backup
+    foreach ($name in $driverPins.Keys) { Remove-Item -LiteralPath (Join-Path $backup $name) }
+    [IO.Directory]::Delete($backup)
     Assert-DesktopInstalled $Login
 }
 
@@ -191,6 +254,7 @@ try {
                 Assert-DesktopInstalled $expected
                 if ($isOwn) {
                     Set-TestLogin $fixture
+                    Test-LegacyLayoutUpgrade $fixture
                     Test-BusyDesktop $fixture
                     Install-ReadOnlyTestCopy
                 }

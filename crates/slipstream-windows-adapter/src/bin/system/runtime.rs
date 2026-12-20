@@ -1,5 +1,7 @@
 //! Single owner runs the packet loop. Tasks own only the in-memory TCP half
 //! and explicitly bound upstream socket. No adapter handle escapes the loop.
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+mod tray_media;
 pub(super) mod wintun_media;
 use crate::{
     connect,
@@ -118,13 +120,15 @@ struct Gateway {
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     voice_start: bool,
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-    controller: Option<crate::lease::Monitor>,
+    controller: Option<Arc<crate::lease::Monitor>>,
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    media: Option<tray_media::PairedMedia>,
 }
 impl Gateway {
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     fn controller_active(&self) -> io::Result<bool> {
         self.controller
-            .as_ref()
+            .as_deref()
             .map_or(Ok(true), crate::lease::Monitor::active)
     }
 
@@ -304,6 +308,20 @@ impl Gateway {
             .await?;
         let policy = name.as_deref().and_then(|host| self.session.classify(host));
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        if let (Some(media), Some(owner), Some(p), Some(source)) =
+            (&self.media, &self.controller, &policy, source)
+        {
+            if crate::adaptive::discord_asset(p) && owner.media_handoff(source, original, &p.host) {
+                if let Some(site) = client.tray_media_site(&p.host) {
+                    // This launch explicitly deferred media framing. Wait
+                    // only on this flow, never on the UDP or packet pump.
+                    drop(preconnected);
+                    return Box::pin(media.relay(self, client, (site, original), p, source, owner))
+                        .await;
+                }
+            }
+        }
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
         let site = if let Some(desktop) = &self.desktop {
             // Application traffic never enters media selection. Only the
             // private session pins the updater on existing login routes.
@@ -471,29 +489,9 @@ impl Gateway {
                 // Only the two exact, already admitted media names get here.
                 drop(preconnected);
                 let p = policy.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
-                let (mut remote, decision) = link
-                    .open(&self.uplink, (site, original), p, &mut client)
-                    .await?;
-                self.count.connected.fetch_add(1, Relaxed);
-                self.count.local.fetch_add(1, Relaxed);
-                self.count.discord.fetch_add(1, Relaxed);
-                match decision {
-                    crate::media_engine::Decision::Relay => {
-                        self.session
-                            .relay_trial(
-                                client,
-                                remote,
-                                p,
-                                &self.count.failed,
-                                crate::relay::TrialPath::Ordinary,
-                            )
-                            .await
-                    }
-                    crate::media_engine::Decision::Engine(_) => {
-                        copy_bidirectional(&mut client, &mut remote).await?;
-                    }
-                }
-                return Ok(());
+                return self
+                    .relay_media(link, client, (site, original), p, || true)
+                    .await;
             }
             site
         } else {
@@ -545,7 +543,7 @@ impl Gateway {
             // destination and interface-bound uplink below.
             #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
             let geo = if geo && self.controller.is_some() {
-                !crate::owner::desktop_geph_transport(source, original, |pid| {
+                !crate::owner::desktop_tcp_owner(source, original, |pid| {
                     self.session.geph_transport(pid)
                 })
                 .await?
@@ -730,6 +728,8 @@ async fn pump_packets(
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let mut gateway_progress = crate::wintun::VoiceProgress::new();
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let mut media_progress = crate::wintun::VoiceProgress::new();
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let mut previous_gateway = Default::default();
     let mut report_discovery = |udp: &Datagrams| {
         // Gateway login can fail before Discord creates any voice sockets.
@@ -842,6 +842,7 @@ async fn pump_packets(
         if stop.is_some() == gateway.controller.is_some()
             || gateway.geph
             || gateway.desktop.is_some()
+            || gateway.media.is_some() != gateway.controller.is_some()
         {
             return Err(io::Error::other("Unexpected voice session scope"));
         }
@@ -872,6 +873,10 @@ async fn pump_packets(
                         .voice_launch(now, &mut udp.voice_start)?
                 {
                     break;
+                }
+                if let Some(media) = &gateway.media {
+                    media.observe(paired.as_ref().ok_or(io::ErrorKind::InvalidData)?)?;
+                    media_progress.publish(media.progress());
                 }
                 // Don't release the waiting launcher before the first
                 // route and monitor checks or while shutting down.
@@ -1276,7 +1281,8 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         .mode
         .desktop_key()
         .map(crate::lease::Monitor::open)
-        .transpose()?;
+        .transpose()?
+        .map(Arc::new);
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     if let Some(owner) = &controller {
         if !owner.active()? {
@@ -1286,6 +1292,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
             let _ = writeln!(io::stdout(), "SLIPSTREAM_DESKTOP_SYSTEM_V3");
         } else if opts.mode.voice_start() {
             let _ = writeln!(io::stdout(), "SLIPSTREAM_DESKTOP_SYSTEM_V1");
+            let _ = writeln!(io::stdout(), "SLIPSTREAM_DESKTOP_SYSTEM_V4");
         } else {
             let _ = writeln!(io::stdout(), "SLIPSTREAM_DESKTOP_SYSTEM_V2");
         }
@@ -1375,6 +1382,8 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         desktop: None,
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
         voice_start: opts.mode.voice_start(),
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        media: None,
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
         controller,
         geph: geph.is_some(),
@@ -1672,6 +1681,19 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
                         return Ok(());
                     }
                     tun.add_route(ip, len)?;
+                }
+                #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+                if opts.mode.tray_media() {
+                    if done(stop) || !gateway.controller_active()? {
+                        return Ok(());
+                    }
+                    let worker = crate::media_engine::begin_desktop_media(dir, &base, tun.index())?;
+                    let mut gateway = gateway;
+                    gateway.media = Some(tray_media::PairedMedia::new(worker.link()));
+                    let result = pump(&mut tun, &base, Arc::new(gateway), stop).await;
+                    // Stop every flow, join the media owner and verify driver
+                    // removal before closing the adapter, even on failure.
+                    return with_cleanup(result, worker.finish(), "Desktop media cleanup");
                 }
                 pump(&mut tun, &base, Arc::new(gateway), stop).await
             };

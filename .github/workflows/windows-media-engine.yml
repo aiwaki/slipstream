@@ -14,6 +14,7 @@ on:
       - "scripts/windows-preview/build_desktop.py"
       - "scripts/windows-preview/test_build_desktop.py"
       - "scripts/windows-preview/smoke_desktop_install.ps1"
+      - "THIRD_PARTY_NOTICES.md"
       - "scripts/windows-preview/test_build_system.py"
       - "app-tauri/src-tauri/icons/32x32.png"
       - "app-tauri/src-tauri/icons/icon.ico"
@@ -67,6 +68,7 @@ jobs:
         run: >-
           cargo test --release --locked --features media-engine --bin slipstream-windows-preview --
           scoped_gallery discord_client gallery_check_is_exclusive desktop_key desktop_direct desktop_geph
+          paired_media adapter_handoff
           fixed_gateway_does_not gateway_open_failure_skips trial_relay_counts_a_partial_record_timeout
           discord_read_errors original_login_ gateway_diagnostics_ voice_gateway_ login_diagnostics_only
           gateway_clean_short gateway_client_reset_after_reply media_retransmission_limit_is_per_socket
@@ -99,6 +101,7 @@ jobs:
           cargo build --locked --release --manifest-path "$adapter/Cargo.toml" --features desktop --bin slipstream-windows-desktop
           if ($LASTEXITCODE) { throw 'Tray build failed' }
           $out = Join-Path $env:RUNNER_TEMP 'desktop-setup'
-          python -B scripts/windows-preview/build_desktop.py --bin-dir $bin --wintun $env:DESKTOP_WINTUN_ARCHIVE --out $out
+          $windivert = Join-Path (Split-Path -Parent $env:DESKTOP_WINTUN_ARCHIVE) 'WinDivert-2.2.2-A.zip'
+          python -B scripts/windows-preview/build_desktop.py --bin-dir $bin --wintun $env:DESKTOP_WINTUN_ARCHIVE --windivert $windivert --out $out
           if ($LASTEXITCODE) { throw 'Private installer build failed' }
           ./scripts/windows-preview/smoke_desktop_install.ps1 -Installer (Join-Path $out 'Slipstream-Desktop-Private-x64-setup.exe')

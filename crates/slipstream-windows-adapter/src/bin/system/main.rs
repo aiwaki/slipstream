@@ -236,6 +236,11 @@ impl Mode {
         matches!(self, Self::TrialDiscordSession(_))
     }
 
+    #[cfg(target_arch = "x86_64")]
+    fn tray_media(&self) -> bool {
+        matches!(self, Self::DesktopDiscordSystem(_))
+    }
+
     fn origin_trial(&self) -> OriginTrial {
         if let Self::TrialDiscordSession(origins) = self {
             *origins
@@ -491,6 +496,12 @@ fn check_desktop_launch(flag: &str) {
         assert!(desktop.geph.is_none());
         assert!(!desktop.mode.discord_session());
         assert!(desktop.mode.desktop_sites().is_none());
+        assert_eq!(
+            desktop.mode.tray_media(),
+            flag == "--desktop-discord-system"
+        );
+        assert!(!Mode::TrialDiscordVoiceStart.tray_media());
+        assert!(!Mode::Start.tray_media());
         assert!(desktop.mode.system_trial_seconds().is_none());
         assert_eq!(desktop.mode.origin_trial(), Mode::Start.origin_trial());
         if flag == "--desktop-system" {

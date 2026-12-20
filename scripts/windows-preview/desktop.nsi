@@ -41,8 +41,8 @@ VIAddVersionKey "FileVersion" "${VERSION}"
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "Russian"
 
-LangString Welcome ${LANG_ENGLISH} "Setup installs Slipstream for your account and leaves network settings unchanged.$\r$\n$\r$\nBoth tray modes temporarily change IPv4 routing for the whole PC. Windows will ask for administrator approval when you start either mode.$\r$\n$\r$\nClose Slipstream before updating. To launch Discord from Slipstream, quit Discord from the tray first."
-LangString Welcome ${LANG_RUSSIAN} "Slipstream установится для твоей учётной записи. Сеть останется без изменений.$\r$\n$\r$\nОба режима в трее временно меняют маршруты IPv4 на всём ПК. При запуске каждого из них Windows запросит подтверждение администратора.$\r$\n$\r$\nПеред обновлением закрой Slipstream. Для запуска Discord через Slipstream сначала выйди из Discord через трей."
+LangString Welcome ${LANG_ENGLISH} "Setup installs Slipstream for your account and leaves network settings unchanged.$\r$\n$\r$\nBoth modes need administrator approval and temporarily change IPv4 routing for the whole PC. Discord mode can also use WinDivert for media.$\r$\n$\r$\nClose Slipstream before updating. To launch Discord from Slipstream, quit Discord from the tray first."
+LangString Welcome ${LANG_RUSSIAN} "Slipstream установится для твоей учётной записи. Сеть останется без изменений.$\r$\n$\r$\nОба режима требуют прав администратора и временно меняют маршруты IPv4 на всём ПК. Для загрузки медиа в Discord может использоваться WinDivert.$\r$\n$\r$\nПеред обновлением закрой Slipstream. Для запуска Discord через Slipstream сначала выйди из Discord через трей."
 LangString Complete ${LANG_ENGLISH} "Open Slipstream now or from Start. Use the tray icon to enable system mode with or without Discord."
 LangString Complete ${LANG_RUSSIAN} "Открой Slipstream сейчас или через «Пуск». В трее можно включить системный режим отдельно или вместе с Discord."
 LangString OpenTray ${LANG_ENGLISH} "Open Slipstream in the system tray"
@@ -63,6 +63,8 @@ LangString LoginFailed ${LANG_ENGLISH} "Could not check or remove Slipstream's s
 LangString LoginFailed ${LANG_RUSSIAN} "Не удалось проверить или удалить запись автозапуска Slipstream. Проверь доступ к настройкам автозапуска и повтори удаление."
 
 Var Existing
+Var ExistingDriver
+Var CreatedDriver
 Var LinkID
 Var FilesID
 Var CreatedLink
@@ -77,7 +79,7 @@ Var InstalledID
 
 ; Only these private files are owned. Keep the startable app last so
 ; its dependencies are installed before the executable becomes visible.
-!macro Files action
+!macro Files action with_driver
   !insertmacro ${action} "slipstream-windows-system.exe" 1
   !insertmacro ${action} "slipstream-windows-preview.exe" 2
   !insertmacro ${action} "wintun.dll" 3
@@ -86,8 +88,14 @@ Var InstalledID
   !insertmacro ${action} "SLIPSTREAM-LICENSE.txt" 6
   !insertmacro ${action} "THIRD_PARTY_NOTICES.md" 7
   !insertmacro ${action} "zapret-LICENSE.txt" 8
-  !insertmacro ${action} "${REMOVE}" 9
-  !insertmacro ${action} "${CLIENT}" 10
+  ; Previous desktop packages contained only the root files, in this order.
+  ${If} ${with_driver} == 1
+    !insertmacro ${action} "media-driver\WinDivert.dll" 9
+    !insertmacro ${action} "media-driver\WinDivert64.sys" 10
+    !insertmacro ${action} "media-driver\LICENSE" 11
+  ${EndIf}
+  !insertmacro ${action} "${REMOVE}" 12
+  !insertmacro ${action} "${CLIENT}" 13
 !macroend
 
 !macro AddIdentity name index
@@ -97,12 +105,27 @@ Var InstalledID
   StrCpy $FilesID "$FilesID|$0"
 !macroend
 
-!macro CheckFiles prefix dir fail
+!macro CheckFiles prefix dir fail with_driver
   StrCpy $R0 "${dir}"
+  ${If} ${with_driver} == 1
+    ; Check the parent too. FILE_FLAG_OPEN_REPARSE_POINT protects only a leaf.
+    StrCpy $0 "$R0\media-driver"
+    System::Call 'kernel32::GetFileAttributesW(w r0) i.r0'
+    IntOp $0 $0 & 0x410
+    ${IfNot} $0 = 0x10
+      Goto ${fail}
+    ${EndIf}
+  ${EndIf}
   StrCpy $FilesID ""
   !define ID_PREFIX "${prefix}"
   !define ID_FAIL "${fail}"
-  !insertmacro Files AddIdentity
+  !insertmacro Files AddIdentity ${with_driver}
+  ; Never accept a truncated identity with the longer package.
+  StrLen $0 $FilesID
+  IntOp $0 $0 + 1
+  ${If} $0 >= ${NSIS_MAX_STRLEN}
+    Goto ${fail}
+  ${EndIf}
   !undef ID_PREFIX
   !undef ID_FAIL
 !macroend
@@ -159,6 +182,8 @@ Function ${prefix}Check
   ${EndIf}
 
   StrCpy $SetupMutex $0
+  StrCpy $ExistingDriver 0
+  StrCpy $CreatedDriver 0
 
   ; Distinguish a missing key from an unreadable or unrelated one.
   System::Call 'advapi32::RegOpenKeyExW(p 0x80000001, w "${KEY}", i 0, i 0x20119, *p .r1) i.r0'
@@ -182,7 +207,17 @@ Function ${prefix}Check
     ${IfNot} $0 = 0x10
       !insertmacro Stop Conflict
     ${EndIf}
-    !insertmacro CheckFiles "${prefix}" "$INSTDIR" busy
+    ; A legacy installation is eligible only when its ten original identities
+    ; match and the new directory is absent. Never adopt a pre-existing tree.
+    StrCpy $0 "$INSTDIR\media-driver"
+    System::Call 'kernel32::GetFileAttributesW(w r0) i.r0 ?e'
+    Pop $1
+    ${If} $0 != -1
+      StrCpy $ExistingDriver 1
+    ${ElseIf} $1 != 2
+      !insertmacro Stop Conflict
+    ${EndIf}
+    !insertmacro CheckFiles "${prefix}" "$INSTDIR" busy $ExistingDriver
     ReadRegStr $0 HKCU "${KEY}" "FilesID"
     ${If} $0 != $FilesID
       !insertmacro Stop Conflict
@@ -238,7 +273,7 @@ Function LaunchTray
   StrCpy $0 1
   System::Call 'shell32::IsUserAnAdmin() i.r0'
   StrCmp $0 0 0 failed
-  !insertmacro CheckFiles "" "$INSTDIR" failed
+  !insertmacro CheckFiles "" "$INSTDIR" failed 1
   StrCmp $FilesID $InstalledID 0 failed
   StrCpy $0 $SetupMutex
   System::Call 'kernel32::CloseHandle(p r0) i.r1'
@@ -283,13 +318,13 @@ FunctionEnd
   !if "${name}" == "${REMOVE}"
     WriteUninstaller "${STAGE}\${name}"
   !else
-    File "${name}"
+    File "/oname=${name}" "${name}"
   !endif
   IfErrors cleanup
 !macroend
 
 !macro Backup name index
-  Rename "$INSTDIR\${name}" "${STAGE}\old-${name}"
+  Rename "$INSTDIR\${name}" "${STAGE}\old-${index}"
   IfErrors restore
 !macroend
 
@@ -311,11 +346,11 @@ Var PreviousLink
 
 !macro Restore name index
   ; A failed rename leaves the backup intact for recovery.
-  Rename "${STAGE}\old-${name}" "$INSTDIR\${name}"
+  Rename "${STAGE}\old-${index}" "$INSTDIR\${name}"
 !macroend
 
 !macro DiscardOld name index
-  Delete "${STAGE}\old-${name}"
+  Delete "${STAGE}\old-${index}"
 !macroend
 
 !macro DiscardNew name index
@@ -337,20 +372,29 @@ Section
   StrCmp $1 0 failed
   ClearErrors
   SetOutPath "${STAGE}"
-  IfErrors cleanup
+  IfErrors cleanup_stage
+  StrCpy $0 "${STAGE}\media-driver"
+  System::Call 'kernel32::CreateDirectoryW(w r0, p 0) i.r1'
+  StrCmp $1 0 cleanup_stage
   SetOverwrite off
-  !insertmacro Files Extract
-  !insertmacro CheckFiles "" "${STAGE}" cleanup
+  !insertmacro Files Extract 1
+  !insertmacro CheckFiles "" "${STAGE}" cleanup 1
   SetOutPath "$INSTDIR"
   IfErrors cleanup
+  ${If} $ExistingDriver == 0
+    StrCpy $0 "$INSTDIR\media-driver"
+    System::Call 'kernel32::CreateDirectoryW(w r0, p 0) i.r1'
+    StrCmp $1 0 cleanup
+    StrCpy $CreatedDriver 1
+  ${EndIf}
   StrCpy $Moved 0
   ${If} $Existing == 1
     ReadRegStr $PreviousVersion HKCU "${KEY}" "DisplayVersion"
     ReadRegStr $PreviousLink HKCU "${KEY}" "LinkID"
     ClearErrors
-    !insertmacro Files Backup
+    !insertmacro Files Backup $ExistingDriver
   ${EndIf}
-  !insertmacro Files Place
+  !insertmacro Files Place 1
   ${If} $LinkID == ""
     CreateShortcut "${LINK}" "$INSTDIR\${CLIENT}" "" "$INSTDIR\${REMOVE}" 0 SW_SHOWNORMAL "" "${PRODUCT}"
     IfErrors undo
@@ -379,8 +423,9 @@ Section
   WriteRegStr HKCU "${KEY}" "FilesID" "$FilesID"
   IfErrors undo_registration
   ${If} $Existing == 1
-    !insertmacro Files DiscardOld
+    !insertmacro Files DiscardOld $ExistingDriver
   ${EndIf}
+  RMDir "${STAGE}\media-driver"
   RMDir "${STAGE}"
   StrCpy $InstalledID $FilesID
   Goto done
@@ -397,14 +442,20 @@ undo_link:
     Delete "${LINK}"
   ${EndIf}
 undo:
-  !insertmacro Files Undo
+  !insertmacro Files Undo 1
 restore:
   ${If} $Existing == 1
-    !insertmacro Files Restore
+    !insertmacro Files Restore $ExistingDriver
   ${EndIf}
 cleanup:
   SetOutPath "$LOCALAPPDATA"
-  !insertmacro Files DiscardNew
+  !insertmacro Files DiscardNew 1
+  RMDir "${STAGE}\media-driver"
+  ${If} $CreatedDriver == 1
+    RMDir "$INSTDIR\media-driver"
+  ${EndIf}
+cleanup_stage:
+  SetOutPath "$LOCALAPPDATA"
   RMDir "${STAGE}"
 failed:
   ${If} $Existing == 0
@@ -456,6 +507,7 @@ FunctionEnd
 Section "Uninstall"
   Call un.Check
   ${If} $Existing != 1
+  ${OrIf} $ExistingDriver != 1
     !insertmacro Stop Conflict
   ${EndIf}
   SetOutPath "$LOCALAPPDATA"
@@ -463,7 +515,7 @@ Section "Uninstall"
   System::Call 'kernel32::CreateDirectoryW(w r0, p 0) i.r1'
   StrCmp $1 0 busy
   ClearErrors
-  !insertmacro Files Backup
+  !insertmacro Files Backup $ExistingDriver
   ${If} $LinkID != ""
     Rename "${LINK}" "${STAGE}\old-link"
     IfErrors restore
@@ -475,9 +527,10 @@ Section "Uninstall"
   ${If} $LinkID != ""
     Delete "${STAGE}\old-link"
   ${EndIf}
-  !insertmacro Files DiscardOld
+  !insertmacro Files DiscardOld $ExistingDriver
   IfErrors busy
   RMDir "${STAGE}"
+  RMDir "$INSTDIR\media-driver"
   RMDir "$INSTDIR"
   ClearErrors
   ReadRegStr $0 HKCU "${KEY}" "InstallLocation"
@@ -490,11 +543,11 @@ restore_login:
   ${If} $LinkID != ""
     Rename "${STAGE}\old-link" "${LINK}"
   ${EndIf}
-  !insertmacro Files Restore
+  !insertmacro Files Restore $ExistingDriver
   RMDir "${STAGE}"
   !insertmacro Stop LoginFailed
 restore:
-  !insertmacro Files Restore
+  !insertmacro Files Restore $ExistingDriver
   RMDir "${STAGE}"
 busy:
   !insertmacro Stop Busy

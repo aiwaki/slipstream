@@ -1,9 +1,9 @@
 mod session;
-pub(crate) use session::SessionLink;
+pub(crate) use session::{begin_desktop_media, SessionLink};
 
 use super::{
-    cancelled, driver, interruptible, observe::Observer, owner::Owner, Decision, Flow,
-    PendingProbe, ProbePurpose,
+    cancelled, continuity::DeliveryError, driver, interruptible, observe::Observer, owner::Owner,
+    Decision, Flow, PendingProbe, ProbePurpose,
 };
 use crate::{
     media_check::{self, CheckProgress, Site},
@@ -81,10 +81,28 @@ pub(crate) async fn compare(
 struct ProbeRoutes<'a> {
     base: &'a Baseline,
     active: Option<u32>,
+    desktop: bool,
 }
-impl ProbeRoutes<'_> {
+impl<'a> ProbeRoutes<'a> {
+    fn preflight(base: &'a Baseline) -> Self {
+        Self {
+            base,
+            active: None,
+            desktop: false,
+        }
+    }
+
     fn check(self) -> io::Result<()> {
         self.base.unchanged(self.active)
+    }
+
+    fn socket_failure(self, failure: DeliveryError) -> io::Result<Sample> {
+        match failure {
+            DeliveryError::SocketFailure(error) if self.desktop => {
+                Ok(Sample::new(Duration::ZERO, Err(error)))
+            }
+            other => Err(other.into()),
+        }
     }
 }
 
@@ -110,21 +128,21 @@ async fn measure(
     let pending = PendingProbe(Some(reservation));
     let mut owner = Owner::start(dir)?;
     let connected = async |mut remote: tokio::net::TcpStream| {
-        if remote.local_addr()? != SocketAddr::V4(local)
-            || remote.peer_addr()? != SocketAddr::V4(peer)
-        {
-            return Err(io::Error::other("Media engine socket mismatch"));
+        if let Err(error) = flow.check_socket(remote.local_addr(), remote.peer_addr()) {
+            return routes.socket_failure(error);
         }
         let session = crate::relay::Session::new(SocketAddr::from(([127, 0, 0, 1], 0)), "", None);
         let policy = session
             .classify(site.host())
             .filter(crate::adaptive::discord_asset)
             .ok_or_else(|| io::Error::other("Discord media policy unavailable"))?;
-        crate::relay::configure_engine_delivery(&remote, &policy, site.host())?;
+        if let Err(error) = crate::relay::configure_engine_delivery(&remote, &policy, site.host()) {
+            return routes.socket_failure(DeliveryError::socket(error));
+        }
         let mut observer = Observer::open(dir, Some(&flow))?;
         let mut progress = CheckProgress::default();
         let start = Instant::now();
-        let mut seen = Err(io::Error::other("No confirmed TCP delivery"));
+        let mut seen = None;
         let exchange = media_check::media_exchange(
             async |client| media_check::fetch_site(client, &mut progress, site).await,
             async |mut stream| {
@@ -132,9 +150,9 @@ async fn measure(
                 let delivered = observer
                     .deliver(&flow, &mut remote, &record, trial, site)
                     .await;
-                let close = observer.finish_transmit();
-                seen = close.and(delivered.map_err(io::Error::from));
-                if seen.is_err() {
+                let close = observer.finish_transmit().map_err(DeliveryError::from);
+                seen = Some(close.and(delivered));
+                if matches!(seen, Some(Err(_))) {
                     return Err(io::Error::other("Media engine delivery failed"));
                 }
                 copy_bidirectional(&mut stream, &mut remote).await?;
@@ -159,9 +177,7 @@ async fn measure(
         let stats = observer.inbound(&flow);
         observer.close()?;
         let _ = writeln!(io::stderr(), "{} | {}", stats?, tcp);
-        let sample = sample?;
-        seen?;
-        Ok(sample)
+        super::continuity::probe_sample(routes.desktop, seen, sample)
     };
     let transfer = async {
         routes.check()?;
@@ -203,7 +219,7 @@ async fn probe_once(
         Probe::Engine => {
             measure(
                 dir,
-                ProbeRoutes { base, active: None },
+                ProbeRoutes::preflight(base),
                 peer,
                 cancel,
                 trial,
@@ -217,17 +233,20 @@ async fn probe_once(
 }
 
 async fn ordinary(
-    base: &Baseline,
+    routes: ProbeRoutes<'_>,
     peer: SocketAddrV4,
     cancel: &AtomicBool,
     site: Site,
 ) -> io::Result<Sample> {
-    let socket = base.uplink.tcp_socket(peer)?;
+    let socket = routes.base.uplink.tcp_socket(peer)?;
     let result = interruptible(
         cancel,
         media_series::ordinary_sample(socket.connect(peer.into()), MEDIA_CONNECT, async |remote| {
             let pending = PendingProbe(Some(socket2::SockRef::from(&remote).try_clone()?));
-            pending.finish(sample_site(peer, remote, Probe::Relay, site).await)
+            let sample = sample_site(peer, remote, Probe::Relay, site)
+                .await
+                .or_else(|error| routes.socket_failure(DeliveryError::socket(error)));
+            pending.finish(sample)
         }),
     )
     .await?;
@@ -282,7 +301,7 @@ async fn select_one(
     routes.check()?;
     let started = Instant::now();
     let result = super::choose_with_gate(
-        Box::pin(ordinary(routes.base, peer, cancel, site)),
+        Box::pin(ordinary(routes, peer, cancel, site)),
         async |trial| {
             check()?;
             if trial == super::Trial::Flight {
@@ -358,7 +377,7 @@ pub(crate) async fn select(
             // Keep the TLS state off the native x64 entry stack.
             Box::pin(select_one(
                 dir,
-                ProbeRoutes { base, active: None },
+                ProbeRoutes::preflight(base),
                 peer,
                 cancel,
                 site,

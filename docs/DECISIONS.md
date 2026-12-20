@@ -57,6 +57,35 @@ as a REG_SZ value. Check that it is gone before discarding the backup.
 If that step fails, restore the program and shortcut and keep the uninstall
 registration. Setup never enables startup.
 
+<a id="windows-desktop-paired-media"></a>
+### 2026-12-20 — Select a local media path inside the private Windows Discord session
+
+The private V4 installer includes the hash-pinned WinDivert x64 files and
+license alongside Wintun. This supersedes the earlier driver restriction
+only for the paired Discord action. Keep one Wintun pump, the existing
+voice logic and unchanged IPv4 coverage. General system mode, Geph and
+the public installer do not activate this selector.
+
+The paired proxy marks one live TCP transfer for `cdn.discordapp.com` or
+`media.discordapp.net`. Require the controller, pinned launcher, exact
+established socket, visible TLS name and matching public peer. Neither
+the interface alias nor a shared IP grants access. Recheck ownership
+before delivery. Keep Gateway, updates, login, UDP and Geph out of the
+media selector. Do not retry a partially sent handshake.
+
+Use the existing per-peer competition between Relay, Flight and Original.
+Check DNS membership on both sides of each fresh public sticker test.
+Require the complete expected payload. Past results may change probe
+order or timing, never authorize a different peer. Keep at most eight
+proofs per name. Refresh on the next request after 26 seconds. The
+36-second admission limit includes setup. A cold paired request has a
+30-second first-response budget. Record progress limits stay unchanged.
+
+Retire a failed proof or closed TCP connection individually. Stop the
+session on driver, route or cleanup failure. On stop, drain the worker
+and check driver removal before releasing the adapter. See the
+[physical comparison](ROUTING_RESEARCH.md#desktop-236-flight).
+
 <a id="windows-desktop-session"></a>
 ### 2026-12-16 — Run either a system session or a paired Discord session from the private x64 tray
 

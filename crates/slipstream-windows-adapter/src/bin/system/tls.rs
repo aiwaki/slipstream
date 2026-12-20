@@ -212,6 +212,17 @@ impl Replay {
         desktop_record_identity(&self.prefix)
     }
 
+    // The launcher also has to confirm this exact CONNECT name and TCP
+    // tuple. As in desktop_admit, never infer a name from a shared IP.
+    #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+    pub(super) fn tray_media_site(&self, expected: &str) -> Option<crate::media_check::Site> {
+        use crate::media_check::Site;
+        let (name, _) = self.desktop_identity()?;
+        [Site::Cdn, Site::Mirror]
+            .into_iter()
+            .find(|site| site.host() == expected && name == expected)
+    }
+
     // A transparent TCP client has no CONNECT authority. Do not share
     // history across sites hidden behind the same outer ECH name.
     #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
@@ -826,6 +837,42 @@ mod tests {
         let mut wire = vec![22, 3, 1];
         wire.extend(framed(&message));
         wire
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[tokio::test]
+    async fn tray_media_uses_only_the_unread_exact_asset_name() {
+        use crate::media_check::Site;
+        for site in [Site::Cdn, Site::Mirror] {
+            let host = site.host();
+            let mut ext = sni(host.as_bytes());
+            let clear = record(&ext);
+            ext.extend([0xfe, 0x0d]);
+            ext.extend(framed(&[0, 0, 1, 0, 1, 2, 0, 0, 0, 1, 3]));
+            for prefix in [clear.clone(), record(&ext)] {
+                let (stream, _) = tokio::io::duplex(128);
+                let mut client = Replay::new(stream, prefix);
+                assert_eq!(client.tray_media_site(host), Some(site));
+                let wrong = if site == Site::Cdn {
+                    Site::Mirror
+                } else {
+                    Site::Cdn
+                };
+                assert_eq!(client.tray_media_site(wrong.host()), None);
+                client.read_u8().await.unwrap();
+                assert_eq!(client.tray_media_site(host), None);
+            }
+            for bad in [
+                clear[..clear.len() - 1].to_vec(),
+                record(&sni(b"gateway.discord.gg")),
+                record(&sni(b"cdn.discordapp.com.example")),
+                record(&sni(b"us-east1.discord.media")),
+                record(&[sni(host.as_bytes()), sni(host.as_bytes())].concat()),
+            ] {
+                let (stream, _) = tokio::io::duplex(128);
+                assert_eq!(Replay::new(stream, bad).tray_media_site(host), None);
+            }
+        }
     }
 
     #[cfg(feature = "media-engine")]

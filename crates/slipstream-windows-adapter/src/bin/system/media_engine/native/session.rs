@@ -4,7 +4,8 @@
 use super::*;
 use crate::media_engine::{
     continuity::{
-        finish_delivery, next_request, renew_pending, Book, DeliveryError, Ticket, WriteResets,
+        desktop_probe, finish_delivery, next_request, renew_pending, Book, DeliveryError, Ticket,
+        WriteResets,
     },
     DiscordOrigins, Endpoint,
 };
@@ -47,13 +48,14 @@ pub(crate) struct OriginPermit(Delivery);
 type Delivered = (TcpStream, tokio::time::Instant);
 
 enum Request {
-    Select(Endpoint, oneshot::Sender<Ticket>),
+    Select(Endpoint, oneshot::Sender<io::Result<Ticket>>),
     Confirm(Ticket, oneshot::Sender<io::Result<()>>),
     Deliver {
         delivery: Delivery,
         flow: Flow,
         remote: TcpStream,
         record: Vec<u8>,
+        current: Arc<dyn Fn() -> bool + Send + Sync>,
         reply: oneshot::Sender<io::Result<Delivered>>,
     },
 }
@@ -139,6 +141,7 @@ impl SessionLink {
         let (reply, delivered) = oneshot::channel();
         self.handoffs
             .send(Request::Deliver {
+                current: Arc::new(|| true),
                 delivery: permit.0,
                 flow,
                 remote,
@@ -160,15 +163,29 @@ impl SessionLink {
         endpoint: Endpoint,
         policy: &slipstream_core::routing_policy::RoutePolicyResult,
         stream: &mut (impl tokio::io::AsyncRead + Unpin),
+        current: impl Fn() -> bool + Send + Sync + 'static,
     ) -> io::Result<(TcpStream, Decision)> {
+        if !crate::adaptive::discord_asset(policy) || policy.host != endpoint.0.host() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let current = Arc::new(current);
+        let live = || {
+            if current() {
+                Ok(())
+            } else {
+                Err(io::Error::from(io::ErrorKind::Interrupted))
+            }
+        };
+        live()?;
         let (tx, rx) = oneshot::channel();
         self.selects
             .send(Request::Select(endpoint, tx))
             .await
             .map_err(|_| stopped())?;
-        let ticket = rx.await.map_err(|_| stopped())?;
+        let ticket = rx.await.map_err(|_| stopped())??;
         let (_, peer) = endpoint;
         ticket.check(endpoint, uplink.index(), Instant::now())?;
+        live()?;
         let remote = match ticket.decision {
             Decision::Relay => {
                 let remote = timeout(MEDIA_CONNECT, uplink.tcp(peer)).await??;
@@ -185,17 +202,18 @@ impl SessionLink {
                 let (flow, remote) = reserved(uplink, peer).await?;
                 crate::relay::configure_engine_delivery(&remote, policy, endpoint.0.host())?;
                 let record = timeout(Duration::from_secs(2), read_hello(stream)).await??;
+                live()?;
                 let (reply, delivered) = oneshot::channel();
-                self.handoffs
-                    .send(Request::Deliver {
-                        delivery: Delivery::Media(ticket),
-                        flow,
-                        remote,
-                        record,
-                        reply,
-                    })
-                    .await
-                    .map_err(|_| stopped())?;
+                let slot = self.handoffs.reserve().await.map_err(|_| stopped())?;
+                live()?;
+                slot.send(Request::Deliver {
+                    current: current.clone(),
+                    delivery: Delivery::Media(ticket),
+                    flow,
+                    remote,
+                    record,
+                    reply,
+                });
                 delivered.await.map_err(|_| stopped())??.0
             }
         };
@@ -203,6 +221,7 @@ impl SessionLink {
             return Err(io::Error::other("Unexpected Discord upstream"));
         }
         ticket.check_handoff(endpoint, uplink.index(), Instant::now())?;
+        live()?;
         Ok((remote, ticket.decision))
     }
 }
@@ -273,6 +292,32 @@ struct Active {
     write_resets: WriteResets,
 }
 
+// Attach to an already verified Wintun session. No routes, login grants,
+// voice work or initial driver lease belong to this worker. In particular
+// the general IPv4 prefixes are never a substitute for DNS or a proof.
+pub(crate) fn begin_desktop_media(dir: &Path, base: &Baseline, tun: u32) -> io::Result<Worker> {
+    let index = base.uplink.index();
+    if !dir.is_absolute() || tun == 0 || index == 0 || tun == index {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    base.unchanged(Some(tun))?;
+    driver::absent()?;
+    Active {
+        base: base.clone(),
+        tun,
+        dir: dir.to_owned(),
+        media: Vec::new(),
+        origins: DiscordOrigins::default(),
+        gateway: None,
+        login: None,
+        book: Book::desktop(index),
+        cancel: Arc::new(AtomicBool::new(false)),
+        renewed: [0; 2],
+        write_resets: WriteResets::default(),
+    }
+    .spawn(None)
+}
+
 impl Verified {
     pub(crate) fn is_session(&self) -> bool {
         self.session
@@ -316,6 +361,25 @@ impl Verified {
             crate::OriginTrial::Desktop | crate::OriginTrial::Foreground
         )
         .then(|| Arc::new(LoginTrial::new(deadline)));
+        Active {
+            base: base.clone(),
+            tun,
+            dir: self.dir,
+            media,
+            origins: origins.clone(),
+            gateway,
+            login,
+            book: Book::new(self.strategies, self.index, stop),
+            cancel: Arc::new(AtomicBool::new(false)),
+            renewed: [0; 2],
+            write_resets: WriteResets::default(),
+        }
+        .spawn(stop)
+    }
+}
+
+impl Active {
+    fn spawn(self, stop: Option<Instant>) -> io::Result<Worker> {
         // At most one pending operation per flow. Backpressure here
         // affects new media opens only, never the adapter packet loop.
         // Reserve half of the same bounded queue budget for sockets
@@ -324,39 +388,45 @@ impl Verified {
         let (handoffs, connected) = mpsc::channel(16);
         let (shutdown_tx, shutdown) = oneshot::channel();
         let (voice, observations) = watch::channel(None);
-        let cancel = Arc::new(AtomicBool::new(false));
-        let mut state = Active {
-            base: base.clone(),
-            tun,
-            dir: self.dir,
-            media,
-            origins: origins.clone(),
-            gateway: gateway.clone(),
-            login: login.clone(),
-            book: Book::new(self.strategies, self.index, stop),
-            cancel: cancel.clone(),
-            renewed: [0; 2],
-            write_resets: WriteResets::default(),
-        };
+        let (gateway, login) = (self.gateway.clone(), self.login.clone());
+        let cancel = self.cancel.clone();
+        let mut state = self;
         let worker = thread::Builder::new()
             .name("discord-media".into())
             .stack_size(4 * 1024 * 1024)
             .spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()?;
+                let mut builder = tokio::runtime::Builder::new_current_thread();
+                if state.book.is_desktop() {
+                    builder.max_blocking_threads(crate::connect::BLOCKING_WORKERS);
+                }
+                let runtime = builder.enable_all().build()?;
                 let result =
                     runtime.block_on(state.run(requests, connected, shutdown, observations));
+                if state.book.is_desktop() {
+                    // A timed-out DNS call can still be unwinding. All
+                    // driver operations are synchronous with the worker.
+                    runtime.shutdown_timeout(Duration::from_secs(2));
+                }
                 crate::media_engine::continuity::finish_request(
                     result,
                     state.cancel.load(Ordering::Relaxed),
                 )?;
-                state.write_resets.finish()?;
+                if let Err(reset) = state.write_resets.finish() {
+                    if !state.book.is_desktop() {
+                        return Err(reset);
+                    }
+                    let _ = writeln!(io::stderr(), "{reset}");
+                }
                 let [cdn, mirror] = state.renewed;
-                writeln!(
+                let report = writeln!(
                     io::stderr(),
                     "Discord session fresh proofs CDN {cdn} Mirror {mirror}"
-                )
+                );
+                if state.book.is_desktop() {
+                    Ok(())
+                } else {
+                    report
+                }
             })?;
         Ok(Worker {
             link: SessionLink {
@@ -391,7 +461,7 @@ impl Active {
                     let Some(request) = request? else {break};
                     request
                 }
-                updated = observations.changed() => {
+                updated = observations.changed(), if !self.book.is_desktop() => {
                     updated.map_err(|_| stopped())?;
                     let current = observations.borrow_and_update().clone();
                     if let Some((pair, window)) = current {
@@ -419,8 +489,9 @@ impl Active {
                     flow,
                     mut remote,
                     record,
+                    current,
                     reply,
-                } if !reply.is_closed() => {
+                } if !reply.is_closed() && current() => {
                     // A refresh may have won while this TCP socket was
                     // opening. Reject only that flow before starting an owner.
                     if let Err(error) = self.check_delivery(delivery, &flow) {
@@ -431,7 +502,9 @@ impl Active {
                         self.verify_scope().await?;
                     }
                     let admission = self
-                        .deliver(delivery, flow, &mut remote, &record, &reply)
+                        .deliver(delivery, flow, &mut remote, &record, || {
+                            !reply.is_closed() && current()
+                        })
                         .await?;
                     let _ = reply.send(admission.map(|started| (remote, started)));
                 }
@@ -501,6 +574,12 @@ impl Active {
     }
 
     async fn verify_scope(&self) -> io::Result<()> {
+        if self.book.is_desktop() {
+            // Each requested endpoint has its own DNS checks around the
+            // sample. No global snapshot or login address can authorize it.
+            self.base.unchanged(Some(self.tun))?;
+            return cancelled(&self.cancel);
+        }
         let (current, origins) = interruptible(&self.cancel, async {
             tokio::try_join!(
                 wintun_media::endpoints(&[Site::Cdn, Site::Mirror]),
@@ -517,12 +596,12 @@ impl Active {
     async fn select(
         &mut self,
         endpoint: Endpoint,
-        reply: oneshot::Sender<Ticket>,
+        reply: oneshot::Sender<io::Result<Ticket>>,
         requests: &mut mpsc::Receiver<Request>,
         deferred: &mut Option<Request>,
     ) -> io::Result<()> {
         if let Some(ticket) = self.book.current(endpoint, Instant::now())? {
-            let _ = reply.send(ticket);
+            let _ = reply.send(Ok(ticket));
             return Ok(());
         }
         // Pair only adjacent, already queued requests. The handoff queue
@@ -545,24 +624,38 @@ impl Active {
         let routes = ProbeRoutes {
             base: &self.base,
             active: Some(self.tun),
+            desktop: self.book.is_desktop(),
         };
         // Ordinary checks may overlap. Both alternatives share one
         // driver gate, exactly as during initial qualification.
-        let gate = tokio::sync::Mutex::new(true);
+        let gate = &tokio::sync::Mutex::new(true);
         let started = Instant::now();
+        let active = &*self;
         let samples = renew_pending(
             endpoint,
             next.as_ref().map(|(peer, _)| *peer),
-            |(site, peer)| {
-                Box::pin(select_one(
-                    &self.dir,
+            |(site, peer)| async move {
+                let probe = Box::pin(select_one(
+                    &active.dir,
                     routes,
                     peer,
-                    &self.cancel,
+                    &active.cancel,
                     site,
-                    &gate,
-                    self.book.plan(site),
-                ))
+                    gate,
+                    active.book.plan(site),
+                ));
+                if active.book.is_desktop() {
+                    desktop_probe(
+                        (site, peer),
+                        async |name| {
+                            interruptible(&active.cancel, wintun_media::endpoints(&[name])).await
+                        },
+                        probe,
+                    )
+                    .await
+                } else {
+                    probe.await.map(Some)
+                }
             },
             async {
                 let absent = driver::absent();
@@ -572,20 +665,29 @@ impl Active {
         )
         .await?;
         let now = Instant::now();
+        let mut verified = 0;
+        for (key, sample) in samples {
+            if !self.book.record_probe(key, sample, now)? {
+                continue;
+            }
+            verified += 1;
+            let total = &mut self.renewed[usize::from(key.0 == Site::Mirror)];
+            *total = total.saturating_add(1);
+        }
         let _ = writeln!(
             io::stderr(),
-            "Discord session renewed {} in {} ms",
-            samples.len(),
+            "Discord session renewed {verified} in {} ms",
             started.elapsed().as_millis()
         );
-        for (key, sample) in samples {
-            self.book.record(key, sample, now)?;
-            self.renewed[usize::from(key.0 == Site::Mirror)] += 1;
-        }
         // A duplicate shares a proof only for the exact same name and
         // address. No ticket is handed out until both checks have drained.
         for (key, tx) in std::iter::once((endpoint, reply)).chain(next) {
-            let _ = tx.send(self.book.current(key, now)?.ok_or_else(stopped)?);
+            let ticket = match self.book.current(key, now)? {
+                Some(ticket) => Ok(ticket),
+                None if self.book.is_desktop() => Err(io::Error::other("Unverified Discord peer")),
+                None => return Err(stopped()),
+            };
+            let _ = tx.send(ticket);
         }
         Ok(())
     }
@@ -613,7 +715,7 @@ impl Active {
         flow: Flow,
         remote: &mut TcpStream,
         record: &[u8],
-        reply: &oneshot::Sender<io::Result<Delivered>>,
+        still_open: impl Fn() -> bool,
     ) -> io::Result<io::Result<tokio::time::Instant>> {
         let (trial, origin, peer) = match delivery {
             Delivery::Media(ticket) => {
@@ -635,12 +737,36 @@ impl Active {
                 (Trial::Flight, HelloOrigin::OuterLogin, pin)
             }
         };
-        if flow.peer != peer
-            || flow.index != self.base.uplink.index()
-            || remote.local_addr()? != SocketAddr::V4(flow.local)
-            || remote.peer_addr()? != SocketAddr::V4(peer)
-        {
+        if flow.peer != peer || flow.index != self.base.uplink.index() {
             return Err(io::Error::other("Session media socket mismatch"));
+        }
+        match flow.check_socket(remote.local_addr(), remote.peer_addr()) {
+            Err(DeliveryError::SocketFailure(error)) if self.book.is_desktop() => {
+                return Ok(Err(error));
+            }
+            checked => checked?,
+        }
+        if self.book.is_desktop() {
+            // An unsupported client record or missing socket data belongs
+            // to this connection. Reject it before acquiring the driver.
+            // The observer still checks the live socket before writing.
+            let snapshot =
+                crate::relay::socket_observer::Snapshot::sample(Instant::now(), &remote.split().0);
+            let Some(info) = snapshot.validated_info() else {
+                return Ok(Err(io::Error::other("Media socket MSS unavailable")));
+            };
+            let mss = info.Mss as usize;
+            let valid = match trial {
+                Trial::Original => {
+                    crate::media_engine::first_write(record, mss, origin).map(|_| ())
+                }
+                Trial::Flight => {
+                    crate::media_engine::flight::split(record, mss, origin).map(|_| ())
+                }
+            };
+            if let Err(error) = valid {
+                return Ok(Err(error));
+            }
         }
         let mut admission = Ok(());
         let mut started = None;
@@ -650,7 +776,7 @@ impl Active {
         let mut owner = Owner::start(&self.dir)?;
         let result = async {
             owner.running()?;
-            if reply.is_closed() {
+            if !still_open() {
                 return Ok(());
             }
             self.base.unchanged(Some(self.tun))?;
@@ -658,7 +784,9 @@ impl Active {
             let sent = async {
                 admission = self.check_delivery(delivery, &flow);
                 cancelled(&self.cancel)?;
-                if admission.is_err() || reply.is_closed() {
+                // The controller, pair or per-transfer marker can disappear
+                // while this request waits for the single driver owner.
+                if admission.is_err() || !still_open() {
                     return Ok(());
                 }
                 // The socket remains registered with the packet-pump runtime.
@@ -670,7 +798,10 @@ impl Active {
                     Duration::from_secs(5),
                     observer.deliver(&flow, remote, record, trial, origin),
                 )
-                .await?;
+                .await
+                // Only socket writes yield inside deliver. An observer
+                // timeout is returned separately as DeliveryError::Session.
+                .unwrap_or_else(|_| Err(DeliveryError::write(io::ErrorKind::TimedOut.into())));
                 if let (
                     Delivery::OuterLogin(pin),
                     Err(DeliveryError::SocketReset(_)),
@@ -679,7 +810,8 @@ impl Active {
                 {
                     login.retire(pin);
                 }
-                self.write_resets.scope_send(write, &mut admission)
+                self.write_resets
+                    .scope_send(write, &mut admission, self.book.is_desktop())
             }
             .await;
             crate::runtime::with_cleanup(sent, observer.close(), "Session observer")?;

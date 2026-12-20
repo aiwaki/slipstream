@@ -1,6 +1,18 @@
 # Current Project State
 
-## Windows — System Preview 0.1.8 candidate, December 17
+## Windows — System Preview 0.1.8 candidate, December 20
+
+**236, private x64 candidate.** On the same physical CDN peer with
+235, [Flight delivered both complete files](ROUTING_RESEARCH.md#desktop-236-flight)
+and Relay stalled twice around 24 KiB. Private V4 now combines the
+[adaptive media selector](DECISIONS.md#windows-desktop-paired-media)
+with the existing voice pump for the paired Discord launch. Local
+tests, x64 checks and packaging passed. The unsigned installer in
+`engine-native/continuity/desktop236/out/` has SHA-256
+`408e2bc5d3c4622c5df6230dc63595949934a2f430f2d016cf90af4f01e1a4f0`.
+Next verify hosted Windows cleanup, physical x64 and the installed pair.
+The physical PC last had 235. On December 20 the desktop responded
+over RDP, but SSH timed out before authentication.
 
 **235, installed on physical x64.** [Discord media failed](ROUTING_RESEARCH.md#desktop-235-live)
 in the tray session. Nine installed files matched. READY followed two
@@ -56,9 +68,7 @@ Routes, DNS, adapter count and the SSH user's proxy matched the previous
 baseline (`desktop235/after.log`). The SSH and desktop users have
 different profiles.
 
-Next compare the ordinary relay and the previously successful media
-engine on the same peer under the isolated trial rules. Keep the
-voice path and the exact handoff guard intact. Require
+For 236 keep the voice path and the exact handoff guard intact. Require
 [full files and decoded frames](TROUBLESHOOTING.md#private-windows-x64-desktop)
 on both hosts and the actual Discord UI. Keep the external client and
 execution policy intact. Independent validation and Stop cleanup remain open.

@@ -44,6 +44,18 @@ It rejects a session change during measurement. Check the HTTPS and UDP
 results alongside the decoded images. A successful public fixture does
 not verify delivery inside an authenticated Discord window.
 
+Starting with private build 236, the Discord action can choose Relay,
+Flight or Original for each of the two Discord media hosts. Keep the
+installed `media-driver` folder intact. A cold connection may need up to
+30 seconds for its first reply. No additional proxy should be started.
+For the [paired media path](DECISIONS.md#windows-desktop-paired-media),
+the system helper exposes optional session markers named
+`Global\Slipstream-VoiceProgress-<system PID>-<host><path>`. The host
+label is `Cdn` or `Mirror`. A marker such as `CdnFlight` means that path
+queued some encrypted reply bytes for the paired proxy. The public probes
+cannot set it. It does not certify the file size or rendering. A separate
+Edge session outside that proxy does not exercise this handoff.
+
 For the Discord tray action, use the hashes of all three executables
 from the **same trusted package**. Once both helpers have been up for
 more than five minutes, run the following check. Omit `-RequireOver300s`

@@ -42,7 +42,7 @@ impl<T> Client<T> {
 
 #[cfg(not(test))]
 mod monitor {
-    use super::{Client, Instant};
+    use super::{Client, Instant, Launcher};
     use crate::media_engine::{
         paired::{discord_pair, pair_alive, Pair},
         voice,
@@ -65,6 +65,13 @@ mod monitor {
     }
 
     impl Monitor {
+        pub(crate) fn launcher(&self) -> Option<Launcher> {
+            match &self.client {
+                Client::Waiting(_) => None,
+                Client::Attached(pair) => Some(Launcher::new(pair)),
+            }
+        }
+
         pub(crate) fn waiting(now: Instant) -> Self {
             let mut launch = JoinSet::new();
             launch.spawn_blocking(discord_pair);
@@ -153,6 +160,8 @@ mod monitor {
     }
 }
 
+#[cfg(not(test))]
+pub(crate) use super::paired::Launcher;
 #[cfg(not(test))]
 pub(crate) use monitor::Monitor;
 

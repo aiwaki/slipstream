@@ -45,3 +45,12 @@ redistributed or launched by this runtime.
 - Upstream source and local changes: [`SOURCE.json`](vendor/tg-ws-proxy/SOURCE.json),
   [`LOCAL_CHANGES.md`](vendor/tg-ws-proxy/LOCAL_CHANGES.md). The upstream input is
   version 1.11.2; Slipstream retains local transport lifecycle fixes.
+
+## WinDivert 2.2.2
+
+The private Windows x64 Desktop package includes the unmodified x64
+`WinDivert.dll` and `WinDivert64.sys` from the
+[WinDivert 2.2.2-A release](https://github.com/basil00/WinDivert/releases/tag/v2.2.2).
+WinDivert offers a choice of GNU LGPL version 3 or GNU GPL version 2.
+The installed package includes the original license texts in
+[`media-driver/LICENSE`](media-driver/LICENSE).

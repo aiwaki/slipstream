@@ -265,7 +265,7 @@ pub(super) fn check() -> io::Result<()> {
     stop.signal();
     if first.active()? || second.active()? || lease::Monitor::open(id)?.active()? {
         return Err(io::Error::other(
-            "SLIPSTREAM_DESKTOP_X64_V2 SLIPSTREAM_DESKTOP_X64_V3 stop check failed",
+            "SLIPSTREAM_DESKTOP_X64_V2 SLIPSTREAM_DESKTOP_X64_V3 SLIPSTREAM_DESKTOP_X64_V4 stop check failed",
         ));
     }
     Ok(())
