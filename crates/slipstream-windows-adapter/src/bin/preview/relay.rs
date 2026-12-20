@@ -1591,6 +1591,7 @@ impl Session {
                 // error that triggered it.
                 p.download_failed = !p.upload_failed;
             } else if (discord_asset(policy)
+                || (self.scope == Scope::DiscordClient && voice_control(policy))
                 || gateway_reply
                 || handoff.is_some()
                 || desktop_direct)

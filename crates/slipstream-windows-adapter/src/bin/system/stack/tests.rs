@@ -746,6 +746,175 @@ fn udp_ingress_reclaims_expired_port_before_first_packet() {
     assert!(!server.udp.contains_key(&32_000));
 }
 
+fn send_udp(client: &mut Client, stack: &mut Stack, src: u16, dst: u16, payload: &[u8]) {
+    let handle = client.udp(src);
+    client
+        .sockets
+        .get_mut::<udp::Socket>(handle)
+        .send_slice(payload, SocketAddrV4::new(HOST, dst))
+        .unwrap();
+    client.send_to_stack(stack);
+    client.sockets.remove(handle);
+}
+
+#[test]
+fn udp_failed_opens_do_not_block_the_next_discovery() {
+    use super::super::datagrams::Datagrams;
+    use std::net::UdpSocket;
+    let mut server = Stack::new(SOURCE);
+    let mut client = Client::new();
+    let mut relay = Datagrams::default();
+    let now = server.last_tick;
+    for batch in 0..2 {
+        for i in 0..UDP_LIMIT / 2 {
+            let port = 32000 + (batch * (UDP_LIMIT / 2) + i) as u16;
+            send_udp(&mut client, &mut server, port, 50001, b"fail");
+        }
+        server.tick(now);
+        relay
+            .pump(&mut server, now, |_| {
+                Err(io::ErrorKind::NetworkUnreachable.into())
+            })
+            .unwrap();
+    }
+    assert_eq!(relay.dropped, UDP_LIMIT as u64);
+    let sink = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let request = discovery_packets().0;
+    // A second packet can succeed on the same pair within one pump.
+    for _ in 0..2 {
+        send_udp(&mut client, &mut server, 31000, 50001, &request);
+    }
+    server.tick(now);
+    let mut attempts = 0;
+    relay
+        .pump(&mut server, now, |_| {
+            attempts += 1;
+            if attempts == 1 {
+                return Err(io::ErrorKind::NetworkUnreachable.into());
+            }
+            let socket = UdpSocket::bind("127.0.0.1:0")?;
+            socket.connect(sink.local_addr()?)?;
+            socket.set_nonblocking(true)?;
+            Ok(socket)
+        })
+        .unwrap();
+    assert_eq!((attempts, relay.sent, relay.discovery.sent), (2, 1, 1));
+    let src = SocketAddrV4::new(SOURCE, 31000);
+    let dst = SocketAddrV4::new(HOST, 50001);
+    assert_eq!(server.pairs.len(), 1);
+    assert!(server.reply_udp(src, dst, b"ok"));
+}
+
+#[test]
+fn udp_failed_fragmented_opens_release_ports_before_reassembly_timeout() {
+    use super::super::datagrams::Datagrams;
+    let mut server = Stack::new(SOURCE);
+    let mut client = Client::new();
+    let mut relay = Datagrams::default();
+    let now = server.last_tick;
+    for i in 0..UDP_LIMIT {
+        send_udp(
+            &mut client,
+            &mut server,
+            31000,
+            50001 + i as u16,
+            &[7; UDP_PAYLOAD],
+        );
+        client.send_to_stack(&mut server);
+        if (i + 1) % 32 == 0 {
+            server.tick(now);
+            relay
+                .pump(&mut server, now, |_| {
+                    Err(io::ErrorKind::NetworkUnreachable.into())
+                })
+                .unwrap();
+        }
+    }
+    assert_eq!(relay.dropped, UDP_LIMIT as u64);
+    let (request, _) = discovery_packets();
+    send_udp(&mut client, &mut server, 31000, 52001, &request);
+    server.tick(now);
+    assert_eq!(server.take_udp().len(), 1);
+}
+
+#[test]
+fn udp_failed_open_keeps_an_unfinished_packet_on_the_shared_port() {
+    use super::super::datagrams::Datagrams;
+    let mut server = Stack::new(SOURCE);
+    let mut client = Client::new();
+    let mut relay = Datagrams::default();
+    let now = server.last_tick;
+    let body = vec![7; UDP_PAYLOAD];
+    send_udp(&mut client, &mut server, 31000, 50001, &body);
+    client.send_to_stack(&mut server);
+    assert_eq!(server.link.inbound.len(), 3);
+    let tail = server.link.inbound.split_off(1);
+    send_udp(&mut client, &mut server, 31001, 50001, &body);
+    client.send_to_stack(&mut server);
+    send_udp(&mut client, &mut server, 31001, 50001, b"fail");
+    send_udp(&mut client, &mut server, 31001, 50002, b"fail");
+    server.tick(now);
+    relay
+        .pump(&mut server, now, |_| {
+            Err(io::ErrorKind::NetworkUnreachable.into())
+        })
+        .unwrap();
+    assert_eq!(relay.dropped, 3);
+    assert!(server.pairs.is_empty());
+    assert_eq!(server.udp.len(), 1);
+    server.link.inbound.extend(tail);
+    server.tick(now + Duration::from_secs(1));
+    assert_eq!(
+        server.take_udp(),
+        [(
+            SocketAddrV4::new(SOURCE, 31000),
+            SocketAddrV4::new(HOST, 50001),
+            body
+        )]
+    );
+}
+
+#[test]
+fn udp_rejected_ports_do_not_survive_the_full_pair_table() {
+    let mut server = Stack::new(SOURCE);
+    let mut client = Client::new();
+    let start = server.last_tick;
+    for i in 0..UDP_LIMIT {
+        send_udp(&mut client, &mut server, 31000 + i as u16, 50001, b"ok");
+    }
+    server.tick(start);
+    assert_eq!(server.take_udp().len(), UDP_LIMIT);
+    send_udp(&mut client, &mut server, 31000, 50001, b"active");
+    for i in 1..UDP_LIMIT {
+        send_udp(
+            &mut client,
+            &mut server,
+            31000,
+            50001 + i as u16,
+            b"declined",
+        );
+    }
+    server.tick(start + UDP_IDLE - Duration::from_secs(1));
+    assert_eq!(server.take_udp().len(), 1);
+    let request = discovery_packets().0;
+    send_udp(&mut client, &mut server, 31001, 55000, &request);
+    server.tick(start + UDP_IDLE + Duration::from_secs(1));
+    assert_eq!(
+        server.take_udp(),
+        [(
+            SocketAddrV4::new(SOURCE, 31001),
+            SocketAddrV4::new(HOST, 55000),
+            request.to_vec()
+        )]
+    );
+    assert_eq!(server.udp.len(), 2);
+    assert!(server.reply_udp(
+        SocketAddrV4::new(SOURCE, 31000),
+        SocketAddrV4::new(HOST, 50001),
+        b"ok"
+    ));
+}
+
 #[test]
 fn udp_ingress_preserves_discovery_after_64_packets() {
     udp_ingress_burst(64, 1);
@@ -790,6 +959,102 @@ fn udp_fragment_round_trip_is_atomic() {
         .unwrap();
     assert_eq!(info.endpoint, REMOTE.into());
     assert_eq!(got, bytes);
+}
+
+fn consecutive_udp_replies(ports: [u16; 2], bytes: usize, available: usize) {
+    let mut server = Stack::new(SOURCE);
+    let mut client = Client::new();
+    let src = SocketAddrV4::new(SOURCE, 31200);
+    let handle = client.udp(src.port());
+    let now = server.last_tick;
+    let peers = ports.map(|port| SocketAddrV4::new(HOST, port));
+    for (i, peer) in peers.into_iter().enumerate() {
+        assert!(server.bind(peer.port(), now));
+        server.pairs.insert((src, peer), now);
+        assert!(server.reply_udp(src, peer, &vec![1 + i as u8; bytes]));
+    }
+    // A nearly full batch can end immediately after the first or second
+    // fragment. Skip only the packets that predate these two replies.
+    server.link.outbound.resize(PACKETS - available, vec![]);
+    let first = server.tick(now);
+    assert!(first.len() <= PACKETS);
+    client
+        .link
+        .inbound
+        .extend(first.into_iter().skip(PACKETS - available));
+    for _ in 0..5 {
+        client.link.inbound.extend(server.tick(now));
+    }
+    assert_eq!(
+        client.link.inbound.len(),
+        2 * (bytes + 8).div_ceil((MTU - 20) & !7)
+    );
+    client.send_to_stack(&mut server);
+    let socket = client.sockets.get_mut::<udp::Socket>(handle);
+    let mut seen = [false; 2];
+    for _ in 0..2 {
+        let (got, info) = socket.recv().unwrap();
+        let i = usize::from(got[0] - 1);
+        assert!(!seen[i]);
+        assert_eq!(got, vec![1 + i as u8; bytes]);
+        assert_eq!(info.endpoint, peers[i].into());
+        seen[i] = true;
+    }
+    assert!(!socket.can_recv());
+}
+
+#[test]
+fn udp_busy_early_ports_cannot_starve_a_queued_discovery() {
+    let mut server = Stack::new(SOURCE);
+    let src = SocketAddrV4::new(SOURCE, 31200);
+    let now = server.last_tick;
+    let voice = SocketAddrV4::new(HOST, 52001);
+    let busy: Vec<_> = (51000..51022).map(|p| SocketAddrV4::new(HOST, p)).collect();
+    for &peer in busy.iter().chain([&voice]) {
+        assert!(server.bind(peer.port(), now));
+        server.pairs.insert((src, peer), now);
+    }
+    let (_, reply) = discovery_packets();
+    assert!(server.reply_udp(src, voice, &reply));
+    // The first 22 sockets alone can fill a whole output batch. Give
+    // them another burst before draining the rest, as in the runtime.
+    let mut deliveries = 0;
+    for _ in 0..2 {
+        for &peer in &busy {
+            for _ in 0..8 {
+                if server.udp_reply_backpressured(src, peer) {
+                    break;
+                }
+                assert!(server.reply_udp(src, peer, &[7; UDP_PAYLOAD]));
+            }
+        }
+        for frame in server.tick(now) {
+            let ip = Ipv4Packet::new_checked(frame.as_slice()).unwrap();
+            if ip.frag_offset() == 0 {
+                let packet = UdpPacket::new_unchecked(ip.payload());
+                if packet.src_port() == voice.port() {
+                    assert_eq!(packet.payload(), reply);
+                    deliveries += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(deliveries, 1);
+    assert!(!server.udp_reply_backpressured(src, busy[0]));
+}
+
+#[test]
+fn udp_consecutive_large_replies_on_one_port_keep_both_tails() {
+    for available in [PACKETS, 1, 2, 3, 4, 5] {
+        consecutive_udp_replies([50002, 50002], UDP_PAYLOAD, available);
+    }
+}
+
+#[test]
+fn udp_consecutive_large_replies_on_two_ports_keep_both_tails() {
+    for available in [PACKETS, 1, 2, 3] {
+        consecutive_udp_replies([50002, 50003], 1500, available);
+    }
 }
 
 #[tokio::test]
@@ -1027,6 +1292,59 @@ fn native_udp_relay_keeps_a_mapping_for_receive_only_media_and_releases_it() {
         .unwrap();
     let rebound = UdpSocket::bind(endpoint).unwrap();
     assert_eq!(rebound.local_addr().unwrap(), endpoint);
+}
+
+#[test]
+fn native_udp_relay_delivers_two_fragmented_replies_and_discovery_together() -> io::Result<()> {
+    use super::super::datagrams::Datagrams;
+    use std::net::UdpSocket;
+    let mut stack = Stack::new(SOURCE);
+    let now = stack.last_tick;
+    let mut client = Client::new();
+    let mut relay = Datagrams::default();
+    let remote = UdpSocket::bind("127.0.0.1:0")?;
+    remote.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let (request, reply) = discovery_packets();
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let handle = client.udp(31200);
+    client
+        .sockets
+        .get_mut::<udp::Socket>(handle)
+        .send_slice(&request, peer)
+        .unwrap();
+    client.step(&mut stack);
+    relay.pump(&mut stack, now, |_| {
+        let socket = UdpSocket::bind("127.0.0.1:0")?;
+        socket.connect(remote.local_addr()?)?;
+        socket.set_nonblocking(true)?;
+        Ok(socket)
+    })?;
+    let mut buf = [0; 75];
+    let (n, src) = remote.recv_from(&mut buf)?;
+    assert_eq!(&buf[..n], request);
+    let replies = [vec![11; 3000], vec![22; 3000], reply.to_vec()];
+    for data in &replies {
+        assert_eq!(remote.send_to(data, src)?, data.len());
+    }
+    // Keep all three datagrams in the stack until the same adapter batch.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while relay.received < 3 {
+        assert!(Instant::now() < deadline);
+        relay.pump(&mut stack, now, |_| panic!("unexpected new mapping"))?;
+        std::thread::yield_now();
+    }
+    assert_eq!((relay.discovery.queued, relay.dropped), (1, 0));
+    for _ in 0..5 {
+        client.step(&mut stack);
+    }
+    let socket = client.sockets.get_mut::<udp::Socket>(handle);
+    for expected in replies {
+        let (got, info) = socket.recv().unwrap();
+        assert_eq!(got, expected);
+        assert_eq!(info.endpoint, peer.into());
+    }
+    assert!(!socket.can_recv());
+    Ok(())
 }
 
 #[test]

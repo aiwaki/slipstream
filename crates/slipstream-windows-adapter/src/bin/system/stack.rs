@@ -9,7 +9,7 @@ use smoltcp::{
     wire::{HardwareAddress, IpAddress, IpCidr, IpProtocol, Ipv4Packet, TcpPacket, UdpPacket},
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     hash::{BuildHasher, RandomState},
     io,
     net::{Ipv4Addr, SocketAddrV4},
@@ -90,6 +90,20 @@ pub(super) async fn flush_to_adapter(
 struct Link {
     inbound: VecDeque<Vec<u8>>,
     outbound: Vec<Vec<u8>>,
+    egress_start: Option<usize>,
+}
+
+impl Link {
+    // smoltcp 0.13.1 shares one outgoing IPv4 fragment buffer across
+    // sockets. Each egress pass emits at most one continuation before
+    // polling sockets, and a new datagram could overwrite the tail.
+    fn fragment_in_progress(&self) -> bool {
+        self.egress_start
+            .is_some_and(|start| start < self.outbound.len())
+            && self.outbound.last().is_some_and(|frame| {
+                Ipv4Packet::new_checked(frame.as_slice()).is_ok_and(|ip| ip.more_frags())
+            })
+    }
 }
 
 struct Input(Vec<u8>);
@@ -122,7 +136,8 @@ impl Device for Link {
     }
 
     fn transmit(&mut self, _: Clock) -> Option<Output<'_>> {
-        (self.outbound.len() < PACKETS).then_some(Output(&mut self.outbound))
+        (self.outbound.len() < PACKETS && !self.fragment_in_progress())
+            .then_some(Output(&mut self.outbound))
     }
 
     fn capabilities(&self) -> DeviceCapabilities {
@@ -311,6 +326,10 @@ impl TcpFlow {
 struct UdpPort {
     handle: SocketHandle,
     activity: Instant,
+    // A first fragment can be waiting in the interface's reassembler
+    // before the socket receives a whole datagram and creates a pair.
+    fragment_at: Instant,
+    assembling: usize,
     // Bytes written since the payload ring last emptied. After a partial
     // drain, wrapping can cost an extra metadata slot for padding.
     tx_tail: usize,
@@ -325,6 +344,7 @@ pub(super) struct Stack {
     sockets: SocketSet<'static>,
     tcp: HashMap<Pair, TcpFlow>,
     udp: HashMap<u16, UdpPort>,
+    draining_udp: bool,
     pairs: HashMap<Pair, Instant>,
     opened: Vec<TcpRelay>,
     datagrams: Vec<Datagram>,
@@ -346,6 +366,7 @@ impl Stack {
             sockets: SocketSet::new(vec![]),
             tcp: HashMap::new(),
             udp: HashMap::new(),
+            draining_udp: false,
             pairs: HashMap::new(),
             opened: vec![],
             datagrams: vec![],
@@ -366,6 +387,27 @@ impl Stack {
         std::mem::take(&mut self.datagrams)
     }
 
+    pub(super) fn retain_udp_flows(&mut self, live: impl Fn(&Pair) -> bool) {
+        self.pairs.retain(|pair, _| live(pair));
+        self.reclaim_unmapped_ports(self.last_tick);
+    }
+
+    fn reclaim_unmapped_ports(&mut self, now: Instant) {
+        let used: HashSet<_> = self.pairs.keys().map(|(_, peer)| peer.port()).collect();
+        let window = Duration::from(self.iface.reassembly_timeout());
+        self.udp.retain(|port, entry| {
+            if used.contains(port)
+                || (entry.assembling != 0
+                    && now.saturating_duration_since(entry.fragment_at) <= window)
+                || self.sockets.get::<udp::Socket>(entry.handle).send_queue() != 0
+            {
+                return true;
+            }
+            self.sockets.remove(entry.handle);
+            false
+        });
+    }
+
     pub(super) fn udp_reply_backpressured(&self, client: SocketAddrV4, peer: SocketAddrV4) -> bool {
         // Missing mappings must still be rejected and counted by reply_udp.
         if !self.pairs.contains_key(&(client, peer)) {
@@ -377,7 +419,8 @@ impl Stack {
         let socket = self.sockets.get::<udp::Socket>(port.handle);
         // can_send checks metadata only. Reserve contiguous space for any
         // admitted datagram before consuming it from the native socket.
-        !socket.can_send()
+        self.draining_udp
+            || !socket.can_send()
             || (socket.send_queue() != 0
                 && socket.payload_send_capacity().saturating_sub(port.tx_tail) < UDP_PAYLOAD)
     }
@@ -450,7 +493,7 @@ impl Stack {
         if self.udp.contains_key(&port) {
             return true;
         }
-        if self.udp.len() >= UDP_LIMIT {
+        if self.udp.len() >= UDP_LIMIT || self.pairs.len() >= UDP_LIMIT {
             return false;
         }
         let buffer = || {
@@ -468,6 +511,8 @@ impl Stack {
             UdpPort {
                 handle: self.sockets.add(socket),
                 activity: now,
+                fragment_at: now,
+                assembling: 0,
                 tx_tail: 0,
             },
         );
@@ -479,6 +524,7 @@ impl Stack {
         // a fragment, can complete a maximum-sized datagram on the same port.
         let batch = UDP_SLOTS.min(UDP_BUFFER / UDP_PAYLOAD);
         let mut udp_frames = 0;
+        let mut reassembled = false;
         while self.link.outbound.len() < PACKETS {
             let Some(frame) = self.link.inbound.front() else {
                 break;
@@ -487,11 +533,34 @@ impl Stack {
                 self.link.inbound.pop_front();
                 continue;
             };
+            // Only a datagram delivered by a fragment can retire a first
+            // fragment on its port. Drain before mixing in whole packets.
+            if matches!(admission, Admission::Udp(..) | Admission::Fragment) {
+                let fragmented = !matches!(admission, Admission::Udp(_, false));
+                if udp_frames != 0 && reassembled != fragmented {
+                    self.drain_udp(now, reassembled);
+                    udp_frames = 0;
+                }
+                reassembled = fragmented;
+            }
             match admission {
                 Admission::Syn(pair) => self.listen(pair, now),
-                Admission::Udp(port) if !self.bind(port, now) => {
-                    self.link.inbound.pop_front();
-                    continue;
+                Admission::Udp(port, fragmented) => {
+                    if !self.bind(port, now) {
+                        self.link.inbound.pop_front();
+                        continue;
+                    }
+                    if fragmented {
+                        let entry = self.udp.get_mut(&port).expect("bound UDP port");
+                        if now.saturating_duration_since(entry.fragment_at)
+                            > Duration::from(self.iface.reassembly_timeout())
+                        {
+                            entry.assembling = 0;
+                        }
+                        entry.assembling = entry.assembling.saturating_add(1);
+                        entry.fragment_at = now;
+                        entry.activity = now;
+                    }
                 }
                 _ => {}
             }
@@ -516,20 +585,23 @@ impl Stack {
             } else {
                 udp_frames += 1;
                 if udp_frames == batch {
-                    self.drain_udp(now);
+                    self.drain_udp(now, reassembled);
                     udp_frames = 0;
                 }
             }
         }
         if udp_frames != 0 {
-            self.drain_udp(now);
+            self.drain_udp(now, reassembled);
         }
     }
 
-    fn drain_udp(&mut self, now: Instant) {
+    fn drain_udp(&mut self, now: Instant, reassembled: bool) {
         for (&port, entry) in &mut self.udp {
             let socket = self.sockets.get_mut::<udp::Socket>(entry.handle);
             while let Ok((payload, info)) = socket.recv() {
+                if reassembled {
+                    entry.assembling = entry.assembling.saturating_sub(1);
+                }
                 let (IpAddress::Ipv4(src), Some(IpAddress::Ipv4(dst))) =
                     (info.endpoint.addr, info.local_address)
                 else {
@@ -571,6 +643,12 @@ impl Stack {
                 true
             }
         });
+        if !self.link.inbound.is_empty()
+            && self.udp.len() == UDP_LIMIT
+            && self.pairs.len() < UDP_LIMIT
+        {
+            self.reclaim_unmapped_ports(now);
+        }
         self.ingress(clock, now);
         for (&(source, destination), flow) in &mut self.tcp {
             let socket = self.sockets.get_mut::<tcp::Socket>(flow.handle);
@@ -595,7 +673,27 @@ impl Stack {
                 socket.abort();
             }
         }
-        self.iface.poll(clock, &mut self.link, &mut self.sockets);
+        // All ingress must go through admit(). A continuation alone may
+        // return PollResult::None, so use actual frames to bound progress.
+        self.iface.poll_maintenance(clock);
+        while self.link.outbound.len() < PACKETS {
+            let before = self.link.outbound.len();
+            self.link.egress_start = Some(before);
+            self.iface
+                .poll_egress(clock, &mut self.link, &mut self.sockets);
+            if self.link.outbound.len() == before {
+                break;
+            }
+        }
+        self.link.egress_start = None;
+        // SocketSet starts each pass at the first port. If this batch
+        // filled with fragments, let the remaining replies drain before
+        // refilling those early ports from the native sockets.
+        self.draining_udp = self.link.outbound.len() == PACKETS
+            && self
+                .udp
+                .values()
+                .any(|port| self.sockets.get::<udp::Socket>(port.handle).send_queue() != 0);
         self.tcp.retain(|_, flow| {
             let socket = self.sockets.get_mut::<tcp::Socket>(flow.handle);
             if socket.is_active() {
@@ -616,7 +714,7 @@ enum Admission {
     Tcp(Pair),
     Reset(Pair),
     Syn(Pair),
-    Udp(u16),
+    Udp(u16, bool),
     Fragment,
 }
 
@@ -711,7 +809,7 @@ fn admit(bytes: &[u8], source: Ipv4Addr) -> Option<Admission> {
             {
                 return None;
             }
-            Some(Admission::Udp(udp.dst_port()))
+            Some(Admission::Udp(udp.dst_port(), ip.more_frags()))
         }
         _ => None,
     }

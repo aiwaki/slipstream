@@ -3745,6 +3745,57 @@ async fn trial_relay_reports_a_confirmed_eof_before_cancellation_but_ignores_unu
 }
 
 #[tokio::test]
+async fn discord_client_voice_releases_failed_eof_but_preserves_clean_half_close() {
+    let complete = [23, 3, 3, 0, 1, 7];
+    let truncated = [23, 3, 3, 0, 9, 8];
+    for (desktop, tail, release) in [
+        (true, truncated.as_slice(), true),
+        (true, &[][..], true),
+        (true, complete.as_slice(), false),
+        (false, truncated.as_slice(), false),
+    ] {
+        let s = if desktop {
+            Session::discord_client("127.0.0.1:41411".parse().unwrap(), "test")
+        } else {
+            session()
+        };
+        let policy = s.classify("eu-west101.discord.media").unwrap();
+        let (mut client, inbound) = tokio::io::duplex(128);
+        let (outbound, mut server) = pair().await;
+        let exchange = async {
+            exchange_test_hello(&mut client, &mut server).await;
+            if !tail.is_empty() {
+                server.write_all(&complete).await.unwrap();
+                let mut first = [0; 6];
+                client.read_exact(&mut first).await.unwrap();
+                assert_eq!(first, complete);
+                server.write_all(tail).await.unwrap();
+            }
+            server.shutdown().await.unwrap();
+            let mut reply = Vec::new();
+            client.read_to_end(&mut reply).await.unwrap();
+            assert_eq!(reply, tail);
+            if !release {
+                client.write_u8(42).await.unwrap();
+                assert_eq!(server.read_u8().await.unwrap(), 42);
+                client.shutdown().await.unwrap();
+            }
+            assert_eq!(server.read(&mut [0]).await.unwrap(), 0);
+        };
+        timeout(Duration::from_secs(3), async {
+            tokio::join!(s.relay_tls(inbound, outbound, &policy), exchange);
+        })
+        .await
+        .expect("voice relay kept a broken socket while the client writer stayed open");
+        let stats = s.stats.lock().unwrap();
+        assert_eq!(stats.active, 0);
+        assert_eq!(stats.ends.partial_eof, u64::from(tail == truncated));
+        assert_eq!(stats.ends.empty_eof, u64::from(tail.is_empty()));
+        assert_eq!(stats.failed, stats.ends.partial_eof + stats.ends.empty_eof);
+    }
+}
+
+#[tokio::test]
 async fn media_failed_eof_frees_the_relay_but_clean_half_close_keeps_upload_open() {
     let partial = [23, 3, 3, 0, 9, 1];
     let complete = [23, 3, 3, 0, 1, 1];

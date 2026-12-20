@@ -1,5 +1,25 @@
 # Decisions
 
+<a id="windows-desktop-246"></a>
+### 2026-12-20 — Drain complete Windows UDP replies across adapter batches
+
+The smoltcp 0.13.1 interface has one IPv4 fragment buffer shared
+by all sockets. Let each egress pass emit its continuation before
+offering a transmit token for another datagram. Bound the work by
+actual frames and the existing 512-frame limit. When a full batch
+leaves queued UDP replies, drain them before reading more from native
+sockets. Keep ingress behind the existing packet admission checks.
+
+After an open failure, reconcile provisional pairs with the native
+flow table once all opens in that batch have run. Keep ports with a
+live pair, queued bytes or pending reassembly. Only completed fragmented
+datagrams retire fragment starts. Expire incomplete starts using the
+interface reassembly window.
+
+In the paired desktop Discord relay, finish a failed voice-control
+connection after delivering all bytes on empty or truncated EOF.
+Preserve clean half-closes and the generic preview behavior.
+
 <a id="windows-desktop-245"></a>
 ### 2026-12-20 — Recognize the paired Gateway across TLS records
 

@@ -318,6 +318,7 @@ impl Datagrams {
             }
         });
         self.rotation.retain(|pair| self.flows.contains_key(pair));
+        let mut rejected = false;
         for (client, peer, data) in stack.take_udp() {
             if discovery_request(&data).is_some() {
                 self.discovery.requests = self.discovery.requests.saturating_add(1);
@@ -328,10 +329,12 @@ impl Datagrams {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => {
                     if !available {
+                        rejected = true;
                         self.dropped = self.dropped.saturating_add(1);
                         continue;
                     }
                     let Ok(socket) = open(peer) else {
+                        rejected = true;
                         self.dropped = self.dropped.saturating_add(1);
                         continue;
                     };
@@ -379,6 +382,12 @@ impl Datagrams {
             } else {
                 flow.pending.push_back(data);
             }
+        }
+
+        // A later packet for the same pair can succeed in this batch.
+        // Release only reservations with no socket after all opens.
+        if rejected {
+            stack.retain_udp_flows(|pair| self.flows.contains_key(pair));
         }
 
         // The two mappings must still contain only their original

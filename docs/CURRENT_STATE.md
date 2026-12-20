@@ -2,6 +2,30 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 20
 
+**246, private x64 candidate.** [UDP replies and voice control](ROUTING_RESEARCH.md#desktop-246-udp)
+covers shared IPv4 fragmentation, late-port starvation, provisional
+reservations after failed opens and broken voice-control connections.
+Locally passed 75 system and nine relay checks, formatting and host/x64
+Clippy. Eight UDP tests passed 30 times. A 75 s loopback run resumed
+after 60 s of silence with two sockets and no drops. Installer SHA-256
+`ce68ae75aedd8513d47147b5b80e21ae6393a8c4e3c7bb9934e6a39748c5e7ff`
+in `engine-native/continuity/desktop246/out/`. Verified 12 payload files,
+six x64 binaries, both tray pins and four offline observer cases.
+Native x64 verification pending for the branch push.
+
+Physical PC temporarily offline. Defer SSH and interactive testing.
+On return verify installed version, upgrade the last observed 237 to
+246, confirm hashes, and use the read-only local
+`desktop246/observe246.ps1 -WatchSeconds 180` at startup
+for three consecutive system-mode launches without Geph or zapret.
+Compare [first observed flags](TROUBLESHOOTING.md#private-windows-x64-desktop)
+with that launch's READY timestamp. Use 237 as the baseline for time
+and closures (170 s/4 and 72 s/2). Check
+paired admission and strategy changes, rendered stickers and images,
+then take a single snapshot without the watch for the latest UDP pair
+within 40 s of joining. Real audio and video remain open. The 237 logs
+cannot prove the cause of the original delays.
+
 **245, private x64 candidate.** [Gateway and tray restart](ROUTING_RESEARCH.md#desktop-245-gateway)
 covers fragmented Gateway hellos, cancelled DNS lookups, concurrent
 failures and the last detached interface disappearing mid-read.
@@ -14,19 +38,6 @@ six x64 binaries, both tray pins and four offline observer cases.
 passed at `8d6343b5d`. Verified 21 targeted results, driver cleanup,
 the runner's install and rollback and three Wintun cycles in 1066 ms.
 Local fixtures exercised 98 TCP connections and five DNS queue comparisons.
-
-Physical PC temporarily offline. Defer SSH and interactive testing.
-On return verify installed version, upgrade the last observed 237 to
-245, confirm hashes, and use the read-only local
-`desktop245/observe245.ps1 -WatchSeconds 180` at startup
-for three consecutive system-mode launches without Geph or zapret.
-Compare [first observed flags](TROUBLESHOOTING.md#private-windows-x64-desktop)
-with that launch's READY timestamp. Use 237 as the baseline for time
-and closures (170 s/4 and 72 s/2). Check
-paired admission and strategy changes, rendered stickers and images,
-then take a single snapshot without the watch for the latest UDP pair
-within 40 s of joining. Real audio and video remain open. The 237 logs
-cannot prove the cause of the original delays.
 
 **244, private x64 candidate.** [UDP under load](ROUTING_RESEARCH.md#desktop-244-udp)
 covers voice ownership under socket churn, bursts during discovery,
