@@ -79,6 +79,9 @@ mod dns_tcp;
 #[allow(dead_code)]
 #[path = "../preview/geph.rs"]
 mod geph;
+#[cfg(windows)]
+#[path = "../preview/ip_table.rs"]
+mod ip_table;
 #[cfg(all(
     windows,
     any(not(test), all(feature = "media-engine", target_arch = "x86_64"))

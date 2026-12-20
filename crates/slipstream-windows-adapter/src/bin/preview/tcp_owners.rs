@@ -1,7 +1,6 @@
 //! A bounded IPv4 ownership snapshot. Only exact, unique owners are usable.
 use std::mem::{offset_of, size_of};
 use std::net::{Ipv4Addr, SocketAddrV4};
-use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, MIB_TCP_STATE_ESTAB,
     MIB_TCP_STATE_LISTEN, TCP_TABLE_CLASS, TCP_TABLE_OWNER_PID_CONNECTIONS,
@@ -53,28 +52,11 @@ fn tcp_owner(
 }
 
 fn read_owner_table(
-    mut read: impl FnMut(&mut [u32], &mut u32) -> u32,
+    read: impl FnMut(&mut [u32], &mut u32) -> u32,
     lookup: impl FnOnce(&[MIB_TCPROW_OWNER_PID]) -> Option<u32>,
 ) -> Option<u32> {
-    const INITIAL: u32 = 16 * 1024;
-    const LIMIT: u32 = 4 * 1024 * 1024;
-    let mut bytes = INITIAL;
-    for _ in 0..3 {
-        let mut buffer = vec![0u32; (bytes as usize).div_ceil(size_of::<u32>())];
-        let mut size = bytes;
-        match read(&mut buffer, &mut size) {
-            // Discord can open other connections between the size report
-            // and the next snapshot. Leave room without increasing retries.
-            ERROR_INSUFFICIENT_BUFFER if size > bytes && size <= LIMIT => {
-                bytes = (size + INITIAL).min(LIMIT);
-            }
-            ERROR_SUCCESS if size <= bytes => {
-                return lookup(table_rows(&buffer, size as usize)?);
-            }
-            _ => return None,
-        }
-    }
-    None
+    let (buffer, used) = crate::ip_table::read(16 * 1024, read).ok()?;
+    lookup(table_rows(&buffer, used)?)
 }
 
 fn table_rows(buffer: &[u32], size: usize) -> Option<&[MIB_TCPROW_OWNER_PID]> {
@@ -126,6 +108,7 @@ fn match_listener(rows: &[MIB_TCPROW_OWNER_PID], port: u16) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
 
     #[test]
     fn desktop_key_gateway_finds_the_same_owner_while_other_connections_open() {

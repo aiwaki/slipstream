@@ -1,6 +1,6 @@
 //! Outbound sockets must keep the original interface and source. No host
 //! routes to a resolver, no changes to gateways, and no Wintun recapture.
-use super::routes::{plan, sticker_route, sticker_tcp_idle, Net};
+use super::routes::{check_idle_peers, plan, sticker_route, Net};
 use slipstream_windows_adapter::packet_egress::{
     observe_windows_packet_route as observe,
     observe_windows_packet_route_on_interface as constrained,
@@ -13,7 +13,6 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::os::windows::io::AsRawSocket;
 use tokio::net::{TcpSocket, TcpStream};
 use windows_sys::Win32::{
-    Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS},
     NetworkManagement::IpHelper::{
         FreeMibTable, GetExtendedTcpTable, GetIpForwardTable2, MIB_IPFORWARD_TABLE2, MIB_TCPROW_LH,
         MIB_TCPTABLE, MIB_TCP_STATE_CLOSED, MIB_TCP_STATE_TIME_WAIT, TCP_TABLE_BASIC_CONNECTIONS,
@@ -109,49 +108,19 @@ fn require_idle_peers(ips: &[Ipv4Addr]) -> io::Result<()> {
         assert!(offset_of!(MIB_TCPROW_LH, dwRemoteAddr) == 3 * WORD);
         assert!(MIB_TCP_STATE_CLOSED == 1 && MIB_TCP_STATE_TIME_WAIT == 11);
     };
-    let mut bytes = 16 * 1024u32;
-    'read: for _ in 0..3 {
-        if bytes > 4 * 1024 * 1024 {
-            break;
-        }
-        let mut table = vec![0u32; (bytes as usize).div_ceil(WORD)];
-        let mut size = bytes;
-        // SAFETY: the aligned writable buffer holds at least size bytes.
-        // The helper may request a larger buffer as connections change.
-        let result = unsafe {
+    check_idle_peers(ips, |table, size| {
+        // SAFETY: the aligned writable buffer holds at least *size bytes.
+        unsafe {
             GetExtendedTcpTable(
                 table.as_mut_ptr().cast(),
-                &mut size,
+                size,
                 0,
                 AF_INET.into(),
                 TCP_TABLE_BASIC_CONNECTIONS,
                 0,
             )
-        };
-        match result {
-            ERROR_INSUFFICIENT_BUFFER if size > bytes => bytes = size,
-            ERROR_SUCCESS if size <= bytes && size as usize % WORD == 0 => {
-                // Use the same TCP snapshot for every selected destination.
-                for &ip in ips {
-                    match sticker_tcp_idle(ip, &table[..size as usize / WORD]) {
-                        Some(true) => {}
-                        Some(false) => {
-                            return Err(io::Error::new(
-                                io::ErrorKind::AddrInUse,
-                                "Sticker destination has active connections",
-                            ))
-                        }
-                        None => break 'read,
-                    }
-                }
-                return Ok(());
-            }
-            _ => break,
         }
-    }
-    Err(io::Error::other(
-        "Cannot confirm an idle sticker destination",
-    ))
+    })
 }
 
 impl Baseline {

@@ -1,5 +1,22 @@
 # Decisions
 
+<a id="windows-desktop-244"></a>
+### 2026-12-20 — Keep the UDP pair fresh under concurrent traffic
+
+Use the [bounded Windows table reader](#windows-desktop-243) for voice
+binds and sticker destination checks too. Validate only the reported
+bytes. Consult the current process list after each UDP read and keep
+conflicting ports visible through both snapshots. The name filter
+cannot establish ownership. Count the final read and process checks
+toward the existing 30 ms age limit within the 125 ms startup window.
+
+Drain the UDP receive queues often enough to fit both the slot and
+byte budgets even when every frame completes a maximum-size datagram.
+Expire stale ports and pairs before admitting the first frame.
+Keep the adapter's per-tick and per-flow limits. A successful send or
+queued reply advances the live socket, mapping and port together.
+Traffic cannot recreate an expired mapping through the reply path.
+
 <a id="windows-desktop-243"></a>
 ### 2026-12-20 — Preserve Gateway admission and recovery across overlapping I/O
 

@@ -31,6 +31,8 @@ pub(super) const UDP_LIMIT: usize = 256;
 pub(super) const UDP_IDLE: Duration = Duration::from_secs(300);
 // Reserve space for both headers in the configured 4096-byte fragment buffer.
 pub(super) const UDP_PAYLOAD: usize = 4096 - 20 - 8;
+const UDP_SLOTS: usize = 64;
+const UDP_BUFFER: usize = 64 * 1024;
 
 type Pair = (SocketAddrV4, SocketAddrV4); // original client, public peer
 type Datagram = (SocketAddrV4, SocketAddrV4, Vec<u8>);
@@ -389,9 +391,9 @@ impl Stack {
         if data.len() > UDP_PAYLOAD {
             return false;
         }
-        let Some(last) = self.pairs.get_mut(&(client, peer)) else {
+        if !self.pairs.contains_key(&(client, peer)) {
             return false;
-        };
+        }
         let Some(port) = self.udp.get_mut(&peer.port()) else {
             return false;
         };
@@ -407,11 +409,18 @@ impl Stack {
             return false;
         }
         port.tx_tail = tail.saturating_add(data.len());
-        // The socket pump follows tick(). Use the same monotonic clock for
-        // both directions so an inbound-only stream keeps its mapping alive.
-        *last = self.last_tick;
-        port.activity = self.last_tick;
         true
+    }
+
+    pub(super) fn note_udp_activity(&mut self, pair: Pair, now: Instant) {
+        // A send or queued reply may occur after the adapter flush. Advance
+        // only existing mappings, never grant admission to a missing pair.
+        if let (Some(last), Some(port)) =
+            (self.pairs.get_mut(&pair), self.udp.get_mut(&pair.1.port()))
+        {
+            *last = (*last).max(now);
+            port.activity = port.activity.max(now);
+        }
     }
 
     fn listen(&mut self, pair: Pair, now: Instant) {
@@ -444,8 +453,12 @@ impl Stack {
         if self.udp.len() >= UDP_LIMIT {
             return false;
         }
-        let buffer =
-            || udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 64], vec![0; 64 * 1024]);
+        let buffer = || {
+            udp::PacketBuffer::new(
+                vec![udp::PacketMetadata::EMPTY; UDP_SLOTS],
+                vec![0; UDP_BUFFER],
+            )
+        };
         let mut socket = udp::Socket::new(buffer(), buffer());
         if socket.bind(port).is_err() {
             return false;
@@ -462,6 +475,10 @@ impl Stack {
     }
 
     fn ingress(&mut self, clock: Clock, now: Instant) {
+        // smoltcp silently drops receive overflow. Any UDP frame, including
+        // a fragment, can complete a maximum-sized datagram on the same port.
+        let batch = UDP_SLOTS.min(UDP_BUFFER / UDP_PAYLOAD);
+        let mut udp_frames = 0;
         while self.link.outbound.len() < PACKETS {
             let Some(frame) = self.link.inbound.front() else {
                 break;
@@ -496,14 +513,21 @@ impl Stack {
                         self.tcp.remove(&pair);
                     }
                 }
+            } else {
+                udp_frames += 1;
+                if udp_frames == batch {
+                    self.drain_udp(now);
+                    udp_frames = 0;
+                }
             }
+        }
+        if udp_frames != 0 {
+            self.drain_udp(now);
         }
     }
 
     fn drain_udp(&mut self, now: Instant) {
-        self.pairs
-            .retain(|_, t| now.saturating_duration_since(*t) < UDP_IDLE);
-        self.udp.retain(|&port, entry| {
+        for (&port, entry) in &mut self.udp {
             let socket = self.sockets.get_mut::<udp::Socket>(entry.handle);
             while let Ok((payload, info)) = socket.recv() {
                 let (IpAddress::Ipv4(src), Some(IpAddress::Ipv4(dst))) =
@@ -528,13 +552,7 @@ impl Stack {
                 self.datagrams.push((pair.0, pair.1, payload.to_vec()));
                 entry.activity = now;
             }
-            if now.saturating_duration_since(entry.activity) >= UDP_IDLE {
-                self.sockets.remove(entry.handle);
-                false
-            } else {
-                true
-            }
-        });
+        }
     }
 
     pub(super) fn tick(&mut self, now: Instant) -> Vec<Vec<u8>> {
@@ -542,8 +560,18 @@ impl Stack {
         self.last_tick = now;
         let clock =
             Clock::from_micros(now.saturating_duration_since(self.start).as_micros() as i64);
+        // Reclaim both limits before the first packet needs a port and pair.
+        self.pairs
+            .retain(|_, t| now.saturating_duration_since(*t) < UDP_IDLE);
+        self.udp.retain(|_, entry| {
+            if now.saturating_duration_since(entry.activity) >= UDP_IDLE {
+                self.sockets.remove(entry.handle);
+                false
+            } else {
+                true
+            }
+        });
         self.ingress(clock, now);
-        self.drain_udp(now);
         for (&(source, destination), flow) in &mut self.tcp {
             let socket = self.sockets.get_mut::<tcp::Socket>(flow.handle);
             if socket.may_send() && flow.pipe.is_none() {

@@ -1,7 +1,9 @@
 //! Read-only socket attribution in the paired Discord preview. Windows
 //! reports a local bind, not a peer, a packet direction or a call.
+use std::collections::HashSet;
 use std::io;
 use std::net::Ipv4Addr;
+use std::time::Instant;
 
 #[cfg(windows)]
 mod table;
@@ -23,8 +25,8 @@ struct Binding {
 
 // Resolve conflicts before applying any process or address filters. A
 // wildcard may overlap a specific address and two identical rows are
-// ambiguous too. Never admit a surviving subset of a shared port.
-fn unique(rows: &mut Vec<Binding>) {
+// ambiguous too. A conflict on a third port can invalidate a candidate pair.
+fn unique(rows: &mut Vec<Binding>, conflicts: &mut Vec<Binding>) {
     rows.sort_unstable_by_key(|r| r.port);
     let mut n = 0;
     for i in 0..rows.len() {
@@ -35,6 +37,8 @@ fn unique(rows: &mut Vec<Binding>) {
         {
             rows[n] = rows[i];
             n += 1;
+        } else if port != 0 && rows[i].pid != 0 {
+            conflicts.push(rows[i]);
         }
     }
     rows.truncate(n);
@@ -52,7 +56,8 @@ fn verified_snapshot(
     mut owns: impl FnMut(u32, u64) -> io::Result<bool>,
     reread: impl FnOnce() -> io::Result<Vec<Binding>>,
 ) -> io::Result<Snapshot> {
-    unique(&mut rows);
+    let mut conflicts = Vec::new();
+    unique(&mut rows, &mut conflicts);
     rows.retain(|r| {
         (r.local.is_unspecified() || r.local == source)
             && r.pid != 0
@@ -71,7 +76,7 @@ fn verified_snapshot(
     let mut stable_set = false;
     if !accepted.is_empty() {
         let mut current = reread()?;
-        unique(&mut current);
+        unique(&mut current, &mut conflicts);
         let before = accepted.len();
         accepted.retain(|r| {
             current
@@ -82,7 +87,7 @@ fn verified_snapshot(
         // nothing disappeared or appeared, even after the first read's `now`.
         stable_set = accepted.len() == before;
         if stable_set {
-            for row in current {
+            for row in current.into_iter().chain(conflicts) {
                 if row.pid == 0
                     || row.created < launch
                     || !(row.local.is_unspecified() || row.local == source)
@@ -176,37 +181,73 @@ impl Observation {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(super) fn sample(pair: &super::paired::Pair, source: Ipv4Addr) -> io::Result<Snapshot> {
-    use super::paired::pair_alive;
-    let rows = table::read()?;
-    let now = table::now();
+    sample_with_stamp(pair, source).map(|(snapshot, _)| snapshot)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn sample_with_stamp(
+    pair: &super::paired::Pair,
+    source: Ipv4Addr,
+) -> io::Result<(Snapshot, Instant)> {
+    let result = observe(
+        pair.discord_pid(),
+        source,
+        pair.discord_start(),
+        table::read,
+        table::now,
+        discord_clients,
+        |pid, created| pair.owns_discord_socket(pid, created),
+    )?;
+    if !super::paired::pair_alive(pair)? {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    Ok(result)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn discord_clients() -> io::Result<HashSet<u32>> {
     // Discard unrelated processes before opening any process handles.
     // The name is only a prefilter. Pair verifies the actual live chain.
-    let mut clients = std::collections::HashSet::new();
+    let mut clients = HashSet::new();
     crate::owner::parents(|entry| {
         if crate::owner::named(entry, "Discord.exe") {
             clients.insert(entry.th32ProcessID);
         }
     })
     .ok_or_else(|| io::Error::other("Cannot observe Discord processes"))?;
-    let snapshot = verified_snapshot(
-        pair.discord_pid(),
-        rows,
-        source,
-        pair.discord_start(),
-        now,
-        |pid, created| {
-            if clients.contains(&pid) {
-                pair.owns_discord_socket(pid, created)
-            } else {
-                Ok(false)
+    Ok(clients)
+}
+
+fn observe(
+    root: u32,
+    source: Ipv4Addr,
+    launch: u64,
+    mut read: impl FnMut() -> io::Result<Vec<Binding>>,
+    now: impl FnOnce() -> u64,
+    mut clients: impl FnMut() -> io::Result<HashSet<u32>>,
+    owns: impl FnMut(u32, u64) -> io::Result<bool>,
+) -> io::Result<(Snapshot, Instant)> {
+    // Take a fresh process list after each table read. Keep other rows
+    // as unowned so they still participate in shared-port detection.
+    let mut prefilter = |mut rows: Vec<Binding>| -> io::Result<_> {
+        let clients = clients()?;
+        for row in &mut rows {
+            if !clients.contains(&row.pid) {
+                row.pid = 0;
             }
-        },
-        table::read,
-    )?;
-    if !pair_alive(pair)? {
-        return Err(io::ErrorKind::Interrupted.into());
-    }
-    Ok(snapshot)
+        }
+        Ok(rows)
+    };
+    let mut stamp = Instant::now();
+    let rows = read()?;
+    let now = now();
+    let snapshot = verified_snapshot(root, prefilter(rows)?, source, launch, now, owns, || {
+        // Bound the age of the final read, including scheduling and
+        // ownership checks before the worker hands the result back.
+        stamp = Instant::now();
+        prefilter(read()?)
+    })?;
+    Ok((snapshot, stamp))
 }
 
 #[cfg(test)]
@@ -353,6 +394,82 @@ mod tests {
     }
 
     #[test]
+    fn proof_age_includes_the_final_table_read_and_owner_checks() {
+        let mut reads = Vec::new();
+        let (snapshot, stamp) = observe(
+            1,
+            SOURCE,
+            90,
+            || {
+                reads.push(Instant::now());
+                Ok(vec![ROW, Binding { port: 49962, ..ROW }])
+            },
+            || 110,
+            || Ok(HashSet::from([7])),
+            |_, _| Ok(true),
+        )
+        .unwrap();
+        assert!(snapshot.stable_set);
+        assert_eq!(reads.len(), 2);
+        assert!((reads[0]..=reads[1]).contains(&stamp));
+    }
+
+    #[test]
+    fn refreshing_the_process_list_preserves_port_conflicts_and_propagates_errors() {
+        let run = |refresh| {
+            let pair = vec![ROW, Binding { port: 49962, ..ROW }];
+            let mut after = pair.clone();
+            after.push(Binding { pid: 42, ..ROW });
+            let mut reads = [pair, after].into_iter();
+            let mut lists = [Ok(HashSet::from([7])), refresh].into_iter();
+            observe(
+                1,
+                SOURCE,
+                90,
+                || Ok(reads.next().unwrap()),
+                || 110,
+                || lists.next().unwrap(),
+                |pid, _| {
+                    assert_eq!(pid, 7);
+                    Ok(true)
+                },
+            )
+        };
+        let (snapshot, _) = run(Ok(HashSet::from([7]))).unwrap();
+        assert!(!snapshot.stable_set);
+        assert_eq!(snapshot.bindings.len(), 1);
+        assert!(matches!(
+            run(Err(io::ErrorKind::PermissionDenied.into())),
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied
+        ));
+    }
+
+    #[test]
+    fn a_new_child_after_the_first_process_list_invalidates_the_pair() {
+        let pair = vec![ROW, Binding { port: 49962, ..ROW }];
+        let mut after = pair.clone();
+        after.push(Binding {
+            pid: 8,
+            created: 111,
+            port: 49963,
+            ..ROW
+        });
+        let mut reads = [pair, after].into_iter();
+        let mut clients = [HashSet::from([7]), HashSet::from([7, 8])].into_iter();
+        let (snapshot, _) = observe(
+            1,
+            SOURCE,
+            90,
+            || Ok(reads.next().unwrap()),
+            || 110,
+            || Ok(clients.next().unwrap()),
+            |pid, _| Ok(matches!(pid, 7 | 8)),
+        )
+        .unwrap();
+        assert!(!snapshot.stable_set);
+    }
+
+    #[test]
     fn a_stable_intersection_must_not_hide_a_changing_bind_set() {
         let pair = vec![ROW, Binding { port: 49962, ..ROW }];
         let third = Binding { port: 49963, ..ROW };
@@ -397,6 +514,12 @@ mod tests {
             })
         ));
         assert!(sample(pair.clone(), triple(Binding { pid: 42, ..third })));
+        let mut conflict = triple(third);
+        conflict.push(Binding { pid: 42, ..third });
+        assert!(!sample(pair.clone(), conflict.clone()));
+        assert!(!sample(conflict.clone(), pair.clone()));
+        conflict[0].pid = 43;
+        assert!(sample(pair.clone(), conflict));
         assert!(sample(pair.clone(), vec![pair[1], pair[0]]));
     }
 

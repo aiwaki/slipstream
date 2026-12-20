@@ -80,6 +80,31 @@ pub(super) fn sticker_route(
     Some(Net(ip, 32))
 }
 
+// Check every destination against one complete TCP snapshot. Never treat
+// spare allocation space as evidence that a destination is idle.
+#[cfg(windows)]
+pub(super) fn check_idle_peers(
+    ips: &[Ipv4Addr],
+    read: impl FnMut(&mut [u32], &mut u32) -> u32,
+) -> std::io::Result<()> {
+    use std::io;
+    let unknown = || io::Error::other("Cannot confirm an idle sticker destination");
+    let (table, used) = crate::ip_table::read(16 * 1024, read).map_err(|_| unknown())?;
+    if used % size_of::<u32>() != 0 {
+        return Err(unknown());
+    }
+    let words = &table[..used / size_of::<u32>()];
+    for &ip in ips {
+        if !sticker_tcp_idle(ip, words).ok_or_else(unknown)? {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                "Sticker destination has active connections",
+            ));
+        }
+    }
+    Ok(())
+}
+
 // IPv4 BASIC_CONNECTIONS is a DWORD count followed by five DWORDs per
 // connection. uplink.rs checks the offsets against the Windows bindings.
 // Match every port, including the peer of an inbound remote desktop session.
@@ -99,6 +124,38 @@ pub(super) fn sticker_tcp_idle(ip: Ipv4Addr, words: &[u32]) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn sticker_checks_last_connection_in_growing_table() {
+        use std::io::ErrorKind;
+        use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
+        let ips = [Ipv4Addr::new(1, 2, 3, 4), Ipv4Addr::new(5, 6, 7, 8)];
+        for (state, missing, expected) in [
+            (11, 0, Ok(())),
+            (5, 0, Err(ErrorKind::AddrInUse)),
+            (5, 1, Err(ErrorKind::Other)),
+            (5, 4, Err(ErrorKind::Other)),
+        ] {
+            let mut count = 819;
+            let result = check_idle_peers(&ips, |table, size| {
+                count += 1;
+                let offered = *size;
+                *size = 4 + count * 20;
+                if *size > offered {
+                    return ERROR_INSUFFICIENT_BUFFER;
+                }
+                table[0] = count;
+                let last = 1 + (count as usize - 1) * 5;
+                table[last] = state;
+                table[last + 3] = u32::from_ne_bytes(ips[1].octets());
+                *size -= missing;
+                ERROR_SUCCESS
+            });
+            assert_eq!(result.map_err(|e| e.kind()), expected);
+            assert_eq!(count, 821);
+        }
+    }
+
     #[test]
     fn sticker_needs_default_route_and_planned_public_https() {
         let ip = Ipv4Addr::new(8, 8, 8, 8);

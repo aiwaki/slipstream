@@ -11,6 +11,9 @@ mod diagnostics;
 #[cfg(windows)]
 #[path = "../system/wintun/directories.rs"]
 mod directories;
+#[cfg(windows)]
+#[path = "../preview/ip_table.rs"]
+mod ip_table;
 #[cfg(any(windows, test))]
 mod lease;
 #[cfg(windows)]

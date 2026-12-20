@@ -240,12 +240,12 @@ impl Gate {
             let pair = self.pair.clone();
             let address = *local.ip();
             self.query.spawn_blocking(move || {
-                let sample =
-                    super::voice::sample(&pair, address).map_err(|_| Decision::OwnerUnavailable)?;
+                let (sample, stamp) = super::voice::sample_with_stamp(&pair, address)
+                    .map_err(|_| Decision::OwnerUnavailable)?;
                 let w = sample
                     .startup_window(pair.discord_start())
                     .ok_or(Decision::NoUniquePair)?;
-                Ok((w, Instant::now()))
+                Ok((w, stamp))
             });
         }
     }

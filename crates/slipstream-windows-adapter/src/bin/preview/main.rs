@@ -11,6 +11,8 @@ mod connect;
 mod dns_tcp;
 #[cfg(any(windows, test))]
 mod geph;
+#[cfg(windows)]
+mod ip_table;
 #[cfg(all(feature = "media-engine", target_arch = "x86_64", any(windows, test)))]
 #[path = "../desktop/lease.rs"]
 mod lease;

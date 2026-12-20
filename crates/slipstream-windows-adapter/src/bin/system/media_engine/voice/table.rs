@@ -5,7 +5,7 @@ use std::io;
 use std::mem::{align_of, offset_of, size_of, size_of_val};
 use std::net::Ipv4Addr;
 use windows_sys::Win32::{
-    Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FILETIME},
+    Foundation::FILETIME,
     NetworkManagement::IpHelper::{
         GetExtendedUdpTable, MIB_UDPROW_OWNER_MODULE as Row, MIB_UDPTABLE_OWNER_MODULE as Table,
         UDP_TABLE_OWNER_MODULE,
@@ -51,38 +51,71 @@ fn decode(buffer: &[u64], used: usize) -> io::Result<Vec<Binding>> {
 }
 
 pub(super) fn read() -> io::Result<Vec<Binding>> {
-    let mut bytes = 64 * 1024u32;
-    for _ in 0..3 {
-        if bytes > 4 * 1024 * 1024 {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let mut buffer = vec![0u64; (bytes as usize).div_ceil(size_of::<u64>())];
-        let mut size = bytes;
+    read_with(|buffer, size| {
         // SAFETY: the aligned writable allocation covers the advertised size.
-        let result = unsafe {
+        unsafe {
             GetExtendedUdpTable(
                 buffer.as_mut_ptr().cast(),
-                &mut size,
+                size,
                 0,
                 AF_INET.into(),
                 UDP_TABLE_OWNER_MODULE,
                 0,
             )
-        };
-        match result {
-            ERROR_INSUFFICIENT_BUFFER if size > bytes => bytes = size,
-            ERROR_SUCCESS if size <= bytes => return decode(&buffer, size as usize),
-            ERROR_SUCCESS => return Err(io::ErrorKind::InvalidData.into()),
-            code => return Err(io::Error::from_raw_os_error(code as i32)),
         }
-    }
-    Err(io::ErrorKind::WouldBlock.into())
+    })
+}
+
+fn read_with(read: impl FnMut(&mut [u64], &mut u32) -> u32) -> io::Result<Vec<Binding>> {
+    let (buffer, used) = crate::ip_table::read(64 * 1024, read)?;
+    decode(&buffer, used)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::net::UdpSocket;
+    use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
+
+    #[test]
+    fn udp_snapshot_keeps_both_binds_when_another_socket_opens() -> io::Result<()> {
+        let start = offset_of!(Table, table);
+        let mut count = (64 * 1024 - start) / size_of::<Row>();
+        let mut reads = 0;
+        let rows = read_with(|buffer, size| {
+            reads += 1;
+            count += 1;
+            let offered = *size;
+            *size = (start + count * size_of::<Row>()) as u32;
+            if offered < *size {
+                return ERROR_INSUFFICIENT_BUFFER;
+            }
+            buffer[0] = count as u64;
+            // SAFETY: the reported size fits the zeroed buffer. The same row
+            // alignment and offset checks as in decode apply to these writes.
+            let rows = unsafe {
+                std::slice::from_raw_parts_mut(
+                    buffer.as_mut_ptr().byte_add(start).cast::<Row>(),
+                    count,
+                )
+            };
+            for (index, row) in rows.iter_mut().enumerate() {
+                row.dwLocalPort = u32::from((30_000 + index as u16).to_be());
+                row.dwOwningPid = if index < 2 { 42 } else { 77 };
+                row.liCreateTimestamp = 12;
+            }
+            ERROR_SUCCESS
+        })?;
+        assert_eq!(reads, 2);
+        assert_eq!(rows.len(), count);
+        let ports: Vec<_> = rows
+            .iter()
+            .filter(|r| r.pid == 42)
+            .map(|r| r.port)
+            .collect();
+        assert_eq!(ports, [30_000, 30_001]);
+        Ok(())
+    }
 
     #[test]
     fn rejects_truncated_and_oversized_tables() {

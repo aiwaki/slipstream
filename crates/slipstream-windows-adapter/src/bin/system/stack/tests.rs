@@ -685,6 +685,82 @@ fn udp_echo_preserves_pairs_and_datagram_boundaries_on_shared_port() {
     assert!(server.udp.is_empty());
 }
 
+// Queue one adapter read batch before driving the stack. Keep each client
+// within its own relay queue while all clients share one destination port.
+fn udp_ingress_burst(fillers: usize, bytes: usize) {
+    let mut server = Stack::new(SOURCE);
+    let mut client = Client::new();
+    let peer = SocketAddrV4::new(HOST, 50001);
+    // Even the first sub-batch must see capacity freed in this tick.
+    for i in 0..UDP_LIMIT {
+        let src = SocketAddrV4::new(SOURCE, 32000 + i as u16);
+        server.pairs.insert((src, peer), server.last_tick);
+    }
+    let mut expected = Vec::new();
+    let mut sockets = HashMap::new();
+    for i in 0..=fillers {
+        let (port, data) = if i == fillers {
+            (31300, discovery_packets().0.to_vec())
+        } else {
+            (31200 + (i / 16) as u16, vec![i as u8; bytes])
+        };
+        let socket = *sockets.entry(port).or_insert_with(|| client.udp(port));
+        client
+            .sockets
+            .get_mut::<udp::Socket>(socket)
+            .send_slice(&data, peer)
+            .unwrap();
+        client.send_to_stack(&mut server);
+        expected.push((SocketAddrV4::new(SOURCE, port), peer, data));
+    }
+    server.tick(client.start + UDP_IDLE);
+    let received = server.take_udp();
+    assert_eq!(received.len(), expected.len());
+    assert_eq!(received, expected);
+}
+
+#[test]
+fn udp_ingress_reclaims_expired_port_before_first_packet() {
+    let mut server = Stack::new(SOURCE);
+    let mut client = Client::new();
+    let now = server.last_tick + UDP_IDLE;
+    for i in 0..UDP_LIMIT {
+        let last = if i == 0 { server.last_tick } else { now };
+        assert!(server.bind(32_000 + i as u16, last));
+    }
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let socket = client.udp(31300);
+    let discovery = discovery_packets().0;
+    client
+        .sockets
+        .get_mut::<udp::Socket>(socket)
+        .send_slice(&discovery, peer)
+        .unwrap();
+    client.send_to_stack(&mut server);
+    server.tick(now);
+    assert_eq!(
+        server.take_udp(),
+        [(SocketAddrV4::new(SOURCE, 31300), peer, discovery.to_vec())]
+    );
+    assert_eq!(server.udp.len(), UDP_LIMIT);
+    assert!(!server.udp.contains_key(&32_000));
+}
+
+#[test]
+fn udp_ingress_preserves_discovery_after_64_packets() {
+    udp_ingress_burst(64, 1);
+}
+
+#[test]
+fn udp_ingress_preserves_discovery_after_49_large_packets() {
+    udp_ingress_burst(49, 1337);
+}
+
+#[test]
+fn udp_ingress_drains_reassembled_datagrams_across_batches() {
+    udp_ingress_burst(17, UDP_PAYLOAD);
+}
+
 #[test]
 fn udp_fragment_round_trip_is_atomic() {
     let mut server = Stack::new(SOURCE);
@@ -1008,6 +1084,48 @@ fn wait_for_udp_reply(socket: &std::net::UdpSocket) -> io::Result<()> {
         }
         std::thread::yield_now();
     }
+    Ok(())
+}
+
+#[test]
+fn udp_mapping_uses_pump_time_after_a_delayed_adapter_flush() -> io::Result<()> {
+    use super::super::datagrams::Datagrams;
+    use std::net::UdpSocket;
+
+    let mut stack = Stack::new(SOURCE);
+    let mut relay = Datagrams::default();
+    let start = stack.last_tick;
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let client = SocketAddrV4::new(SOURCE, 33012);
+    assert!(stack.bind(peer.port(), start));
+    stack.pairs.insert((client, peer), start);
+    stack.datagrams.push((client, peer, b"open".to_vec()));
+
+    let remote = UdpSocket::bind("127.0.0.1:0")?;
+    let native = UdpSocket::bind("127.0.0.1:0")?;
+    native.connect(remote.local_addr()?)?;
+    native.set_nonblocking(true)?;
+    let endpoint = native.local_addr()?;
+    let delay = Duration::from_millis(2);
+    relay.pump(&mut stack, start + delay, |_| native.try_clone())?;
+    let never = |_| panic!("unexpected new mapping");
+    // Ticks are exactly UDP_IDLE apart, but the decreasing flush delays
+    // keep the actual send, first reply and second reply just inside it.
+    for (round, wait) in [(1, delay / 2), (2, Duration::ZERO)] {
+        let tick = start + UDP_IDLE * round;
+        stack.tick(tick);
+        remote.send_to(b"voice", endpoint)?;
+        wait_for_udp_reply(&native)?;
+        relay.pump(&mut stack, tick + wait, never)?;
+        assert_eq!(relay.received, u64::from(round));
+        assert_eq!(relay.dropped, 0);
+    }
+    drop(native);
+    let expired = start + UDP_IDLE * 3;
+    stack.tick(expired);
+    relay.pump(&mut stack, expired, never)?;
+    assert!(stack.pairs.is_empty() && stack.udp.is_empty());
+    UdpSocket::bind(endpoint)?;
     Ok(())
 }
 

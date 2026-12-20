@@ -138,6 +138,11 @@ struct Flow {
 }
 
 impl Flow {
+    fn mark_active(&mut self, stack: &mut Stack, pair: Pair, now: Instant) {
+        self.last = now;
+        stack.note_udp_activity(pair, now);
+    }
+
     fn receive_queue_empty(&self) -> bool {
         matches!(self.socket.peek(&mut [0; UDP_PAYLOAD + 1]), Err(e) if e.kind() == ErrorKind::WouldBlock)
     }
@@ -456,7 +461,6 @@ impl Datagrams {
                 *budget -= 1;
                 match flow.socket.send(data) {
                     Ok(n) if n == data.len() => {
-                        flow.last = now;
                         self.sent = self.sent.saturating_add(1);
                         if let Some(key) = discovery_request(data) {
                             // Only a too-early repeat retains both the pending
@@ -475,6 +479,7 @@ impl Datagrams {
                             }
                             self.discovery.sent = self.discovery.sent.saturating_add(1);
                         }
+                        flow.mark_active(stack, pair, now);
                     }
                     Err(e)
                         if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
@@ -518,7 +523,7 @@ impl Datagrams {
                             }
                         }
                         if queued {
-                            flow.last = now;
+                            flow.mark_active(stack, pair, now);
                             self.received = self.received.saturating_add(1);
                             if matched {
                                 self.discovery.queued = self.discovery.queued.saturating_add(1);

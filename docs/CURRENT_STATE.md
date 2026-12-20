@@ -2,6 +2,28 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 20
 
+**244, private x64 candidate.** [UDP under load](ROUTING_RESEARCH.md#desktop-244-udp)
+covers voice ownership under socket churn, bursts during discovery,
+sticker TCP checks and expiry before the first packet. Local checks
+passed (91 system, 12 snapshot/route cases, formatting and host/x64
+Clippy). Installer SHA-256
+`56ab867acd6d3f43095ea91567c72e399ba013275e75b0a1184c8b551a076ef5`
+in `engine-native/continuity/desktop244/out/`. Verified 12 payload files,
+six x64 binaries and both tray pins. Native Windows CI pending.
+
+Physical PC temporarily offline. Defer SSH and interactive testing.
+On return verify installed version, upgrade the last observed 237 to
+244, confirm hashes, and use the read-only local
+`desktop244/observe244.ps1 -WatchSeconds 180` at startup
+for three consecutive system-mode launches without Geph or zapret.
+Compare [first observed flags](TROUBLESHOOTING.md#private-windows-x64-desktop)
+with that launch's READY timestamp. Use 237 as the baseline for time
+and closures (170 s/4 and 72 s/2). Check
+paired admission and strategy changes, rendered stickers and images,
+then take a single snapshot without the watch for the latest UDP pair
+within 40 s of joining. Real audio and video remain open. The 237 logs
+cannot prove the cause of the original delays.
+
 **243, private x64 candidate.** [Gateway recovery](ROUTING_RESEARCH.md#desktop-243-gateway)
 covers a growing TCP owner table, lost observation windows before an
 upload, and early write resets during delivery. All 11 paired Gateway
@@ -14,19 +36,6 @@ tray pins and four offline observer cases. Host tests passed (65 client,
 passed at `65f55323b`. Verified 17 targeted tests in the log, driver
 cleanup, the runner's installer, rollback and three Wintun cycles in
 1429 ms.
-
-Physical PC temporarily offline. Defer SSH and interactive testing.
-On return verify installed version, upgrade the last observed 237 to
-243, confirm hashes, and use the read-only local
-`desktop243/observe243.ps1 -WatchSeconds 180` at startup
-for three consecutive system-mode launches without Geph or zapret.
-Compare [first observed flags](TROUBLESHOOTING.md#private-windows-x64-desktop)
-with that launch's READY timestamp. Use 237 as the baseline for time
-and closures (170 s/4 and 72 s/2). Check
-paired admission and strategy changes, rendered stickers and images,
-then take a single snapshot without the watch for the latest UDP pair
-within 40 s of joining. Real audio and video remain open. The 237 logs
-cannot prove the cause of the original delays.
 
 **242, private x64 candidate.** [Discord startup and restart](ROUTING_RESEARCH.md#desktop-242-restart)
 now discard late adapter snapshots, collect completed launch checks
