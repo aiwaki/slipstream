@@ -331,12 +331,16 @@ pub(super) enum Scope {
     DiscordClient,
 }
 
-// A CONNECT request has no URL scheme. The process-local PAC selects WSS,
-// then the listener independently checks the owner, authority and policy.
-fn voice_control(policy: &RoutePolicyResult) -> bool {
+fn local_discord_control(policy: &RoutePolicyResult) -> bool {
     policy.service_group == ServiceGroup::Discord
         && policy.route_class == RouteClass::LocalBypass
         && policy.strategy_set == StrategySet::FakeOnly
+}
+
+// A CONNECT request has no URL scheme. The process-local PAC selects WSS,
+// then the listener independently checks the owner, authority and policy.
+fn voice_control(policy: &RoutePolicyResult) -> bool {
+    local_discord_control(policy)
         && policy
             .host
             .strip_suffix(".discord.media")
@@ -443,6 +447,7 @@ pub(crate) struct LoginStats {
 
 enum Framing<'a> {
     Adaptive,
+    PairedControl,
     SystemHandoff,
     PairedMedia,
     #[cfg(feature = "media-engine")]
@@ -1019,12 +1024,34 @@ impl Session {
         remote: TcpStream,
         policy: &RoutePolicyResult,
     ) {
+        self.relay_routed_tls(client, remote, policy, false).await
+    }
+
+    pub(crate) async fn relay_routed_tls<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        client: S,
+        remote: TcpStream,
+        policy: &RoutePolicyResult,
+        visible_paired: bool,
+    ) {
         // Publish before the first TLS byte. Keep the handle in this
         // future until completion or cancellation of this exact transfer.
         let handoff = system_media::handoff(self, &remote, policy);
         let framing = match &handoff {
             Some(system_media::Handoff::Paired(_)) => Framing::PairedMedia,
             Some(system_media::Handoff::ExactRoute) => Framing::SystemHandoff,
+            // Same adaptive framing and learning as a regular stream.
+            // Only a failed response closes the remaining upload early.
+            None if visible_paired
+                && (voice_control(policy)
+                    || (local_discord_control(policy)
+                        && matches!(
+                            policy.host.as_str(),
+                            "discord.com" | "updates.discord.com"
+                        ))) =>
+            {
+                Framing::PairedControl
+            }
             None => Framing::Adaptive,
         };
         self.transfer(client, remote, policy, framing, None).await
@@ -1174,7 +1201,7 @@ impl Session {
             trial.is_some_and(|(_, path)| path.voice_gateway()) && local_gateway(policy);
         let gateway_reply = gateway || voice_gateway;
         let (attempt, cap, handoff): (_, _, Option<Instant>) = match framing {
-            Framing::Adaptive => {
+            Framing::Adaptive | Framing::PairedControl => {
                 let ticket =
                     learning
                         .lock()
@@ -1507,7 +1534,8 @@ impl Session {
             |bytes| {
                 let mut p = progress.lock().unwrap();
                 p.record(true);
-                if desktop_direct || !matches!(framing, Framing::Adaptive) {
+                if desktop_direct || !matches!(framing, Framing::Adaptive | Framing::PairedControl)
+                {
                     // This stream always keeps its original address. Track
                     // partial records even when all learning slots are taken,
                     // without installing a live address preference.
@@ -1592,6 +1620,7 @@ impl Session {
                 p.download_failed = !p.upload_failed;
             } else if (discord_asset(policy)
                 || (self.scope == Scope::DiscordClient && voice_control(policy))
+                || matches!(framing, Framing::PairedControl)
                 || gateway_reply
                 || handoff.is_some()
                 || desktop_direct)

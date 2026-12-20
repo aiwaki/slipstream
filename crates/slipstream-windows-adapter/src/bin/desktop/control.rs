@@ -474,7 +474,9 @@ fn supervise(
     }
 }
 
-fn check_processes(mode: Mode) -> io::Result<()> {
+// A competing helper always blocks startup. Only the paired launch
+// also needs Discord itself to have exited.
+fn check_processes() -> io::Result<bool> {
     let mut discord = false;
     let mut other = false;
     processes::parents(|p| {
@@ -482,17 +484,12 @@ fn check_processes(mode: Mode) -> io::Result<()> {
         other |= processes::named(p, CLIENT) || processes::named(p, SYSTEM);
     })
     .ok_or_else(|| io::Error::other("Не удалось проверить запущенные приложения."))?;
-    if mode == Mode::Discord && discord {
-        return Err(io::Error::other(
-            "Выйди из Discord через значок в трее и запусти его из меню Slipstream.",
-        ));
-    }
     if other {
         return Err(io::Error::other(
             "Сначала закрой предыдущую копию тестового режима Slipstream.",
         ));
     }
-    Ok(())
+    Ok(discord)
 }
 
 fn worker(mode: Mode, stop: Arc<Stop>, tx: Sender<&'static str>) -> io::Result<()> {
@@ -503,9 +500,23 @@ fn worker(mode: Mode, stop: Arc<Stop>, tx: Sender<&'static str>) -> io::Result<(
         }
     }
     let _guard = CancelOnDrop(stop.clone());
-    check_processes(mode)?;
     if mode == Mode::Discord {
         let started = Instant::now();
+        let next = retiring::wait_for_discord(
+            check_processes,
+            || started.elapsed(),
+            || stop.cancelled(),
+            || {
+                let _ = tx.send("Ждём завершения Discord");
+            },
+            || {
+                // SAFETY: stop owns the event throughout this wait.
+                unsafe { WaitForSingleObject(stop.event.as_raw_handle(), 150) };
+            },
+        )?;
+        if next == retiring::Next::Cancelled || stop.cancelled() {
+            return Ok(());
+        }
         let next = retiring::wait(
             retiring::snapshot,
             || started.elapsed(),
@@ -521,9 +532,21 @@ fn worker(mode: Mode, stop: Arc<Stop>, tx: Sender<&'static str>) -> io::Result<(
         if next == retiring::Next::Cancelled || stop.cancelled() {
             return Ok(());
         }
-        check_processes(mode)?;
+    } else {
+        check_processes()?;
     }
     let mut bundle = Bundle::verify()?;
+    // Both the adapter wait and file verification can outlast an
+    // updater restart. Recheck before requesting elevation.
+    if mode == Mode::Discord {
+        let present = check_processes();
+        if stop.cancelled() {
+            return Ok(());
+        }
+        if present? {
+            return Err(io::Error::other(retiring::DISCORD_ACTIVE));
+        }
+    }
     let geph = if mode == Mode::Geph && !stop.cancelled() {
         let _ = tx.send("Запускается Geph");
         match bundle.start_geph(&stop) {
@@ -751,10 +774,15 @@ impl App {
                 ))
             });
             self.error = result.err().map(|err| err.to_string());
+            let completed = if running.stop.discord.get().is_some() {
+                "Сеанс завершён. Если Discord остался открыт или перезапустился, выйди из него через трей и запусти из меню Slipstream."
+            } else {
+                "Сеанс завершён."
+            };
             self.last_session = Some(format!(
                 "{}\n{}",
                 description(running.mode, running.started.elapsed()),
-                self.error.as_deref().unwrap_or("Сеанс завершён.")
+                self.error.as_deref().unwrap_or(completed)
             ));
         }
     }
@@ -846,6 +874,35 @@ mod tests {
         assert!(app.diagnostics().contains("Gateway за сеанс"));
         app.stop();
         assert!(!app.diagnostics().contains("Gateway за сеанс"));
+    }
+
+    #[test]
+    fn desktop_discord_stop_keeps_restart_hint_after_both_kinds_of_exit() {
+        use windows_sys::Win32::System::Threading::OpenProcess;
+        for manual in [true, false] {
+            let pid = std::process::id();
+            let raw = unsafe { OpenProcess(SYNCHRONIZATION_SYNCHRONIZE, 0, pid) };
+            assert!(!raw.is_null());
+            let mut app = discord_fixture(Owner {
+                handle: unsafe { OwnedHandle::from_raw_handle(raw) },
+                pid,
+            });
+            if manual {
+                app.stop();
+            } else {
+                app.running.as_ref().unwrap().stop.signal();
+            }
+            let start = Instant::now();
+            while !app.idle() && start.elapsed() < Duration::from_secs(3) {
+                app.tick();
+                thread::yield_now();
+            }
+            assert!(app.can_start() && !app.can_stop());
+            assert!(app.take_error().is_none());
+            let last = app.diagnostics();
+            assert!(last.contains("перезапустился"));
+            assert!(!last.contains("Gateway за сеанс"));
+        }
     }
 
     #[test]
@@ -942,5 +999,6 @@ mod tests {
         assert_eq!(app.take_error().as_deref(), Some("fixture failure"));
         assert!(app.take_error().is_none());
         assert!(app.diagnostics().contains("fixture failure"));
+        assert!(!app.diagnostics().contains("перезапустился"));
     }
 }

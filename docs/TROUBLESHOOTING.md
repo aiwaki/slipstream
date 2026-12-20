@@ -154,6 +154,12 @@ remain visible after restart. Check the active adapter, the new session
 tag and the client's READY time. In 239 the tray also waits when two
 inactive rows overlap. It cannot start while both remain.
 
+Starting with 247, “Ждём завершения Discord” allows up to three seconds
+for an old process to exit before Windows asks for elevation. Stop cancels
+the wait. If Discord relaunched itself during an update, the previous
+session ends with the original client. Quit the replacement from its
+notification icon and start Discord from the Slipstream tray again.
+
 After a quick restart, 237 can show “Ждём, пока Windows освободит адаптер
 для Discord”. Click once. The request stays pending for up to six minutes
 before elevation and continues automatically when the old link disappears.

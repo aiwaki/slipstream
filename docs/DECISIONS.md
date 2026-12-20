@@ -1,5 +1,24 @@
 # Decisions
 
+<a id="windows-desktop-247"></a>
+### 2026-12-20 — Keep the original Windows Discord launch chain
+
+On an explicit tray start, give a retiring Discord process three seconds
+to exit. After seeing it, require two clear process snapshots 150 ms
+apart. Check once more before elevation. Stop cancels the wait.
+An active helper or an unreadable process list still blocks launch.
+
+The desktop system helper must see both parent links from Discord to
+the preview launcher and from the launcher to its own live tray before
+and after opening process handles. Keep the existing identity, lifetime
+and socket checks. An updater replacement requires a fresh tray start.
+
+In the paired desktop session, release the upload side on empty or
+truncated TLS EOF from the visible local Discord control origins
+`updates.discord.com`, `discord.com` and single-label `*.discord.media`.
+Keep clean half-closes, outer names, strategy selection and learning
+unchanged. See [the reproduction](ROUTING_RESEARCH.md#desktop-247-restart).
+
 <a id="windows-desktop-246"></a>
 ### 2026-12-20 — Drain complete Windows UDP replies across adapter batches
 

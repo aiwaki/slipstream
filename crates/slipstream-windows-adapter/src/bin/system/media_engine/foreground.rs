@@ -1,5 +1,6 @@
 //! Lifetime only. Neither a process name nor a parent PID grants media access.
 use super::continuity::SESSION_WINDOW;
+use std::collections::HashMap;
 use std::io;
 use std::time::{Duration, Instant};
 use tokio::{sync::watch, time::timeout};
@@ -69,6 +70,32 @@ impl<T> Client<T> {
     }
 }
 
+// The system helper pins the tray controller for the session. A separately
+// launched preview in the same folder can start during elevation, so
+// recheck both parent edges with the original child handles held.
+pub(super) fn pin_launch<T>(
+    parents: &HashMap<u32, u32>,
+    launcher: u32,
+    discord: u32,
+    controller: Option<u32>,
+    open: impl Fn(u32) -> io::Result<T>,
+    rescan: impl FnOnce() -> Option<HashMap<u32, u32>>,
+) -> io::Result<(T, T)> {
+    let linked = |map: &HashMap<u32, u32>| {
+        map.get(&discord) == Some(&launcher)
+            && controller
+                .is_none_or(|pid| map.get(&launcher) == Some(&pid) && map.contains_key(&pid))
+    };
+    if !linked(parents) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let handles = (open(launcher)?, open(discord)?);
+    if !rescan().as_ref().is_some_and(linked) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(handles)
+}
+
 // A process scan can finish just after the one-second route check.
 // Collect the result on a controller tick without starting a second
 // scan or granting access before the ordinary route and lifetime checks.
@@ -126,6 +153,7 @@ mod monitor {
     // pending results. Jobs do not own any network or driver resources.
     pub(crate) struct Monitor {
         client: Client<Arc<Pair>>,
+        controller: Option<u32>,
         launch: LaunchScan<Pair>,
         sockets: JoinSet<io::Result<voice::Snapshot>>,
         previous: voice::Observation,
@@ -140,16 +168,17 @@ mod monitor {
         }
 
         pub(crate) fn waiting(now: Instant) -> Self {
-            let mut monitor = Self::at_first_poll(now);
-            monitor.launch.pending.spawn_blocking(discord_pair);
+            let mut monitor = Self::at_first_poll(now, None);
+            monitor.launch.pending.spawn_blocking(|| discord_pair(None));
             monitor
         }
 
         // The tray calls voice_launch immediately. Let that call start
         // the first job so even an instant miss cannot start two scans.
-        pub(crate) fn at_first_poll(now: Instant) -> Self {
+        pub(crate) fn at_first_poll(now: Instant, controller: Option<u32>) -> Self {
             Self {
                 client: Client::waiting(now),
+                controller,
                 launch: LaunchScan::idle(),
                 sockets: JoinSet::new(),
                 previous: voice::Observation::default(),
@@ -162,9 +191,15 @@ mod monitor {
 
         fn poll_launch(&mut self, now: Instant) -> io::Result<bool> {
             let waiting = matches!(self.client, Client::Waiting(_));
+            let controller = self.controller;
             if !self.client.running(
                 now,
-                || Ok(self.launch.take_or_schedule(discord_pair)?.map(Arc::new)),
+                || {
+                    Ok(self
+                        .launch
+                        .take_or_schedule(move || discord_pair(controller))?
+                        .map(Arc::new))
+                },
                 |pair| pair_alive(pair),
             )? {
                 return Ok(false);
@@ -236,6 +271,34 @@ pub(crate) use monitor::Monitor;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_key_launch_requires_both_parent_edges_before_and_after_pinning() {
+        let valid = HashMap::from([(1, 0), (2, 1), (3, 2)]);
+        let pin = |tree: &HashMap<u32, u32>, controller| {
+            pin_launch(&valid, 2, 3, controller, Ok, || Some(tree.clone()))
+        };
+        assert_eq!(pin(&valid, Some(1)).unwrap(), (2, 3));
+        for bad in [
+            HashMap::from([(1, 0), (4, 0), (2, 4), (3, 2)]),
+            HashMap::from([(2, 1), (3, 2)]),
+            HashMap::from([(1, 0), (3, 2)]),
+            HashMap::from([(1, 0), (2, 1), (3, 4)]),
+            HashMap::from([(1, 0), (2, 1)]),
+        ] {
+            assert!(pin_launch::<u32>(&bad, 2, 3, Some(1), |_| panic!(), || panic!()).is_err());
+            assert!(pin(&bad, Some(1)).is_err());
+        }
+        assert!(pin_launch(&valid, 2, 3, Some(1), Ok, || None).is_err());
+    }
+
+    #[test]
+    fn foreground_trial_requires_the_original_launcher_without_a_tray() {
+        let trial = HashMap::from([(2, 10), (3, 2)]);
+        let check = |second| pin_launch(&trial, 2, 3, None, Ok, || Some(second));
+        assert_eq!(check(trial.clone()).unwrap(), (2, 3));
+        assert!(check(HashMap::from([(2, 10), (3, 5)])).is_err());
+    }
 
     #[tokio::test]
     async fn desktop_key_gateway_consumes_a_finished_scan_before_the_next_route_tick() {

@@ -672,7 +672,13 @@ impl Gateway {
                     .await;
                 return Ok(());
             }
-            self.session.relay_tls(client, remote, p).await;
+            #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+            let visible_paired = paired_gateway && client.visible_host(&p.host);
+            #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
+            let visible_paired = false;
+            self.session
+                .relay_routed_tls(client, remote, p, visible_paired)
+                .await;
         } else {
             #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
             if self.controller.is_some() {
@@ -934,8 +940,11 @@ async fn pump_packets(
                 }
                 // The tray cannot launch Discord until the first route
                 // check passes. Do not spend the attachment window on it.
-                if gateway.controller.is_some() && routing_ready.is_none() {
-                    paired = Some(Monitor::at_first_poll(Instant::now()));
+                if let (Some(controller), None) = (&gateway.controller, &routing_ready) {
+                    paired = Some(Monitor::at_first_poll(
+                        Instant::now(),
+                        Some(controller.controller_pid()),
+                    ));
                 }
                 if !paired
                     .as_mut()

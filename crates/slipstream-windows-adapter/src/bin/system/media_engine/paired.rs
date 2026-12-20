@@ -202,18 +202,19 @@ fn observe_process(pid: u32) -> io::Result<OwnedHandle> {
 const PREVIEW: &str = "slipstream-windows-preview.exe";
 
 #[cfg(not(test))]
-pub(super) fn discord_pair() -> io::Result<Option<Pair>> {
+pub(super) fn discord_pair(controller: Option<u32>) -> io::Result<Option<Pair>> {
     find(
         &std::env::current_exe()?.with_file_name(PREVIEW),
         created(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() })?,
+        controller,
     )
 }
 
-fn find(expected: &Path, earliest: u64) -> io::Result<Option<Pair>> {
+fn find(expected: &Path, earliest: u64, controller: Option<u32>) -> io::Result<Option<Pair>> {
     use std::os::windows::ffi::OsStringExt;
     let mut launchers = Vec::new();
     let mut clients = Vec::new();
-    crate::owner::parents(|row| {
+    let parents = crate::owner::parents(|row| {
         if crate::owner::named(row, PREVIEW) {
             launchers.push(row.th32ProcessID);
         } else if crate::owner::named(row, "Discord.exe") {
@@ -230,8 +231,14 @@ fn find(expected: &Path, earliest: u64) -> io::Result<Option<Pair>> {
     if matching.next().is_some() {
         return Err(io::Error::other("Ambiguous Discord launch"));
     }
-    let preview_handle = observe_process(launcher)?;
-    let discord_handle = observe_process(client)?;
+    let (preview_handle, discord_handle) = super::foreground::pin_launch(
+        &parents,
+        launcher,
+        client,
+        controller,
+        observe_process,
+        || crate::owner::parents(|_| {}),
+    )?;
     let preview = preview_handle.as_raw_handle();
     let discord = discord_handle.as_raw_handle();
     let preview_start = created(preview)?;
@@ -240,8 +247,6 @@ fn find(expected: &Path, earliest: u64) -> io::Result<Option<Pair>> {
     let image = |p: &[u16]| PathBuf::from(std::ffi::OsString::from_wide(p));
     let path = image(&discord_image);
     let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    // Re-check the direct relationship after opening both handles. The
-    // initial snapshot alone cannot rule out replacement during attachment.
     if preview_start < earliest
         || preview_start > discord_start
         || image(&process_image(preview)?) != expected
@@ -249,7 +254,6 @@ fn find(expected: &Path, earliest: u64) -> io::Result<Option<Pair>> {
             .parent()
             .and_then(Path::file_name)
             .is_some_and(|s| s.eq_ignore_ascii_case("Discord"))
-        || !crate::owner::parents(|_| {}).is_some_and(|map| map.get(&client) == Some(&launcher))
     {
         return Err(io::Error::other(
             "Use Open-Discord.cmd from this folder after the prompt.",
@@ -322,6 +326,46 @@ async fn desktop_key_launcher_requires_its_exact_live_tcp_tuple() -> io::Result<
 
 #[cfg(test)]
 #[test]
+fn desktop_key_pins_both_live_edges_and_refuses_an_unrelated_controller() -> io::Result<()> {
+    use std::process::{Command, Stdio};
+    const CHILD: &str = "SLIPSTREAM_LAUNCH_TREE_FIXTURE";
+    if std::env::var_os(CHILD).is_some() {
+        io::copy(&mut io::stdin(), &mut io::sink())?;
+        return Ok(());
+    }
+
+    // The test runner, this process and its stdin-bound child stand in
+    // for the tray, launcher and Discord. No routing or publisher bypass.
+    let mut child = Command::new(std::env::current_exe()?)
+        .args(["--exact", "media_engine::paired::desktop_key_pins_both_live_edges_and_refuses_an_unrelated_controller"])
+        .env(CHILD, "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()?;
+    let launcher = std::process::id();
+    let parents = crate::owner::parents(|_| {}).unwrap();
+    let controller = parents[&launcher];
+    let pin = |pid| {
+        super::foreground::pin_launch(
+            &parents,
+            launcher,
+            child.id(),
+            Some(pid),
+            observe_process,
+            || crate::owner::parents(|_| {}),
+        )
+    };
+    assert!(pin(child.id()).is_err());
+    let (parent, leaf) = pin(controller)?;
+    assert!(alive(&parent)? && alive(&leaf)?);
+    drop(child.stdin.take());
+    assert!(child.wait()?.success());
+    assert!(alive(&parent)? && !alive(&leaf)?);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
 fn desktop_key_launcher_rejects_either_exited_handle_even_with_matching_pid() -> io::Result<()> {
     use std::os::windows::io::AsHandle;
     use std::process::{Command, Stdio};
@@ -373,7 +417,7 @@ fn live_signed_launch_and_descendants() -> io::Result<()> {
     let system = observe_process(systems[0])?;
     let image = process_image(system.as_raw_handle())?;
     let preview = PathBuf::from(std::ffi::OsString::from_wide(&image)).with_file_name(PREVIEW);
-    let launch = find(&preview, created(system.as_raw_handle())?)?
+    let launch = find(&preview, created(system.as_raw_handle())?, None)?
         .ok_or_else(|| io::Error::other("No paired launch"))?;
     assert!(launch.live_process_start(std::process::id())?.is_none());
     assert!(launch.live_process_start(systems[0])?.is_none());

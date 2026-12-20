@@ -19,6 +19,48 @@ pub(super) enum Next {
     Cancelled,
 }
 
+pub(super) const DISCORD_ACTIVE: &str =
+    "Discord ещё открыт. Выйди из него через значок в трее и запусти из меню Slipstream.";
+
+// An explicit start can race the last renderer exiting. Only wait for
+// Discord. A conflicting helper or an incomplete process list is fatal.
+pub(super) fn wait_for_discord(
+    mut present: impl FnMut() -> io::Result<bool>,
+    elapsed: impl Fn() -> Duration,
+    cancelled: impl Fn() -> bool,
+    notify: impl FnOnce(),
+    mut pause: impl FnMut(),
+) -> io::Result<Next> {
+    let mut announce = Some(notify);
+    let mut clear = false;
+    loop {
+        if cancelled() {
+            return Ok(Next::Cancelled);
+        }
+        let running = present();
+        if cancelled() {
+            return Ok(Next::Cancelled);
+        }
+        let running = running?;
+        if announce.is_some() && !running {
+            return Ok(Next::Ready);
+        }
+        if elapsed() >= Duration::from_secs(3) {
+            return Err(io::Error::other(DISCORD_ACTIVE));
+        }
+        // A single gap between the old and new processes of an updater
+        // must not immediately trigger elevation. Never adopt either one.
+        if !running && clear {
+            return Ok(Next::Ready);
+        }
+        clear = !running;
+        if let Some(notify) = announce.take() {
+            notify();
+        }
+        pause();
+    }
+}
+
 pub(super) fn wait(
     mut read: impl FnMut(&[Link]) -> io::Result<Vec<Link>>,
     elapsed: impl Fn() -> Duration,
@@ -70,6 +112,78 @@ pub(super) fn wait(
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn discord_start_waits_for_exit_and_a_stable_gap_only_after_a_hit() {
+        for (samples, notices) in [
+            (vec![false], 0),
+            (vec![true, false, false], 1),
+            (vec![true, false, true, true, false, false], 1),
+        ] {
+            let mut observed = samples.iter().copied();
+            let mut announced = 0;
+            let mut waits = 0;
+            let result = wait_for_discord(
+                || Ok(observed.next().unwrap()),
+                || Duration::ZERO,
+                || false,
+                || announced += 1,
+                || waits += 1,
+            );
+            assert_eq!(result.unwrap(), Next::Ready);
+            assert_eq!((announced, waits), (notices, samples.len() - 1));
+        }
+    }
+
+    #[test]
+    fn discord_start_rejects_a_persistent_or_unreadable_process_and_late_exit() {
+        for stays in [false, true] {
+            let now = Cell::new(Duration::ZERO);
+            let err = wait_for_discord(
+                || Ok(stays || now.get().is_zero()),
+                || now.get(),
+                || false,
+                || {},
+                || now.set(now.get() + Duration::from_millis(1500)),
+            )
+            .unwrap_err();
+            assert_eq!(now.get(), Duration::from_secs(3));
+            assert_eq!(err.to_string(), DISCORD_ACTIVE);
+        }
+        let err = wait_for_discord(
+            || Err(io::ErrorKind::AlreadyExists.into()),
+            || Duration::ZERO,
+            || false,
+            || panic!(),
+            || panic!(),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+    }
+
+    #[test]
+    fn stop_interrupts_discord_wait_and_discards_the_last_process_scan() {
+        for during_scan in [false, true] {
+            let stopped = Cell::new(false);
+            let mut scans = 0;
+            let next = wait_for_discord(
+                || {
+                    scans += 1;
+                    if during_scan {
+                        stopped.set(true);
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                    Ok(true)
+                },
+                || Duration::ZERO,
+                || stopped.get(),
+                || {},
+                || stopped.set(true),
+            );
+            assert_eq!(next.unwrap(), Next::Cancelled);
+            assert_eq!(scans, 1);
+        }
+    }
 
     const DOWN: Link = Link {
         luid: 7,

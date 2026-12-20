@@ -3746,20 +3746,38 @@ async fn trial_relay_reports_a_confirmed_eof_before_cancellation_but_ignores_unu
 
 #[tokio::test]
 async fn discord_client_voice_releases_failed_eof_but_preserves_clean_half_close() {
+    let proxy = || Session::discord_client("127.0.0.1:41411".parse().unwrap(), "test");
+    check_control_close(proxy, "eu-west101.discord.media", false, true).await;
+    check_control_close(session, "eu-west101.discord.media", false, false).await;
+}
+
+#[tokio::test]
+async fn discord_client_paired_control_releases_failed_eof_only_on_visible_local_origins() {
+    for host in [
+        "updates.discord.com",
+        "discord.com",
+        "eu-west101.discord.media",
+    ] {
+        check_control_close(session, host, true, true).await;
+        check_control_close(session, host, false, false).await;
+    }
+    for host in ["discord.gg", "sub.eu-west101.discord.media"] {
+        check_control_close(session, host, true, false).await;
+    }
+}
+
+async fn check_control_close(
+    make: impl Fn() -> Session,
+    host: &str,
+    visible_paired: bool,
+    release_failed: bool,
+) {
     let complete = [23, 3, 3, 0, 1, 7];
     let truncated = [23, 3, 3, 0, 9, 8];
-    for (desktop, tail, release) in [
-        (true, truncated.as_slice(), true),
-        (true, &[][..], true),
-        (true, complete.as_slice(), false),
-        (false, truncated.as_slice(), false),
-    ] {
-        let s = if desktop {
-            Session::discord_client("127.0.0.1:41411".parse().unwrap(), "test")
-        } else {
-            session()
-        };
-        let policy = s.classify("eu-west101.discord.media").unwrap();
+    for tail in [truncated.as_slice(), &[][..], complete.as_slice()] {
+        let s = make();
+        let release = release_failed && tail != complete;
+        let policy = s.classify(host).unwrap();
         let (mut client, inbound) = tokio::io::duplex(128);
         let (outbound, mut server) = pair().await;
         let exchange = async {
@@ -3783,10 +3801,15 @@ async fn discord_client_voice_releases_failed_eof_but_preserves_clean_half_close
             assert_eq!(server.read(&mut [0]).await.unwrap(), 0);
         };
         timeout(Duration::from_secs(3), async {
-            tokio::join!(s.relay_tls(inbound, outbound, &policy), exchange);
+            tokio::join!(
+                s.relay_routed_tls(inbound, outbound, &policy, visible_paired),
+                exchange
+            );
         })
         .await
-        .expect("voice relay kept a broken socket while the client writer stayed open");
+        .unwrap_or_else(|_| {
+            panic!("relay stuck for {host}, paired={visible_paired}, tail={tail:?}")
+        });
         let stats = s.stats.lock().unwrap();
         assert_eq!(stats.active, 0);
         assert_eq!(stats.ends.partial_eof, u64::from(tail == truncated));

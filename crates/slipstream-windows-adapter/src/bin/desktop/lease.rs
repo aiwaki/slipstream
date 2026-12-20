@@ -166,6 +166,10 @@ mod native {
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     #[allow(dead_code)]
     impl Monitor {
+        pub(crate) fn controller_pid(&self) -> u32 {
+            self.key.pid
+        }
+
         fn media_name(
             &self,
             source: super::SocketAddrV4,
