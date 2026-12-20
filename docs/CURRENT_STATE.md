@@ -8,10 +8,15 @@ from the last verified UDP exchange. Installer SHA-256
 `f1a185a6d08337f332ff982481e5fe97ee34aec83b44d5d04d21d12e4137837b`
 in `engine-native/continuity/desktop240/out/`. Verified all 12 extracted
 files. Local checks passed (67 system, 75 s UDP loopback, 18 tray,
-8 PowerShell groups, formatting and host/x64 Clippy). Native CI pending.
+8 PowerShell groups, formatting and host/x64 Clippy).
+[Native x64](https://github.com/aiwaki/slipstream/actions/runs/50647346391)
+and [both PowerShell editions](https://github.com/aiwaki/slipstream/actions/runs/50647346410)
+passed at `8c09e76ec`. The runner built its own installer. Checked driver
+cleanup, tray, upgrade, rollback and two Wintun cycles (1176 ms total).
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
-240, confirm hashes, and measure three consecutive system-mode launches
+240, confirm hashes, and use the read-only local `desktop240/observe240.ps1`
+for three consecutive system-mode launches
 without Geph or zapret. Compare time to READY, closures, paired admission
 and strategy changes. Check rendered stickers and images, then the
 latest UDP pair within 40 s of joining. Real audio and video remain open.
