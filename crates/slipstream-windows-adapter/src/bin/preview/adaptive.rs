@@ -89,6 +89,14 @@ pub(crate) enum GatewaySkip {
     NoAlternative,
 }
 
+#[cfg(feature = "media-engine")]
+struct GatewayRetry {
+    // Issuing the retry closes the window for changing it. Keep the
+    // timestamp until the previous ticket can no longer teach progress.
+    reserved: Instant,
+    pending: bool,
+}
+
 struct Entry {
     attempt: Attempt,
     desktop_direct: bool,
@@ -96,7 +104,7 @@ struct Entry {
     parallel_progress: Option<Attempt>,
     // Only the paired Gateway may amend a same-mode retry before first use.
     #[cfg(feature = "media-engine")]
-    unissued_gateway_retry: Option<Instant>,
+    gateway_retry: Option<GatewayRetry>,
     expires: Instant,
     direct_retry: Option<Instant>,
     short_close: bool,
@@ -105,6 +113,19 @@ struct Entry {
 }
 
 impl Entry {
+    #[cfg(feature = "media-engine")]
+    fn accept_delivery(&mut self, attempt: Attempt, delivered: Instant) -> bool {
+        if self.parallel_progress == Some(attempt) {
+            if let Some(retry) = &mut self.gateway_retry {
+                if delivered <= retry.reserved {
+                    return false;
+                }
+                retry.pending = false;
+            }
+        }
+        true
+    }
+
     fn can_resume(&self, attempt: Attempt, peer: SocketAddr) -> bool {
         self.parallel_progress == Some(attempt)
             && self.peers.good.is_none()
@@ -357,8 +378,8 @@ impl Learning {
         if let Some(entry) = self.entries.get_mut(&policy.host) {
             if now < entry.expires && entry.direct_retry.is_none_or(|t| now < t) {
                 #[cfg(feature = "media-engine")]
-                {
-                    entry.unissued_gateway_retry = None;
+                if let Some(retry) = &mut entry.gateway_retry {
+                    retry.pending = false;
                 }
                 return Some(entry.attempt);
             }
@@ -388,7 +409,7 @@ impl Learning {
                 direct_retry: None,
                 parallel_progress: None,
                 #[cfg(feature = "media-engine")]
-                unissued_gateway_retry: None,
+                gateway_retry: None,
                 short_close: false,
                 peers: Peers::default(),
                 media: MediaModes::default(),
@@ -498,7 +519,10 @@ impl Learning {
         self.entries
             .get("gateway.discord.gg")
             .filter(|entry| {
-                entry.unissued_gateway_retry.is_some()
+                entry
+                    .gateway_retry
+                    .as_ref()
+                    .is_some_and(|retry| retry.pending)
                     && entry.parallel_progress == Some(failed)
                     && peer.is_some_and(|p| entry.peers.failed.contains(&p))
             })
@@ -514,7 +538,11 @@ impl Learning {
             entry.attempt.paired_gateway_retry = entry.attempt.mode != failed.mode;
             // parallel_progress excludes both mode changes and retries
             // protected by progress on a different peer.
-            entry.unissued_gateway_retry = (entry.parallel_progress == Some(failed)).then_some(now);
+            entry.gateway_retry =
+                (entry.parallel_progress == Some(failed)).then_some(GatewayRetry {
+                    reserved: now,
+                    pending: true,
+                });
             // Discord selects the peer. Progress on another peer can keep
             // this mode once, but each failure renews the entry lifetime.
             // Spend that hint now; only fresh progress may protect it again.
@@ -638,6 +666,15 @@ impl Learning {
         false
     }
 
+    // The stream already crossed 256 KiB. A later complete record can
+    // protect a pending retry without creating another address preference.
+    #[cfg(feature = "media-engine")]
+    pub(super) fn paired_gateway_delivery(&mut self, attempt: Attempt, delivered: Instant) {
+        if let Some(entry) = self.entries.get_mut("gateway.discord.gg") {
+            entry.accept_delivery(attempt, delivered);
+        }
+    }
+
     pub(super) fn progressing(
         &mut self,
         policy: &RoutePolicyResult,
@@ -649,17 +686,8 @@ impl Learning {
         // Even a peer ineligible for a new preference can have delivered
         // a large response since the retry was reserved.
         #[cfg(feature = "media-engine")]
-        if entry.parallel_progress == Some(attempt) {
-            // For a paired Gateway, now is the delivery time. A late
-            // observation must neither cancel the pending switch nor
-            // install a peer preference that would protect the old mode.
-            if entry
-                .unissued_gateway_retry
-                .is_some_and(|reserved| now <= reserved)
-            {
-                return None;
-            }
-            entry.unissued_gateway_retry = None;
+        if !entry.accept_delivery(attempt, now) {
+            return None;
         }
         if now >= entry.expires || (entry.attempt != attempt && !entry.can_resume(attempt, peer)) {
             return None;
@@ -746,14 +774,10 @@ impl Learning {
             // seconds. Only bytes delivered after this reservation can
             // protect the retry, even if the transfer is reported later.
             #[cfg(feature = "media-engine")]
-            if outcome == Outcome::Progress
-                && entry.parallel_progress == Some(attempt)
-                && entry
-                    .unissued_gateway_retry
-                    .zip(transport.last_reply)
-                    .is_some_and(|(reserved, delivered)| delivered > reserved)
-            {
-                entry.unissued_gateway_retry = None;
+            if outcome == Outcome::Progress {
+                if let Some(delivered) = transport.last_reply {
+                    entry.accept_delivery(attempt, delivered);
+                }
             }
             // Revoke only our own provisional preference. A stale failure
             // must never demote a peer, change mode or advance the ticket.
@@ -872,7 +896,7 @@ impl Learning {
                 direct_retry,
                 parallel_progress,
                 #[cfg(feature = "media-engine")]
-                unissued_gateway_retry: None,
+                gateway_retry: None,
                 short_close: false,
                 peers,
                 media,
@@ -1142,6 +1166,27 @@ mod tests {
             }
             assert_eq!(book.paired_gateway_failure_ticket(old, Some(peer)), old);
             assert_eq!(book.begin(&policy, later), Some(reserved));
+        }
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[test]
+    fn paired_gateway_issued_retry_still_rejects_late_reports_of_old_data() {
+        let policy = route("gateway.discord.gg");
+        let start = Instant::now();
+        let reserved = start + Duration::from_secs(1);
+        let later = reserved + Duration::from_secs(1);
+        let [failed, other] = [1, 2].map(|n| SocketAddr::from(([127, 0, 0, n], 443)));
+        for delivered in [start, reserved, later] {
+            let mut book = Learning::default();
+            let old = book.begin(&policy, start).unwrap();
+            let issued = paired_failure(&mut book, &policy, reserved, failed, false);
+            // The older stream delivered its 256 KiB boundary before taking
+            // the lock. A new connection has already claimed the retry.
+            let hint = book.progressing(&policy, old, delivered, other);
+            let next = paired_failure(&mut book, &policy, later, failed, true);
+            assert_eq!(next.mode == issued.mode, delivered > reserved);
+            assert_eq!(hint.is_some(), delivered > reserved);
         }
     }
 

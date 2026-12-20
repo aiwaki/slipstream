@@ -1557,6 +1557,13 @@ impl Session {
                     // Remember a live large transfer before an HTTP/2 session
                     // closes. No HTTP or application result is inferred.
                     const PROGRESS: u64 = 256 * 1024;
+                    #[cfg(feature = "media-engine")]
+                    if paired_gateway && !p.upload_failed && before >= PROGRESS && after > before {
+                        learning
+                            .lock()
+                            .unwrap()
+                            .paired_gateway_delivery(attempt, p.last);
+                    }
                     // A final drain after an upload error cannot replace
                     // a healthy parallel transfer's address preference.
                     if !p.upload_failed && before < PROGRESS && after >= PROGRESS {

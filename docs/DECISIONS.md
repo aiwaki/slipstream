@@ -1,5 +1,18 @@
 # Decisions
 
+<a id="windows-desktop-255"></a>
+### 2026-12-21 — Keep the delivery cutoff after a paired retry starts
+
+The [paired Gateway retry](#windows-desktop-245) can be replaced only
+until it is issued or protected by fresh delivery. Keep its reservation
+time while the immediately preceding attempt can still report progress.
+An older delivery processed late cannot install a peer preference.
+
+On a live stream that already passed 256 KiB, another complete TLS
+record delivered after reservation also protects a pending retry.
+It confers no new address preference. Preserve the client-selected peer,
+the separate Clear and Outer histories and the one-retry limit.
+
 <a id="windows-desktop-254"></a>
 ### 2026-12-21 — Discard cancelled Windows Gateway owner checks
 

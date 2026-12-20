@@ -3185,6 +3185,8 @@ enum RetryWindow {
     // new downstream data after the reservation.
     OldReply,
     FreshReply,
+    LiveComplete,
+    LivePartial,
 }
 
 #[cfg(feature = "media-engine")]
@@ -3216,7 +3218,16 @@ async fn overlapping_paired_gateway(path: TrialPath, window: RetryWindow) {
             &partial[..5000],
             GatewayEnd::ClientFin,
         );
-        if matches!(window, RetryWindow::OldReply | RetryWindow::FreshReply) {
+        // Keep this upload open when its reply is truncated. The other
+        // connection may still be live when this failure is reported.
+        let mut truncate = Some(async {
+            server.write_all(&partial).await.unwrap();
+            client.read_exact(&mut [0; 8192]).await.unwrap();
+            server.shutdown().await.unwrap();
+            assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+        });
+        let live = matches!(window, RetryWindow::LiveComplete | RetryWindow::LivePartial);
+        if live || matches!(window, RetryWindow::OldReply | RetryWindow::FreshReply) {
             let (out, (mut peer, _)) = tokio::try_join!(
                 TcpStream::connect(listener.local_addr().unwrap()),
                 listener.accept()
@@ -3229,12 +3240,29 @@ async fn overlapping_paired_gateway(path: TrialPath, window: RetryWindow) {
                 let mut record = vec![0; 16_384];
                 record[..5].copy_from_slice(&[23, 3, 3, 63, 251]);
                 let mut delivered = vec![0; record.len()];
-                for _ in 0..2 {
+                for _ in 0..if live { 16 } else { 2 } {
                     tokio::try_join!(peer.write_all(&record), user.read_exact(&mut delivered))
                         .unwrap();
                     assert_eq!(delivered, record);
                 }
-                if matches!(window, RetryWindow::FreshReply) {
+                if live {
+                    // This stream has already delivered 256 KiB. Only a
+                    // complete new record can protect the reserved retry.
+                    reserve.await;
+                    let n = if matches!(window, RetryWindow::LiveComplete) {
+                        6
+                    } else {
+                        5
+                    };
+                    peer.write_all(&complete[..n]).await.unwrap();
+                    user.read_exact(&mut delivered[..n]).await.unwrap();
+                    assert_eq!(s.paired_gateway_progress(), (false, false));
+                    truncate.take().unwrap().await;
+                    peer.write_all(&complete[n..]).await.unwrap();
+                    user.read_exact(&mut delivered[n..6]).await.unwrap();
+                    peer.shutdown().await.unwrap();
+                    assert_eq!(user.read(&mut [0]).await.unwrap(), 0);
+                } else if matches!(window, RetryWindow::FreshReply) {
                     reserve.await;
                     peer.write_all(&complete).await.unwrap();
                     user.read_exact(&mut [0; 6]).await.unwrap();
@@ -3251,6 +3279,7 @@ async fn overlapping_paired_gateway(path: TrialPath, window: RetryWindow) {
         } else {
             reserve.await;
         }
+        let Some(truncate) = truncate else { return };
         assert_eq!(s.paired_gateway_progress(), (false, false));
         if matches!(window, RetryWindow::Issued) {
             paired_gateway_exchange(
@@ -3264,11 +3293,7 @@ async fn overlapping_paired_gateway(path: TrialPath, window: RetryWindow) {
             )
             .await;
         }
-        // The original client is still open when its reply is truncated.
-        server.write_all(&partial).await.unwrap();
-        client.read_exact(&mut partial).await.unwrap();
-        server.shutdown().await.unwrap();
-        assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+        truncate.await;
     };
     timeout(Duration::from_secs(5), async {
         tokio::join!(relay, exchange)
@@ -3277,7 +3302,10 @@ async fn overlapping_paired_gateway(path: TrialPath, window: RetryWindow) {
     .unwrap();
     assert_eq!(failures.load(Ordering::Relaxed), 2);
     assert_eq!(s.paired_gateway_progress(), (true, false));
-    let advance = matches!(window, RetryWindow::Pending | RetryWindow::OldReply);
+    let advance = matches!(
+        window,
+        RetryWindow::Pending | RetryWindow::OldReply | RetryWindow::LivePartial
+    );
     paired_gateway_exchange(
         &s,
         &listener,
@@ -3311,6 +3339,15 @@ async fn paired_gateway_delayed_client_fin_does_not_make_an_old_reply_fresh() {
     for path in [TrialPath::PairedGateway, TrialPath::PairedOuterGateway] {
         overlapping_paired_gateway(path, RetryWindow::FreshReply).await;
         overlapping_paired_gateway(path, RetryWindow::OldReply).await;
+    }
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn paired_gateway_live_progress_after_threshold_needs_a_complete_new_record() {
+    for path in [TrialPath::PairedGateway, TrialPath::PairedOuterGateway] {
+        overlapping_paired_gateway(path, RetryWindow::LivePartial).await;
+        overlapping_paired_gateway(path, RetryWindow::LiveComplete).await;
     }
 }
 

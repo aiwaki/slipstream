@@ -2,6 +2,27 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 21
 
+**255, private x64 candidate.** [Overlapping Gateway connections](ROUTING_RESEARCH.md#desktop-255-delivery).
+Reproduced both directions of the delivery race on 254. A delayed
+observation can no longer preserve a failed strategy after a retry
+starts. A fresh complete record on a live stream above 256 KiB can
+protect a pending retry. Passed 20 paired tests, 46 related media-engine
+tests, 26 browser-preview tests, format and host/x64 Clippy. Installer
+and native Windows qualification pending.
+
+Physical PC temporarily offline. Defer SSH and interactive testing.
+On return verify installed version, upgrade the last observed 237 to
+255 and confirm hashes. Run the read-only
+`desktop255/observe255.ps1 -WatchSeconds 180` at startup for three
+consecutive system-mode launches without Geph or zapret. Check
+[the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
+admission, strategy changes and READY against the 237 baseline
+(170 s/4 closures and 72 s/2). Give `desktop255/compare_startups.py`
+the three observer JSON files in order. Verify stickers and images.
+Take a snapshot without the watch for the UDP pair within 40 s of
+joining. Real audio and video remain open. The 237 logs cannot prove
+the original cause.
+
 **254, private x64 candidate.** [Gateway ownership under load](ROUTING_RESEARCH.md#desktop-254-owner).
 Includes 253's restart fix. Cancelled owner checks queued behind a busy
 worker delayed the next valid attempt past 500 ms on 253. A controlled
@@ -20,20 +41,6 @@ Local `desktop254/rig-evidence.json` pins the two test overlays and logs.
 passed at that commit. Matched 95 targeted results. Verified the CI
 installer, upgrade, rollback, driver cleanup and three Wintun cycles.
 IPv4 and IPv6 cleared each time, including both interface index reuses.
-
-Physical PC temporarily offline. Defer SSH and interactive testing.
-On return verify installed version, upgrade the last observed 237 to
-254 and confirm hashes. Run the read-only
-`desktop254/observe254.ps1 -WatchSeconds 180` at startup for three
-consecutive system-mode launches without
-Geph or zapret. Check [the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
-admission, strategy changes and READY against the 237 baseline
-(170 s/4 closures and 72 s/2). The local `desktop254/compare_startups.py`
-takes the three observer JSON files in order. It rejects duplicate or
-overlapping sessions and separates clean starts from recoveries.
-Verify stickers and images. Take a single
-snapshot without the watch for the UDP pair within 40 s of joining.
-Real audio and video remain open. The 237 logs cannot prove the original cause.
 
 **253, private x64 candidate.** [Discord restart and cancellation](ROUTING_RESEARCH.md#desktop-253-restart).
 Includes 252's update handling and [Gateway checks](ROUTING_RESEARCH.md#desktop-251-admission).
