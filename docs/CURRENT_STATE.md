@@ -9,8 +9,14 @@ up to two exact endpoints. Filter quoted Gateway events from startup
 measurements. Passed 34 continuity tests, host and x64 Clippy, format,
 Gateway and observer controls. Installer `b52a629fa68e3d08ea53a387ec1ea43111bde923977438fa6b2bc61c53f32951`
 in `engine-native/continuity/desktop257/out/`. Verified 12 payloads,
-both tray pins, six x64 binaries and unchanged DLL imports. Windows CI
-and source comparison pending.
+both tray pins, six x64 binaries and unchanged DLL imports. Matched 165
+inputs to `a9e9db480`. The offline queue lab passed 117,649 sequences
+and 196 drain scenarios. [Both PowerShell hosts](https://github.com/aiwaki/slipstream/actions/runs/50676698898)
+passed the desktop progress and startup checks. [Windows x64](https://github.com/aiwaki/slipstream/actions/runs/50676698806)
+passed at the same commit. Verified 111 named tests including all four
+new ones, driver cleanup after both exits and three Wintun cycles with
+IPv4 and IPv6 clear. Install, upgrade and rollback used the separate CI
+build. The local installer has not run on the physical PC.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
@@ -20,7 +26,10 @@ consecutive system-mode launches without Geph or zapret. Check
 [the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
 admission, strategy changes and READY against the 237 baseline
 (170 s/4 closures and 72 s/2). Give `desktop257/compare_startups.py`
-the three observer JSON files in order. Verify stickers and images.
+the three observer JSON files in order. It reports the strategy switch
+and seconds observed after readiness separately. Exit 0 means three
+clean starts, 1 means at least one was not clean, 2 means invalid input.
+Verify stickers and images.
 Take a snapshot without the watch for the UDP pair within 40 s of
 joining. Real audio and video remain open. The 237 logs cannot prove
 the original cause.
