@@ -4,8 +4,8 @@
 use super::*;
 use crate::media_engine::{
     continuity::{
-        desktop_probe, finish_delivery, next_request, renew_pending, Book, DeliveryError, Ticket,
-        WriteResets,
+        finish_delivery, next_request, pending_desktop_probe, renew_pending, Batch, Book,
+        DeliveryError, Lookup, Renewal, Ticket, WriteResets,
     },
     DiscordOrigins, Endpoint, ProofHealth,
 };
@@ -56,7 +56,7 @@ pub(crate) struct MediaSocket {
 }
 
 enum Request {
-    Select(Endpoint, oneshot::Sender<io::Result<Ticket>>),
+    Select(Lookup),
     Confirm(Ticket, oneshot::Sender<io::Result<Option<ProofHealth>>>),
     Deliver {
         delivery: Delivery,
@@ -187,7 +187,11 @@ impl SessionLink {
         live()?;
         let (tx, rx) = oneshot::channel();
         self.selects
-            .send(Request::Select(endpoint, tx))
+            .send(Request::Select(Lookup {
+                endpoint,
+                reply: tx,
+                current: current.clone(),
+            }))
             .await
             .map_err(|_| stopped())?;
         let ticket = rx.await.map_err(|_| stopped())??;
@@ -494,9 +498,10 @@ impl Active {
                     self.base.unchanged(Some(self.tun))?;
                     let _ = reply.send(self.book.validate(ticket, Instant::now()));
                 }
-                Request::Select(endpoint, reply) if !reply.is_closed() => {
-                    self.select(endpoint, reply, &mut requests, &mut deferred)
-                        .await?;
+                Request::Select(query) => {
+                    if let Some(query) = query.into_pending() {
+                        self.select(query, &mut requests, &mut deferred).await?;
+                    }
                 }
                 Request::Deliver {
                     delivery,
@@ -609,31 +614,23 @@ impl Active {
 
     async fn select(
         &mut self,
-        endpoint: Endpoint,
-        reply: oneshot::Sender<io::Result<Ticket>>,
+        query: Lookup,
         requests: &mut mpsc::Receiver<Request>,
         deferred: &mut Option<Request>,
     ) -> io::Result<()> {
+        let endpoint = query.endpoint;
         if let Some(ticket) = self.book.current(endpoint, Instant::now())? {
-            let _ = reply.send(Ok(ticket));
+            let _ = query.reply.send(Ok(ticket));
             return Ok(());
         }
-        // Pair only adjacent, already queued requests. The handoff queue
-        // is independent and has priority again after this batch.
-        let next = match requests.try_recv() {
-            Ok(Request::Select(peer, tx)) if !tx.is_closed() => {
-                if self.book.current(peer, Instant::now())?.is_some() {
-                    // Its ticket might age out during the other probe.
-                    // Re-evaluate it after any queued socket handoffs.
-                    *deferred = Some(Request::Select(peer, tx));
-                    None
-                } else {
-                    Some((peer, tx))
-                }
+        let (batch, later) = Batch::gather(query, &self.book, requests.len(), || {
+            match requests.try_recv() {
+                Ok(Request::Select(q)) => Ok(Some(q)),
+                Err(_) => Ok(None),
+                Ok(_) => Err(stopped()),
             }
-            Ok(Request::Select(..)) | Err(_) => None,
-            Ok(_) => return Err(stopped()),
-        };
+        })?;
+        *deferred = later.map(Request::Select);
         self.verify_scope().await?;
         let routes = ProbeRoutes {
             base: &self.base,
@@ -645,9 +642,10 @@ impl Active {
         let gate = &tokio::sync::Mutex::new(true);
         let started = Instant::now();
         let active = &*self;
+        let waiting = &batch;
         let samples = renew_pending(
             endpoint,
-            next.as_ref().map(|(peer, _)| *peer),
+            batch.second,
             |(site, peer)| async move {
                 let probe = Box::pin(select_one(
                     &active.dir,
@@ -659,8 +657,9 @@ impl Active {
                     active.book.plan(site),
                 ));
                 if active.book.is_desktop() {
-                    desktop_probe(
+                    pending_desktop_probe(
                         (site, peer),
+                        || waiting.pending((site, peer)),
                         async |name| {
                             interruptible(&active.cancel, wintun_media::desktop_endpoints(name))
                                 .await
@@ -669,7 +668,7 @@ impl Active {
                     )
                     .await
                 } else {
-                    probe.await.map(Some)
+                    probe.await.map(|sample| Renewal::Checked(Some(sample)))
                 }
             },
             async {
@@ -696,13 +695,14 @@ impl Active {
         );
         // A duplicate shares a proof only for the exact same name and
         // address. No ticket is handed out until both checks have drained.
-        for (key, tx) in std::iter::once((endpoint, reply)).chain(next) {
+        for waiter in batch.waiters.into_iter().filter_map(Lookup::into_pending) {
+            let key = waiter.endpoint;
             let ticket = match self.book.current(key, now)? {
                 Some(ticket) => Ok(ticket),
                 None if self.book.is_desktop() => Err(io::Error::other("Unverified Discord peer")),
                 None => return Err(stopped()),
             };
-            let _ = tx.send(ticket);
+            let _ = waiter.reply.send(ticket);
         }
         Ok(())
     }

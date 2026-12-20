@@ -242,6 +242,76 @@ pub(super) async fn next_request<T>(
         .ok_or_else(|| io::Error::other("Discord session worker stopped"))
 }
 
+pub(super) struct Lookup {
+    pub(super) endpoint: Endpoint,
+    pub(super) reply: tokio::sync::oneshot::Sender<io::Result<Ticket>>,
+    pub(super) current: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl Lookup {
+    fn pending(&self) -> bool {
+        !self.reply.is_closed() && (self.current)()
+    }
+
+    // Dropping an open sender would tell the caller that the worker died.
+    pub(super) fn into_pending(self) -> Option<Self> {
+        if self.pending() {
+            return Some(self);
+        }
+        let _ = self.reply.send(Err(io::ErrorKind::Interrupted.into()));
+        None
+    }
+}
+
+pub(super) struct Batch {
+    pub(super) waiters: Vec<Lookup>,
+    pub(super) second: Option<Endpoint>,
+}
+
+impl Batch {
+    // Never wait to fill the second lane. Limit the scan to the original
+    // backlog so arriving duplicates cannot indefinitely postpone delivery.
+    pub(super) fn gather(
+        first: Lookup,
+        book: &Book,
+        queued: usize,
+        mut next: impl FnMut() -> io::Result<Option<Lookup>>,
+    ) -> io::Result<(Self, Option<Lookup>)> {
+        let endpoint = first.endpoint;
+        let mut batch = Self {
+            waiters: vec![first],
+            second: None,
+        };
+        let limit = if book.is_desktop() { queued } else { 1 };
+        for _ in 0..limit {
+            let Some(request) = next()? else { break };
+            let Some(request) = request.into_pending() else {
+                continue;
+            };
+            if book.current(request.endpoint, Instant::now())?.is_some() {
+                // Check this cached ticket again after the probes drain
+                // and after any connected sockets have been served.
+                return Ok((batch, Some(request)));
+            }
+            if request.endpoint != endpoint {
+                match batch.second {
+                    Some(peer) if peer != request.endpoint => return Ok((batch, Some(request))),
+                    Some(_) => {}
+                    None => batch.second = Some(request.endpoint),
+                }
+            }
+            batch.waiters.push(request);
+        }
+        Ok((batch, None))
+    }
+
+    pub(super) fn pending(&self, endpoint: Endpoint) -> bool {
+        self.waiters
+            .iter()
+            .any(|q| q.endpoint == endpoint && q.pending())
+    }
+}
+
 // Only requests already waiting for a fresh proof participate. Never
 // hold up a single caller to fill the second slot. As in preflight,
 // abandoning a sibling on error could drop a live driver operation.
@@ -262,26 +332,52 @@ pub(super) async fn renew_pending<T, F: std::future::Future<Output = io::Result<
     super::finish_batch(results, checked.await)
 }
 
+pub(super) enum Renewal {
+    Cancelled,
+    Checked(Option<Selection>),
+}
+
 // Unlike the fixed /32 diagnostic, a desktop connection supplies only one
 // peer. Both DNS observations must contain that same site and address.
 // The desktop resolver returns complete, validated answers.
 // A DNS miss or an incomplete sample rejects the flow, never a sibling call.
-pub(super) async fn desktop_probe(
+#[cfg(test)]
+async fn desktop_probe(
     endpoint: Endpoint,
     resolve: impl AsyncFn(Site) -> io::Result<Vec<Endpoint>>,
     probe: impl std::future::Future<Output = io::Result<Selection>>,
 ) -> io::Result<Option<Selection>> {
+    match pending_desktop_probe(endpoint, || true, resolve, probe).await? {
+        Renewal::Checked(result) => Ok(result),
+        Renewal::Cancelled => unreachable!(),
+    }
+}
+
+pub(super) async fn pending_desktop_probe(
+    endpoint: Endpoint,
+    pending: impl Fn() -> bool,
+    resolve: impl AsyncFn(Site) -> io::Result<Vec<Endpoint>>,
+    probe: impl std::future::Future<Output = io::Result<Selection>>,
+) -> io::Result<Renewal> {
     let (site, peer) = endpoint;
     if peer.port() != 443 || !crate::public_ip(*peer.ip()) {
-        return Ok(None);
+        return Ok(Renewal::Checked(None));
     }
     let present = async || match resolve(site).await {
         Ok(peers) => Ok(peers.contains(&endpoint)),
         Err(e) if is_stop(&e) => Err(e),
         Err(_) => Ok(false),
     };
+    // Abandon an unused lookup before starting expensive work. Once
+    // a candidate owns resources, always let it drain and check cleanup.
+    if !pending() {
+        return Ok(Renewal::Cancelled);
+    }
     if !present().await? {
-        return Ok(None);
+        return Ok(Renewal::Checked(None));
+    }
+    if !pending() {
+        return Ok(Renewal::Cancelled);
     }
     let sample = match probe.await {
         Ok(sample) => sample,
@@ -289,11 +385,11 @@ pub(super) async fn desktop_probe(
             if e.get_ref()
                 .is_some_and(|inner| inner.is::<NoVerifiedSelection>()) =>
         {
-            return Ok(None);
+            return Ok(Renewal::Checked(None));
         }
         Err(e) => return Err(e),
     };
-    Ok(present().await?.then_some(sample))
+    Ok(Renewal::Checked(present().await?.then_some(sample)))
 }
 
 pub(super) struct Book {
@@ -374,9 +470,13 @@ impl Book {
     pub(super) fn record_probe(
         &mut self,
         endpoint: Endpoint,
-        sample: Option<Selection>,
+        outcome: Renewal,
         now: Instant,
     ) -> io::Result<bool> {
+        // A cancelled refresh says nothing about a ticket already in flight.
+        let Renewal::Checked(sample) = outcome else {
+            return Ok(false);
+        };
         if self.desktop
             && sample.is_none_or(|(_, _, completed)| {
                 now.saturating_duration_since(completed) >= REFRESH_AFTER
@@ -599,17 +699,23 @@ mod tests {
         let old = desktop.record(CDN, (None, TICK, start), start).unwrap();
         let later = start + REFRESH_AFTER;
         assert!(desktop.validate(old, later).is_ok());
-        assert!(!desktop.record_probe(CDN, None, later).unwrap());
+        assert!(!desktop
+            .record_probe(CDN, Renewal::Checked(None), later)
+            .unwrap());
         assert!(desktop.validate(old, later).is_err());
-        let sample = Some((None, TICK, later));
+        let sample = || Renewal::Checked(Some((None, TICK, later)));
         let finish = later + REFRESH_AFTER;
-        assert!(!desktop.record_probe(CDN, sample, finish).unwrap());
+        assert!(!desktop.record_probe(CDN, sample(), finish).unwrap());
         assert!(desktop
-            .record_probe(MIRROR, Some((Some(Trial::Flight), TICK, finish)), finish)
+            .record_probe(
+                MIRROR,
+                Renewal::Checked(Some((Some(Trial::Flight), TICK, finish))),
+                finish
+            )
             .unwrap());
         assert!(desktop.current(CDN, finish).unwrap().is_none());
         assert!(desktop.current(MIRROR, finish).unwrap().is_some());
-        assert!(book(start).record_probe(CDN, sample, finish).is_err());
+        assert!(book(start).record_probe(CDN, sample(), finish).is_err());
     }
 
     #[test]
@@ -739,6 +845,151 @@ mod tests {
         assert!(book.current(CDN, later).unwrap().is_none());
         assert!(book.validate(fresh, later + SELECTION_LIFETIME).is_err());
         assert!(fresh.check_handoff(MIRROR, INDEX, fresh.deadline).is_err());
+    }
+
+    fn caller(endpoint: Endpoint) -> (Lookup, tokio::sync::oneshot::Receiver<io::Result<Ticket>>) {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        (
+            Lookup {
+                endpoint,
+                reply,
+                current: std::sync::Arc::new(|| true),
+            },
+            rx,
+        )
+    }
+
+    #[tokio::test]
+    async fn desktop_key_media_cancelled_or_duplicate_lookup_never_consumes_the_other_lane() {
+        for case in ["closed", "expired", "duplicate", "live"] {
+            let book = Book::desktop(INDEX);
+            let (first, _a) = caller(CDN);
+            let (mut abandoned, mut old) = caller(if case == "duplicate" { CDN } else { MIRROR });
+            let (retry, _b) = caller(MIRROR);
+            let (send, mut queue) = tokio::sync::mpsc::channel(16);
+            match case {
+                "closed" => old.close(),
+                "expired" => abandoned.current = std::sync::Arc::new(|| false),
+                _ => {}
+            }
+            if case != "live" {
+                send.try_send(abandoned).unwrap();
+            }
+            send.try_send(retry).unwrap();
+            let (batch, deferred) =
+                Batch::gather(first, &book, queue.len(), || Ok(queue.try_recv().ok())).unwrap();
+            assert!(deferred.is_none());
+            if case == "expired" {
+                assert!(is_stop(&old.try_recv().unwrap().unwrap_err()));
+            }
+            let started = std::cell::RefCell::new(Vec::new());
+            let (release, held) = tokio::sync::oneshot::channel();
+            let gate = tokio::sync::Notify::new();
+            let measure = async |endpoint| {
+                started.borrow_mut().push(endpoint);
+                if endpoint == CDN {
+                    gate.notified().await;
+                }
+                Ok(())
+            };
+            let renewal = renew_pending(CDN, batch.second, measure, async {
+                held.await.unwrap();
+                Ok(())
+            });
+            tokio::pin!(renewal);
+            tokio::select! {
+                biased;
+                _=&mut renewal=>panic!("a pending check must drain"),
+                ()=std::future::ready(())=>{}
+            }
+            assert_eq!(*started.borrow(), [CDN, MIRROR], "{case}");
+            gate.notify_one();
+            release.send(()).unwrap();
+            assert_eq!(renewal.await.unwrap().len(), 2);
+            assert_eq!(
+                batch.waiters.len(),
+                if case == "duplicate" { 3 } else { 2 },
+                "{case}"
+            );
+            assert!(queue.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn desktop_key_media_superseded_during_dns_keeps_pending_handoff() {
+        let mut book = Book::desktop(INDEX);
+        let start = Instant::now() - REFRESH_AFTER;
+        let old = book.record(CDN, (None, TICK, start), start).unwrap();
+        let (first, mut first_rx) = caller(CDN);
+        let (mut second, _other_rx) = caller(CDN);
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let live = flag.clone();
+        second.current =
+            std::sync::Arc::new(move || live.load(std::sync::atomic::Ordering::Acquire));
+        let (third, _mirror_rx) = caller(MIRROR);
+        let mut queue = [second, third].into_iter();
+        let (batch, _) = Batch::gather(first, &book, queue.len(), || Ok(queue.next())).unwrap();
+        first_rx.close();
+        assert!(batch.pending(CDN));
+        let result = pending_desktop_probe(
+            CDN,
+            || batch.pending(CDN),
+            async |_| {
+                flag.store(false, std::sync::atomic::Ordering::Release);
+                Ok(vec![CDN])
+            },
+            async { panic!("no caller left after lookup") },
+        )
+        .await
+        .unwrap();
+        assert!(!batch.pending(CDN));
+        assert!(batch.pending(MIRROR));
+        let now = Instant::now();
+        assert!(!book.record_probe(CDN, result, now).unwrap());
+        book.validate(old, now).unwrap();
+        assert!(book.current(CDN, now).unwrap().is_none());
+        assert!(book.validate(old, start + SELECTION_LIFETIME).is_err());
+    }
+
+    #[test]
+    fn desktop_key_media_retry_after_other_lane_holds_its_place() {
+        let book = Book::desktop(INDEX);
+        let (first, mut old) = caller(CDN);
+        let (mirror, _mirror) = caller(MIRROR);
+        let (retry, _retry) = caller(CDN);
+        let (mirror_retry, _second) = caller(MIRROR);
+        let third = (Site::Cdn, SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 2), 443));
+        let (different, _third) = caller(third);
+        let (last, _last) = caller(CDN);
+        let mut queue = [mirror, retry, mirror_retry, different, last].into_iter();
+        let (batch, deferred) =
+            Batch::gather(first, &book, queue.len(), || Ok(queue.next())).unwrap();
+        old.close();
+        assert!(batch.pending(CDN));
+        assert_eq!(batch.second, Some(MIRROR));
+        assert_eq!(batch.waiters.len(), 4);
+        assert_eq!(deferred.unwrap().endpoint, third);
+        assert_eq!(queue.len(), 1);
+    }
+
+    #[test]
+    fn desktop_key_media_backlog_stops_at_snapshot_or_warm_peer() {
+        let mut desktop = Book::desktop(INDEX);
+        let now = Instant::now();
+        desktop.record(MIRROR, (None, TICK, now), now).unwrap();
+        for limit in [1, 2] {
+            let (first, _rx) = caller(CDN);
+            let (duplicate, _a) = caller(CDN);
+            let (warm, _b) = caller(MIRROR);
+            let (tail, _c) = caller(CDN);
+            let mut queue = [duplicate, warm, tail].into_iter();
+            let (batch, deferred) =
+                Batch::gather(first, &desktop, limit, || Ok(queue.next())).unwrap();
+            assert_eq!(batch.waiters.len(), 2);
+            assert!(batch.second.is_none());
+            assert_eq!(deferred.map(|q| q.endpoint), (limit == 2).then_some(MIRROR));
+            assert_eq!(queue.len(), 3 - limit);
+        }
     }
 
     #[tokio::test]

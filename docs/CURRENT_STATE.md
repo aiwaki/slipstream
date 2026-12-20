@@ -2,6 +2,29 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 21
 
+**257, private x64 candidate.** [Discord media queue](ROUTING_RESEARCH.md#desktop-257-queue).
+Reproduced head-of-line blocking behind a cancelled request and loss
+of a live retry queued behind a second origin. Group live callers for
+up to two exact endpoints. Filter quoted Gateway events from startup
+measurements. Passed 34 continuity tests, host and x64 Clippy, format,
+Gateway and observer controls. Installer `b52a629fa68e3d08ea53a387ec1ea43111bde923977438fa6b2bc61c53f32951`
+in `engine-native/continuity/desktop257/out/`. Verified 12 payloads,
+both tray pins, six x64 binaries and unchanged DLL imports. Windows CI
+and source comparison pending.
+
+Physical PC temporarily offline. Defer SSH and interactive testing.
+On return verify installed version, upgrade the last observed 237 to
+257 and confirm hashes. Run the read-only
+`desktop257/observe257.ps1 -WatchSeconds 180` at startup for three
+consecutive system-mode launches without Geph or zapret. Check
+[the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
+admission, strategy changes and READY against the 237 baseline
+(170 s/4 closures and 72 s/2). Give `desktop257/compare_startups.py`
+the three observer JSON files in order. Verify stickers and images.
+Take a snapshot without the watch for the UDP pair within 40 s of
+joining. Real audio and video remain open. The 237 logs cannot prove
+the original cause.
+
 **256, private x64 candidate.** [Discord media and blocked writes](ROUTING_RESEARCH.md#desktop-256-media).
 Reproduced reuse after an upstream write reset and stale Gateway/CDN
 progress after a blocked one-byte tail. A failed transfer can now retire
@@ -21,19 +44,6 @@ at exit. Local evidence in `desktop256/rig-evidence.json`.
 passed at `156ad4868`. Verified 107 named tests including all ten new
 ones, driver cleanup, CI install, upgrade, rollback and three Wintun
 cycles leaving both IP families clear.
-
-Physical PC temporarily offline. Defer SSH and interactive testing.
-On return verify installed version, upgrade the last observed 237 to
-256 and confirm hashes. Run the read-only
-`desktop256/observe256.ps1 -WatchSeconds 180` at startup for three
-consecutive system-mode launches without Geph or zapret. Check
-[the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
-admission, strategy changes and READY against the 237 baseline
-(170 s/4 closures and 72 s/2). Give `desktop256/compare_startups.py`
-the three observer JSON files in order. Verify stickers and images.
-Take a snapshot without the watch for the UDP pair within 40 s of
-joining. Real audio and video remain open. The 237 logs cannot prove
-the original cause.
 
 **255, private x64 candidate.** [Overlapping Gateway connections](ROUTING_RESEARCH.md#desktop-255-delivery).
 Reproduced both directions of the delivery race on 254. A delayed

@@ -783,6 +783,12 @@ entire launch. Set the interval from the paired preview process start
 through the last observation on the same PC. Use the same bounds for
 both commands and keep the raw log local.
 
+The filter reads the timestamp, an optional log level, then
+`[GatewaySocket]` and the event. A quoted event from another component
+or a previous state in a debug message does not count. If the renderer
+format changes, check the prefix locally before interpreting missing
+events as a network failure.
+
 ```powershell
 $interval = @{ FromLocal = '2026-12-19 23:59:55'; ThroughLocal = '2026-12-20 00:01:07' }
 Get-Content -LiteralPath "$env:APPDATA\discord\logs\renderer_js.log" -ErrorAction Stop |

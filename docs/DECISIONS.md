@@ -1,5 +1,21 @@
 # Decisions
 
+<a id="windows-desktop-257"></a>
+### 2026-12-21 — Group queued desktop media requests by exact endpoint
+
+When a desktop media selection needs a new check, inspect at most the
+backlog already in the channel. Skip cancelled callers and group live
+waiters for up to two distinct (site, address) pairs. Defer the first
+warm or third endpoint for revalidation after the batch. Keep connected
+socket handoffs ahead of deferred work. Keep the fixed diagnostic's
+one-request lookahead.
+
+If all callers for an endpoint disappear before probing, skip that probe
+without extending or retiring unrelated tickets. A DNS miss is still
+negative evidence. Once a check starts, drain both checks and verify
+cleanup before serving any waiter. An expired caller with an open reply
+channel receives an interruption.
+
 <a id="windows-desktop-256"></a>
 ### 2026-12-21 — Retire one failed media measurement in the Windows tray
 

@@ -13,8 +13,12 @@ begin {
     $start = [datetime]::ParseExact($FromLocal, $format, $culture)
     $end = [datetime]::ParseExact($ThroughLocal, $format, $culture)
     if ($end -lt $start) { throw 'End precedes start of Discord observation.' }
-    $pattern = '^\[?(?<time>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:[.,]\d+)?[\]\s]' +
-        '[^\r\n]{0,100}?\[GatewaySocket\]\s*(?:\[(?<event>CONNECTED|READY|RESUMED)\]|[^\r\n]{0,80}?\b(?<event>CLOSED)\b)'
+    # Match the renderer's component and event fields, not quotes or a
+    # previous socket state mentioned later in a diagnostic message.
+    $pattern = '^\[?(?<time>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:[.,]\d+)?(?:\][ \t]*|[ \t]+)' +
+        '(?:\[(?:trace|debug|verbose|info|log|warn|warning|error|fatal)\][ \t]*)?' +
+        '\[GatewaySocket\][ \t]*(?:\[(?<event>CONNECTED|READY|RESUMED|CLOSED)\]|' +
+        '(?:(?:Web)?Socket[ \t]+)?(?<event>CLOSED)\b)'
 }
 process {
     if ($Line -match $pattern) {
