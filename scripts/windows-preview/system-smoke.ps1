@@ -517,7 +517,11 @@ function Read-SlipstreamDiscordProgress {
     $initial = Assert-SlipstreamDesktop $folder $ExpectedSha256 -SystemId ([ref]$systemId)
     $index = Get-SlipstreamDesktopIndex
     $rows = foreach ($label in 'CdnRelay','CdnFlight','CdnOriginal','MirrorRelay','MirrorFlight','MirrorOriginal',
-                               'GatewayOpen','GatewayGap','GatewayReset','CheckedFour','PreparedFour','Limited') {
+                               'GatewayOpen','GatewayPaired','GatewayGap','GatewayPartialEof','GatewayEmptyEof','GatewayRead',
+                               'GatewayReset','GatewayAckStall','GatewayUpload','GatewayTimeout','GatewayDelivery',
+                               'GatewayOuter','GatewayUnverified','GatewayUnbound','GatewayDnsMiss',
+                               'GatewayFastFailure','GatewayChanged','GatewayMarkerError',
+                               'CheckedFour','PreparedFour','Limited') {
         $state = Read-SlipstreamProgressFlag "Global\Slipstream-VoiceProgress-$systemId-$label"
         "$label=$state"
     }

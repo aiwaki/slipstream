@@ -37,6 +37,7 @@ const IO_TIMEOUT: Duration = Duration::from_secs(30);
 const RECORD_GAP: Duration = Duration::from_secs(12);
 const DISCORD_START_RECORD_GAP: Duration = Duration::from_secs(3);
 const DISCORD_PROGRESS_GAP: Duration = Duration::from_secs(5);
+const GATEWAY_START_LIMIT: Duration = Duration::from_secs(60);
 const LOCAL_HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 
 // The two public controls and the desktop client can use the gateway at
@@ -124,6 +125,9 @@ struct Stats {
     voice_gateway: (u64, RelayEnds),
     #[cfg(feature = "media-engine")]
     #[serde(skip)]
+    paired_gateway_progress: (bool, bool),
+    #[cfg(feature = "media-engine")]
+    #[serde(skip)]
     gateway_gaps: (u64, u64, u64),
     #[cfg(all(windows, feature = "media-engine"))]
     #[serde(skip)]
@@ -160,7 +164,7 @@ impl Stats {
         let previous = self.ends;
         self.ends.observe(p, error);
         #[cfg(feature = "media-engine")]
-        if _path == Some(TrialPath::VoiceGateway) && local_gateway(policy) {
+        if _path.is_some_and(TrialPath::voice_gateway) && local_gateway(policy) {
             self.voice_gateway.1.observe(p, error);
         }
         #[cfg(feature = "media-engine")]
@@ -355,6 +359,10 @@ pub(super) struct Session {
     // transfers cannot affect visible login or gateway history.
     #[cfg(feature = "media-engine")]
     outer_origins: Mutex<Learning>,
+    // Missing ownership or DNS proof must not spend a verified
+    // connection's retry, even when both sockets use the same address.
+    #[cfg(feature = "media-engine")]
+    unverified_gateway: Mutex<Learning>,
     discord_checked: tokio::sync::Mutex<bool>,
     geph: Option<Geph>,
     // Test output can correlate separate cold attempts without printing
@@ -380,10 +388,23 @@ pub(crate) enum TrialPath {
     DesktopDirect,
     FixedGateway,
     VoiceGateway,
+    UnverifiedGateway,
+    PairedGateway,
+    PairedOuterGateway,
     OuterGateway,
     EligibleGateway,
     #[cfg(feature = "media-engine")]
     Login(LoginPath),
+}
+
+impl TrialPath {
+    fn paired_gateway(self) -> bool {
+        matches!(self, Self::PairedGateway | Self::PairedOuterGateway)
+    }
+
+    fn voice_gateway(self) -> bool {
+        self.paired_gateway() || matches!(self, Self::VoiceGateway | Self::UnverifiedGateway)
+    }
 }
 
 pub(crate) fn local_gateway(policy: &RoutePolicyResult) -> bool {
@@ -499,6 +520,14 @@ impl Session {
     #[allow(dead_code)] // The private system owner reports this independently of voice UDP.
     pub(crate) fn voice_gateway_stats(&self) -> (u64, RelayEnds) {
         self.stats.lock().unwrap().voice_gateway
+    }
+
+    // Sticky, process-local observations. The second bit requires a successful
+    // first write on the replacement ticket, never just a new TCP connection.
+    #[cfg(feature = "media-engine")]
+    #[allow(dead_code)] // Only read by the paired system owner.
+    pub(crate) fn paired_gateway_progress(&self) -> (bool, bool) {
+        self.stats.lock().unwrap().paired_gateway_progress
     }
 
     #[cfg(feature = "media-engine")]
@@ -630,6 +659,8 @@ impl Session {
             #[cfg(feature = "media-engine")]
             // Same starting policy, independent feedback and expiry.
             outer_origins: Mutex::new(Learning::default()),
+            #[cfg(feature = "media-engine")]
+            unverified_gateway: Mutex::default(),
             #[cfg(all(windows, feature = "system-preview"))]
             media_trace: None,
             discord_checked: tokio::sync::Mutex::new(false),
@@ -1107,8 +1138,14 @@ impl Session {
                 &self.outer_origins
             }
             #[cfg(feature = "media-engine")]
-            Some((_, TrialPath::OuterGateway)) if policy.host == "gateway.discord.gg" => {
+            Some((_, TrialPath::OuterGateway | TrialPath::PairedOuterGateway))
+                if local_gateway(policy) =>
+            {
                 &self.outer_origins
+            }
+            #[cfg(feature = "media-engine")]
+            Some((_, TrialPath::UnverifiedGateway)) if local_gateway(policy) => {
+                &self.unverified_gateway
             }
             _ => &self.learning,
         };
@@ -1119,11 +1156,12 @@ impl Session {
                 TrialPath::FixedGateway | TrialPath::OuterGateway | TrialPath::EligibleGateway
             ))
         ) && local_gateway(policy);
-        // Only share reply timing and broken-EOF cleanup with the voice
-        // trial. Its ordinary uplink gets no session ACK watcher, address
-        // changes or fixed-peer strategy feedback.
+        // The paired tray and the bounded voice trial share counters and
+        // reply handling. Only the paired launch checks for stalled uploads.
+        let paired_gateway =
+            trial.is_some_and(|(_, path)| path.paired_gateway()) && local_gateway(policy);
         let voice_gateway =
-            matches!(trial, Some((_, TrialPath::VoiceGateway))) && local_gateway(policy);
+            trial.is_some_and(|(_, path)| path.voice_gateway()) && local_gateway(policy);
         let gateway_reply = gateway || voice_gateway;
         let (attempt, cap, handoff): (_, _, Option<Instant>) = match framing {
             Framing::Adaptive => {
@@ -1231,13 +1269,11 @@ impl Session {
         #[cfg(all(windows, feature = "system-preview"))]
         let sr = socket_observer::Observed::new(sr, self.media_trace.as_ref());
         #[cfg(all(windows, feature = "media-engine"))]
-        let sr = if gateway {
-            sr.watch_gateway(
-                &active.progress,
-                matches!(trial, Some((_, TrialPath::OuterGateway))).then_some(started),
-            )
-        } else {
-            sr
+        let sr = match trial {
+            Some((_, path)) if gateway || paired_gateway => {
+                sr.watch_gateway(&active.progress, path, started)
+            }
+            _ => sr,
         };
         let progress = &active.progress;
         let upload = async {
@@ -1274,6 +1310,10 @@ impl Session {
                     return result;
                 }
                 #[cfg(feature = "media-engine")]
+                if paired_gateway && attempt.is_some_and(|a| a.paired_gateway_retry) {
+                    self.stats.lock().unwrap().paired_gateway_progress.1 = true;
+                }
+                #[cfg(feature = "media-engine")]
                 if matches!(
                     trial,
                     Some((_, TrialPath::FixedGateway | TrialPath::OuterGateway))
@@ -1284,7 +1324,7 @@ impl Session {
             }
             let start = PumpStart::upload(discord_asset(policy));
             #[cfg(feature = "media-engine")]
-            let start = if gateway {
+            let start = if gateway || paired_gateway {
                 PumpStart::GatewayUpload(progress)
             } else {
                 start
@@ -1348,7 +1388,7 @@ impl Session {
             // such EOFs must not retire a concurrent gateway's ticket.
             let feedback = if desktop_direct {
                 p.desktop_feedback(outcome)
-            } else if gateway && outcome == Outcome::ShortClose {
+            } else if (gateway || paired_gateway) && outcome == Outcome::ShortClose {
                 Outcome::Ignore
             } else {
                 outcome
@@ -1361,12 +1401,20 @@ impl Session {
                 trial,
                 Some((_, TrialPath::FixedGateway | TrialPath::OuterGateway))
             );
-            let keep_peer_failure = gateway
-                && outcome == Outcome::Failure
-                && p.skip_same_gateway_mode(fixed, error, ack_timeout);
+            // A read reset can arrive between complete records before
+            // READY. Don't spend Discord's next open repeating the failed
+            // framing solely because the prefix exceeded 4 KiB. No replay.
+            let keep_peer_failure = outcome == Outcome::Failure
+                && ((gateway && p.skip_same_gateway_mode(fixed, error, ack_timeout))
+                    || (paired_gateway
+                        && p.paired_start_failed(started.elapsed(), error, ack_timeout)));
             #[cfg(feature = "media-engine")]
             if fixed && keep_peer_failure {
                 self.stats.lock().unwrap().fixed_gateway.0 += 1;
+            }
+            #[cfg(feature = "media-engine")]
+            if paired_gateway && keep_peer_failure {
+                self.stats.lock().unwrap().paired_gateway_progress.0 = true;
             }
             #[cfg(test)]
             if let Some(id) = label {
@@ -1392,6 +1440,10 @@ impl Session {
                     },
                     keep_peer_failure,
                 );
+                #[cfg(feature = "media-engine")]
+                if paired_gateway && keep_peer_failure && change == Change::Advanced {
+                    book.mark_paired_gateway_retry(attempt);
+                }
                 #[cfg(feature = "media-engine")]
                 if gateway_gap && matches!(change, Change::Advanced) {
                     if let Some(peer) = peer {
@@ -1651,6 +1703,24 @@ impl Default for Progress {
     }
 }
 impl Progress {
+    fn paired_start_failed(
+        &self,
+        age: Duration,
+        error: Option<io::ErrorKind>,
+        ack_timeout: bool,
+    ) -> bool {
+        self.server_failed
+            && self.replied
+            && !self.client_done
+            && age < GATEWAY_START_LIMIT
+            && self.downstream.bytes < 32 * 1024
+            && (error == Some(io::ErrorKind::ConnectionReset)
+                || ack_timeout
+                || (error == Some(io::ErrorKind::TimedOut)
+                    && self.read_gap_expired
+                    && self.downstream.truncated()))
+    }
+
     #[cfg(feature = "media-engine")]
     fn login_upstream_failed(&self, outcome: Outcome, error: Option<io::ErrorKind>) -> bool {
         if outcome != Outcome::Failure || self.client_read_failed {

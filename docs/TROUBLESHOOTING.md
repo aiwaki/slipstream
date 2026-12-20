@@ -58,6 +58,12 @@ queued some encrypted reply bytes for the paired proxy. The public probes
 cannot set it. It does not certify the file size or rendering. A separate
 Edge session outside that proxy does not exercise this handoff.
 
+If `--check-discord-scoped-gallery` reports `system_media=0` while the
+tray uses shared IPv4 routes, check which process launched the requests.
+The [separate Edge gallery](ROUTING_RESEARCH.md#desktop-236-tray) needs
+exact host routes. On shared routes only the paired Discord client can
+mark its sockets for media handling. Use the in-app check below.
+
 For the Discord tray action, use the hashes of all three executables
 from the **same trusted package**. Take a snapshot before and after
 opening stickers in Discord. This command sends no requests, works
@@ -75,6 +81,44 @@ shows activity since the earlier snapshot of the same session.
 `not observed` means the marker is absent. `unavailable` means the read
 failed. Check the images in Discord separately. The snapshot cannot
 establish which file triggered a flag or whether another driver was active.
+
+For a slow Discord start, compare the [paired snapshots](ROUTING_RESEARCH.md#desktop-236-tray)
+with the client's CONNECTED, CLOSED and READY times. These Gateway flags
+describe TCP traffic. Voice socket attempts have separate UDP counters.
+
+| Newly observed marker | What to check |
+|---|---|
+| `GatewayOpen` | Compare with READY. An open connection alone cannot confirm login. |
+| `GatewayPaired` | In 237 this only identified a visible Gateway name. Starting with 238 the socket must belong to the paired Discord process tree and its original peer must match the current DNS answer. Verify READY in Discord's own log. |
+| `GatewayOuter` (238+) | The intact ClientHello named the Gateway and carried the outer ECH extension. This also covers GREASE. The inner name is unknown. |
+| `GatewayUnverified`, `GatewayUnbound`, `GatewayDnsMiss` (238+) | Check for an ambiguous hello, an unverified process or socket, or an absent or mismatched DNS answer. These flows retain ordinary handling. |
+| `GatewayFastFailure`, `GatewayChanged` (238+) | The first flag records an eligible startup failure. The second requires a successful first write with a different strategy on a subsequent connection. Neither confirms READY. |
+| `GatewayMarkerError` (238+) | At least one progress marker could not be published. Missing flags are inconclusive. |
+| `GatewayAckStall` (237+) | Two TCP samples confirmed stalled delivery of an early upload. Discord's own heartbeat timeout is a separate signal. |
+| `GatewayRead`, `GatewayReset` | The relay saw an upstream read error. Reset identifies a connection reset, without identifying who sent it. |
+| `GatewayGap`, `GatewayTimeout` | Distinguish the partial TLS record deadline from a socket or other timeout. |
+| `GatewayPartialEof`, `GatewayEmptyEof` | Check whether the upstream stream ended inside a record or without a reply. |
+| `GatewayUpload`, `GatewayDelivery` | Check the write toward the server or delivery back to the client, respectively. |
+
+In 239 a slow first process check has its own deadline. A connection
+without both proofs can no longer spend the paired client's retry.
+Flags accumulate within one session. Seeing both `GatewayUnbound` and
+`GatewayPaired` can indicate two different sockets. Use a fresh session
+for each launch and compare its flags with Discord's READY time.
+
+Starting with 238 the tray and elevated helper independently check whether the
+old interface has lost both IP bindings. A disabled row alone can
+remain visible after restart. Check the active adapter, the new session
+tag and the client's READY time. In 239 the tray also waits when two
+inactive rows overlap. It cannot start while both remain.
+
+After a quick restart, 237 can show “Ждём, пока Windows освободит адаптер
+для Discord”. Click once. The request stays pending for up to six minutes
+before elevation and continues automatically when the old link disappears.
+Use Stop to cancel. If it times out or reports a conflict, keep the original
+exit code. With both helpers stopped, run the installed system helper with
+`--check-discord-idle`. The ordinary `--check` can pass while a link remains.
+Never delete an adapter by name.
 
 Run the following independent controls only when WinDivert is inactive.
 The controls still reject an active driver of any origin. Omit

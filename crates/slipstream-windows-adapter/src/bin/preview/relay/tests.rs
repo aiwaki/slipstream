@@ -2354,7 +2354,11 @@ async fn gateway_clean_short_replies_do_not_retire_a_parallel_connection_ticket(
 #[cfg(feature = "media-engine")]
 #[tokio::test]
 async fn gateway_client_reset_after_reply_is_not_an_upstream_reset() {
-    for path in [TrialPath::EligibleGateway, TrialPath::FixedGateway] {
+    for path in [
+        TrialPath::EligibleGateway,
+        TrialPath::FixedGateway,
+        TrialPath::PairedGateway,
+    ] {
         let s = session();
         let policy = s.classify("gateway.discord.gg").unwrap();
         let failures = AtomicU64::new(0);
@@ -2770,8 +2774,11 @@ async fn gateway_diagnostics_only_quiet_snapshot_survives_only_a_reset_on_the_sa
 async fn gateway_diagnostics_only_discard_old_samples_and_skip_incomplete_records() {
     let (mut socket, _peer) = pair().await;
     let progress = Mutex::new(Progress::default());
-    let mut reader = socket_observer::Observed::new(socket.split().0, None)
-        .watch_gateway(&progress, Some(Instant::now()));
+    let mut reader = socket_observer::Observed::new(socket.split().0, None).watch_gateway(
+        &progress,
+        TrialPath::OuterGateway,
+        Instant::now(),
+    );
     let mut buf = [0; 1];
     for n in 0..4 {
         {
@@ -2848,12 +2855,100 @@ fn fixed_gateway_does_not_repeat_a_mode_after_upstream_write_reset() {
     }
 }
 
+#[test]
+fn paired_gateway_only_skips_the_retry_on_an_early_upstream_failure() {
+    use io::ErrorKind::{ConnectionReset, TimedOut};
+    let mut p = Progress {
+        replied: true,
+        server_failed: true,
+        ..Default::default()
+    };
+    p.downstream.record(&[23, 3, 3, 0x40, 0]);
+    p.downstream.record(&[0; 16384]);
+    let at = Duration::from_secs(46);
+    assert!(p.paired_start_failed(at, Some(ConnectionReset), false));
+    assert!(p.paired_start_failed(at, Some(TimedOut), true));
+    assert!(!p.paired_start_failed(at, Some(TimedOut), false));
+    p.read_gap_expired = true;
+    assert!(!p.paired_start_failed(at, Some(TimedOut), false));
+    assert!(!p.paired_start_failed(GATEWAY_START_LIMIT, Some(ConnectionReset), false));
+    p.client_done = true;
+    assert!(!p.paired_start_failed(at, Some(ConnectionReset), false));
+    p.client_done = false;
+    p.server_failed = false;
+    assert!(!p.paired_start_failed(at, Some(ConnectionReset), false));
+    p.server_failed = true;
+    p.downstream.record(&[23, 3, 3, 0x40, 0]);
+    assert!(p.paired_start_failed(at, Some(TimedOut), false));
+    p.read_gap_expired = false;
+    assert!(!p.paired_start_failed(at, Some(TimedOut), false));
+    p.downstream.record(&[0; 16384]);
+    assert!(!p.paired_start_failed(at, Some(ConnectionReset), false));
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn paired_gateway_unknown_socket_cannot_consume_a_verified_retry() {
+    use TrialPath::{PairedGateway, PairedOuterGateway, UnverifiedGateway};
+    let s = session();
+    let policy = s.classify("gateway.discord.gg").unwrap();
+    let failures = AtomicU64::new(0);
+    // Interleave admitted and rejected opens on one listener. A short
+    // truncated record trains only its own socket class. No application
+    // requests, DNS, external connections or captured payloads are used.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    for (path, expected, changed) in [
+        (PairedGateway, 5, false),
+        (UnverifiedGateway, 5, false),
+        (UnverifiedGateway, 64, false),
+        (PairedOuterGateway, 5, false),
+        (PairedGateway, 64, true),
+        (PairedOuterGateway, 64, true),
+    ] {
+        let (outbound, accept) = tokio::join!(
+            TcpStream::connect(listener.local_addr().unwrap()),
+            listener.accept()
+        );
+        let (mut server, _) = accept.unwrap();
+        let (mut client, inbound) = tokio::io::duplex(512);
+        let relay = s.relay_trial(inbound, outbound.unwrap(), &policy, &failures, path);
+        let exchange = async {
+            let mut hello = [0; 155];
+            hello[..9].copy_from_slice(&[22, 3, 1, 0, 150, 1, 0, 0, 146]);
+            client.write_all(&hello).await.unwrap();
+            let mut flight = [0; 165];
+            server.read_exact(&mut flight).await.unwrap();
+            assert_eq!(flight[..5], [22, 3, 1, 0, expected]);
+            let response = [23, 3, 3, 0, 2, 1];
+            server.write_all(&response).await.unwrap();
+            let mut received = [0; 6];
+            client.read_exact(&mut received).await.unwrap();
+            assert_eq!(received, response);
+            socket2::SockRef::from(&server)
+                .set_linger(Some(Duration::ZERO))
+                .unwrap();
+            drop(server);
+            assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+        };
+        timeout(Duration::from_secs(3), async {
+            tokio::join!(relay, exchange)
+        })
+        .await
+        .unwrap();
+        assert_eq!(s.paired_gateway_progress(), (true, changed));
+    }
+    assert_eq!(failures.load(Ordering::Relaxed), 6);
+    assert_eq!(s.voice_gateway_stats(), (6, s.relay_ends()));
+}
+
 #[cfg(feature = "media-engine")]
 #[tokio::test]
 async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_peer_and_mode() {
     // A read reset at a complete boundary (physical 86b) is still an
     // error. Reproduce the total with dummy records, never client bytes.
-    use TrialPath::{EligibleGateway, FixedGateway, OuterGateway};
+    use TrialPath::{
+        EligibleGateway, FixedGateway, OuterGateway, PairedGateway, PairedOuterGateway,
+    };
     enum End {
         Reset,
         Gap,
@@ -2864,6 +2959,13 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
     for (path, end, bytes, boundary) in [
         #[cfg(windows)]
         (OuterGateway, End::Ack, 21_711, true),
+        #[cfg(windows)]
+        (PairedGateway, End::Ack, 21_711, true),
+        #[cfg(windows)]
+        (PairedOuterGateway, End::Ack, 21_711, true),
+        (PairedGateway, End::Reset, 21_685, true),
+        (PairedOuterGateway, End::Reset, 21_685, true),
+        (PairedOuterGateway, End::Gap, 22_761, false),
         (OuterGateway, End::Fin, 22_779, false),
         (FixedGateway, End::Fin, 22_779, false),
         (EligibleGateway, End::Fin, 22_779, false),
@@ -2986,7 +3088,7 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
                 assert!(!line.contains("127.0.0.1"));
                 assert!(!line.contains("peek"));
             }
-            None => assert!(!gap),
+            None => assert!(!gap || path.paired_gateway()),
         }
         assert_eq!(s.gateway_cancelled(), GatewayCancellation::default());
         #[cfg(windows)]
@@ -2998,7 +3100,12 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         assert_eq!(s.relay_ends().record_timeout, u64::from(gap));
         assert_eq!(s.relay_ends().partial_eof, u64::from(fin));
         assert_eq!(s.relay_ends().upstream_read, u64::from(reset));
-        let fixed = u64::from(path != EligibleGateway);
+        let fixed = u64::from(matches!(path, FixedGateway | OuterGateway));
+        let paired = path.paired_gateway();
+        assert_eq!(s.paired_gateway_progress(), (paired, false));
+        if paired {
+            assert_eq!(s.voice_gateway_stats(), (1, s.relay_ends()));
+        }
         if reset {
             let sample = s.gateway_reset().unwrap();
             assert_eq!(sample.bytes, bytes as u64);
@@ -3024,8 +3131,10 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
             .unwrap()
             .begin(&policy, later)
             .unwrap();
-        if path == OuterGateway {
+        if matches!(path, OuterGateway | PairedOuterGateway) {
             assert_eq!(outer.mode.cap(), Some(64));
+            assert_eq!(outer.paired_gateway_retry, paired);
+            assert!(!visible.paired_gateway_retry);
             assert_eq!(
                 first.mode, visible.mode,
                 "outer reset changed the visible gateway"
@@ -3034,6 +3143,8 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         } else {
             assert_ne!(first.mode, visible.mode);
             assert_eq!(outer.mode, first.mode);
+            assert_eq!(visible.paired_gateway_retry, paired);
+            assert!(!outer.paired_gateway_retry);
         }
         assert_eq!(s.fixed_gateway(), (fixed, 0));
         // A new client open goes to the same listening port. Confirm the
@@ -3067,6 +3178,7 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         .await
         .unwrap();
         assert_eq!(s.fixed_gateway(), (fixed, fixed));
+        assert_eq!(s.paired_gateway_progress(), (paired, paired));
         assert_eq!(failures.load(Ordering::Relaxed), 1);
     }
 }

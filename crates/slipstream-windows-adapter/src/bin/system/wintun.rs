@@ -1,7 +1,9 @@
 //! Single-owner foreground Wintun session. Never opens an existing adapter,
 //! removes the shared driver, changes DNS or mutates a physical interface.
-#[cfg(not(test))]
+#[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
 mod api;
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+mod detached;
 #[cfg(any(
     not(test),
     all(
@@ -11,6 +13,10 @@ mod api;
 ))]
 mod directories;
 mod interface;
+#[cfg(all(test, feature = "media-engine", target_arch = "x86_64"))]
+mod native_restart;
+#[cfg_attr(test, allow(dead_code, unused_macros, unused_imports))]
+mod tables;
 
 #[cfg(all(
     any(feature = "packet-check", feature = "media-engine"),
@@ -18,7 +24,7 @@ mod interface;
 ))]
 pub(super) use directories::pin_directories;
 
-#[cfg(not(test))]
+#[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
 use self::{
     api::{Api, Handle},
     interface::Interface,
@@ -26,21 +32,22 @@ use self::{
 use std::io;
 use std::net::Ipv4Addr;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
-#[cfg(not(test))]
+#[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
 use std::path::Path;
 use std::ptr;
-#[cfg(not(test))]
+#[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
 use windows_sys::Win32::{
     Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NO_MORE_ITEMS},
     NetworkManagement::Ndis::NET_LUID_LH,
 };
 
 const ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
-const ADAPTER_PREFIX: &str = "Slipstream-";
+#[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
+use tables::ADAPTER_PREFIX;
 const MTU: usize = 1420;
-#[cfg(not(test))]
+#[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
 const RING_CAPACITY: u32 = 4 * 1024 * 1024;
-#[cfg(not(test))]
+#[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
 const INSTANCE: &str = r"Global\SlipstreamSystemPreview";
 
 // x64 emulation on Windows ARM64 is not WOW64. Its process machine
@@ -97,7 +104,7 @@ pub(super) fn check_architecture(mode: &crate::Mode) -> io::Result<bool> {
     Ok(native)
 }
 
-#[cfg(not(test))]
+#[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
 pub(super) fn require_elevation() -> io::Result<()> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Security::{
@@ -213,7 +220,10 @@ impl<const N: usize> VoiceProgress<N> {
         Self([const { None }; N])
     }
 
-    pub(super) fn publish(&mut self, flags: [(&'static str, bool); N]) {
+    // A missed indicator must not change the transfer. Report it separately
+    // so a diagnostic consumer can distinguish it from a rejected flow.
+    pub(super) fn publish(&mut self, flags: [(&'static str, bool); N]) -> bool {
+        let mut complete = true;
         for (marker, (label, reached)) in self.0.iter_mut().zip(flags) {
             if reached && marker.is_none() {
                 let name = format!(
@@ -221,12 +231,14 @@ impl<const N: usize> VoiceProgress<N> {
                     std::process::id()
                 );
                 *marker = acquire(&name).ok();
+                complete &= marker.is_some();
             }
         }
+        complete
     }
 }
 
-#[cfg(not(test))]
+#[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
 pub(super) struct Tun {
     api: Api,
     adapter: Handle,
@@ -236,7 +248,7 @@ pub(super) struct Tun {
     _instance: OwnedHandle,
 }
 
-#[cfg(not(test))]
+#[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
 impl Tun {
     #[cfg(all(
         any(feature = "packet-check", feature = "media-engine"),
@@ -258,6 +270,36 @@ impl Tun {
         idle_snapshot(Self::check_session_link, interface::check_address, driver)
     }
 
+    // Recheck independently under the instance reservation. A detached
+    // row is not proof of removal and never weakens --check-discord-idle.
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    pub(super) fn check_desktop_idle(
+        discord: bool,
+        driver: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        if !discord {
+            return Self::check_session_idle(driver);
+        }
+        idle_snapshot(
+            || {
+                let first = detached::snapshot(&[])?;
+                if first.len() > 1 {
+                    return Err(detached::busy());
+                }
+                if !first.is_empty() {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    let second = detached::snapshot(&first)?;
+                    if !detached::permits_restart(&first, &second)? {
+                        return Err(detached::busy());
+                    }
+                }
+                Ok(())
+            },
+            interface::check_address,
+            driver,
+        )
+    }
+
     // Preflight performs signature and hash checks without loading a DLL,
     // creating a device or mutating any row.
     pub(super) fn verify(artifacts: &Path) -> io::Result<()> {
@@ -265,6 +307,7 @@ impl Tun {
         interface::check_address()
     }
 
+    #[cfg_attr(test, allow(dead_code))]
     pub(super) fn open(artifacts: &Path) -> io::Result<Self> {
         check_architecture(&crate::Mode::Start)?;
         require_elevation()?;
@@ -323,6 +366,7 @@ impl Tun {
         self.interface.as_ref().expect("active Wintun").index
     }
 
+    #[cfg_attr(test, allow(dead_code))]
     pub(super) fn add_route(&mut self, network: Ipv4Addr, length: u8) -> io::Result<()> {
         self.interface
             .as_mut()
@@ -330,6 +374,7 @@ impl Tun {
             .add_route(network, length)
     }
 
+    #[cfg_attr(test, allow(dead_code))]
     pub(super) fn recv(&mut self) -> io::Result<Option<Vec<u8>>> {
         let mut size = 0;
         // SAFETY: session has a single reader. Copy the accepted portion
@@ -353,6 +398,7 @@ impl Tun {
         Ok(packet)
     }
 
+    #[cfg_attr(test, allow(dead_code))]
     pub(super) fn send(&mut self, packet: &[u8]) -> io::Result<()> {
         if !for_adapter(packet, 16) {
             return Err(io::Error::new(
@@ -460,7 +506,7 @@ fn close_and_verify(
     verify()
 }
 
-#[cfg(not(test))]
+#[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
 impl Drop for Tun {
     fn drop(&mut self) {
         if let Err(e) = self.shutdown(|| false) {
@@ -669,6 +715,18 @@ mod tests {
         );
         drop(flags);
         drop(acquire(&name).unwrap());
+    }
+
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    #[test]
+    fn desktop_key_gateway_reports_marker_collision_and_retries() {
+        let mut flags = VoiceProgress::new();
+        let mut collision = VoiceProgress::new();
+        let labels = [("TestGatewayCollision", true)];
+        assert!(flags.publish(labels));
+        assert!(!collision.publish(labels));
+        drop(flags);
+        assert!(collision.publish(labels));
     }
 
     #[test]

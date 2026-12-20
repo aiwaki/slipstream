@@ -24,7 +24,12 @@ mod owner;
 #[path = "../preview/processes.rs"]
 mod processes;
 #[cfg(any(windows, test))]
+mod retiring;
+#[cfg(any(windows, test))]
 mod session;
+#[cfg(windows)]
+#[path = "../system/wintun/tables.rs"]
+mod tables;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]

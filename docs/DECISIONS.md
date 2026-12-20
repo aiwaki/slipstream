@@ -1,5 +1,69 @@
 # Decisions
 
+<a id="windows-desktop-239"></a>
+### 2026-12-20 — Keep unverified Gateway traffic separate during startup
+
+In a paired Windows launch, wait up to four seconds for the same
+verified launcher used by media. Give the TCP ownership check its own
+two seconds after attachment. DNS validation runs concurrently. Keep
+the [238 admission checks](#windows-desktop-238). Rejected sockets
+keep their original address and ordinary local handling with independent
+feedback. Only admitted sockets may consume a verified retry.
+
+On repeated restarts the tray can wait for several inactive rows to
+disappear within the existing deadline. Reject additions, mutations,
+renewed activity and leftover addresses or routes. Two or more rows
+always prevent startup. The elevated owner checks again independently.
+
+<a id="windows-desktop-238"></a>
+### 2026-12-20 — Distinguish Discord Gateway sessions and detached links
+
+For private Windows 238, keep the original peer during the paired tray
+session. The [Gateway decision](../crates/slipstream-windows-adapter/src/bin/system/tray_gateway.rs)
+requires one intact public Gateway name, a current matching DNS answer
+and an established TCP tuple owned by the pinned Discord process tree.
+The PAC sends this socket directly. The media proxy has a different role.
+An ECH extension, including GREASE, selects separate outer-name history.
+Do not infer an inner name or use this signal to select another peer.
+A timed-out partial TLS record can now trigger the same bounded recovery
+as an early reset. Record the changed strategy only after the new
+connection's first write succeeds. Keep the existing time and size bounds.
+
+During a paired restart, both the tray and the exclusive system owner
+independently [check link retirement](../crates/slipstream-windows-adapter/src/bin/system/wintun/detached.rs).
+Allow a new adapter while a single disabled row remains only after two
+stable observations, with neither IP binding present, zero operational
+flags and no addresses or routes for either family. Require the same
+alias, GUID, LUID, interface index and byte counters. Never open or remove
+the old device. Keep the full idle check strict for other modes.
+
+<a id="windows-desktop-237"></a>
+### 2026-12-20 — Restarting Discord and handling a failed Gateway open
+
+The [Discord tray worker](../crates/slipstream-windows-adapter/src/bin/desktop/control.rs)
+can wait up to six minutes before elevation if Windows still lists one
+disabled Slipstream interface after exit. [Check once per second](../crates/slipstream-windows-adapter/src/bin/desktop/retiring.rs)
+for the same LUID, index and byte counters, down with unknown media
+state and no IPv4 routes or addresses. Stop cancels the request. Fail
+on ambiguity, activity, a changed identity or a read error. Repeat the
+process check and retain the elevated owner's exclusive preflight.
+Never remove or adopt an interface based on its name. The limit covers
+the [observed delay](ROUTING_RESEARCH.md#desktop-236-tray) with margin.
+
+Only the system-wide Discord tray session on x64 extends the 230
+Gateway rules. Require local Discord classification and an exact visible
+`gateway.discord.gg` origin. This identifies a destination within a mode.
+It cannot attribute a flow to a particular process. Keep the bounded
+voice trial and ambiguous names on their existing paths.
+For the first 60 s and below 32 KiB of reply, a server-side read reset
+after a reply or a confirmed stalled upload can advance the existing
+adaptive selector on the client's next connection. The client must
+still be open. Use the existing [Windows TCP observer](../crates/slipstream-windows-adapter/src/bin/preview/relay/socket_observer.rs)
+only at complete record boundaries starting at 16 KiB. Require two
+consistent samples showing retransmission without delivery progress.
+Silence alone never authorizes a disconnect. No automatic replay, extra
+address selection, Geph or changes to voice UDP.
+
 <a id="windows-desktop-geph"></a>
 ### 2026-12-16 — Optional Geph for a private Windows x64 system session
 

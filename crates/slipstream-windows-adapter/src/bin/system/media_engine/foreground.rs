@@ -1,7 +1,37 @@
 //! Lifetime only. Neither a process name nor a parent PID grants media access.
 use super::continuity::SESSION_WINDOW;
 use std::io;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use tokio::{sync::watch, time::timeout};
+
+// A launch just after a process snapshot can take two one-second polls
+// plus the signature check to reach Attached. Subscribe to that single
+// job for both media and Gateway. Never retain a watch borrow across I/O.
+pub(crate) async fn wait_for_launcher<T: Clone>(
+    mut pair: watch::Receiver<Option<T>>,
+) -> io::Result<T> {
+    let launcher = timeout(Duration::from_secs(4), pair.wait_for(Option::is_some))
+        .await
+        .map_err(|_| io::ErrorKind::TimedOut)?
+        .map_err(|_| io::ErrorKind::Interrupted)?;
+    launcher
+        .clone()
+        .ok_or(io::ErrorKind::PermissionDenied.into())
+}
+
+pub(crate) async fn gateway_owner<T: Clone>(
+    pair: watch::Receiver<Option<T>>,
+    verify: impl AsyncFnOnce(T) -> bool,
+) -> bool {
+    let Ok(launcher) = wait_for_launcher(pair).await else {
+        return false;
+    };
+    // Both TCP snapshots and the process-tree walk must still pass.
+    // Their budget starts only once the launcher is available.
+    timeout(Duration::from_secs(2), verify(launcher))
+        .await
+        .unwrap_or(false)
+}
 
 pub(crate) enum Client<T> {
     Waiting(Instant),
@@ -168,7 +198,32 @@ pub(crate) use monitor::Monitor;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+
+    #[tokio::test]
+    async fn desktop_key_gateway_waits_for_attachment_before_timing_socket_proof() {
+        let (publish, waiting) = watch::channel(None);
+        let (_keep, attached) = watch::channel(Some(7));
+        let pending = gateway_owner(waiting, async |pid| pid == 7);
+        tokio::pin!(pending);
+
+        // A ready launch times out its stalled owner check while a cold
+        // one is still waiting for the two monitor polls. Use the actual
+        // owner deadline as the barrier, without a timing tolerance.
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("attachment spent the socket proof budget"),
+            result = gateway_owner(attached, async |_| std::future::pending().await) => {
+                assert!(!result);
+            }
+        }
+        publish.send(Some(7)).unwrap();
+        assert!(pending.await);
+        assert!(!gateway_owner(publish.subscribe(), async |_| false).await);
+
+        let (cancel, waiting) = watch::channel::<Option<u32>>(None);
+        drop(cancel);
+        assert!(!gateway_owner(waiting, async |_| panic!("no launcher")).await);
+    }
 
     #[test]
     fn foreground_wait_is_bounded_even_if_the_client_never_starts() {

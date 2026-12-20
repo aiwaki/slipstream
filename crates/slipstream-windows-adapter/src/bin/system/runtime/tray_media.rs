@@ -2,7 +2,7 @@
 //! Only the paired launcher's two media CONNECTs may use this link.
 use super::{tls, Gateway, Site};
 use crate::media_engine::{
-    foreground::{Launcher, Monitor},
+    foreground::{gateway_owner, wait_for_launcher, Launcher, Monitor},
     Decision, Endpoint, SessionLink, Trial,
 };
 use slipstream_core::routing_policy::RoutePolicyResult;
@@ -13,9 +13,8 @@ use std::{
         atomic::{AtomicU64, Ordering::Relaxed},
         Arc,
     },
-    time::Duration,
 };
-use tokio::{io::copy_bidirectional, sync::watch, time::timeout};
+use tokio::{io::copy_bidirectional, sync::watch};
 
 pub(super) struct PairedMedia {
     link: SessionLink,
@@ -65,6 +64,13 @@ impl PairedMedia {
         Ok(())
     }
 
+    pub(super) async fn owns_gateway(&self, source: SocketAddrV4, peer: SocketAddrV4) -> bool {
+        gateway_owner(self.launcher.subscribe(), async |launcher| {
+            launcher.owns_discord_tcp(source, peer).await
+        })
+        .await
+    }
+
     pub(super) async fn relay(
         &self,
         gateway: &Gateway,
@@ -74,15 +80,7 @@ impl PairedMedia {
         source: SocketAddrV4,
         owner: &Arc<crate::lease::Monitor>,
     ) -> io::Result<()> {
-        // The signed client can request an icon before the first process
-        // snapshot completes. Never hold a watch borrow over an await.
-        let mut pair = self.launcher.subscribe();
-        let launcher = timeout(Duration::from_secs(4), pair.wait_for(Option::is_some))
-            .await
-            .map_err(|_| io::ErrorKind::TimedOut)?
-            .map_err(|_| io::ErrorKind::Interrupted)?
-            .clone()
-            .ok_or(io::ErrorKind::PermissionDenied)?;
+        let launcher = wait_for_launcher(self.launcher.subscribe()).await?;
         if !launcher.owns_tcp(Some(source), endpoint.1).await {
             return Err(io::ErrorKind::PermissionDenied.into());
         }

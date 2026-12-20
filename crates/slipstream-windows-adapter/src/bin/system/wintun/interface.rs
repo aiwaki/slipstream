@@ -1,18 +1,22 @@
 //! IP Helper mutations are limited to the LUID returned by CreateAdapter.
 //! Keep exact rows only after successful creation, including on partial startup.
+#[cfg(any(test, all(feature = "media-engine", target_arch = "x86_64")))]
+use super::tables::preview_link;
+#[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
+use super::tables::{status, table_any};
 use super::ADDRESS;
 use std::io;
 use std::net::Ipv4Addr;
 use std::time::Duration;
-#[cfg(not(test))]
-use std::{ptr, time::Instant};
-#[cfg(not(test))]
+#[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
+use std::time::Instant;
+#[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND};
-#[cfg(not(test))]
+#[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     ConvertInterfaceIndexToLuid, ConvertInterfaceLuidToIndex, CreateIpForwardEntry2,
-    CreateUnicastIpAddressEntry, DeleteIpForwardEntry2, DeleteUnicastIpAddressEntry, FreeMibTable,
-    GetIfEntry2, GetIfTable2, GetIpForwardEntry2, GetIpForwardTable2, GetIpInterfaceEntry,
+    CreateUnicastIpAddressEntry, DeleteIpForwardEntry2, DeleteUnicastIpAddressEntry, GetIfEntry2,
+    GetIfTable2, GetIpForwardEntry2, GetIpForwardTable2, GetIpInterfaceEntry,
     GetUnicastIpAddressEntry, GetUnicastIpAddressTable, InitializeIpForwardEntry,
     InitializeUnicastIpAddressEntry, SetIpInterfaceEntry, MIB_IPINTERFACE_ROW,
     MIB_UNICASTIPADDRESS_ROW,
@@ -25,21 +29,10 @@ use windows_sys::Win32::Networking::WinSock::{
     AF_INET, IN_ADDR, IN_ADDR_0, SOCKADDR_IN, SOCKADDR_INET,
 };
 
-#[cfg(not(test))]
+#[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
 use windows_sys::Win32::Networking::WinSock::{IpDadStatePreferred, AF_INET6, MIB_IPPROTO_NETMGMT};
 
-#[cfg(not(test))]
-fn status(action: &str, code: u32) -> io::Result<()> {
-    if code == 0 {
-        return Ok(());
-    }
-    Err(io::Error::other(format!(
-        "{action}: {}",
-        io::Error::from_raw_os_error(code as i32)
-    )))
-}
-
-#[cfg(not(test))]
+#[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
 fn absent(code: u32) -> bool {
     matches!(code, ERROR_FILE_NOT_FOUND | ERROR_NOT_FOUND)
 }
@@ -66,34 +59,7 @@ fn matches_ipv4(addr: SOCKADDR_INET, expected: Ipv4Addr) -> bool {
     }
 }
 
-// IP Helper tables are variable-length native allocations with one statically
-// declared element. Derive a raw pointer to the tail, never index that array.
-#[cfg(not(test))]
-macro_rules! table_any {
-    ($get:ident ($($arg:expr),*), $predicate:expr) => {{
-        let mut table = ptr::null_mut();
-        status(stringify!($get), unsafe { $get($($arg,)* &mut table) })?;
-        if table.is_null() {
-            return Err(io::Error::other(concat!(
-                stringify!($get),
-                " returned no IP Helper table"
-            )));
-        }
-        // SAFETY: the successful call owns NumEntries initialized rows until
-        // FreeMibTable. This block returns a boolean only, never a borrowed row.
-        let entries = unsafe {
-            std::slice::from_raw_parts(
-                ptr::addr_of!((*table).Table).cast::<_>(),
-                (*table).NumEntries as usize,
-            )
-        };
-        let found = entries.iter().any($predicate);
-        unsafe { FreeMibTable(table.cast()) };
-        found
-    }};
-}
-
-#[cfg(not(test))]
+#[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
 pub(super) fn check_address() -> io::Result<()> {
     if table_any!(
         GetUnicastIpAddressTable(AF_INET),
@@ -107,24 +73,10 @@ pub(super) fn check_address() -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(any(test, all(feature = "media-engine", target_arch = "x86_64")))]
-fn preview_link(row: &MIB_IF_ROW2) -> bool {
-    let prefix = super::ADAPTER_PREFIX;
-    let end = prefix.len() + 16;
-    row.Alias[end] == 0
-        && row.Alias[..prefix.len()]
-            .iter()
-            .copied()
-            .eq(prefix.encode_utf16())
-        && row.Alias[prefix.len()..end].iter().all(|&unit| {
-            u8::try_from(unit).is_ok_and(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        })
-}
-
 // Before a private session, under the instance reservation. A disabled link
 // can outlive its IPv4 address and its owner. An alias can block a new trial,
 // but never authorizes opening or removing the existing interface.
-#[cfg(all(not(test), feature = "media-engine", target_arch = "x86_64"))]
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
 pub(super) fn check_session_link() -> io::Result<()> {
     if table_any!(GetIfTable2(), preview_link) {
         return Err(io::Error::new(
@@ -302,7 +254,7 @@ fn poll_removal(
     }
 }
 
-#[cfg(not(test))]
+#[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
 pub(super) fn wait_for_removal(
     luid: NET_LUID_LH,
     index: Option<u32>,
@@ -394,7 +346,7 @@ fn finish_row_removal(
     }
 }
 
-#[cfg(not(test))]
+#[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
 pub(super) struct Interface {
     luid: NET_LUID_LH,
     pub(super) index: u32,
@@ -402,7 +354,7 @@ pub(super) struct Interface {
     routes: Vec<MIB_IPFORWARD_ROW2>,
 }
 
-#[cfg(not(test))]
+#[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
 impl Interface {
     pub(super) fn new(luid: NET_LUID_LH) -> io::Result<Self> {
         let mut index = 0;
@@ -607,7 +559,7 @@ fn match_route(row: MIB_IPFORWARD_ROW2, observed: MIB_IPFORWARD_ROW2) -> io::Res
     Ok(())
 }
 
-#[cfg(not(test))]
+#[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
 fn remove_route(row: MIB_IPFORWARD_ROW2) -> io::Result<()> {
     let mut observed = row;
     let code = unsafe { GetIpForwardEntry2(&mut observed) };

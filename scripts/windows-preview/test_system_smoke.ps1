@@ -428,12 +428,28 @@ function Test-RunningDesktop {
     }
 
     function Read-SlipstreamProgressFlag($Name) {
-        if (!$Name.StartsWith('Global\Slipstream-VoiceProgress-456-')) { throw 'Wrong owner.' }
-        $calls.Add('read')
-        if ($Name.EndsWith('-CdnFlight')) { return 'observed' }
-        if ($Name.EndsWith('-MirrorRelay')) { return 'unavailable' }
+        $prefix = 'Global\Slipstream-VoiceProgress-456-'
+        if (!$Name.StartsWith($prefix)) { throw 'Wrong owner.' }
+        $label = $Name.Substring($prefix.Length)
+        $calls.Add($label)
+        if ($label -in 'CdnFlight','GatewayOpen','GatewayRead','GatewayReset') { return 'observed' }
+        if ($label -in 'MirrorRelay','GatewayDelivery') { return 'unavailable' }
         return 'not observed'
     }
+    # The fixture session stamp 'first' must appear only as its short SHA-256 tag.
+    $header = 'Discord session A7937B64B8CAA58F, cumulative markers. Delivery, rendering, audio and isolation are unverified.'
+    $expectedRows = @(
+        'CdnRelay=not observed','CdnFlight=observed','CdnOriginal=not observed'
+        'MirrorRelay=unavailable','MirrorFlight=not observed','MirrorOriginal=not observed'
+        'GatewayOpen=observed','GatewayPaired=not observed','GatewayGap=not observed','GatewayPartialEof=not observed'
+        'GatewayEmptyEof=not observed','GatewayRead=observed','GatewayReset=observed'
+        'GatewayAckStall=not observed','GatewayUpload=not observed','GatewayTimeout=not observed','GatewayDelivery=unavailable'
+        'GatewayOuter=not observed','GatewayUnverified=not observed','GatewayUnbound=not observed','GatewayDnsMiss=not observed'
+        'GatewayFastFailure=not observed','GatewayChanged=not observed','GatewayMarkerError=not observed'
+        'CheckedFour=not observed','PreparedFour=not observed','Limited=not observed'
+    )
+    $reads = ($expectedRows -replace '=.*$', '') -join ','
+    $expectedLines = @($header) + $expectedRows
     foreach ($case in 'complete','noLink','lostLink','otherLink','changed') {
         $calls = [Collections.Generic.List[string]]::new()
         $lines = [Collections.Generic.List[string]]::new()
@@ -443,14 +459,15 @@ function Test-RunningDesktop {
             if ($case -eq 'complete') { throw }
             $failed = $true
         }
-        $expected = if ($case -eq 'noLink') { 'initial' } else { 'initial,' + ('read,' * 12) + 'final' }
-        if ($failed -ne ($case -ne 'complete') -or ($calls -join ',') -ne $expected) {
+        $expected = if ($case -eq 'noLink') { 'initial' } else { "initial,$reads,final" }
+        if ($failed -ne ($case -ne 'complete') -or ($calls -join ',') -cne $expected) {
             throw "Incorrect paired observation for $case ($calls)."
         }
         if ($failed -and $lines.Count) { throw 'Published markers from a changed session.' }
-        if (!$failed -and ($lines.Count -ne 13 -or $lines[0] -notmatch '^Discord session [A-F0-9]{16}, .*unverified' -or
-            $lines -notcontains 'CdnFlight=observed' -or $lines -notcontains 'MirrorRelay=unavailable' -or
-            $lines -notcontains 'MirrorFlight=not observed')) { throw 'Ambiguous paired progress.' }
+        if (!$failed -and ($lines.Count -ne $expectedLines.Count -or
+            ($lines -join '|') -cne ($expectedLines -join '|'))) {
+            throw 'Unexpected paired progress output.'
+        }
     }
 }
 Test-RunningDesktop

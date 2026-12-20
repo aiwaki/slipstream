@@ -49,6 +49,11 @@ mod stack;
 mod tcp_open;
 #[cfg(any(windows, test))]
 mod tls;
+#[cfg(all(
+    feature = "media-engine",
+    any(test, all(windows, target_arch = "x86_64"))
+))]
+mod tray_gateway;
 #[cfg(all(windows, not(test)))]
 mod uplink;
 #[cfg(any(windows, test))]

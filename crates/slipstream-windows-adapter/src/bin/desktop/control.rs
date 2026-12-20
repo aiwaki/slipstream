@@ -2,7 +2,7 @@
 //! executable can request elevation. Neither helper receives a command
 //! or executable path from another process.
 use super::{
-    companion, directories, lease, managed_child, processes,
+    companion, directories, lease, managed_child, processes, retiring,
     session::{Mode, Phase, Step},
 };
 use sha2::{Digest, Sha256};
@@ -364,6 +364,11 @@ impl Owner {
             return Err(io::Error::last_os_error());
         }
         if code != 0 {
+            if retiring::snapshot(&[]).is_ok_and(|links| !links.is_empty()) {
+                return Err(io::Error::other(format!(
+                    "Системный компонент завершился с кодом {code}. Windows ещё показывает отключённый адаптер Slipstream. При повторном запуске Discord Slipstream проверит, освободились ли сетевые ресурсы."
+                )));
+            }
             return Err(io::Error::other(format!(
                 "Системный компонент завершился с кодом {code}. Проверь подключение и наличие другого сетевого режима."
             )));
@@ -456,14 +461,7 @@ fn supervise(
     }
 }
 
-fn worker(mode: Mode, stop: Arc<Stop>, tx: Sender<&'static str>) -> io::Result<()> {
-    struct CancelOnDrop(Arc<Stop>);
-    impl Drop for CancelOnDrop {
-        fn drop(&mut self) {
-            self.0.signal();
-        }
-    }
-    let _guard = CancelOnDrop(stop.clone());
+fn check_processes(mode: Mode) -> io::Result<()> {
     let mut discord = false;
     let mut other = false;
     processes::parents(|p| {
@@ -480,6 +478,37 @@ fn worker(mode: Mode, stop: Arc<Stop>, tx: Sender<&'static str>) -> io::Result<(
         return Err(io::Error::other(
             "Сначала закрой предыдущую копию тестового режима Slipstream.",
         ));
+    }
+    Ok(())
+}
+
+fn worker(mode: Mode, stop: Arc<Stop>, tx: Sender<&'static str>) -> io::Result<()> {
+    struct CancelOnDrop(Arc<Stop>);
+    impl Drop for CancelOnDrop {
+        fn drop(&mut self) {
+            self.0.signal();
+        }
+    }
+    let _guard = CancelOnDrop(stop.clone());
+    check_processes(mode)?;
+    if mode == Mode::Discord {
+        let started = Instant::now();
+        let next = retiring::wait(
+            retiring::snapshot,
+            || started.elapsed(),
+            || stop.cancelled(),
+            || {
+                let _ = tx.send("Проверяем, освободила ли Windows адаптер для Discord");
+            },
+            || {
+                // SAFETY: stop owns the manual-reset event for this worker's lifetime.
+                unsafe { WaitForSingleObject(stop.event.as_raw_handle(), 1000) };
+            },
+        )?;
+        if next == retiring::Next::Cancelled || stop.cancelled() {
+            return Ok(());
+        }
+        check_processes(mode)?;
     }
     let mut bundle = Bundle::verify()?;
     let geph = if mode == Mode::Geph && !stop.cancelled() {

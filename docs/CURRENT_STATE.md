@@ -2,6 +2,57 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 20
 
+**239, private x64 candidate.** Installer SHA-256
+`857f9cacfd6a8384010aa3b8ad508197af5030256402cfb9e0aee44cbe392c5c`
+in `engine-native/continuity/desktop239/out/`. The 12 extracted payload
+files were checked. Host checks passed (25 relay, 11 system and 7 tray,
+PowerShell and Clippy). The physical PC is temporarily offline.
+Defer SSH and interactive testing until it returns.
+Reproduced [shared Gateway learning](ROUTING_RESEARCH.md#desktop-239-tray)
+on loopback and isolated unverified sockets. Separated attachment and
+TCP verification deadlines. The tray waits for multiple inactive rows
+to retire without authorizing startup while two remain. Check the
+native x64 workflow including the two-cycle Wintun test. Next on the
+physical PC, recheck installed hashes and verify three consecutive
+Discord launches in system mode with Geph and zapret absent. Record
+the time to READY, closures and changed-strategy flags per launch.
+Real two-way audio and a viewer stream remain separate checks.
+
+**238, private x64 candidate.** Built from the Windows worktree.
+Installer SHA-256 `7f628fc4e54f2b0edfcfa155f6480f95e3f55310886f08769bd9bb4cd9e9a4c1`
+in `engine-native/continuity/desktop238/out/`. Tracks clear and outer
+Gateway starts, verified Discord socket ownership, DNS match and the
+first write with a different strategy. Fast restart requires an
+unchanged down interface with both IP bindings removed. Host Gateway
+and PowerShell checks passed. [Physical x64](ROUTING_RESEARCH.md#desktop-238-tray)
+passed 45 system, 30 client and 25 tray tests plus both package
+guards. The 238 preflight correctly refused the busy address on 237.
+The verified 238 installer is in the interactive user's Downloads.
+237 was running at last contact. 238 was staged only. The 238 scripts
+are pinned to that package. See `recheck238.py` for READY and
+`transition238.py` for read-only observation across restart. Do not run
+the exclusive idle check concurrently with startup. Audio and streaming
+are deferred.
+
+**237, private x64 candidate.** Added a cancellable tray wait for an
+inactive link during Discord restart and bounded recovery on the next
+Gateway connection after an early upstream reset or proven TCP stall.
+The installer in `engine-native/continuity/desktop237/out/` has SHA-256
+`9288c3875162bb0029c93c0cd33f880557c4659c878556dbeeeb497dadb49199`.
+[On physical x64](ROUTING_RESEARCH.md#desktop-237-tray), 38 system,
+31 client and 23 tray tests passed with Geph and winws stopped. Missing
+helper rejected. The separate read-only observer found no leftover link
+after 236 exited at 17:09:53. Upgraded 236 to 237 through Explorer.
+All 12 installed hashes matched and the idle network baseline was unchanged.
+Both tray launches reached Discord READY without Geph or zapret, but
+neither on first connect. Four 1006 closures preceded READY at 170 s,
+then two before READY at 72 s. The tray restarted automatically 153 s
+after exit, with the old link still listed at 152 s. The second session
+showed Friends online. Both had GatewayReset and GatewayGap without
+an observed GatewayPaired marker. Next distinguish origin rejection
+from marker creation failure before changing Gateway recovery. Audio
+and streaming are deferred.
+
 **236, private x64 candidate.** On the same physical CDN peer with
 235, [Flight delivered both complete files](ROUTING_RESEARCH.md#desktop-236-flight)
 and Relay stalled twice around 24 KiB. Private V4 now combines the
@@ -29,11 +80,22 @@ The longer desktop trial verified both gallery rounds and all 17 native
 files but **exited 1**. Only ordinary login and Gateway requests arrived,
 without either required outer ECH handoff. Wintun cleanup and a separate
 idle check passed. Keep the missing evidence open.
-The SSH profile differs from the interactive profile. Next install 236
-as the desktop user, verify all 12 payload files and capture
-[paired progress](TROUBLESHOOTING.md#windows-desktop-paired-progress)
-around the gallery and voice check in the same tray session. External
-Geph had active connections. No independent or in-app verdict yet.
+
+**236, [installed tray session](ROUTING_RESEARCH.md#desktop-236-tray).**
+Upgraded 235 in the interactive Windows profile. All 12 hashes matched.
+First startup saw a Gateway read reset and Discord close 1006 before
+READY. The client recovered in 5 s. Voice connected on the first try.
+External Geph was idle. After stopping it, two fresh Discord sessions
+reached READY on their first connections at +8 s and +4 s without winws.
+An enlarged image and 24 stickers rendered, including animation.
+[Paired progress](TROUBLESHOOTING.md#windows-desktop-paired-progress)
+showed both Flight paths. The separate Edge check (5/29) had zero
+media handoffs on shared routes. The reset source remains unknown.
+Discord exit also exposed a separate restart problem. The owner exited
+1 and Windows still listed a preview interface nearly five minutes later.
+The next idle check eventually passed without intervention. Preserve the
+overlap guard. Two-way sound and stream playback with a second participant
+remain deferred.
 
 **235, installed on physical x64.** [Discord media failed](ROUTING_RESEARCH.md#desktop-235-live)
 in the tray session. Nine installed files matched. READY followed two

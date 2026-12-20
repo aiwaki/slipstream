@@ -67,6 +67,8 @@ impl Mode {
 pub(super) struct Attempt {
     pub mode: Mode,
     generation: u64,
+    #[cfg(feature = "media-engine")]
+    pub paired_gateway_retry: bool,
 }
 
 #[cfg(feature = "media-engine")]
@@ -317,6 +319,8 @@ impl Learning {
         Attempt {
             mode,
             generation: self.generation,
+            #[cfg(feature = "media-engine")]
+            paired_gateway_retry: false,
         }
     }
 
@@ -468,6 +472,16 @@ impl Learning {
             {
                 entry.peers.burst = None;
             }
+        }
+    }
+
+    // Called while still holding the learning lock after Change::Advanced.
+    // A replacement ticket can reuse the same mode if another connection
+    // is making progress. Only mark an actual framing change on this book.
+    #[cfg(feature = "media-engine")]
+    pub(super) fn mark_paired_gateway_retry(&mut self, failed: Attempt) {
+        if let Some(entry) = self.entries.get_mut("gateway.discord.gg") {
+            entry.attempt.paired_gateway_retry = entry.attempt.mode != failed.mode;
         }
     }
 
@@ -972,6 +986,38 @@ mod tests {
                 ..Transport::default()
             },
         ));
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[test]
+    fn paired_gateway_does_not_count_an_unchanged_mode_as_recovery() {
+        let policy = route("gateway.discord.gg");
+        let now = Instant::now();
+        let mut book = Learning::default();
+        let first = book.begin(&policy, now).unwrap();
+        let healthy = SocketAddr::from(([1, 1, 1, 1], 443));
+        let failed = SocketAddr::from(([1, 1, 1, 2], 443));
+        book.progressing(&policy, first, now, healthy).unwrap();
+        assert_eq!(
+            book.record_outcome(
+                &policy,
+                first,
+                Outcome::Failure,
+                now,
+                Transport {
+                    peer: Some(failed),
+                    received: 21_685,
+                    ..Transport::default()
+                },
+                true,
+            ),
+            Change::Advanced
+        );
+        book.mark_paired_gateway_retry(first);
+        let next = book.begin(&policy, now).unwrap();
+        assert_ne!(first.generation, next.generation);
+        assert_eq!(first.mode, next.mode);
+        assert!(!next.paired_gateway_retry);
     }
 
     fn large_transfer(peer: SocketAddr, hint: u64) -> Transport {

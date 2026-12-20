@@ -53,6 +53,8 @@ unsafe extern "system" fn cancel(kind: u32) -> i32 {
 
 #[derive(Default)]
 struct Count {
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    paired_gateway: crate::tray_gateway::Admission,
     connected: AtomicU64,
     failed: AtomicU64,
     local: AtomicU64,
@@ -531,6 +533,13 @@ impl Gateway {
         let fixed_peer = self.media_scope.is_some() || self.desktop.is_some();
         #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
         let fixed_peer = self.media_scope.is_some();
+        // A paired Gateway must retain its original peer even when the
+        // public name is visible. Its only adaptive choice is local framing.
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        let fixed_peer = fixed_peer
+            || (self.voice_start
+                && self.controller.is_some()
+                && policy.as_ref().is_some_and(crate::relay::local_gateway));
         let mut dest = original;
         let mut backup = None;
         let mut preferred = None;
@@ -638,14 +647,43 @@ impl Gateway {
             }
             #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
             if self.voice_start && crate::relay::local_gateway(p) {
+                let path = if self.controller.is_some() {
+                    let hello = client.gateway_hello();
+                    let (owned, dns) = if hello.is_some() {
+                        tokio::join!(
+                            async {
+                                let (Some(media), Some(source)) = (&self.media, source) else {
+                                    return false;
+                                };
+                                *source.ip() == ADDRESS
+                                    && media.owns_gateway(source, original).await
+                            },
+                            async {
+                                matches!(timeout(
+                                    Duration::from_millis(500),
+                                    wintun_media::addresses("gateway.discord.gg")
+                                ).await, Ok(Ok(peers)) if peers.contains(&original))
+                            },
+                        )
+                    } else {
+                        (false, false)
+                    };
+                    match self.count.paired_gateway.select(
+                        hello,
+                        owned && self.controller_active()?,
+                        dns,
+                    ) {
+                        Some(tls::GatewayHello::Clear) => crate::relay::TrialPath::PairedGateway,
+                        Some(tls::GatewayHello::Outer) => {
+                            crate::relay::TrialPath::PairedOuterGateway
+                        }
+                        None => crate::relay::TrialPath::UnverifiedGateway,
+                    }
+                } else {
+                    crate::relay::TrialPath::VoiceGateway
+                };
                 self.session
-                    .relay_trial(
-                        client,
-                        remote,
-                        p,
-                        &self.count.failed,
-                        crate::relay::TrialPath::VoiceGateway,
-                    )
+                    .relay_trial(client, remote, p, &self.count.failed, path)
                     .await;
                 return Ok(());
             }
@@ -728,6 +766,8 @@ async fn pump_packets(
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let mut gateway_progress = crate::wintun::VoiceProgress::new();
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let mut gateway_diagnostics = crate::wintun::VoiceProgress::new();
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let mut media_progress = crate::wintun::VoiceProgress::new();
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let mut previous_gateway = Default::default();
@@ -735,18 +775,37 @@ async fn pump_packets(
         // Gateway login can fail before Discord creates any voice sockets.
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
         if gateway.voice_start {
-            let current = gateway.session.voice_gateway_stats();
+            let current = (
+                gateway.session.voice_gateway_stats(),
+                gateway.session.paired_gateway_progress(),
+                gateway.count.paired_gateway.flags(),
+            );
             if current != previous_gateway {
-                let (opens, end) = current;
+                let (
+                    (opens, end),
+                    (fast_failure, changed),
+                    [paired, outer, invalid, unbound, miss],
+                ) = current;
                 let (_, largest, complete) = gateway.session.gateway_gaps();
                 let (before, after, resets) = gateway.session.discord_read_errors()[1];
-                gateway_progress.publish([
+                let published = gateway_progress.publish([
                     ("GatewayOpen", opens > 0),
+                    paired,
+                    outer,
+                    invalid,
+                    unbound,
+                    miss,
+                    ("GatewayFastFailure", fast_failure),
+                    ("GatewayChanged", changed),
                     ("GatewayGap", end.record_timeout > 0),
                     ("GatewayPartialEof", end.partial_eof > 0),
                     ("GatewayEmptyEof", end.empty_eof > 0),
                     ("GatewayRead", end.upstream_read > 0),
                     ("GatewayReset", resets > 0),
+                    (
+                        "GatewayAckStall",
+                        gateway.session.gateway_ack_stalls().0 > 0,
+                    ),
                     ("GatewayUpload", end.upload_error > 0),
                     (
                         "GatewayTimeout",
@@ -757,6 +816,7 @@ async fn pump_packets(
                         end.delivery_timeout > 0 || end.delivery_error > 0,
                     ),
                 ]);
+                gateway_diagnostics.publish([("GatewayMarkerError", !published)]);
                 let _ = writeln!(
                     io::stdout(),
                     "Discord Gateway | opens {opens} record gaps {} largest {largest} complete {complete} | EOF partial {} empty {} | read before {before} after {after} resets {resets} | upload {} delivery {} | socket timeout {} delivery timeout {} other timeout {}",
@@ -1573,7 +1633,7 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let (gateway, lease, reservation) = if gateway.controller.is_some() {
         let instance = Tun::exclusive_check()?;
-        Tun::check_session_idle(crate::driver::absent)?;
+        Tun::check_desktop_idle(opts.mode.tray_media(), crate::driver::absent)?;
         if !gateway.controller_active()? {
             return Ok(());
         }

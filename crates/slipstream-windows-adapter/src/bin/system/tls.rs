@@ -118,6 +118,13 @@ pub(super) enum DesktopHello {
     Unknown,
 }
 
+#[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum GatewayHello {
+    Clear,
+    Outer,
+}
+
 // Aggregate outcomes only. Do not retain client addresses, hostnames or
 // payloads. An interrupted or failed copy is never an empty connection.
 #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
@@ -235,6 +242,18 @@ impl Replay {
     #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
     pub(super) fn visible_origin(&self, expected: &str) -> bool {
         matches!(expected, "discord.com" | "gateway.discord.gg") && self.visible_host(expected)
+    }
+
+    // Only identifies the public name in an intact, unread record.
+    // Never use it to infer the inner name or redirect an outer connection.
+    #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+    pub(super) fn gateway_hello(&self) -> Option<GatewayHello> {
+        let (name, outer) = self.desktop_identity()?;
+        (name == "gateway.discord.gg").then_some(if outer {
+            GatewayHello::Outer
+        } else {
+            GatewayHello::Clear
+        })
     }
 
     #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]

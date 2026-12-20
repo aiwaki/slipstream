@@ -23,6 +23,10 @@ async fn discord_origins_cannot_borrow_media_delivery_or_another_names_dns() {
         let (_, mut replay) = inspect_now(stream).await.unwrap();
         assert_eq!(replay.visible_origin("discord.com"), host == "discord.com");
         assert_eq!(
+            replay.gateway_hello(),
+            (host == "gateway.discord.gg").then_some(GatewayHello::Clear)
+        );
+        assert_eq!(
             replay.visible_origin("gateway.discord.gg"),
             host == "gateway.discord.gg"
         );
@@ -270,8 +274,11 @@ async fn desktop_outer_extension_requires_an_intact_deliverable_gateway_prefix()
         let (_client, stream) = duplex(8);
         let mut replay = Replay::new(stream, wire.clone());
         assert!(super::outer_gateway_hello(&wire));
+        assert_eq!(replay.gateway_hello(), Some(GatewayHello::Outer));
+        assert!(!replay.visible_origin(name));
         assert_eq!(replay.supports_gateway(), wire == good);
         assert_eq!(replay.read_u8().await.unwrap(), 22);
+        assert_eq!(replay.gateway_hello(), None);
         assert!(!replay.supports_gateway());
     }
 }

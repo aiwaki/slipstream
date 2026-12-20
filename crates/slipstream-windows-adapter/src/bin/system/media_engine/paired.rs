@@ -84,6 +84,27 @@ impl Launcher {
             .await
             .unwrap_or(false)
     }
+
+    // Gateway is DIRECT in the desktop PAC. Its TCP owner must belong to
+    // the signed Discord tree, not the media proxy. Check the tuple again
+    // after walking the tree off the adapter thread.
+    pub(crate) async fn owns_discord_tcp(&self, source: SocketAddrV4, peer: SocketAddrV4) -> bool {
+        let Ok(pid) = crate::owner::desktop_tcp_owner(Some(source), peer, Some).await else {
+            return false;
+        };
+        let pair = self.0.clone();
+        let valid = tokio::task::spawn_blocking(move || {
+            matches!(pair.live_process_start(pid), Ok(Some(_)))
+        })
+        .await
+        .unwrap_or(false);
+        valid
+            && crate::owner::desktop_tcp_owner(Some(source), peer, |current| {
+                Some(current == pid && self.active())
+            })
+            .await
+            .unwrap_or(false)
+    }
 }
 
 fn alive(process: &OwnedHandle) -> io::Result<bool> {
@@ -285,6 +306,7 @@ async fn desktop_key_launcher_requires_its_exact_live_tcp_tuple() -> io::Result<
         unreachable!();
     };
     assert!(launcher.owns_tcp(Some(source), dest).await);
+    assert!(launcher.owns_discord_tcp(source, dest).await);
     assert!(!launcher.matches_owner(0));
     assert!(!launcher.matches_owner(std::process::id().wrapping_add(1)));
     assert!(!launcher.owns_tcp(None, dest).await);
@@ -293,6 +315,8 @@ async fn desktop_key_launcher_requires_its_exact_live_tcp_tuple() -> io::Result<
     let wrong_dest = SocketAddrV4::new(other, dest.port());
     assert!(!launcher.owns_tcp(Some(wrong_source), dest).await);
     assert!(!launcher.owns_tcp(Some(source), wrong_dest).await);
+    assert!(!launcher.owns_discord_tcp(wrong_source, dest).await);
+    assert!(!launcher.owns_discord_tcp(source, wrong_dest).await);
     Ok(())
 }
 

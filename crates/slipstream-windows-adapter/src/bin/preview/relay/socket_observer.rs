@@ -1,7 +1,9 @@
 //! Passive TCP counters. Only the app-owned media check enables per-read
-//! tracing. A private gateway trial can also sample during silence at
+//! tracing. Private gateway sessions can also sample during silence at
 //! complete record boundaries, or at a partial read deadline.
 //! No payloads, addresses or socket option changes.
+#[cfg(feature = "media-engine")]
+use super::{TrialPath, GATEWAY_START_LIMIT};
 use std::{
     io,
     mem::size_of,
@@ -201,9 +203,8 @@ impl Outstanding {
 struct GatewayWatch<'a> {
     progress: &'a std::sync::Mutex<super::Progress>,
     remaining: u8,
-    // Only an outer gateway in the private x64 desktop session can
-    // end an upload early. Keep normal gateway reporting passive.
-    outer_opened: Option<tokio::time::Instant>,
+    path: TrialPath,
+    opened: tokio::time::Instant,
     pending: Option<Outstanding>,
     timer: Option<Pin<Box<tokio::time::Sleep>>>,
 }
@@ -216,17 +217,16 @@ impl GatewayWatch<'_> {
         sample: &Snapshot,
         now: tokio::time::Instant,
     ) -> bool {
-        let check = self.outer_opened.is_some_and(|start| {
-            // Use the same clock for both samples. An upload at 25 s
-            // can put the first check before 30 s and the second after.
-            // Only an initial reply can qualify beyond 30 s. Outstanding
-            // also requires a completed upload since that reply.
-            let age = now.saturating_duration_since(start);
-            age < super::IO_TIMEOUT
-                || (age < std::time::Duration::from_secs(60)
-                    && p.last_reply >= start
-                    && p.last_reply - start <= super::DISCORD_PROGRESS_GAP)
-        });
+        // Use the same clock for both samples. An upload at 25 s
+        // can put the first check before 30 s and the second after.
+        // Only an initial reply can qualify beyond 30 s. Outstanding
+        // also requires a completed upload since that reply.
+        let age = now.saturating_duration_since(self.opened);
+        let check = (self.path == TrialPath::OuterGateway || self.path.paired_gateway())
+            && (age < super::IO_TIMEOUT
+                || (age < GATEWAY_START_LIMIT
+                    && p.last_reply >= self.opened
+                    && p.last_reply - self.opened <= super::DISCORD_PROGRESS_GAP));
         let next = check
             .then(|| Outstanding::from_snapshot(p, sample, now))
             .flatten();
@@ -246,6 +246,16 @@ impl GatewayWatch<'_> {
     fn poll(&mut self, cx: &mut Context<'_>, reader: &ReadHalf<'_>) -> bool {
         use std::future::Future;
         let mut p = self.progress.lock().unwrap();
+        // The paired client can stay connected for hours. Retire the
+        // sampler at the startup limit, including on an idle WebSocket.
+        if self.path.paired_gateway()
+            && (self.opened.elapsed() >= GATEWAY_START_LIMIT || p.downstream.bytes >= 32768)
+        {
+            self.remaining = 0;
+            self.pending = None;
+            self.timer = None;
+            return false;
+        }
         if p.client_done
             || p.upload_failed
             || p.delivering
@@ -340,12 +350,14 @@ impl<'a> Observed<'a> {
     pub(super) fn watch_gateway(
         mut self,
         progress: &'a std::sync::Mutex<super::Progress>,
-        outer_opened: Option<tokio::time::Instant>,
+        path: TrialPath,
+        opened: tokio::time::Instant,
     ) -> Self {
         self.gateway = Some(Box::new(GatewayWatch {
             progress,
             remaining: 2,
-            outer_opened,
+            path,
+            opened,
             pending: None,
             timer: None,
         }));
@@ -501,7 +513,12 @@ mod tests {
             let mut watch = GatewayWatch {
                 progress: &progress,
                 remaining: 1,
-                outer_opened: outer.then_some(start),
+                path: if outer {
+                    TrialPath::OuterGateway
+                } else {
+                    TrialPath::EligibleGateway
+                },
+                opened: start,
                 pending: None,
                 timer: None,
             };
@@ -624,7 +641,8 @@ mod tests {
         let mut watch = GatewayWatch {
             progress: &progress,
             remaining: 3,
-            outer_opened: None,
+            path: TrialPath::EligibleGateway,
+            opened: now,
             pending: None,
             timer: None,
         };
@@ -632,11 +650,12 @@ mod tests {
         assert!(!watch.sample(&mut p, &snapshot(), now));
         assert!(watch.pending.is_none());
         p.record(false);
-        watch.outer_opened = Some(now - super::super::IO_TIMEOUT);
+        watch.path = TrialPath::OuterGateway;
+        watch.opened = now - super::super::IO_TIMEOUT;
         assert!(!watch.sample(&mut p, &snapshot(), now));
         assert!(watch.pending.is_none());
         p.record(false);
-        watch.outer_opened = Some(now);
+        watch.opened = now;
         assert!(!watch.sample(&mut p, &snapshot(), now));
         let mut retry = snapshot();
         retry.info.BytesRetrans += 139;
