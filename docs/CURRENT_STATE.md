@@ -9,7 +9,11 @@ passed (91 system, 12 snapshot/route cases, formatting and host/x64
 Clippy). Installer SHA-256
 `56ab867acd6d3f43095ea91567c72e399ba013275e75b0a1184c8b551a076ef5`
 in `engine-native/continuity/desktop244/out/`. Verified 12 payload files,
-six x64 binaries and both tray pins. Native Windows CI pending.
+six x64 binaries, both tray pins and four offline observer cases.
+Local UDP loopback passed 75 s with 60 s of silence, zero drops.
+[Native x64](https://github.com/aiwaki/slipstream/actions/runs/50654263199)
+passed at `389a86d0f`. Matched 24 targeted results, driver cleanup,
+the runner's installer and rollback, and three Wintun cycles in 1553 ms.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
