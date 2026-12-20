@@ -13,12 +13,27 @@ tests, x64 checks and packaging passed. The unsigned installer in
 [Windows CI](https://github.com/aiwaki/slipstream/actions/runs/50611350055)
 passed at `a9ad7616b`, including native ownership checks, driver cleanup
 on exit and forced termination, and installer upgrade and rollback.
-CI built its own package. The physical PC last had 235. On December 20
-RDP showed OpenSSH SSH Server stopped with manual startup. SSH timed
-out before authentication. Next reconnect, verify the installed hashes
-and test 236 on physical x64. Capture [paired progress](TROUBLESHOOTING.md#windows-desktop-paired-progress)
-around the gallery and voice check in the same tray session. The standalone
-Flight result predates this integration.
+CI built its own package. [Both PowerShell checks](https://github.com/aiwaki/slipstream/actions/runs/50612857098)
+passed at `f767f819b`.
+
+**236, physical x64.** On December 20 SSH recovered after starting the
+existing server. Its startup type remains manual. The nine installed 235
+files and both installers in Downloads matched. The 236 extraction passed
+22 system, 20 client and 20 tray tests. The desktop check rejected a
+missing helper. Temporary files were removed. IPv4 routes, adapter count,
+DNS and the SSH user's proxy matched before and after the checks.
+See `desktop236/native-tray.log`, `before236.log` and `after236.log`.
+[Flight verified 2/2 transfers and the adaptive Edge gallery passed 29/29](ROUTING_RESEARCH.md#desktop-236-pc)
+with both animations. This used temporary host routes, outside the tray session.
+The longer desktop trial verified both gallery rounds and all 17 native
+files but **exited 1**. Only ordinary login and Gateway requests arrived,
+without either required outer ECH handoff. Wintun cleanup and a separate
+idle check passed. Keep the missing evidence open.
+The SSH profile differs from the interactive profile. Next install 236
+as the desktop user, verify all 12 payload files and capture
+[paired progress](TROUBLESHOOTING.md#windows-desktop-paired-progress)
+around the gallery and voice check in the same tray session. External
+Geph had active connections. No independent or in-app verdict yet.
 
 **235, installed on physical x64.** [Discord media failed](ROUTING_RESEARCH.md#desktop-235-live)
 in the tray session. Nine installed files matched. READY followed two
