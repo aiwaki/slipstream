@@ -1122,7 +1122,7 @@ async fn pump_packets(
         let now = Instant::now();
         udp.pump(&mut stack, now, |dst| base.uplink.udp(dst))?;
         for flow in stack.take_open() {
-            if flows.len() >= 256 {
+            if !connect::relay_slot_available(flows)? {
                 flow_drops += 1;
                 continue;
             }

@@ -2,6 +2,32 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 21
 
+**265, private x64 candidate.** [Gateway retries across two peers](ROUTING_RESEARCH.md#desktop-265).
+An independent delivery can now preserve the previous strategy only
+once. Both paired paths passed the two-peer loopback case. Reclaimed
+completed tasks at capacity and rejected late name hints. On the host,
+71 relay and selection tests, 34 TLS checks and ten rounds of six
+overlap and capacity tests passed. Windows Clippy passed. Installer
+`0c71b495bb855580c6b40bacb001ae40c4db81559bfc2424d597ab248d450cc6`
+in `engine-native/continuity/desktop265/out/`. Verified 12 payloads,
+both tray pins and six x64 binaries. Windows CI pending.
+
+Physical PC temporarily offline. Defer SSH and interactive testing.
+On return verify installed version, upgrade the last observed 237 to
+265 and confirm hashes. Run the read-only
+`desktop265/observe265.ps1 -WatchSeconds 180` at startup for three
+consecutive system-mode launches without Geph or zapret. Check
+[the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
+admission, strategy changes and READY against the 237 baseline
+(170 s/4 closures and 72 s/2). Give `desktop265/compare_startups.py`
+the three observer JSON files in order. Exit 0 means three clean starts,
+1 means at least one was not clean, 2 means incomplete or inconsistent evidence. Verify stickers
+and images. Start the local read-only `desktop265/observe-call265.ps1`
+before joining. It samples discovery and `UdpFlow10s` for 120 s without
+reading Discord logs. Check two-way audio,
+pause for a minute, resume, then verify a viewer stream alongside downloads.
+The 237 logs cannot prove the original cause. No PC results yet for 265.
+
 **264, private x64 candidate.** [Gateway attempt timing and later TCP failures](ROUTING_RESEARCH.md#desktop-264).
 Preserves first admission and reports later failed opens and strategy
 changes together. No routing change. Replayed both 237 launches offline.
@@ -18,22 +44,6 @@ for byte from `9ac070bf4`. The [two-shell smoke test](https://github.com/aiwaki/
 and [separate Windows build](https://github.com/aiwaki/slipstream/actions/runs/50690212773)
 passed at that commit. Checked 150 named test results, both driver
 cleanup paths, install, busy refusal, rollback, removal and three Wintun cycles.
-
-Physical PC temporarily offline. Defer SSH and interactive testing.
-On return verify installed version, upgrade the last observed 237 to
-264 and confirm hashes. Run the read-only
-`desktop264/observe264.ps1 -WatchSeconds 180` at startup for three
-consecutive system-mode launches without Geph or zapret. Check
-[the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
-admission, strategy changes and READY against the 237 baseline
-(170 s/4 closures and 72 s/2). Give `desktop264/compare_startups.py`
-the three observer JSON files in order. Exit 0 means three clean starts,
-1 means at least one was not clean, 2 means incomplete or inconsistent evidence. Verify stickers
-and images. Start the local read-only `desktop264/observe-call264.ps1`
-before joining. It samples discovery and `UdpFlow10s` for 120 s without
-reading Discord logs. Eight offline fixtures passed. Check two-way audio,
-pause for a minute, resume, then verify a viewer stream alongside downloads.
-The 237 logs cannot prove the original cause. No PC results yet for 264.
 
 **263, private x64 candidate.** [Gateway retries after a delayed TCP timeout](ROUTING_RESEARCH.md#desktop-263).
 Loopback with scripted TCP counters reproduced a 15 s timeout before

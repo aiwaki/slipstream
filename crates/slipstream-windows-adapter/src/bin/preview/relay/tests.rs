@@ -3370,6 +3370,7 @@ async fn block_next_header(s: &Session, server: &mut TcpStream) -> [u8; RECORD_P
 enum RetryWindow {
     Pending,
     Issued,
+    OtherPeerThreshold,
     // Both clients close before the competing failure. Only the
     // second case has new downstream data after the reservation.
     OldReply,
@@ -3396,7 +3397,9 @@ async fn overlapping_paired_gateway(path: TrialPath, window: RetryWindow) {
     )
     .unwrap();
     let (mut client, inbound) = tokio::io::duplex(8192);
-    let relay = s.relay_trial(inbound, outbound, &policy, &failures, path);
+    // Both relays and the next open can be alive together. Keep the two
+    // large pump futures off the test thread's stack in debug builds.
+    let relay = Box::pin(s.relay_trial(inbound, outbound, &policy, &failures, path));
     let complete = [23, 3, 3, 0, 1, 7];
     let exchange = async {
         // Keep one connection open on the original ticket. A parallel
@@ -3425,13 +3428,19 @@ async fn overlapping_paired_gateway(path: TrialPath, window: RetryWindow) {
         let live =
             blocked || matches!(window, RetryWindow::LiveComplete | RetryWindow::LivePartial);
         if !matches!(window, RetryWindow::Pending | RetryWindow::Issued) {
+            let other = if matches!(window, RetryWindow::OtherPeerThreshold) {
+                Some(TcpListener::bind("127.0.0.1:0").await.unwrap())
+            } else {
+                None
+            };
+            let parallel_listener = other.as_ref().unwrap_or(&listener);
             let (out, (mut peer, _)) = tokio::try_join!(
-                TcpStream::connect(listener.local_addr().unwrap()),
-                listener.accept()
+                TcpStream::connect(parallel_listener.local_addr().unwrap()),
+                parallel_listener.accept()
             )
             .unwrap();
             let (mut user, stream) = tokio::io::duplex(if blocked { RECORD_PIPE } else { 8192 });
-            let parallel = s.relay_trial(stream, out, &policy, &failures, path);
+            let parallel = Box::pin(s.relay_trial(stream, out, &policy, &failures, path));
             let close = async {
                 exchange_test_hello(&mut user, &mut peer).await;
                 let mut record = vec![0; 16_384];
@@ -3442,9 +3451,14 @@ async fn overlapping_paired_gateway(path: TrialPath, window: RetryWindow) {
                     RetryWindow::FreshHalfClose
                         | RetryWindow::ShortHalfClose
                         | RetryWindow::StillOpen
+                        | RetryWindow::OtherPeerThreshold
                 );
                 let count = if live {
                     16
+                } else if other.is_some() {
+                    // The other peer crosses 256 KiB with the record
+                    // delivered after the first failure reserved a retry.
+                    15
                 } else if late_record {
                     1
                 } else {
@@ -3543,9 +3557,25 @@ async fn overlapping_paired_gateway(path: TrialPath, window: RetryWindow) {
     .unwrap();
     assert_eq!(failures.load(Ordering::Relaxed), 2);
     assert_eq!(s.paired_gateway_progress(), (true, false));
+    if matches!(window, RetryWindow::OtherPeerThreshold) {
+        // The large transfer protected this retry against the second
+        // failure. It cannot protect the next one without fresh progress.
+        paired_gateway_exchange(
+            &s,
+            &listener,
+            &failures,
+            path,
+            5,
+            &[23, 3, 3, 64, 0],
+            GatewayEnd::EarlyEof,
+        )
+        .await;
+        assert_eq!(failures.load(Ordering::Relaxed), 3);
+    }
     let advance = matches!(
         window,
         RetryWindow::Pending
+            | RetryWindow::OtherPeerThreshold
             | RetryWindow::OldReply
             | RetryWindow::OldHalfClose
             | RetryWindow::ShortHalfClose
@@ -3564,6 +3594,14 @@ async fn overlapping_paired_gateway(path: TrialPath, window: RetryWindow) {
     )
     .await;
     assert_eq!(s.paired_gateway_progress(), (true, advance));
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn paired_gateway_independent_delivery_protects_only_one_new_connection() {
+    for path in [TrialPath::PairedGateway, TrialPath::PairedOuterGateway] {
+        overlapping_paired_gateway(path, RetryWindow::OtherPeerThreshold).await;
+    }
 }
 
 #[cfg(feature = "media-engine")]

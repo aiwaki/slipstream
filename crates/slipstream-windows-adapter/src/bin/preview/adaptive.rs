@@ -90,11 +90,12 @@ pub(crate) enum GatewaySkip {
 }
 
 #[cfg(feature = "media-engine")]
-struct GatewayRetry {
-    // Issuing the retry closes the window for changing it. Keep the
-    // timestamp until the previous ticket can no longer teach progress.
-    reserved: Instant,
-    pending: bool,
+enum GatewayRetry {
+    // Both unissued states keep the original reservation time.
+    Pending(Instant),
+    Protected(Instant),
+    // Only delivery after first use can protect another connection.
+    Issued(Instant),
 }
 
 struct Entry {
@@ -151,10 +152,17 @@ impl Entry {
     fn accept_delivery(&mut self, attempt: Attempt, delivered: Instant) -> bool {
         if self.parallel_progress == Some(attempt) {
             if let Some(retry) = &mut self.gateway_retry {
-                if delivered <= retry.reserved {
+                let cutoff = match *retry {
+                    GatewayRetry::Pending(t)
+                    | GatewayRetry::Protected(t)
+                    | GatewayRetry::Issued(t) => t,
+                };
+                if delivered <= cutoff {
                     return false;
                 }
-                retry.pending = false;
+                if matches!(retry, GatewayRetry::Pending(_)) {
+                    *retry = GatewayRetry::Protected(cutoff);
+                }
             }
         }
         true
@@ -412,8 +420,15 @@ impl Learning {
         if let Some(entry) = self.entries.get_mut(&policy.host) {
             if entry.active(now) && entry.direct_retry.is_none_or(|t| now < t) {
                 #[cfg(feature = "media-engine")]
-                if let Some(retry) = &mut entry.gateway_retry {
-                    retry.pending = false;
+                if let Some(retry @ (GatewayRetry::Pending(_) | GatewayRetry::Protected(_))) =
+                    &mut entry.gateway_retry
+                {
+                    // A parallel stream can both save the reserved retry
+                    // and install a peer hint for that same delivery. Spend
+                    // them together, exactly once, even on overlapping opens.
+                    entry.peers.good = None;
+                    entry.peers.hint_id = None;
+                    *retry = GatewayRetry::Issued(now);
                 }
                 return Some(entry.attempt);
             }
@@ -555,10 +570,7 @@ impl Learning {
         self.entries
             .get("gateway.discord.gg")
             .filter(|entry| {
-                entry
-                    .gateway_retry
-                    .as_ref()
-                    .is_some_and(|retry| retry.pending)
+                matches!(entry.gateway_retry, Some(GatewayRetry::Pending(_)))
                     && entry.parallel_progress == Some(failed)
                     && peer.is_some_and(|p| entry.peers.failed.contains(&p))
             })
@@ -575,10 +587,7 @@ impl Learning {
             // parallel_progress excludes both mode changes and retries
             // protected by progress on a different peer.
             entry.gateway_retry =
-                (entry.parallel_progress == Some(failed)).then_some(GatewayRetry {
-                    reserved: now,
-                    pending: true,
-                });
+                (entry.parallel_progress == Some(failed)).then_some(GatewayRetry::Pending(now));
             // Discord selects the peer. Progress on another peer can keep
             // this mode once, but each failure renews the entry lifetime.
             // Spend that hint now; only fresh progress may protect it again.
@@ -1288,6 +1297,42 @@ mod tests {
             }
             assert_eq!(book.paired_gateway_failure_ticket(old, Some(peer)), old);
             assert_eq!(book.begin(&policy, later), Some(reserved));
+        }
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[test]
+    fn paired_gateway_delivery_is_spent_at_issue_even_if_the_hint_arrives_late() {
+        let policy = route("gateway.discord.gg");
+        let [failed, other] = [1, 2].map(|n| SocketAddr::from(([127, 0, 0, n], 443)));
+        let reserved = Instant::now();
+        let received = reserved + Duration::from_secs(1);
+        let issued = received + Duration::from_secs(1);
+        let later = issued + Duration::from_secs(1);
+        for delayed in [false, true] {
+            let mut book = Learning::default();
+            let old = book.begin(&policy, reserved).unwrap();
+            let failure = Transport {
+                peer: Some(failed),
+                received: 5000,
+                ..Transport::default()
+            };
+            assert!(book.finish(&policy, old, Outcome::Failure, reserved, failure));
+            book.mark_paired_gateway_retry(old, reserved);
+            // The delivery and the address hint take the learning lock
+            // separately. An open may interleave between the two.
+            book.paired_gateway_delivery(old, received, received);
+            if !delayed {
+                assert!(book.progressing(&policy, old, received, other).is_some());
+            }
+            assert_eq!(book.paired_gateway_failure_ticket(old, Some(failed)), old);
+            assert_eq!(book.begin(&policy, issued).unwrap().mode, old.mode);
+            if delayed {
+                assert!(book.progressing(&policy, old, received, other).is_none());
+                assert!(book.progressing(&policy, old, issued, other).is_none());
+            }
+            let next = paired_failure(&mut book, &policy, later, failed, true);
+            assert_ne!(next.mode, old.mode, "delayed hint: {delayed}");
         }
     }
 

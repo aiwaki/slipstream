@@ -1,5 +1,22 @@
 # Decisions
 
+<a id="windows-desktop-265"></a>
+### 2026-12-21 — Spend the parallel Gateway delivery on one retry
+
+An [independent delivery](ROUTING_RESEARCH.md#desktop-265) can protect
+a reserved same-mode retry from an earlier connection's failure. When
+the paired Gateway first uses that retry, consume any peer hint from
+the same delivery. Compare delayed reports from the preceding ticket
+against the first use time. Later opens on the same ticket must leave
+fresh hints intact. Preserve the client-selected peer, separate Clear
+and Outer histories, delivery thresholds and the active streams.
+
+Recheck the Windows name inspection deadline even for a ready read.
+An expired read contributes no name and all buffered bytes remain
+available to the stream. At the 256-task relay limit, reclaim one
+already finished task before rejecting a new connection. Keep the
+existing handling of task errors in each runtime.
+
 <a id="windows-desktop-263"></a>
 ### 2026-12-21 — Recheck an early paired Gateway upload before its first TCP timeout
 

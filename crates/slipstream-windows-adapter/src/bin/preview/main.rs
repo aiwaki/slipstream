@@ -455,7 +455,8 @@ async fn run(options: Options) -> std::io::Result<()> {
                         continue;
                     }
                 };
-                if tasks.len() >= 256 {
+                // As in the join_next branch, a failed task has left the set.
+                if matches!(connect::relay_slot_available(&mut tasks), Ok(false)) {
                     session.error("busy");
                     continue;
                 }

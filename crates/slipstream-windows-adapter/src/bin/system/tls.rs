@@ -97,11 +97,14 @@ async fn inspect_for(
         .await
         .unwrap_or(Ok(None))?;
     let stream = Replay::new(client, prefix);
+    // A ready read can win the timer poll after the deadline.
+    if tokio::time::Instant::now() >= deadline {
+        return Ok((None, stream));
+    }
     match hint {
         Some(Hint::Name(name)) => Ok((Some(name), stream)),
         #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
-        Some(Hint::FragmentedGateway(name, kind)) if tokio::time::Instant::now() < deadline => {
-            // A ready read can win the timer poll after the deadline.
+        Some(Hint::FragmentedGateway(name, kind)) => {
             let mut stream = stream;
             stream.fragmented_gateway = Some(kind);
             Ok((Some(name), stream))
@@ -1061,6 +1064,53 @@ mod tests {
             stream.shutdown().await.unwrap();
         };
         tokio::join!(write, read);
+    }
+
+    #[tokio::test]
+    async fn ready_hello_needs_time_left_to_report_a_name() {
+        for name in ["gateway.discord.gg", "updates.discord.com", "example.com"] {
+            let mut wire = record(&sni(name.as_bytes()));
+            wire.extend(b"tail");
+            for (budget, expected) in [(HELLO_BUDGET, Some(name)), (Duration::ZERO, None)] {
+                let (mut sender, stream) = duplex(512);
+                sender.write_all(&wire[1..]).await.unwrap();
+                sender.shutdown().await.unwrap();
+                let (host, mut replay) = inspect_for(stream, vec![wire[0]], budget, media)
+                    .await
+                    .unwrap();
+                let mut data = Vec::new();
+                replay.read_to_end(&mut data).await.unwrap();
+                assert_eq!(data, wire);
+                assert_eq!(host.as_deref(), expected);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn delayed_poll_of_final_media_fragment_replays_without_a_name() {
+        let name = "cdn.discordapp.com";
+        let hello = record(&sni(name.as_bytes()));
+        let wire = fragments(&[&hello[HEADER..9], &hello[9..]]);
+        let split = wire.len() - 1;
+        let (mut sender, stream) = duplex(512);
+        sender.write_all(&wire[..split]).await.unwrap();
+        let budget = Duration::from_millis(50);
+        let inspect = inspect_for(stream, Vec::new(), budget, media);
+        tokio::pin!(inspect);
+        tokio::select! {
+            biased;
+            _ = &mut inspect => panic!("missing final byte"),
+            _ = std::future::ready(()) => {}
+        }
+        // Let the timer and the pending read both become ready before polling again.
+        tokio::time::sleep(budget).await;
+        sender.write_all(&wire[split..]).await.unwrap();
+        sender.shutdown().await.unwrap();
+        let (host, mut replay) = inspect.await.unwrap();
+        let mut data = Vec::new();
+        replay.read_to_end(&mut data).await.unwrap();
+        assert_eq!(data, wire);
+        assert_eq!(host, None);
     }
 
     #[tokio::test]

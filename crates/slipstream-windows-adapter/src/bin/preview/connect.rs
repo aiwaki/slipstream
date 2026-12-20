@@ -23,6 +23,18 @@ pub(super) const BLOCKING_WORKERS: usize = 12;
 const DNS_LIMIT: usize = BLOCKING_WORKERS - 4;
 static DNS_SLOTS: Semaphore = Semaphore::const_new(DNS_LIMIT);
 
+pub(super) fn relay_slot_available(tasks: &mut JoinSet<()>) -> io::Result<bool> {
+    const LIMIT: usize = 256;
+    // A relay can finish during an adapter flush or while accept wins
+    // select! over join_next. Reclaim one slot without waiting for a task.
+    if tasks.len() == LIMIT {
+        if let Some(joined) = tasks.try_join_next() {
+            joined.map_err(io::Error::other)?;
+        }
+    }
+    Ok(tasks.len() < LIMIT)
+}
+
 fn with_tcp_recovery(
     primary: Result<Vec<SocketAddr>, &'static str>,
     protected: bool,
@@ -301,6 +313,47 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio::time::timeout;
+
+    async fn check_relay_slot(local: bool) {
+        let mut tasks = JoinSet::new();
+        let finished = if local {
+            tasks.spawn_local(async {})
+        } else {
+            tasks.spawn(async {})
+        };
+        while !finished.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        assert!(relay_slot_available(&mut tasks).unwrap());
+        assert_eq!(tasks.len(), 1);
+        for _ in 1..256 {
+            tasks.spawn(pending());
+        }
+        assert_eq!(tasks.len(), 256);
+        assert!(relay_slot_available(&mut tasks).unwrap(), "local={local}");
+        assert_eq!(tasks.len(), 255);
+        let blocked = tasks.spawn(pending());
+        assert!(!relay_slot_available(&mut tasks).unwrap());
+        assert_eq!(tasks.len(), 256);
+        blocked.abort();
+        while !blocked.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        assert!(relay_slot_available(&mut tasks).is_err());
+        assert_eq!(tasks.len(), 255);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn relay_slot_preview_reclaims_only_at_capacity() {
+        check_relay_slot(false).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn relay_slot_system_reclaims_local_tasks_only_at_capacity() {
+        tokio::task::LocalSet::new()
+            .run_until(check_relay_slot(true))
+            .await;
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn discord_client_gateway_has_room_during_a_paired_startup_burst() {
