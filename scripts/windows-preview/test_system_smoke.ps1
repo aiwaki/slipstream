@@ -591,6 +591,24 @@ function Test-DiscordStartup {
         $timing.BetweenAttemptsSeconds -ne 0 -or $timing.FinalConnectionSeconds -ne 2) {
         throw 'A later close changed the first connection timing.'
     }
+    # A missing CLOSED line must not hide a second connection or resume.
+    foreach ($case in @(
+        @{ Later = @(); Opens = 0; Repeats = 0 }
+        @{ Later = @('CONNECTED'); Opens = 1; Repeats = 0 }
+        @{ Later = @('RESUMED'); Opens = 0; Repeats = 1 }
+        @{ Later = @('CONNECTED','RESUMED','CONNECTED','READY'); Opens = 2; Repeats = 2 }
+    )) {
+        $rows = @('CONNECTED','READY') + $case.Later
+        $answer = $rows | ForEach-Object { "$($interval.FromLocal) [GatewaySocket] [$_] private" } |
+            & $select @interval | & $measure @interval
+        if ($answer.Outcome -ne 'SingleConnect' -or $answer.FirstReadiness -ne 'READY' -or
+            $answer.ConnectsBeforeReadiness -ne 1 -or $answer.SecondsToReadiness -ne 0 -or
+            $answer.ClosesAfterReadiness -ne 0 -or $answer.ConnectsAfterReadiness -ne $case.Opens -or
+            $answer.AdditionalReadinessEvents -ne $case.Repeats -or
+            ($answer | ConvertTo-Json) -match 'private') {
+            throw 'Lost later Gateway events or changed the first startup result.'
+        }
+    }
     foreach ($case in @(
         @{ Input = @(); Result = 'NoReadinessObserved' }
         @{ Input = @('CONNECTED','CLOSED'); Result = 'NoReadinessObserved' }
@@ -611,7 +629,8 @@ function Test-DiscordStartup {
             throw 'Missing readiness received a timestamp.'
         }
         if ($case.Result -eq 'SingleConnect' -and ($result.SecondsToReadiness -ne 0 -or
-            $result.FirstReadiness -ne 'RESUMED' -or $result.ClosesAfterReadiness -ne 1)) {
+            $result.FirstReadiness -ne 'RESUMED' -or $result.ClosesAfterReadiness -ne 1 -or
+            $result.ConnectsAfterReadiness -ne 1 -or $result.AdditionalReadinessEvents -ne 1)) {
             throw 'A later event replaced the initial resume.'
         }
     }

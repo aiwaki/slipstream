@@ -792,7 +792,12 @@ Get-Content -LiteralPath "$env:APPDATA\discord\logs\renderer_js.log" -ErrorActio
 
 `SingleConnect` means one observed connection before the first
 `READY` or `RESUMED` with no earlier close. `Recovered` means a close
-preceded a successful connection. Check `ClosesAfterReadiness` separately.
+preceded a successful connection. For an uninterrupted observation,
+check that `ClosesAfterReadiness`, `ConnectsAfterReadiness` and
+`AdditionalReadinessEvents` are all zero. The last field counts later
+`READY` and `RESUMED` events. A reconnect may lack a matching `CLOSED`
+line. Several events can describe the same reconnect, so keep the counts
+separate.
 `NoReadinessObserved`, `MissingConnect` and `MultipleConnects` cannot
 confirm first-try success. Compare runs only after checking the build,
 session tag, adapter and absence of external clients.

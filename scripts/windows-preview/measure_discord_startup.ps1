@@ -14,7 +14,7 @@ begin {
     $end = [datetime]::ParseExact($ThroughLocal, $format, $culture)
     if ($end -lt $start) { throw 'End precedes start of Discord observation.' }
     $previous = $start
-    $opens = $closed = $later = 0
+    $opens = $closed = $later = $laterOpens = $repeats = 0
     $connected = $false
     $alternating = $true
     $initial = $lost = $gaps = 0
@@ -35,7 +35,11 @@ process {
     $previous = $time
     $kind = $Matches[2]
     if ($first) {
+        # Count observations, not inferred reconnects. A log need not
+        # contain the matching close for a later CONNECTED or RESUMED.
         if ($kind -eq 'CLOSED') { $later++ }
+        elseif ($kind -eq 'CONNECTED') { $laterOpens++ }
+        else { $repeats++ }
     } elseif ($kind -eq 'CONNECTED') {
         if ($connected) { $alternating = $false }
         if ($opens -eq 0) { $initial = $elapsed } else { $gaps += $elapsed }
@@ -74,6 +78,8 @@ end {
         ConnectsBeforeReadiness = $opens
         ClosesBeforeReadiness = $closed
         ClosesAfterReadiness = $later
+        ConnectsAfterReadiness = $laterOpens
+        AdditionalReadinessEvents = $repeats
         Timing = $timing
     }
 }

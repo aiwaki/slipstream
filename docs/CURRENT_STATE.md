@@ -7,8 +7,14 @@ Reproduced both directions of the delivery race on 254. A delayed
 observation can no longer preserve a failed strategy after a retry
 starts. A fresh complete record on a live stream above 256 KiB can
 protect a pending retry. Passed 20 paired tests, 46 related media-engine
-tests, 26 browser-preview tests, format and host/x64 Clippy. Installer
-and native Windows qualification pending.
+tests, 26 browser-preview tests, format and host/x64 Clippy.
+Installer `e98d34287e151dcaf8883d427c8ccad767d9f00dbdbfd99a98a23c0aa5ce34df`
+in `engine-native/continuity/desktop255/out/`. Matched 155 inputs to
+`38d14c653`, 12 payloads, both tray pins and six x64 binaries. The
+observer now counts later connections and repeated READY/RESUMED events
+even without CLOSED. Reproduced three false clean verdicts and excluded
+all three without changing either 237 timing. Native x64 and Windows
+PowerShell qualification pending.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
