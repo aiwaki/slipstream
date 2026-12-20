@@ -3012,11 +3012,12 @@ fn paired_gateway_record_wait_does_not_shorten_established_or_closing_reads() {
 async fn paired_gateway_client_fin_while_reading_restores_original_gap() {
     let progress = Mutex::new(Progress::default());
     let stats = Mutex::new(Stats::default());
-    let reply = PumpStart::Reply {
+    let mut reply = PumpStart::Reply {
         progress: &progress,
         stats: &stats,
         live: true,
         startup: Some(GatewayRecordWait::new(Instant::now())),
+        proxy: None,
     };
     let gap = DISCORD_START_RECORD_GAP;
     let short = Some(Duration::ZERO);
@@ -3326,6 +3327,7 @@ async fn paired_media_one_read_reports_the_record_before_a_blocked_header() {
             stats: &stats,
             live: true,
             startup: None,
+            proxy: None,
         },
         |bytes| {
             observations.borrow_mut().push(bytes.len());
@@ -4536,6 +4538,7 @@ async fn media_read_distinguishes_socket_timeout_from_record_deadline() {
                 stats: &Mutex::new(Stats::default()),
                 live: false,
                 startup: None,
+                proxy: None,
             },
             |bytes| {
                 progress.lock().unwrap().downstream.record(bytes);
@@ -5280,6 +5283,7 @@ async fn gateway_diagnostics_only_count_reads_before_delivery() {
             stats: &stats,
             live: false,
             startup: None,
+            proxy: None,
         },
         |_| panic!("short write cannot complete a block"),
         |_| {},

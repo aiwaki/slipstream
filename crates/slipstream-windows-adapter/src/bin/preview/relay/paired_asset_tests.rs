@@ -100,6 +100,144 @@ async fn paired_media_large_reply_needs_a_record_boundary_even_after_progress() 
     }
 }
 
+#[derive(Clone, Copy)]
+enum EngineEnd {
+    Stall,
+    NoReply,
+    LateStart,
+    LateTail,
+    AtBoundary,
+}
+
+// Exercise the two relays in sequence. The paired proxy owns the ordinary
+// gap timer. A silent upstream can outlive that proxy's TCP FIN.
+async fn paired_chain(end: EngineEnd) {
+    let proxy = session();
+    let system = session();
+    let policy = system.classify("cdn.discordapp.com").unwrap();
+    let (mut client, outer) = pair().await;
+    let (handoff, mut inner) = pair().await;
+    let (mut outbound, mut server) = pair().await;
+    let failures = AtomicU64::new(0);
+    let front = proxy.transfer(outer, handoff, &policy, Framing::PairedMedia, None);
+    let back = async {
+        let hello = records::browser_record(&mut inner, None)
+            .await
+            .unwrap()
+            .unwrap();
+        outbound.write_all(&hello).await.unwrap();
+        system
+            .relay_paired_asset(
+                inner,
+                outbound,
+                &policy,
+                &failures,
+                Some(Instant::now()),
+                &|| panic!("silence or a complete reply cannot retire a proof"),
+            )
+            .await;
+    };
+    let traffic = async {
+        let hello = [22, 3, 1, 0, 4, 1, 0, 0, 0];
+        client.write_all(&hello).await.unwrap();
+        let mut got = [0; 9];
+        server.read_exact(&mut got).await.unwrap();
+        assert_eq!(got, hello);
+        let mut record = vec![0; 16_389];
+        record[..5].copy_from_slice(&[23, 3, 3, 64, 0]);
+        let n = match end {
+            EngineEnd::NoReply | EngineEnd::LateStart => 0,
+            EngineEnd::AtBoundary => record.len(),
+            _ => 24 * 1024,
+        };
+        let reply = record.repeat(2);
+        let mut received = vec![0; n];
+        server.write_all(&reply[..n]).await.unwrap();
+        client.read_exact(&mut received).await.unwrap();
+        assert_eq!(received, reply[..n]);
+        if matches!(end, EngineEnd::Stall) {
+            assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+        } else {
+            client.shutdown().await.unwrap();
+        }
+        assert_eq!(server.read(&mut [0]).await.unwrap(), 0);
+        if !matches!(end, EngineEnd::Stall | EngineEnd::NoReply) {
+            if matches!(end, EngineEnd::AtBoundary | EngineEnd::LateStart) {
+                tokio::time::sleep(DISCORD_PROGRESS_GAP + Duration::from_millis(200)).await;
+            }
+            server.write_all(&reply[n..]).await.unwrap();
+            server.shutdown().await.unwrap();
+            client.read_to_end(&mut received).await.unwrap();
+            assert_eq!(received, reply);
+        }
+        // Keep the upstream's sending half open until the relay returns.
+        server
+    };
+    let started = Instant::now();
+    let wait = if matches!(end, EngineEnd::NoReply) {
+        IO_TIMEOUT
+    } else {
+        DISCORD_PROGRESS_GAP * 2
+    };
+    timeout(wait + Duration::from_secs(3), async {
+        tokio::join!(front, back, traffic)
+    })
+    .await
+    .expect("paired relay retained a slot after proxy FIN");
+    if matches!(end, EngineEnd::Stall | EngineEnd::NoReply) {
+        assert!(started.elapsed() >= wait - Duration::from_millis(100));
+        assert_eq!(failures.load(Ordering::Relaxed), 1);
+    } else {
+        assert_eq!(failures.load(Ordering::Relaxed), 0);
+    }
+    assert_eq!(proxy.stats.lock().unwrap().active, 0);
+    assert_eq!(system.stats.lock().unwrap().active, 0);
+}
+
+#[tokio::test]
+async fn paired_media_engine_releases_silent_first_reply_after_proxy_fin() {
+    tokio::join!(
+        paired_chain(EngineEnd::NoReply),
+        paired_chain(EngineEnd::LateStart)
+    );
+}
+
+#[test]
+fn paired_media_engine_does_not_renew_a_partial_record_on_drips() {
+    let fin = tokio::sync::Notify::new();
+    let mut timer = ProxyWait::new(&fin);
+    let mut data = records::Downstream::default();
+    let gap = DISCORD_START_RECORD_GAP;
+    assert_eq!(timer.limit(&data, IO_TIMEOUT), IO_TIMEOUT);
+    timer.remaining = Duration::ZERO;
+    data.record(&[23, 3, 3, 0, 20]);
+    assert_eq!(timer.limit(&data, gap), gap);
+    // Fifteen single bytes in the same record, two seconds apart.
+    for i in 1..=15 {
+        data.record(&[1]);
+        timer.remaining -= Duration::from_secs(2);
+        assert_eq!(
+            timer.limit(&data, gap),
+            gap.min(Duration::from_secs(30 - 2 * i))
+        );
+    }
+    // One read completes the old record and starts a new header.
+    data.record(&[0, 0, 0, 0, 0, 23]);
+    assert_eq!(timer.limit(&data, gap), gap);
+    assert_eq!(timer.remaining, IO_TIMEOUT);
+}
+
+#[tokio::test]
+async fn paired_media_engine_releases_silent_partial_reply_after_proxy_fin() {
+    paired_chain(EngineEnd::Stall).await;
+}
+
+#[tokio::test]
+async fn paired_media_engine_preserves_late_tail_and_record_boundary_after_fin() {
+    paired_chain(EngineEnd::LateTail).await;
+    paired_chain(EngineEnd::AtBoundary).await;
+}
+
 #[tokio::test]
 async fn paired_media_reports_before_shutdown_but_never_on_cancellation_alone() {
     for engine in [false, true] {

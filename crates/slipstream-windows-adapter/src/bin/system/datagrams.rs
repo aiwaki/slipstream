@@ -314,7 +314,7 @@ impl Datagrams {
         now: Instant,
         mut open: impl FnMut(SocketAddrV4) -> io::Result<UdpSocket>,
     ) -> io::Result<()> {
-        self.flows.retain(|_, flow| {
+        self.flows.retain(|pair, flow| {
             if flow.previous.as_mut().is_some_and(|old| {
                 now.saturating_duration_since(old.replaced) >= LATE_REPLY_GRACE
                     || old.discovery.expire(now)
@@ -325,6 +325,9 @@ impl Datagrams {
                 flow.may_rebind = false;
             }
             if now.saturating_duration_since(flow.last) >= UDP_IDLE {
+                // The native deadline can pass during an adapter flush,
+                // after tick_io admitted a retry on the same addresses.
+                stack.invalidate_udp_replies(*pair);
                 self.dropped = self.dropped.saturating_add(flow.pending.len() as u64);
                 false
             } else {
@@ -378,6 +381,15 @@ impl Datagrams {
                     })
                 }
             };
+            #[cfg(all(
+                feature = "media-engine",
+                any(test, all(windows, target_arch = "x86_64"))
+            ))]
+            if flow.pending.len() == 1 {
+                if let Some(start) = &mut self.voice_start {
+                    start.discard_single(client, peer, now);
+                }
+            }
             // Even a mixed packet discarded by the queue ends the grace period.
             if flow.previous.as_ref().is_some_and(|old| {
                 old.discovery.pending().map(|(key, _)| key) != initial_request(&data)

@@ -1,5 +1,26 @@
 # Decisions
 
+<a id="windows-desktop-262"></a>
+### 2026-12-21 — Retire queued Windows replies with their socket
+
+In the Windows voice gate, a second pending datagram disqualifies a
+held single socket. Release only that reservation. Keep its original
+packets, the owner check budget and any two-socket check already in flight.
+
+The adapter shares one output socket per peer port. Track the owner of
+each successful enqueue in order, including empty datagrams. Retire
+queued entries in place and invalidate any pending IPv4 continuation
+before reusing a tuple. Apply the same rule when the native deadline
+passes during an adapter flush. Determine batch pressure before filtering
+expired frames. Preserve live neighbours and the 300 s idle budget.
+
+For paired Discord assets the outer proxy controls the response deadline
+while its upload remains open. On clean FIN, keep the same upstream read.
+Bound the first byte and each partial record separately by 30 s of
+waiting for the server. Keep the existing shorter gaps inside records.
+Leave complete boundaries untimed. Silence alone cannot revoke evidence
+of a working route. See [measurements](ROUTING_RESEARCH.md#desktop-262).
+
 <a id="windows-desktop-261"></a>
 ### 2026-12-21 — Keep discovery and recent UDP activity separate in the Windows tray
 

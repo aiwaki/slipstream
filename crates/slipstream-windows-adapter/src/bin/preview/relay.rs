@@ -1278,9 +1278,11 @@ impl Session {
             ),
             _ => return fail("policy"),
         };
-        // The paired proxy already times the engine's first response and
-        // record gaps. Keep forwarding its post-hello bytes immediately.
+        // The paired proxy owns the first response and record deadlines
+        // until its FIN. Then the system relay must bound a missing reply
+        // or a partial tail, even if the server never closes.
         let engine_asset = handoff.is_some() && discord_asset(policy);
+        let proxy_fin = engine_asset.then(tokio::sync::Notify::new);
         let local = cap.is_some() || system || handoff.is_some();
         if policy.route_class == RouteClass::LocalBypass && !local {
             return fail("policy");
@@ -1423,6 +1425,9 @@ impl Session {
                     let mut p = progress.lock().unwrap();
                     p.client_done = true;
                     p.client_read_failed = failed;
+                    if let Some(fin) = proxy_fin.as_ref().filter(|_| !failed) {
+                        fin.notify_one();
+                    }
                 },
             )
             .await;
@@ -1596,6 +1601,7 @@ impl Session {
                 stats: &self.stats,
                 live: attempt.is_some() && (paired_gateway || discord_asset(policy)),
                 startup: paired_gateway.then(|| GatewayRecordWait::new(started)),
+                proxy: proxy_fin.as_ref().map(ProxyWait::new),
             },
             |bytes| {
                 let mut p = progress.lock().unwrap();
@@ -1660,9 +1666,6 @@ impl Session {
                             p.hint_id = restored.or(p.hint_id);
                         }
                     }
-                }
-                if engine_asset {
-                    return None;
                 }
                 let gap = record_gap(policy, &p.downstream);
                 // Desktop gateway responses can span the 16 KiB threshold
@@ -2182,6 +2185,34 @@ impl GatewayRecordWait {
     }
 }
 
+// Once the proxy ends its upload, give the first byte and each unfinished
+// record at most one I/O budget. Count only waits on the server. A slow
+// trickle inside a record must not keep this handoff alive indefinitely.
+struct ProxyWait<'a> {
+    fin: &'a tokio::sync::Notify,
+    record: Option<u64>,
+    remaining: Duration,
+}
+
+impl<'a> ProxyWait<'a> {
+    fn new(fin: &'a tokio::sync::Notify) -> Self {
+        Self {
+            fin,
+            record: None,
+            remaining: IO_TIMEOUT,
+        }
+    }
+
+    fn limit(&mut self, data: &records::Downstream, gap: Duration) -> Duration {
+        let record = (data.bytes != 0).then(|| data.progress_bytes());
+        if self.record != record {
+            self.record = record;
+            self.remaining = IO_TIMEOUT;
+        }
+        gap.min(self.remaining)
+    }
+}
+
 enum PumpStart<'a> {
     Immediate,
     Gather,
@@ -2190,6 +2221,7 @@ enum PumpStart<'a> {
         stats: &'a Mutex<Stats>,
         live: bool,
         startup: Option<GatewayRecordWait>,
+        proxy: Option<ProxyWait<'a>>,
     },
     #[cfg(feature = "media-engine")]
     GatewayUpload(&'a Mutex<Progress>),
@@ -2197,16 +2229,42 @@ enum PumpStart<'a> {
 
 impl PumpStart<'_> {
     async fn read_with_gap(
-        &self,
+        &mut self,
         read: impl std::future::Future<Output = io::Result<usize>>,
         gap: Duration,
         limit: Option<Duration>,
     ) -> Option<io::Result<usize>> {
+        tokio::pin!(read);
+        if let Self::Reply {
+            proxy: Some(proxy),
+            progress,
+            ..
+        } = self
+        {
+            let (done, limit) = {
+                let p = progress.lock().unwrap();
+                (p.client_done, proxy.limit(&p.downstream, gap))
+            };
+            // While the outer proxy still owns the deadline, keep the
+            // pending read untimed. FIN does not cancel or restart it.
+            if !done {
+                tokio::select! {
+                    result = &mut read => return Some(result),
+                    _ = proxy.fin.notified() => {}
+                }
+            }
+            if limit.is_zero() {
+                return None;
+            }
+            let started = Instant::now();
+            let result = timeout(limit, read).await.ok();
+            proxy.remaining = proxy.remaining.saturating_sub(started.elapsed());
+            return result;
+        }
         let Some(shorter) = limit.filter(|&t| t < gap) else {
             return timeout(gap, read).await.ok();
         };
         let end = Instant::now() + gap;
-        tokio::pin!(read);
         if let Ok(result) = timeout(shorter, &mut read).await {
             return Some(result);
         }
@@ -2283,7 +2341,9 @@ async fn pump(
     input_closed: impl FnOnce(bool),
 ) -> io::Result<()> {
     let mut buffer = vec![0; 16384];
-    let mut gap = None;
+    // Only the engine handoff needs to wake a first read on proxy FIN.
+    // A delivered record boundary clears this timer as usual.
+    let mut gap = matches!(&start, PumpStart::Reply { proxy: Some(_), .. }).then_some(IO_TIMEOUT);
     let mut startup_gap = None;
     loop {
         // Bound silence *inside* a record only. Backpressure from a slow

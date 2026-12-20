@@ -343,6 +343,9 @@ async fn pipe_turn() {
 struct UdpPort {
     handle: SocketHandle,
     activity: Instant,
+    // One entry per accepted datagram (including empty ones), bounded by
+    // the socket's UDP_SLOTS. A retired owner leaves its place in line.
+    replies: VecDeque<Option<Pair>>,
     // Bytes written since the payload ring last emptied. After a partial
     // drain, wrapping can cost an extra metadata slot for padding.
     tx_tail: usize,
@@ -358,6 +361,8 @@ pub(super) struct Stack {
     tcp: HashMap<Pair, TcpFlow>,
     udp_rx: SocketHandle,
     udp: HashMap<u16, UdpPort>,
+    // smoltcp can hold one IPv4 continuation outside the socket queues.
+    udp_tail: Option<Pair>,
     draining_udp: bool,
     pairs: HashMap<Pair, Instant>,
     opened: Vec<TcpRelay>,
@@ -393,6 +398,7 @@ impl Stack {
             udp_rx,
             tcp: HashMap::new(),
             udp: HashMap::new(),
+            udp_tail: None,
             draining_udp: false,
             pairs: HashMap::new(),
             opened: vec![],
@@ -415,16 +421,14 @@ impl Stack {
     }
 
     pub(super) fn retain_udp_flows(&mut self, live: impl Fn(&Pair) -> bool) {
-        self.pairs.retain(|pair, _| live(pair));
+        self.retain_udp_pairs(|pair, _| live(pair));
         self.reclaim_unmapped_ports();
     }
 
     fn reclaim_unmapped_ports(&mut self) {
         let used: HashSet<_> = self.pairs.keys().map(|(_, peer)| peer.port()).collect();
         self.udp.retain(|port, entry| {
-            if used.contains(port)
-                || self.sockets.get::<udp::Socket>(entry.handle).send_queue() != 0
-            {
+            if used.contains(port) || !entry.replies.is_empty() {
                 return true;
             }
             self.sockets.remove(entry.handle);
@@ -479,6 +483,7 @@ impl Stack {
         if socket.send_slice(data, metadata).is_err() {
             return false;
         }
+        port.replies.push_back(Some((client, peer)));
         port.tx_tail = tail.saturating_add(data.len());
         true
     }
@@ -540,6 +545,7 @@ impl Stack {
             UdpPort {
                 handle: self.sockets.add(socket),
                 activity: now,
+                replies: VecDeque::new(),
                 tx_tail: 0,
             },
         );
@@ -631,14 +637,37 @@ impl Stack {
         self.datagrams.push((pair.0, pair.1, data));
     }
 
-    pub(super) async fn tick_io(&mut self, now: Instant) -> Vec<Vec<u8>> {
-        let now = self.last_tick.max(now);
-        self.last_tick = now;
-        let clock =
-            Clock::from_micros(now.saturating_duration_since(self.start).as_micros() as i64);
-        // Reclaim both limits before the first packet needs a port and pair.
-        self.pairs
-            .retain(|_, t| now.saturating_duration_since(*t) < UDP_IDLE);
+    // Leave the socket and its neighbours in place. The same addresses
+    // may already be reserved for a retry on a new native socket.
+    pub(super) fn invalidate_udp_replies(&mut self, pair: Pair) {
+        if let Some(port) = self.udp.get_mut(&pair.1.port()) {
+            for owner in &mut port.replies {
+                if *owner == Some(pair) {
+                    *owner = None;
+                }
+            }
+        }
+        if self.udp_tail == Some(pair) {
+            self.udp_tail = None;
+        }
+    }
+
+    fn retain_udp_pairs(&mut self, live: impl Fn(&Pair, Instant) -> bool) {
+        let mut retired = Vec::new();
+        self.pairs.retain(|pair, last| {
+            let keep = live(pair, *last);
+            if !keep {
+                retired.push(*pair);
+            }
+            keep
+        });
+        for pair in retired {
+            self.invalidate_udp_replies(pair);
+        }
+    }
+
+    fn retire_udp(&mut self, now: Instant) {
+        self.retain_udp_pairs(|_, last| now.saturating_duration_since(last) < UDP_IDLE);
         self.udp.retain(|_, entry| {
             if now.saturating_duration_since(entry.activity) >= UDP_IDLE {
                 self.sockets.remove(entry.handle);
@@ -647,6 +676,46 @@ impl Stack {
                 true
             }
         });
+    }
+
+    fn keep_reply(&mut self, frame: &[u8]) -> bool {
+        let Ok(ip) = Ipv4Packet::new_checked(frame) else {
+            return true;
+        };
+        if ip.next_header() != IpProtocol::Udp {
+            return true;
+        }
+        let owner = if ip.frag_offset() == 0 {
+            // Only the first fragment contains ports. Its UDP length can
+            // exceed this frame, so read just the fixed header.
+            if ip.payload().len() < 8 {
+                self.udp_tail = None;
+                return false;
+            }
+            let udp = UdpPacket::new_unchecked(ip.payload());
+            let pair = (
+                SocketAddrV4::new(ip.dst_addr(), udp.dst_port()),
+                SocketAddrV4::new(ip.src_addr(), udp.src_port()),
+            );
+            self.udp
+                .get_mut(&udp.src_port())
+                .and_then(|port| port.replies.pop_front())
+                .flatten()
+                .filter(|queued| *queued == pair)
+        } else {
+            self.udp_tail.take()
+        };
+        self.udp_tail = if ip.more_frags() { owner } else { None };
+        owner.is_some()
+    }
+
+    pub(super) async fn tick_io(&mut self, now: Instant) -> Vec<Vec<u8>> {
+        let now = self.last_tick.max(now);
+        self.last_tick = now;
+        let clock =
+            Clock::from_micros(now.saturating_duration_since(self.start).as_micros() as i64);
+        // Reclaim both limits before the first packet needs a port and pair.
+        self.retire_udp(now);
         if !self.link.inbound.is_empty()
             && self.udp.len() == UDP_LIMIT
             && self.pairs.len() < UDP_LIMIT
@@ -693,11 +762,10 @@ impl Stack {
         // SocketSet starts each pass at the first port. If this batch
         // filled with fragments, let the remaining replies drain before
         // refilling those early ports from the native sockets.
-        self.draining_udp = self.link.outbound.len() == PACKETS
-            && self
-                .udp
-                .values()
-                .any(|port| self.sockets.get::<udp::Socket>(port.handle).send_queue() != 0);
+        let mut batch = std::mem::take(&mut self.link.outbound);
+        let full = batch.len() == PACKETS;
+        batch.retain(|frame| self.keep_reply(frame));
+        self.draining_udp = full && self.udp.values().any(|port| !port.replies.is_empty());
         self.tcp.retain(|_, flow| {
             let socket = self.sockets.get_mut::<tcp::Socket>(flow.handle);
             if socket.is_active() {
@@ -710,7 +778,7 @@ impl Stack {
                 false
             }
         });
-        std::mem::take(&mut self.link.outbound)
+        batch
     }
 }
 

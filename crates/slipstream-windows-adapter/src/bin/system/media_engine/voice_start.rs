@@ -256,6 +256,17 @@ impl Gate {
         })
     }
 
+    // A held socket cannot drain its queue. A second packet permanently
+    // rules it out before pairing. Leave charged two-port checks alone.
+    pub(crate) fn discard_single(&mut self, local: SocketAddrV4, peer: SocketAddrV4, now: Instant) {
+        self.expire(now);
+        if self.pending.is_some_and(|p| {
+            p.source == *local.ip() && p.peer == peer && p.ports == [local.port(), 0]
+        }) {
+            self.pending = None;
+        }
+    }
+
     // A worker carries no sockets. An expired result must never authorize
     // a later generation, even if Windows reuses both port numbers.
     fn expire(&mut self, now: Instant) {

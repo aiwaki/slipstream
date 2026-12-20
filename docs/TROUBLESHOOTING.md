@@ -112,7 +112,7 @@ it. After 40 seconds the helper reports `Idle`, even during a healthy call.
 is older, the snapshot changed during the read or the markers could not
 be read reliably. None of these states confirms two-way audio or video.
 
-On 261, reopen the tray diagnostics during the failure or read
+From 261, reopen the tray diagnostics during the failure or read
 `UdpFlow10s` in a fresh paired snapshot. It counts recent data on the
 last verified pair's confirmed sockets, including after `UdpLatestPair`
 has returned to `Idle`. The time window ends at the snapshot. A startup
@@ -131,6 +131,14 @@ watch reports it once at the end.
 Short keepalives and recognized setup traffic do not count. Other data
 can include control packets or video. A successful enqueue cannot prove
 delivery to Discord. See [the measurement limits](DECISIONS.md#windows-desktop-261).
+
+For a failed rejoin, distinguish an immediate retry from a return after
+five minutes without traffic. The first can overlap an earlier socket
+pair. The second can reuse an expired mapping. From 262, both paths have
+[separate regression tests](ROUTING_RESEARCH.md#desktop-262). Check that
+new packets reach the client after the rejoin, even if discovery succeeded.
+If an image stalls mid-record, check a subsequent fresh download too.
+Releasing the old connection cannot finish the interrupted download.
 
 If a call goes silent during a download, check whether packets arrive
 in a burst when the load ends. Zero relay drops can coexist with a

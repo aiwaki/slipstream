@@ -2,6 +2,35 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 21
 
+**262, private x64 candidate.** [Rejoins, expired UDP replies and stalled Discord assets](ROUTING_RESEARCH.md#desktop-262).
+A duplicate on a held single socket leaves room for a fresh pair.
+Mixed queue replay produced no stale frames across 32 full batches.
+Both relays released silent partial responses and preserved late data.
+Local tests passed (77 system with media, 54 without, 14 paired preview).
+Clippy passed on host and for Windows. The 125 s loopback matched 12/12
+checkpoints after a 60 s pause and delivered all 6,251 background packets.
+Local installer
+`2c5c43864a7bf96c3f4fea0c0d0c509db3a1e557a9a408803149d037022d7a3c`
+in `engine-native/continuity/desktop262/out/`. Verified 12 payloads,
+both tray pins, six x64 binaries and unchanged DLL imports. Startup and
+call observer fixtures passed. Native Windows CI pending on the branch.
+
+Physical PC temporarily offline. Defer SSH and interactive testing.
+On return verify installed version, upgrade the last observed 237 to
+262 and confirm hashes. Run the read-only
+`desktop262/observe262.ps1 -WatchSeconds 180` at startup for three
+consecutive system-mode launches without Geph or zapret. Check
+[the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
+admission, strategy changes and READY against the 237 baseline
+(170 s/4 closures and 72 s/2). Give `desktop262/compare_startups.py`
+the three observer JSON files in order. Exit 0 means three clean starts,
+1 means at least one was not clean, 2 means invalid input. Verify stickers
+and images. Start the local read-only `desktop262/observe-call262.ps1`
+before joining. It samples discovery and `UdpFlow10s` for 120 s without
+reading Discord logs. Eight offline fixtures passed. Check two-way audio,
+pause for a minute, resume, then verify a viewer stream alongside downloads.
+The 237 logs cannot prove the original cause. No PC results yet for 262.
+
 **261, private x64 candidate.** [Recent UDP directions](ROUTING_RESEARCH.md#desktop-261-udp)
 in tray diagnostics and PowerShell. A discovery reply alone cannot
 produce `Duplex`. Tested same vs separate sockets, a minute of simulated
@@ -20,21 +49,6 @@ rollback, removal and three Wintun cycles on a separate CI build.
 Local loopback matched 12/12 checkpoints over 125 s with 6,251
 background packets. See `desktop261/live-lab.log`.
 
-Physical PC temporarily offline. Defer SSH and interactive testing.
-On return verify installed version, upgrade the last observed 237 to
-261 and confirm hashes. Run the read-only
-`desktop261/observe261.ps1 -WatchSeconds 180` at startup for three
-consecutive system-mode launches without Geph or zapret. Check
-[the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
-admission, strategy changes and READY against the 237 baseline
-(170 s/4 closures and 72 s/2). Give `desktop261/compare_startups.py`
-the three observer JSON files in order. Exit 0 means three clean starts,
-1 means at least one was not clean, 2 means invalid input. Verify stickers
-and images. Start the local read-only `desktop261/observe-call261.ps1`
-before joining. It samples discovery and `UdpFlow10s` for 120 s without
-reading Discord logs. Eight offline fixtures passed. Check two-way audio,
-pause for a minute, resume, then verify a viewer stream alongside downloads.
-The 237 logs cannot prove the original cause. No PC results yet for 261.
 
 **260, private x64 candidate.** [UDP receive turns and Gateway expiry](ROUTING_RESEARCH.md#desktop-260-udp).
 In a 48-flow loopback test a small UDP packet stream went from 0/96

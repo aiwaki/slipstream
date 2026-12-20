@@ -1272,6 +1272,165 @@ fn consecutive_udp_replies(ports: [u16; 2], bytes: usize, available: usize) {
 }
 
 #[test]
+fn udp_empty_reply_is_pending_across_a_full_batch() {
+    let mut stack = Stack::new(SOURCE);
+    let now = stack.last_tick;
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let client = SocketAddrV4::new(SOURCE, 31000);
+    assert!(stack.bind(peer.port(), now));
+    stack.pairs.insert((client, peer), now);
+    assert!(stack.reply_udp(client, peer, b""));
+    stack.link.outbound.resize(PACKETS, vec![]);
+    assert_eq!(stack.tick(now).len(), PACKETS);
+    assert!(stack.draining_udp());
+    let batch = stack.tick(now);
+    assert_eq!(batch.len(), 1);
+    assert!(!stack.draining_udp());
+    let ip = Ipv4Packet::new_checked(batch[0].as_slice()).unwrap();
+    assert!(UdpPacket::new_checked(ip.payload())
+        .unwrap()
+        .payload()
+        .is_empty());
+}
+
+#[test]
+fn udp_native_expiry_during_adapter_flush_retires_queued_replies() -> io::Result<()> {
+    use super::super::datagrams::Datagrams;
+    use std::net::UdpSocket;
+
+    for reopen in [true, false] {
+        let mut stack = Stack::new(SOURCE);
+        let mut relay = Datagrams::default();
+        let now = stack.last_tick;
+        let peer = SocketAddrV4::new(HOST, 50001);
+        let client = SocketAddrV4::new(SOURCE, 31000);
+        let remote = UdpSocket::bind("127.0.0.1:0")?;
+        let open = |_| {
+            let socket = UdpSocket::bind("127.0.0.1:0")?;
+            socket.connect(remote.local_addr()?)?;
+            socket.set_nonblocking(true)?;
+            Ok(socket)
+        };
+        send_udp(
+            &mut Client::new(),
+            &mut stack,
+            client.port(),
+            peer.port(),
+            b"first",
+        );
+        stack.tick(now);
+        relay.pump(&mut stack, now, open)?;
+        assert!(stack.reply_udp(client, peer, &[7; UDP_PAYLOAD]));
+        assert!(stack.reply_udp(client, peer, b"old"));
+        // The last frame starts a fragmented reply. During the adapter
+        // flush the native socket expires before it can process the retry.
+        stack.link.outbound.resize(PACKETS - 1, vec![]);
+        send_udp(
+            &mut Client::new(),
+            &mut stack,
+            client.port(),
+            peer.port(),
+            b"retry",
+        );
+        let end = now + UDP_IDLE;
+        assert_eq!(stack.tick(end - Duration::from_millis(1)).len(), PACKETS);
+        assert_eq!(stack.datagrams.len(), 1);
+        relay.pump(&mut stack, end, |addr| {
+            if reopen {
+                open(addr)
+            } else {
+                Err(io::Error::other("offline"))
+            }
+        })?;
+        assert_eq!(stack.pairs.contains_key(&(client, peer)), reopen);
+        assert!(
+            stack.tick(end).is_empty(),
+            "old reply after reopen={reopen}"
+        );
+        if reopen {
+            assert!(stack.reply_udp(client, peer, b"fresh"));
+            assert_eq!(stack.tick(end).len(), 1);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn udp_expired_reply_cannot_reach_a_reused_tuple_on_a_live_port() {
+    let mut server = Stack::new(SOURCE);
+    let now = server.last_tick;
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let a = SocketAddrV4::new(SOURCE, 31000);
+    let b = SocketAddrV4::new(SOURCE, 31001);
+    assert!(server.bind(peer.port(), now));
+    for who in [a, b] {
+        server.pairs.insert((who, peer), now);
+    }
+    // Both clients have replies behind a full batch. Only B continues
+    // to send while the adapter drains. Leave an empty packet in line.
+    assert!(server.reply_udp(a, peer, b"old"));
+    assert!(server.reply_udp(b, peer, b""));
+    assert!(server.reply_udp(a, peer, &[7; UDP_PAYLOAD]));
+    assert!(server.reply_udp(b, peer, b"live"));
+    server.link.outbound.resize(PACKETS, vec![]);
+    let later = now + Duration::from_secs(1);
+    assert_eq!(server.tick(later).len(), PACKETS);
+    server.note_udp_activity((b, peer), later);
+    send_udp(
+        &mut Client::new(),
+        &mut server,
+        a.port(),
+        peer.port(),
+        b"reopen",
+    );
+    let batch = server.tick(now + UDP_IDLE);
+    assert_eq!(server.take_udp(), [(a, peer, b"reopen".to_vec())]);
+    assert_eq!(batch.len(), 2);
+    for (frame, expected) in batch.iter().zip([b"".as_slice(), b"live"]) {
+        let ip = Ipv4Packet::new_checked(frame.as_slice()).unwrap();
+        let packet = UdpPacket::new_checked(ip.payload()).unwrap();
+        assert_eq!(packet.dst_port(), b.port());
+        assert_eq!(packet.payload(), expected);
+    }
+    assert!(server.reply_udp(a, peer, b"fresh"));
+    let frames = server.tick(now + UDP_IDLE);
+    assert_eq!(frames.len(), 1);
+    let ip = Ipv4Packet::new_checked(frames[0].as_slice()).unwrap();
+    assert_eq!(
+        UdpPacket::new_checked(ip.payload()).unwrap().payload(),
+        b"fresh"
+    );
+}
+
+#[test]
+fn udp_fragment_tail_cannot_survive_its_mapping() {
+    for available in [1, 2] {
+        let mut server = Stack::new(SOURCE);
+        let now = server.last_tick;
+        let peer = SocketAddrV4::new(HOST, 50001);
+        let src = SocketAddrV4::new(SOURCE, 31000);
+        assert!(server.bind(peer.port(), now));
+        server.pairs.insert((src, peer), now);
+        assert!(server.reply_udp(src, peer, &[7; UDP_PAYLOAD]));
+        server.link.outbound.resize(PACKETS - available, vec![]);
+        let first = server.tick(now);
+        assert!(Ipv4Packet::new_checked(first.last().unwrap().as_slice())
+            .unwrap()
+            .more_frags());
+        send_udp(
+            &mut Client::new(),
+            &mut server,
+            src.port(),
+            peer.port(),
+            b"reopen",
+        );
+        let tail = server.tick(now + UDP_IDLE);
+        assert_eq!(server.take_udp().len(), 1);
+        assert!(tail.is_empty(), "{} stale fragments", tail.len());
+    }
+}
+
+#[test]
 fn udp_busy_early_ports_cannot_starve_a_queued_discovery() {
     let mut server = Stack::new(SOURCE);
     let src = SocketAddrV4::new(SOURCE, 31200);
@@ -3193,6 +3352,61 @@ fn voice_start_expired_single_cannot_take_a_port_from_a_fresh_pair() -> io::Resu
         relay.voice_observation(approved + Duration::from_secs(40)),
         None
     );
+    Ok(())
+}
+
+#[cfg(feature = "media-engine")]
+#[test]
+fn voice_start_duplicate_single_cannot_take_a_port_from_a_fresh_pair() -> io::Result<()> {
+    use crate::{datagrams::Datagrams, media_engine::voice_start::Gate};
+    use std::net::UdpSocket;
+    let sink = UdpSocket::bind("127.0.0.1:0")?;
+    sink.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let mut stack = Stack::new(SOURCE);
+    let mut relay = Datagrams::default();
+    relay.voice_start = Some(Gate::fixture([47000, 47001]));
+    let request = |port: u16| {
+        let (mut data, _) = discovery_packets();
+        data[72..].copy_from_slice(&port.to_be_bytes());
+        data
+    };
+    // The second packet disqualifies the singleton before either fresh
+    // socket arrives. Its requests still belong on the ordinary relay.
+    for port in [46999, 46999, 47000, 47001] {
+        stack.datagrams.push((
+            SocketAddrV4::new(SOURCE, port),
+            peer,
+            request(port).to_vec(),
+        ));
+    }
+    relay.pump(&mut stack, Instant::now(), |dest| {
+        assert_eq!(dest, peer);
+        let socket = UdpSocket::bind("127.0.0.1:0")?;
+        socket.connect(sink.local_addr()?)?;
+        socket.set_nonblocking(true)?;
+        Ok(socket)
+    })?;
+    let stats = relay.voice_start.as_ref().unwrap().counts;
+    assert_eq!((relay.sent, relay.dropped, relay.discovery.sent), (4, 0, 4));
+    let mut before = std::collections::HashMap::new();
+    let mut arrived = Vec::new();
+    for _ in 0..4 + stats.sent {
+        let mut buf = [0; 128];
+        let (n, from) = sink.recv_from(&mut buf)?;
+        let prepared = before.entry(from).or_insert(0);
+        if buf[..n] == [0; 64] {
+            *prepared += 1;
+        } else {
+            let port = u16::from_be_bytes([buf[72], buf[73]]);
+            assert_eq!(buf[..n], request(port));
+            arrived.push((port, *prepared));
+        }
+    }
+    arrived.sort_unstable();
+    assert_eq!(before.len(), 3);
+    assert_eq!(arrived, [(46999, 0), (46999, 0), (47000, 6), (47001, 6)]);
+    assert_eq!((stats.checked, stats.admitted, stats.expired), (1, 2, 0));
     Ok(())
 }
 
