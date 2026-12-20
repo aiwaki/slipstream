@@ -1,5 +1,21 @@
 # Decisions
 
+<a id="windows-desktop-266"></a>
+### 2026-12-21 — Share Windows adapter capacity between active streams
+
+When UDP fills the adapter batch and another socket requests a slot,
+defer the next UDP refill even if the last fragment emptied the queue.
+Keep sending outbound datagrams. Resume receives after the waiting
+sockets get a turn. A full batch containing only TCP, or an exact fill
+with no blocked transmit, adds no pause.
+
+Refine the [receive order](#windows-desktop-260) on a shared port.
+If another receiver on that port already took a turn, put a partial
+burst into the same FIFO as missed turns, ahead of later misses. If
+the first receiver used all available space before completing a burst,
+the missed receivers still go first. Keep the per-tick budgets, original
+socket pairs and voice admission checks. See [the two load cases](ROUTING_RESEARCH.md#desktop-266).
+
 <a id="windows-desktop-265"></a>
 ### 2026-12-21 — Spend the parallel Gateway delivery on one retry
 

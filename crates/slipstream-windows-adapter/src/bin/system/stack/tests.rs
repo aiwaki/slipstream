@@ -1470,6 +1470,97 @@ fn udp_busy_early_ports_cannot_starve_a_queued_discovery() {
     assert!(!server.udp_reply_backpressured(src, busy[0]));
 }
 
+#[tokio::test]
+async fn udp_exact_batches_allow_later_tcp_data_to_leave() {
+    exact_udp_batches(Some(b"ready")).await;
+}
+
+#[tokio::test]
+async fn udp_exact_batches_allow_later_tcp_fin_to_leave() {
+    exact_udp_batches(Some(b"")).await;
+}
+
+#[tokio::test]
+async fn udp_exact_batches_continue_when_tcp_is_idle() {
+    exact_udp_batches(None).await;
+}
+
+async fn exact_udp_batches(response: Option<&[u8]>) {
+    let src = SocketAddrV4::new(SOURCE, 31200);
+    let busy: Vec<_> = (51000..51022).map(|p| SocketAddrV4::new(HOST, p)).collect();
+    let mut server = Stack::new(SOURCE);
+    let mut client = Client::new();
+    let now = server.last_tick;
+    for &peer in &busy {
+        assert!(server.bind(peer.port(), now));
+        server.pairs.insert((src, peer), now);
+    }
+    let tcp = client.tcp(31000);
+    for _ in 0..6 {
+        client.step(&mut server);
+    }
+    let mut relay = server.take_open().pop().unwrap();
+    match response {
+        Some([]) => relay.stream.shutdown().await.unwrap(),
+        Some(bytes) => relay.stream.write_all(bytes).await.unwrap(),
+        None => {}
+    }
+    for turn in 0..2 {
+        // 170 three-fragment replies and one two-fragment reply
+        // exactly fill the adapter. No UDP entry remains queued.
+        for i in 0..171 {
+            let peer = busy[i / 8];
+            if server.udp_reply_backpressured(src, peer) {
+                break;
+            }
+            let len = if i == 170 { 1800 } else { UDP_PAYLOAD };
+            assert!(server.reply_udp(src, peer, &[7; UDP_PAYLOAD][..len]));
+        }
+        let batch = server
+            .tick_io(now + Duration::from_millis(20 + turn * 2))
+            .await;
+        if turn == 0 || response.is_none() {
+            assert_eq!(batch.len(), PACKETS);
+            assert!(server.udp.values().all(|port| port.replies.is_empty()));
+        }
+        for frame in batch {
+            if Ipv4Packet::new_checked(frame.as_slice())
+                .unwrap()
+                .next_header()
+                == IpProtocol::Tcp
+            {
+                client.link.inbound.push_back(frame);
+            }
+        }
+    }
+    client.send_to_stack(&mut server);
+    let socket = client.sockets.get_mut::<tcp::Socket>(tcp);
+    match response {
+        Some([]) => assert!(!socket.may_recv(), "waiting for FIN"),
+        Some(bytes) => {
+            let mut answer = [0; 5];
+            assert_eq!(socket.recv_slice(&mut answer).unwrap(), bytes.len());
+            assert_eq!(answer, bytes);
+        }
+        None => assert!(socket.may_recv() && !socket.can_recv()),
+    }
+    assert!(!server.draining_udp());
+}
+
+#[tokio::test]
+async fn tcp_exhaustion_alone_does_not_pause_udp_receives() {
+    let (mut client, mut server, _, mut stream) = handshake();
+    // Two segments are ready, with room for just the first one.
+    server.link.outbound.resize(PACKETS - 1, vec![]);
+    stream.write_all(&[1; 2 * MTU]).await.unwrap();
+    client.step_io(&mut server).await;
+    assert_eq!(client.link.inbound.len(), PACKETS);
+    assert!(!server.draining_udp());
+    client.link.inbound.clear();
+    client.step_io(&mut server).await;
+    assert!(!client.link.inbound.is_empty());
+}
+
 #[test]
 fn udp_consecutive_large_replies_on_one_port_keep_both_tails() {
     for available in [PACKETS, 1, 2, 3, 4, 5] {

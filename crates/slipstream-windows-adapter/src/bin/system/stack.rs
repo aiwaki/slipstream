@@ -93,6 +93,7 @@ struct Link {
     inbound: VecDeque<Vec<u8>>,
     outbound: Vec<Vec<u8>>,
     egress_start: Option<usize>,
+    tx_blocked: bool,
 }
 
 impl Link {
@@ -138,8 +139,11 @@ impl Device for Link {
     }
 
     fn transmit(&mut self, _: Clock) -> Option<Output<'_>> {
-        (self.outbound.len() < PACKETS && !self.fragment_in_progress())
-            .then_some(Output(&mut self.outbound))
+        if self.outbound.len() >= PACKETS {
+            self.tx_blocked = true;
+            return None;
+        }
+        (!self.fragment_in_progress()).then_some(Output(&mut self.outbound))
     }
 
     fn capabilities(&self) -> DeviceCapabilities {
@@ -764,8 +768,16 @@ impl Stack {
         // refilling those early ports from the native sockets.
         let mut batch = std::mem::take(&mut self.link.outbound);
         let full = batch.len() == PACKETS;
+        // A final fragment can take the last slot and leave the UDP
+        // queues empty. If a later socket actually asked to transmit,
+        // let it run before the next refill. Include FIN and ACK, which
+        // need no queued payload. A TCP-only batch must not throttle UDP.
+        let blocked_by_udp = std::mem::take(&mut self.link.tx_blocked)
+            && !self.tcp.is_empty()
+            && (self.udp_tail.is_some() || self.udp.values().any(|port| !port.replies.is_empty()));
         batch.retain(|frame| self.keep_reply(frame));
-        self.draining_udp = full && self.udp.values().any(|port| !port.replies.is_empty());
+        self.draining_udp =
+            full && (blocked_by_udp || self.udp.values().any(|port| !port.replies.is_empty()));
         self.tcp.retain(|_, flow| {
             let socket = self.sockets.get_mut::<tcp::Socket>(flow.handle);
             if socket.is_active() {

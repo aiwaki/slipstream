@@ -641,8 +641,7 @@ struct Rotation {
     // A busy lap can span multiple ticks. Keep visited pairs out of the
     // current lap until every remaining receiver has had its turn.
     visited: VecDeque<Pair>,
-    // The port filled before even the first read. Preserve FIFO order
-    // among missed turns instead of waiting for every other port to lead.
+    // Keep unfinished turns in FIFO order ahead of completed bursts.
     deferred: VecDeque<Pair>,
     partial: bool,
     // During a full adapter drain no port can accept a new reply.
@@ -735,8 +734,14 @@ impl Rotation {
             };
             match turn(pair, &mut budget)? {
                 Turn::Done => self.visited.push_back(pair),
-                // A short burst goes after all missed turns but before
-                // full bursts. Otherwise one port can always get 8/8/1.
+                // Continue a cut-short burst ahead of later misses on
+                // this port. Putting it after them can pin the same flow
+                // to the single remaining slot on every lap (8/8/1/0/0).
+                Turn::Partial if self.visited.iter().any(|p| p.1.port() == pair.1.port()) => {
+                    self.deferred.push_back(pair);
+                }
+                // A port with room for less than one burst must still
+                // rotate its first receiver behind those that got none.
                 Turn::Partial => {
                     self.partial = true;
                     self.visited.push_front(pair);
@@ -928,6 +933,33 @@ mod tests {
         }
         assert_eq!(delivered[0], [2; 3]);
         assert_eq!(delivered[1], [34; 3]);
+        Ok(())
+    }
+
+    #[test]
+    fn udp_shared_port_does_not_pin_one_receiver_to_the_partial_burst() -> io::Result<()> {
+        let mut r = Rotation::default();
+        r.order.extend((0..5).map(pair));
+        let mut delivered = [0; 5];
+        // A 64 KiB port admits 17 replies of 3800 bytes. The two
+        // skipped receivers alternate with the two full bursts, leaving
+        // the same receiver stuck in the middle unless it gets a turn.
+        for _ in 0..10 {
+            let mut slots = 2 * BURST + 1;
+            r.visit(|p, budget| {
+                let n = slots.min(BURST);
+                slots -= n;
+                *budget -= (n + 1).min(BURST);
+                delivered[usize::from(p.0.port() - 10000)] += n;
+                Ok(match n {
+                    0 => Turn::PortFull,
+                    BURST => Turn::Done,
+                    _ => Turn::Partial,
+                })
+            })?;
+            assert_eq!(slots, 0);
+        }
+        assert_eq!(delivered, [34; 5]);
         Ok(())
     }
 
