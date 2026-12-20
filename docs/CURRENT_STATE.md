@@ -2,11 +2,31 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 20
 
-**243, private x64 in progress.** [Gateway recovery](ROUTING_RESEARCH.md#desktop-243-gateway)
+**243, private x64 candidate.** [Gateway recovery](ROUTING_RESEARCH.md#desktop-243-gateway)
 covers a growing TCP owner table, lost observation windows before an
 upload, and early write resets during delivery. All 11 paired Gateway
-tests passed 12 times locally. Native Windows and package checks pending.
-Keep 242 as the last verified candidate until these finish.
+tests passed 12 times locally. Installer SHA-256
+`fd974a1b4dfe2cc5a66ca8f43861346330b05caaf1b19b1d25f2c3b01e7efcee`
+in `engine-native/continuity/desktop243/out/`. Verified 12 payload files,
+tray pins and four offline observer cases. Host tests passed (65 client,
+12 system), formatting and host/x64 Clippy.
+[Native x64](https://github.com/aiwaki/slipstream/actions/runs/50652503164)
+passed at `65f55323b`. Verified 17 targeted tests in the log, driver
+cleanup, the runner's installer, rollback and three Wintun cycles in
+1429 ms.
+
+Physical PC temporarily offline. Defer SSH and interactive testing.
+On return verify installed version, upgrade the last observed 237 to
+243, confirm hashes, and use the read-only local
+`desktop243/observe243.ps1 -WatchSeconds 180` at startup
+for three consecutive system-mode launches without Geph or zapret.
+Compare [first observed flags](TROUBLESHOOTING.md#private-windows-x64-desktop)
+with that launch's READY timestamp. Use 237 as the baseline for time
+and closures (170 s/4 and 72 s/2). Check
+paired admission and strategy changes, rendered stickers and images,
+then take a single snapshot without the watch for the latest UDP pair
+within 40 s of joining. Real audio and video remain open. The 237 logs
+cannot prove the cause of the original delays.
 
 **242, private x64 candidate.** [Discord startup and restart](ROUTING_RESEARCH.md#desktop-242-restart)
 now discard late adapter snapshots, collect completed launch checks
@@ -22,19 +42,6 @@ passed at `864c2b654`, including all 28 targeted cases, driver cleanup,
 the runner's own installer and three Wintun cycles in 1480 ms.
 [Windows PowerShell and PowerShell 7](https://github.com/aiwaki/slipstream/actions/runs/50651501702)
 passed the launch timing checks at `8dbae8f18` with identical adapter source.
-
-Physical PC temporarily offline. Defer SSH and interactive testing.
-On return verify installed version, upgrade the last observed 237 to
-242, confirm hashes, and use the read-only local
-`desktop242/observe242.ps1 -WatchSeconds 180` at startup
-for three consecutive system-mode launches without Geph or zapret.
-Compare [first observed flags](TROUBLESHOOTING.md#private-windows-x64-desktop)
-with that launch's READY timestamp. Use 237 as the baseline for time
-and closures (170 s/4 and 72 s/2). Check
-paired admission and strategy changes, rendered stickers and images,
-then take a single snapshot without the watch for the latest UDP pair
-within 40 s of joining. Real audio and video remain open. The 237 logs
-cannot prove the cause of the original delays.
 
 **241, private x64 candidate.** [Gateway retries](ROUTING_RESEARCH.md#desktop-241-gateway)
 consume cross-peer progress once. Failed admission no longer waits for

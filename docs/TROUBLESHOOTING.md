@@ -134,6 +134,13 @@ for each launch and compare its flags with Discord's READY time.
 From 241, a failed DNS or ownership check stops the other check if it
 is pending. A missing failure flag alone cannot establish that it passed.
 
+From 243, an early upstream write reset or broken pipe after reply
+delivery can set `GatewayFastFailure` along with `GatewayUpload`.
+Check for `GatewayChanged` on a later connection. An upload error alone
+cannot identify a reset. The paired TCP observer saves its checks until
+the first completed upload after a reply. Idle periods before that upload
+cannot confirm a stalled connection.
+
 Starting with 238 the tray and elevated helper independently check whether the
 old interface has lost both IP bindings. A disabled row alone can
 remain visible after restart. Check the active adapter, the new session
