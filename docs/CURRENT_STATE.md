@@ -11,8 +11,16 @@ continuity, 160 media-engine relay/adaptive and 25 browser-preview tests,
 format and host/x64 Clippy. Five opt-in tests skipped.
 Installer `20a8838abb2b0f5b594f67b301ae8475924edd4be3984561b8add61d7cd65f6f`
 in `engine-native/continuity/desktop256/out/`. Verified 12 payloads,
-both tray pins, six x64 binaries and offline observer controls.
-Windows CI for this change still pending.
+both tray pins, six x64 binaries and offline observer controls. Matched
+156 Rust/Cargo files to `156ad4868` plus three static inputs in the lab.
+Integrated cache/relay checks passed 18 cases. Replayed 237 intervals
+in 16 Gateway sessions alongside 32 media transfers. Six switches on
+six forced Gateway resets, none in the clean cohort. No active relays
+at exit. Local evidence in `desktop256/rig-evidence.json`.
+[Windows x64](https://github.com/aiwaki/slipstream/actions/runs/50674763031)
+passed at `156ad4868`. Verified 107 named tests including all ten new
+ones, driver cleanup, CI install, upgrade, rollback and three Wintun
+cycles leaving both IP families clear.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
