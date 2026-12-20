@@ -1614,11 +1614,12 @@ impl Session {
                     // closes. No HTTP or application result is inferred.
                     const PROGRESS: u64 = 256 * 1024;
                     #[cfg(feature = "media-engine")]
-                    if paired_gateway && !p.upload_failed && before >= PROGRESS && after > before {
-                        learning
-                            .lock()
-                            .unwrap()
-                            .paired_gateway_delivery(attempt, p.last);
+                    if paired_gateway && !p.upload_failed && after >= PROGRESS && after > before {
+                        learning.lock().unwrap().paired_gateway_delivery(
+                            attempt,
+                            p.last,
+                            Instant::now(),
+                        );
                     }
                     // A final drain after an upload error cannot replace
                     // a healthy parallel transfer's address preference.
@@ -1693,10 +1694,11 @@ impl Session {
                 #[cfg(feature = "media-engine")]
                 if paired_gateway && p.server_eof && p.outcome(false) == Outcome::Progress {
                     if let Some(attempt) = attempt {
-                        learning
-                            .lock()
-                            .unwrap()
-                            .paired_gateway_delivery(attempt, p.last_reply);
+                        learning.lock().unwrap().paired_gateway_delivery(
+                            attempt,
+                            p.last_reply,
+                            Instant::now(),
+                        );
                     }
                 }
             },

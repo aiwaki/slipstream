@@ -105,6 +105,9 @@ struct Entry {
     // Only the paired Gateway may amend a same-mode retry before first use.
     #[cfg(feature = "media-engine")]
     gateway_retry: Option<GatewayRetry>,
+    // A long-lived paired connection can outlive its original peer hints.
+    #[cfg(feature = "media-engine")]
+    paired_mode_until: Option<Instant>,
     expires: Instant,
     direct_retry: Option<Instant>,
     short_close: bool,
@@ -113,6 +116,37 @@ struct Entry {
 }
 
 impl Entry {
+    fn active(&mut self, now: Instant) -> bool {
+        if now < self.expires {
+            return true;
+        }
+        #[cfg(feature = "media-engine")]
+        if let Some(until) = self.paired_mode_until.take().filter(|&t| now < t) {
+            // Only the framing survives the ordinary five-minute cutoff.
+            self.expires = until;
+            self.peers = Peers::default();
+            self.parallel_progress = None;
+            self.gateway_retry = None;
+            self.short_close = false;
+            return true;
+        }
+        false
+    }
+
+    #[cfg(feature = "media-engine")]
+    fn paired_delivery(&mut self, attempt: Attempt, delivered: Instant, now: Instant) {
+        if delivered > now || !self.active(now) {
+            return;
+        }
+        // A previous ticket can protect a reservation, never extend it.
+        if self.accept_delivery(attempt, delivered) && self.attempt == attempt {
+            let until = delivered + MEMORY;
+            if until > self.paired_mode_until.unwrap_or(self.expires) {
+                self.paired_mode_until = Some(until);
+            }
+        }
+    }
+
     #[cfg(feature = "media-engine")]
     fn accept_delivery(&mut self, attempt: Attempt, delivered: Instant) -> bool {
         if self.parallel_progress == Some(attempt) {
@@ -376,7 +410,7 @@ impl Learning {
     ) -> Option<Attempt> {
         let first = Self::initial_mode(policy)?;
         if let Some(entry) = self.entries.get_mut(&policy.host) {
-            if now < entry.expires && entry.direct_retry.is_none_or(|t| now < t) {
+            if entry.active(now) && entry.direct_retry.is_none_or(|t| now < t) {
                 #[cfg(feature = "media-engine")]
                 if let Some(retry) = &mut entry.gateway_retry {
                     retry.pending = false;
@@ -385,7 +419,7 @@ impl Learning {
             }
         }
         self.entries
-            .retain(|host, entry| now < entry.expires && *host != policy.host);
+            .retain(|host, entry| *host != policy.host && entry.active(now));
         if self.entries.len() >= CAPACITY {
             // A desktop can visit hundreds of unrelated sites. Recycle
             // one of those slots first, including on a new protected open.
@@ -410,6 +444,8 @@ impl Learning {
                 parallel_progress: None,
                 #[cfg(feature = "media-engine")]
                 gateway_retry: None,
+                #[cfg(feature = "media-engine")]
+                paired_mode_until: None,
                 short_close: false,
                 peers: Peers::default(),
                 media: MediaModes::default(),
@@ -669,9 +705,14 @@ impl Learning {
     // A qualifying server EOF or another complete record on a live large
     // stream can protect a retry without creating an address preference.
     #[cfg(feature = "media-engine")]
-    pub(super) fn paired_gateway_delivery(&mut self, attempt: Attempt, delivered: Instant) {
+    pub(super) fn paired_gateway_delivery(
+        &mut self,
+        attempt: Attempt,
+        delivered: Instant,
+        now: Instant,
+    ) {
         if let Some(entry) = self.entries.get_mut("gateway.discord.gg") {
-            entry.accept_delivery(attempt, delivered);
+            entry.paired_delivery(attempt, delivered, now);
         }
     }
 
@@ -759,7 +800,7 @@ impl Learning {
         let Some(entry) = self.entries.get_mut(&policy.host) else {
             return Change::None;
         };
-        if now >= entry.expires {
+        if !entry.active(now) {
             return Change::None;
         }
         // A transfer can fail after crossing 256 KiB. Even a late failure
@@ -808,6 +849,12 @@ impl Learning {
             Outcome::Ignore => return Change::None,
             Outcome::Progress => {
                 entry.short_close = false;
+                #[cfg(feature = "media-engine")]
+                if let Some(delivered) = transport.last_reply {
+                    // Closing a long-idle upload is not a new delivery.
+                    entry.paired_delivery(attempt, delivered, now);
+                    return Change::None;
+                }
                 // Progress can mean just 32 KiB. Only the current large
                 // transfer can renew a media mode and its one retry.
                 if !discord_asset(policy) || entry.peers.owns_progress(&transport) {
@@ -897,6 +944,8 @@ impl Learning {
                 parallel_progress,
                 #[cfg(feature = "media-engine")]
                 gateway_retry: None,
+                #[cfg(feature = "media-engine")]
+                paired_mode_until: None,
                 short_close: false,
                 peers,
                 media,
@@ -1106,6 +1155,79 @@ mod tests {
         );
         book.mark_paired_gateway_retry(current, now);
         book.begin(policy, now).unwrap()
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[test]
+    fn paired_gateway_live_delivery_keeps_only_the_current_mode() {
+        let policy = route("gateway.discord.gg");
+        let start = Instant::now();
+        let [failed, healthy] = [1, 2].map(|n| SocketAddr::from(([127, 0, 0, n], 443)));
+        let mut book = Learning::default();
+        let current = paired_failure(&mut book, &policy, start, failed, true);
+        assert_eq!(current.mode, Mode::Split64);
+        let large = start + Duration::from_secs(280);
+        let hint = book.progressing(&policy, current, large, healthy).unwrap();
+        assert_eq!(book.current_preference(&policy, large, healthy), Some(hint));
+        let last = start + Duration::from_secs(299);
+        book.paired_gateway_delivery(current, last, last);
+        // Opening an unrelated host sweeps expired entries.
+        let reopen = start + Duration::from_secs(301);
+        book.begin(&route("discord.com"), reopen).unwrap();
+        assert_eq!(book.begin(&policy, reopen), Some(current));
+        assert_eq!(book.current_preference(&policy, reopen, healthy), None);
+        assert!(book.entries[&policy.host].peers.failed.is_empty());
+        assert_eq!(
+            book.begin(&policy, last + MEMORY).unwrap().mode,
+            Mode::Split5
+        );
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[test]
+    fn paired_gateway_expired_and_previous_tickets_cannot_renew_a_mode() {
+        let policy = route("gateway.discord.gg");
+        let start = Instant::now();
+        let peer = SocketAddr::from(([127, 0, 0, 1], 443));
+        let last = start + Duration::from_secs(299);
+        let cutoff = start + MEMORY;
+        for (stale, delivered, observed) in [
+            (true, last, last),
+            (false, last, cutoff),
+            (false, cutoff, cutoff),
+            (false, cutoff, last),
+        ] {
+            let mut book = Learning::default();
+            let old = book.begin(&policy, start).unwrap();
+            let current = paired_failure(&mut book, &policy, start, peer, true);
+            let active = if stale { old } else { current };
+            book.paired_gateway_delivery(active, delivered, observed);
+            assert_eq!(book.begin(&policy, cutoff).unwrap().mode, Mode::Split5);
+        }
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[test]
+    fn paired_gateway_delayed_fin_cannot_extend_prior_delivery() {
+        let policy = route("gateway.discord.gg");
+        let start = Instant::now();
+        let peer = SocketAddr::from(([127, 0, 0, 1], 443));
+        let mut book = Learning::default();
+        let current = paired_failure(&mut book, &policy, start, peer, true);
+        let last = start + Duration::from_secs(3);
+        let fin = start + Duration::from_secs(290);
+        let complete = Transport {
+            last_reply: Some(last),
+            received: 32768,
+            peer: Some(peer),
+            ..Transport::default()
+        };
+        assert!(!book.finish(&policy, current, Outcome::Progress, fin, complete));
+        assert_eq!(book.begin(&policy, start + MEMORY), Some(current));
+        assert_eq!(
+            book.begin(&policy, last + MEMORY).unwrap().mode,
+            Mode::Split5
+        );
     }
 
     #[cfg(feature = "media-engine")]

@@ -1,5 +1,26 @@
 # Decisions
 
+<a id="windows-desktop-260"></a>
+### 2026-12-21 — Keep UDP receive turns and expire paired Gateway state by delivery
+
+During an [adapter drain](#windows-desktop-246) preserve the UDP receive
+order, including any interrupted lap. Use a separate send cursor over
+the same live pairs. Give a newly approved pair both send turns even
+during a drain. Remove expired pairs from every queue. Keep 512 operations
+per tick and bursts of eight per direction.
+
+On a shared destination port, let receivers skipped for lack of space
+lead the next lap in order. Serve those whose burst was cut short next.
+Keep ordinary rotation when all ports had room. Leave unread packets
+on their connected sockets. Never replay a send or change its destination.
+
+For an admitted paired Discord Gateway keep only the current mode for
+five minutes from the last qualifying delivery. Use the existing live
+256 KiB and clean 32 KiB thresholds and the monotonic delivery time.
+Do not renew on an incomplete record, stale attempt or delayed close.
+Expire peer hints and retry history at their original cutoff. Preserve
+the separate histories and [one-retry rule](#windows-desktop-255).
+
 <a id="windows-desktop-259"></a>
 ### 2026-12-21 — Bound slow partial replies during paired Gateway startup
 

@@ -3617,6 +3617,62 @@ async fn paired_media_blocked_header_cannot_protect_a_gateway_retry() {
 
 #[cfg(feature = "media-engine")]
 #[tokio::test]
+async fn paired_gateway_live_mode_requires_complete_delivery_on_an_admitted_path() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut record = vec![0; 16_384];
+    record[..5].copy_from_slice(&[23, 3, 3, 63, 251]);
+    for path in [
+        TrialPath::PairedGateway,
+        TrialPath::PairedOuterGateway,
+        TrialPath::UnverifiedGateway,
+    ] {
+        for complete in [true, false] {
+            let s = session();
+            let policy = s.classify("gateway.discord.gg").unwrap();
+            let learning = match path {
+                TrialPath::PairedGateway => &s.learning,
+                TrialPath::PairedOuterGateway => &s.outer_origins,
+                _ => &s.unverified_gateway,
+            };
+            let start = Instant::now() - Duration::from_secs(1);
+            let attempt = learning.lock().unwrap().begin(&policy, start).unwrap();
+            let failures = AtomicU64::new(0);
+            let (outbound, (mut server, _)) = tokio::try_join!(
+                TcpStream::connect(listener.local_addr().unwrap()),
+                listener.accept()
+            )
+            .unwrap();
+            let (mut client, inbound) = tokio::io::duplex(8192);
+            let relay = s.relay_trial(inbound, outbound, &policy, &failures, path);
+            let exchange = async {
+                let mut hello = [0; 155];
+                hello[..9].copy_from_slice(&[22, 3, 1, 0, 150, 1, 0, 0, 146]);
+                client.write_all(&hello).await.unwrap();
+                server.read_exact(&mut [0; 165]).await.unwrap();
+                // Both replies deliver exactly 256 KiB. Only one completes
+                // the final record. Keep the stream live across the check.
+                let mut reply = record.repeat(16);
+                if !complete {
+                    reply[15 * record.len() + 4] += 1;
+                }
+                let mut received = vec![0; reply.len()];
+                tokio::try_join!(server.write_all(&reply), client.read_exact(&mut received))
+                    .unwrap();
+                assert!(received == reply);
+                let reopen = start + Duration::from_secs(300);
+                let next = learning.lock().unwrap().begin(&policy, reopen).unwrap();
+                assert_eq!(next == attempt, path.paired_gateway() && complete);
+            };
+            tokio::select! {
+                () = relay => panic!("relay ended before reconnect"),
+                result = timeout(Duration::from_secs(5), exchange) => result.unwrap(),
+            }
+        }
+    }
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
 async fn paired_gateway_previous_transfer_cannot_pin_repeated_failed_connections() {
     let good = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let other = TcpListener::bind("127.0.0.1:0").await.unwrap();

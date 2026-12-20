@@ -1718,6 +1718,15 @@ fn udp_mapping_uses_pump_time_after_a_delayed_adapter_flush() -> io::Result<()> 
 
 #[test]
 fn udp_shared_port_rotates_first_receiver_under_continuous_load() -> io::Result<()> {
+    shared_port_receivers(false)
+}
+
+#[test]
+fn udp_shared_port_keeps_next_receiver_while_adapter_drains() -> io::Result<()> {
+    shared_port_receivers(true)
+}
+
+fn shared_port_receivers(drain: bool) -> io::Result<()> {
     use super::super::datagrams::Datagrams;
     use std::net::UdpSocket;
 
@@ -1745,6 +1754,14 @@ fn udp_shared_port_rotates_first_receiver_under_continuous_load() -> io::Result<
         remote.send_to(b"1", socket.local_addr()?)?;
         wait_for_udp_reply(socket)?;
     }
+    let ports = if drain { 20 } else { 0 };
+    let busy: Vec<_> = (51000..51000 + ports)
+        .map(|p| SocketAddrV4::new(HOST, p))
+        .collect();
+    for &other in &busy {
+        assert!(stack.bind(other.port(), now));
+        stack.pairs.insert((clients[0], other), now);
+    }
     // Leave just one slot each turn. Replenish the winner immediately,
     // so an unchanged rotation would starve the other pair indefinitely.
     let mut wins = [0; 2];
@@ -1752,6 +1769,11 @@ fn udp_shared_port_rotates_first_receiver_under_continuous_load() -> io::Result<
         stack.tick(now);
         for _ in 0..63 {
             assert!(stack.reply_udp(clients[0], peer, b"filler"));
+        }
+        for &other in &busy {
+            for _ in 0..8 {
+                assert!(stack.reply_udp(clients[0], other, &[7; UDP_PAYLOAD]));
+            }
         }
         relay.pump(&mut stack, now, |_| panic!("unexpected new mapping"))?;
         for (i, socket) in receivers.iter().enumerate() {
@@ -1761,6 +1783,18 @@ fn udp_shared_port_rotates_first_receiver_under_continuous_load() -> io::Result<
                 remote.send_to(b"2", socket.local_addr()?)?;
                 wait_for_udp_reply(socket)?;
             }
+        }
+        if drain {
+            // 64 short replies and 20 * 8 three-fragment replies. The
+            // intervening pump cannot receive but must still send.
+            assert_eq!(stack.tick(now).len(), PACKETS);
+            assert!(stack.draining_udp);
+            let before = (relay.sent, relay.received);
+            stack.datagrams.push((clients[1], peer, b"send".to_vec()));
+            relay.pump(&mut stack, now, |_| panic!("unexpected new mapping"))?;
+            assert_eq!((relay.sent, relay.received), (before.0 + 1, before.1));
+            assert_eq!(stack.tick(now).len(), 32);
+            assert!(!stack.draining_udp);
         }
     }
     assert_eq!((relay.received, relay.dropped), (2, 0));

@@ -432,6 +432,10 @@ impl Stack {
         });
     }
 
+    pub(super) fn draining_udp(&self) -> bool {
+        self.draining_udp
+    }
+
     pub(super) fn udp_reply_backpressured(&self, client: SocketAddrV4, peer: SocketAddrV4) -> bool {
         // Missing mappings must still be rejected and counted by reply_udp.
         if !self.pairs.contains_key(&(client, peer)) {

@@ -436,7 +436,8 @@ impl Datagrams {
         }
 
         let mut buf = [0; UDP_PAYLOAD + 1];
-        self.rotation.visit(|pair, budget| {
+        let draining = stack.draining_udp();
+        let turn = |pair: Pair, budget: &mut usize| {
             let flow = self
                 .flows
                 .get_mut(&pair)
@@ -448,7 +449,7 @@ impl Datagrams {
             ))]
             let sends = if let Some(start) = &mut self.voice_start {
                 if start.waiting(pair.0, pair.1) {
-                    return Ok(());
+                    return Ok(Turn::Done);
                 }
                 if approved.is_some_and(|pairs| pairs.contains(&pair)) {
                     // Once per fresh socket. Keep the mapping stable even
@@ -502,16 +503,21 @@ impl Datagrams {
                 }
                 flow.pending.pop_front();
             }
+            if draining {
+                return Ok(Turn::Done);
+            }
             // Each visit has at least BURST operations left. A check of
             // the previous socket also consumes one of those operations.
             let stop_at = *budget - BURST;
+            let mut read = false;
             while *budget > stop_at {
                 *budget -= 1;
                 // Leave the datagram on its native socket until this shared
                 // port can enqueue a complete reply. Other ports still run.
                 if stack.udp_reply_backpressured(pair.0, pair.1) {
-                    break;
+                    return Ok(if read { Turn::Partial } else { Turn::PortFull });
                 }
+                read = true;
                 match flow.receive(&mut buf, now, budget, &mut self.discovery) {
                     Ok(n) if n <= UDP_PAYLOAD => {
                         flow.may_rebind = false;
@@ -564,9 +570,20 @@ impl Datagrams {
                     }
                 }
             }
-            Ok(())
-        })
+            Ok(Turn::Done)
+        };
+        if draining {
+            self.rotation.send_only(turn)
+        } else {
+            self.rotation.visit(turn)
+        }
     }
+}
+
+enum Turn {
+    Done,
+    Partial,
+    PortFull,
 }
 
 #[derive(Default)]
@@ -575,6 +592,13 @@ struct Rotation {
     // A busy lap can span multiple ticks. Keep visited pairs out of the
     // current lap until every remaining receiver has had its turn.
     visited: VecDeque<Pair>,
+    // The port filled before even the first read. Preserve FIFO order
+    // among missed turns instead of waiting for every other port to lead.
+    deferred: VecDeque<Pair>,
+    partial: bool,
+    // During a full adapter drain no port can accept a new reply.
+    // Keep outgoing traffic moving without spending any receiver's turn.
+    next_send: Option<Pair>,
 }
 
 impl Rotation {
@@ -586,8 +610,10 @@ impl Rotation {
         any(test, all(windows, target_arch = "x86_64"))
     ))]
     fn prioritize(&mut self, pairs: [Pair; 2]) {
+        self.next_send = None;
         self.order.retain(|p| !pairs.contains(p));
         self.visited.retain(|p| !pairs.contains(p));
+        self.deferred.retain(|p| !pairs.contains(p));
         for pair in pairs.into_iter().rev() {
             self.order.push_front(pair);
         }
@@ -595,24 +621,62 @@ impl Rotation {
 
     fn retain(&mut self, live: impl Fn(&Pair) -> bool) {
         self.order.retain(&live);
-        self.visited.retain(live);
+        self.visited.retain(&live);
+        self.deferred.retain(&live);
+        self.next_send = self.next_send.filter(live);
         // The unvisited tail may have expired between ticks.
         self.advance_if_complete();
     }
 
     fn advance_if_complete(&mut self) {
-        if self.order.is_empty() && !self.visited.is_empty() {
-            std::mem::swap(&mut self.order, &mut self.visited);
-            // Shifting only on ticks covering every pair can permanently
-            // strand the same receiver behind a full shared port.
-            self.order.rotate_left(1);
+        if !self.order.is_empty() {
+            return;
         }
+        if !self.deferred.is_empty() {
+            std::mem::swap(&mut self.order, &mut self.deferred);
+            self.order.append(&mut self.visited);
+        } else if !self.visited.is_empty() {
+            std::mem::swap(&mut self.order, &mut self.visited);
+            if !self.partial {
+                self.order.rotate_left(1);
+            }
+        }
+        self.partial = false;
+    }
+
+    fn send_only(
+        &mut self,
+        mut turn: impl FnMut(Pair, &mut usize) -> io::Result<Turn>,
+    ) -> io::Result<()> {
+        // A drain can last several ticks, even partway through a lap.
+        // Resume by tuple so that new and expired sockets cannot shift it.
+        let pairs = self
+            .order
+            .iter()
+            .chain(&self.deferred)
+            .chain(&self.visited)
+            .copied();
+        let start = self
+            .next_send
+            .take()
+            .and_then(|next| pairs.clone().position(|p| p == next))
+            .unwrap_or(0);
+        let mut budget = IO_BUDGET;
+        for pair in pairs.clone().skip(start).chain(pairs.take(start)) {
+            if budget < BURST {
+                self.next_send = Some(pair);
+                break;
+            }
+            turn(pair, &mut budget)?;
+        }
+        Ok(())
     }
 
     fn visit(
         &mut self,
-        mut turn: impl FnMut(Pair, &mut usize) -> io::Result<()>,
+        mut turn: impl FnMut(Pair, &mut usize) -> io::Result<Turn>,
     ) -> io::Result<()> {
+        self.next_send = None;
         let mut budget = IO_BUDGET;
         // Reserve a full send and receive burst. On exhaustion the
         // first unvisited pair stays at the front for the next tick.
@@ -620,8 +684,16 @@ impl Rotation {
             let Some(pair) = self.order.pop_front() else {
                 break;
             };
-            self.visited.push_back(pair);
-            turn(pair, &mut budget)?;
+            match turn(pair, &mut budget)? {
+                Turn::Done => self.visited.push_back(pair),
+                // A short burst goes after all missed turns but before
+                // full bursts. Otherwise one port can always get 8/8/1.
+                Turn::Partial => {
+                    self.partial = true;
+                    self.visited.push_front(pair);
+                }
+                Turn::PortFull => self.deferred.push_back(pair),
+            }
         }
         self.advance_if_complete();
         Ok(())
@@ -678,7 +750,7 @@ mod tests {
         r.order.extend((0..100).map(pair));
         r.visit(|_, budget| {
             *budget -= 2 * BURST;
-            Ok(())
+            Ok(Turn::Done)
         })?;
         let slots = [pair(1), pair(99)];
         assert!(r.visited.contains(&slots[0]) && r.order.contains(&slots[1]));
@@ -687,12 +759,126 @@ mod tests {
         r.visit(|p, budget| {
             observed.push(p);
             *budget -= 2 * BURST;
-            Ok(())
+            Ok(Turn::Done)
         })?;
         assert_eq!(&observed[..2], &slots);
         let remaining: std::collections::HashSet<_> = r.order.iter().chain(&r.visited).collect();
         assert_eq!(remaining.len(), 100);
         assert_eq!(r.order.len() + r.visited.len(), 100);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(feature = "media-engine")]
+    fn voice_pair_preempts_drain_sends_and_keeps_both_receive_turns() -> io::Result<()> {
+        let mut r = Rotation::default();
+        r.order.extend((0..110).map(pair));
+        r.visit(|p, budget| {
+            *budget -= 2 * BURST;
+            Ok(if p == pair(4) {
+                Turn::PortFull
+            } else {
+                Turn::Done
+            })
+        })?;
+        r.send_only(|_, budget| {
+            *budget -= BURST;
+            Ok(Turn::Done)
+        })?;
+        assert_eq!(r.next_send, Some(pair(96)));
+        let approved = [pair(4), pair(7)];
+        r.prioritize(approved);
+        let mut sends = Vec::new();
+        r.send_only(|p, budget| {
+            *budget -= BURST;
+            sends.push(p);
+            Ok(Turn::Done)
+        })?;
+        assert_eq!(&sends[..2], &approved);
+        let mut reads = Vec::new();
+        r.visit(|p, _| {
+            reads.push(p);
+            Ok(Turn::Done)
+        })?;
+        assert_eq!(&reads[..2], &approved);
+        assert_eq!(r.order.len(), 110);
+        assert_eq!(
+            r.order
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            110
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn udp_drain_sends_resume_without_consuming_an_interrupted_receive_lap() -> io::Result<()> {
+        let mut r = Rotation::default();
+        r.order.extend((0..130).map(pair));
+        r.visit(|p, budget| {
+            *budget -= 2 * BURST;
+            Ok(if p == pair(1) {
+                Turn::PortFull
+            } else {
+                Turn::Done
+            })
+        })?;
+        assert_eq!(r.order.front(), Some(&pair(32)));
+        let mut sent = Vec::new();
+        for _ in 0..2 {
+            r.send_only(|p, budget| {
+                *budget -= BURST;
+                sent.push(p);
+                Ok(Turn::Done)
+            })?;
+            // An earlier expiration must not shift the send cursor.
+            r.retain(|p| *p != pair(35));
+        }
+        let expected = (32..130)
+            .chain([1, 0])
+            .chain(2..30)
+            .map(pair)
+            .collect::<Vec<_>>();
+        assert_eq!(sent, expected);
+        assert_eq!(r.next_send, Some(pair(30)));
+        assert_eq!(r.order.front(), Some(&pair(32)));
+        r.retain(|p| *p != pair(30));
+        assert_eq!(r.next_send, None);
+        r.visit(|_, _| Ok(Turn::Done))?;
+        assert_eq!(r.order.front(), Some(&pair(1)));
+        assert_eq!(r.order.len(), 128);
+        Ok(())
+    }
+
+    #[test]
+    fn udp_deferred_receivers_lead_in_order_regardless_of_other_ports() -> io::Result<()> {
+        let mut r = Rotation::default();
+        // Two shared ports and 42 unrelated flows. One port has room
+        // for a single packet, the other for two bursts plus one.
+        r.order.extend((0..3).chain(63..66).chain(10..52).map(pair));
+        let mut delivered = [[0; 3]; 2];
+        for _ in 0..6 {
+            let mut slots = [1, BURST * 2 + 1];
+            r.visit(|p, budget| {
+                let port = usize::from(p.1.port() - 50000);
+                if port >= 2 {
+                    *budget -= BURST;
+                    return Ok(Turn::Done);
+                }
+                let n = slots[port].min(BURST);
+                slots[port] -= n;
+                *budget -= (n + 1).min(BURST);
+                delivered[port][usize::from(p.0.port() - 10000) % 63] += n;
+                Ok(match n {
+                    0 => Turn::PortFull,
+                    BURST => Turn::Done,
+                    _ => Turn::Partial,
+                })
+            })?;
+        }
+        assert_eq!(delivered[0], [2; 3]);
+        assert_eq!(delivered[1], [34; 3]);
         Ok(())
     }
 
@@ -717,7 +903,7 @@ mod tests {
                 *budget -= n.max(1);
                 *left -= n;
                 delivered[i] += n;
-                Ok(())
+                Ok(if n == 0 { Turn::PortFull } else { Turn::Done })
             })?;
         }
         for (i, count) in delivered.into_iter().enumerate() {
@@ -734,7 +920,7 @@ mod tests {
         rotation.visit(|p, budget| {
             seen.push(p);
             *budget -= BURST * 2;
-            Ok(())
+            Ok(Turn::Done)
         })?;
         assert_eq!(seen, (0..32).map(pair).collect::<Vec<_>>());
         // Expire a visited pair and the entire unvisited tail. A new
@@ -744,7 +930,7 @@ mod tests {
         seen.clear();
         rotation.visit(|p, _| {
             seen.push(p);
-            Ok(())
+            Ok(Turn::Done)
         })?;
         let expected = (2..32).chain([0, 1]).map(pair).collect::<Vec<_>>();
         assert_eq!(seen, expected);
