@@ -4,9 +4,11 @@
 use smoltcp::{
     iface::{Config, Interface, SocketHandle, SocketSet},
     phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken},
-    socket::{tcp, udp},
+    socket::{raw, tcp, udp},
     time::Instant as Clock,
-    wire::{HardwareAddress, IpAddress, IpCidr, IpProtocol, Ipv4Packet, TcpPacket, UdpPacket},
+    wire::{
+        HardwareAddress, IpCidr, IpProtocol, IpVersion, Ipv4Packet, TcpPacket, UdpPacket, UdpRepr,
+    },
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -326,10 +328,6 @@ impl TcpFlow {
 struct UdpPort {
     handle: SocketHandle,
     activity: Instant,
-    // A first fragment can be waiting in the interface's reassembler
-    // before the socket receives a whole datagram and creates a pair.
-    fragment_at: Instant,
-    assembling: usize,
     // Bytes written since the payload ring last emptied. After a partial
     // drain, wrapping can cost an extra metadata slot for padding.
     tx_tail: usize,
@@ -343,6 +341,7 @@ pub(super) struct Stack {
     iface: Interface,
     sockets: SocketSet<'static>,
     tcp: HashMap<Pair, TcpFlow>,
+    udp_rx: SocketHandle,
     udp: HashMap<u16, UdpPort>,
     draining_udp: bool,
     pairs: HashMap<Pair, Instant>,
@@ -356,6 +355,18 @@ impl Stack {
         // This address exists only in smoltcp. It is not assigned on Windows.
         let mut iface = interface(&mut link, Ipv4Addr::new(192, 0, 2, 254));
         iface.set_any_ip(true);
+        // In-memory only. One ingress poll can complete at most one UDP
+        // packet. Read it after IPv4 reassembly, before allocating a port.
+        let mut sockets = SocketSet::new(vec![]);
+        let udp_rx = sockets.add(raw::Socket::new(
+            Some(IpVersion::Ipv4),
+            Some(IpProtocol::Udp),
+            raw::PacketBuffer::new(
+                vec![raw::PacketMetadata::EMPTY; 1],
+                vec![0; UDP_PAYLOAD + 28],
+            ),
+            raw::PacketBuffer::new(vec![], vec![]),
+        ));
         let start = Instant::now();
         Self {
             source,
@@ -363,7 +374,8 @@ impl Stack {
             last_tick: start,
             link,
             iface,
-            sockets: SocketSet::new(vec![]),
+            sockets,
+            udp_rx,
             tcp: HashMap::new(),
             udp: HashMap::new(),
             draining_udp: false,
@@ -389,16 +401,13 @@ impl Stack {
 
     pub(super) fn retain_udp_flows(&mut self, live: impl Fn(&Pair) -> bool) {
         self.pairs.retain(|pair, _| live(pair));
-        self.reclaim_unmapped_ports(self.last_tick);
+        self.reclaim_unmapped_ports();
     }
 
-    fn reclaim_unmapped_ports(&mut self, now: Instant) {
+    fn reclaim_unmapped_ports(&mut self) {
         let used: HashSet<_> = self.pairs.keys().map(|(_, peer)| peer.port()).collect();
-        let window = Duration::from(self.iface.reassembly_timeout());
         self.udp.retain(|port, entry| {
             if used.contains(port)
-                || (entry.assembling != 0
-                    && now.saturating_duration_since(entry.fragment_at) <= window)
                 || self.sockets.get::<udp::Socket>(entry.handle).send_queue() != 0
             {
                 return true;
@@ -496,13 +505,14 @@ impl Stack {
         if self.udp.len() >= UDP_LIMIT || self.pairs.len() >= UDP_LIMIT {
             return false;
         }
-        let buffer = || {
+        // Reply-only. UDP input has one shared receive queue.
+        let mut socket = udp::Socket::new(
+            udp::PacketBuffer::new(vec![], vec![]),
             udp::PacketBuffer::new(
                 vec![udp::PacketMetadata::EMPTY; UDP_SLOTS],
                 vec![0; UDP_BUFFER],
-            )
-        };
-        let mut socket = udp::Socket::new(buffer(), buffer());
+            ),
+        );
         if socket.bind(port).is_err() {
             return false;
         }
@@ -511,8 +521,6 @@ impl Stack {
             UdpPort {
                 handle: self.sockets.add(socket),
                 activity: now,
-                fragment_at: now,
-                assembling: 0,
                 tx_tail: 0,
             },
         );
@@ -520,11 +528,6 @@ impl Stack {
     }
 
     fn ingress(&mut self, clock: Clock, now: Instant) {
-        // smoltcp silently drops receive overflow. Any UDP frame, including
-        // a fragment, can complete a maximum-sized datagram on the same port.
-        let batch = UDP_SLOTS.min(UDP_BUFFER / UDP_PAYLOAD);
-        let mut udp_frames = 0;
-        let mut reassembled = false;
         while self.link.outbound.len() < PACKETS {
             let Some(frame) = self.link.inbound.front() else {
                 break;
@@ -533,36 +536,8 @@ impl Stack {
                 self.link.inbound.pop_front();
                 continue;
             };
-            // Only a datagram delivered by a fragment can retire a first
-            // fragment on its port. Drain before mixing in whole packets.
-            if matches!(admission, Admission::Udp(..) | Admission::Fragment) {
-                let fragmented = !matches!(admission, Admission::Udp(_, false));
-                if udp_frames != 0 && reassembled != fragmented {
-                    self.drain_udp(now, reassembled);
-                    udp_frames = 0;
-                }
-                reassembled = fragmented;
-            }
-            match admission {
-                Admission::Syn(pair) => self.listen(pair, now),
-                Admission::Udp(port, fragmented) => {
-                    if !self.bind(port, now) {
-                        self.link.inbound.pop_front();
-                        continue;
-                    }
-                    if fragmented {
-                        let entry = self.udp.get_mut(&port).expect("bound UDP port");
-                        if now.saturating_duration_since(entry.fragment_at)
-                            > Duration::from(self.iface.reassembly_timeout())
-                        {
-                            entry.assembling = 0;
-                        }
-                        entry.assembling = entry.assembling.saturating_add(1);
-                        entry.fragment_at = now;
-                        entry.activity = now;
-                    }
-                }
-                _ => {}
+            if let Admission::Syn(pair) = admission {
+                self.listen(pair, now);
             }
             // Install each listener just before its own SYN. A later SYN,
             // even in this batch, must not steal an unused listener.
@@ -583,48 +558,58 @@ impl Stack {
                     }
                 }
             } else {
-                udp_frames += 1;
-                if udp_frames == batch {
-                    self.drain_udp(now, reassembled);
-                    udp_frames = 0;
-                }
+                self.receive_udp(now);
             }
-        }
-        if udp_frames != 0 {
-            self.drain_udp(now, reassembled);
         }
     }
 
-    fn drain_udp(&mut self, now: Instant, reassembled: bool) {
-        for (&port, entry) in &mut self.udp {
-            let socket = self.sockets.get_mut::<udp::Socket>(entry.handle);
-            while let Ok((payload, info)) = socket.recv() {
-                if reassembled {
-                    entry.assembling = entry.assembling.saturating_sub(1);
-                }
-                let (IpAddress::Ipv4(src), Some(IpAddress::Ipv4(dst))) =
-                    (info.endpoint.addr, info.local_address)
-                else {
-                    continue;
-                };
-                let pair = (
-                    SocketAddrV4::new(src, info.endpoint.port),
-                    SocketAddrV4::new(dst, port),
-                );
-                if src != self.source
-                    || pair.0.port() == 0
-                    || !super::public_ip(dst)
-                    || payload.len() > UDP_PAYLOAD
-                    || self.datagrams.len() >= PACKETS
-                    || (self.pairs.len() >= UDP_LIMIT && !self.pairs.contains_key(&pair))
-                {
-                    continue;
-                }
-                self.pairs.insert(pair, now);
-                self.datagrams.push((pair.0, pair.1, payload.to_vec()));
-                entry.activity = now;
-            }
+    fn receive_udp(&mut self, now: Instant) {
+        let Ok(bytes) = self.sockets.get_mut::<raw::Socket>(self.udp_rx).recv() else {
+            return;
+        };
+        // Raw delivery precedes smoltcp's UDP validation. Check the complete
+        // datagram here, including when its last fragment arrived first.
+        let Ok(ip) = Ipv4Packet::new_checked(bytes) else {
+            return;
+        };
+        let src = ip.src_addr();
+        let dst = ip.dst_addr();
+        let Ok(udp) = UdpPacket::new_checked(ip.payload()) else {
+            return;
+        };
+        if usize::from(ip.total_len()) != bytes.len()
+            || src != self.source
+            || !super::public_ip(dst)
+            || dst == src
+            || udp.src_port() == 0
+            || usize::from(udp.len()) != ip.payload().len()
+            || udp.payload().len() > UDP_PAYLOAD
+            || self.datagrams.len() >= PACKETS
+            || UdpRepr::parse(&udp, &src.into(), &dst.into(), &Default::default()).is_err()
+        {
+            return;
         }
+        let pair = (
+            SocketAddrV4::new(src, udp.src_port()),
+            SocketAddrV4::new(dst, udp.dst_port()),
+        );
+        if self.pairs.len() >= UDP_LIMIT && !self.pairs.contains_key(&pair) {
+            return;
+        }
+        let data = udp.payload().to_vec();
+        if !self.bind(pair.1.port(), now) {
+            return;
+        }
+        // Only a native open, successful send or queued reply renews a
+        // mapping. Input alone cannot keep a failed socket's slot alive.
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.pairs.entry(pair) {
+            slot.insert(now);
+            self.udp
+                .get_mut(&pair.1.port())
+                .expect("bound UDP port")
+                .activity = now;
+        }
+        self.datagrams.push((pair.0, pair.1, data));
     }
 
     pub(super) fn tick(&mut self, now: Instant) -> Vec<Vec<u8>> {
@@ -647,7 +632,7 @@ impl Stack {
             && self.udp.len() == UDP_LIMIT
             && self.pairs.len() < UDP_LIMIT
         {
-            self.reclaim_unmapped_ports(now);
+            self.reclaim_unmapped_ports();
         }
         self.ingress(clock, now);
         for (&(source, destination), flow) in &mut self.tcp {
@@ -714,8 +699,7 @@ enum Admission {
     Tcp(Pair),
     Reset(Pair),
     Syn(Pair),
-    Udp(u16, bool),
-    Fragment,
+    Udp,
 }
 
 // A host route also attracts other applications using the same CDN address.
@@ -795,7 +779,7 @@ fn admit(bytes: &[u8], source: Ipv4Addr) -> Option<Admission> {
                 return None;
             }
             if ip.frag_offset() != 0 {
-                return Some(Admission::Fragment);
+                return Some(Admission::Udp);
             }
             if payload.len() < 8 {
                 return None;
@@ -809,7 +793,7 @@ fn admit(bytes: &[u8], source: Ipv4Addr) -> Option<Admission> {
             {
                 return None;
             }
-            Some(Admission::Udp(udp.dst_port(), ip.more_frags()))
+            Some(Admission::Udp)
         }
         _ => None,
     }

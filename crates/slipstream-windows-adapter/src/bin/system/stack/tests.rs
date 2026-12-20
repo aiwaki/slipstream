@@ -806,6 +806,158 @@ fn udp_failed_opens_do_not_block_the_next_discovery() {
 }
 
 #[test]
+fn udp_failed_send_cannot_keep_a_dead_mapping_ahead_of_discovery() -> io::Result<()> {
+    use super::super::datagrams::Datagrams;
+    use std::net::UdpSocket;
+    let mut server = Stack::new(SOURCE);
+    let mut client = Client::new();
+    let mut relay = Datagrams::default();
+    let start = server.last_tick;
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let delay = Duration::from_millis(5);
+    let open = start + delay;
+    // send() on an unconnected socket fails, without network traffic.
+    for now in [start, start + UDP_IDLE - Duration::from_secs(1)] {
+        send_udp(&mut client, &mut server, 31000, peer.port(), b"fail");
+        server.tick(now);
+        relay.pump(&mut server, now + delay, |_| {
+            let socket = UdpSocket::bind("127.0.0.1:0")?;
+            socket.set_nonblocking(true)?;
+            Ok(socket)
+        })?;
+    }
+    assert_eq!(relay.sent, 0);
+    assert!(relay.dropped >= 2);
+    // Fill the other slots with fresh mappings sharing this port.
+    for i in 1..UDP_LIMIT {
+        send_udp(
+            &mut client,
+            &mut server,
+            32000 + i as u16,
+            peer.port(),
+            b"fresh",
+        );
+    }
+    // The timer starts at open, not at the earlier adapter tick.
+    server.tick(start + UDP_IDLE);
+    assert_eq!(server.take_udp().len(), UDP_LIMIT - 1);
+    assert_eq!(server.pairs.len(), UDP_LIMIT);
+    let request = discovery_packets().0;
+    send_udp(&mut client, &mut server, 31001, peer.port(), &request);
+    server.tick(open + UDP_IDLE);
+    assert_eq!(
+        server.take_udp(),
+        [(SocketAddrV4::new(SOURCE, 31001), peer, request.to_vec())]
+    );
+    assert!(!server
+        .pairs
+        .contains_key(&(SocketAddrV4::new(SOURCE, 31000), peer)));
+    Ok(())
+}
+
+#[test]
+fn udp_reassembly_checks_the_whole_datagram_before_binding() {
+    let mut server = Stack::new(SOURCE);
+    let mut client = Client::new();
+    let now = server.last_tick;
+    for (i, (bad_tail, short, omitted)) in [
+        (true, false, false),
+        (false, true, true),
+        (false, false, true),
+        (false, false, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let port = 50001 + i as u16;
+        let body = vec![i as u8; UDP_PAYLOAD];
+        send_udp(&mut client, &mut server, 31000, port, &body);
+        client.send_to_stack(&mut server);
+        let packets = server.link.inbound.make_contiguous();
+        assert_eq!(packets.len(), 3);
+        if bad_tail {
+            *packets.last_mut().unwrap().last_mut().unwrap() ^= 1;
+        }
+        if omitted {
+            // IPv4 permits an omitted UDP checksum, but not a short
+            // datagram claiming only part of the reassembled payload.
+            let mut first = Ipv4Packet::new_checked(packets[0].as_mut_slice()).unwrap();
+            let mut udp = UdpPacket::new_unchecked(first.payload_mut());
+            udp.set_checksum(0);
+            if short {
+                udp.set_len(udp.len() - 1);
+            }
+        }
+        packets.reverse();
+        assert!(server.tick(now).is_empty());
+        if bad_tail || short {
+            assert!(server.take_udp().is_empty());
+            assert!(server.udp.is_empty() && server.pairs.is_empty());
+        } else {
+            assert_eq!(
+                server.take_udp(),
+                [(
+                    SocketAddrV4::new(SOURCE, 31000),
+                    SocketAddrV4::new(HOST, port),
+                    body
+                )]
+            );
+        }
+    }
+}
+
+#[test]
+fn udp_full_reassembler_cannot_starve_discovery_of_ports() {
+    let mut server = Stack::new(SOURCE);
+    let mut client = Client::new();
+    let now = server.last_tick;
+    let mut tails = Vec::new();
+    // Hold both reassembly buffers, then offer more than enough distinct
+    // first fragments to fill the port table if they reserve listeners.
+    for i in 0..UDP_LIMIT {
+        send_udp(
+            &mut client,
+            &mut server,
+            31000,
+            50001 + i as u16,
+            &[i as u8; UDP_PAYLOAD],
+        );
+        client.send_to_stack(&mut server);
+        if i < 2 {
+            assert_eq!(server.link.inbound.len(), 3);
+            tails.push(server.link.inbound.split_off(1));
+        }
+        if i < 2 || (i + 1) % 32 == 0 {
+            server.tick(now);
+            assert!(server.take_udp().is_empty());
+        }
+    }
+    let request = discovery_packets().0;
+    send_udp(&mut client, &mut server, 31001, 52001, &request);
+    server.tick(now);
+    assert_eq!(
+        server.take_udp(),
+        [(
+            SocketAddrV4::new(SOURCE, 31001),
+            SocketAddrV4::new(HOST, 52001),
+            request.to_vec()
+        )]
+    );
+    for (i, tail) in tails.into_iter().enumerate() {
+        server.link.inbound.extend(tail);
+        server.tick(now);
+        assert_eq!(
+            server.take_udp(),
+            [(
+                SocketAddrV4::new(SOURCE, 31000),
+                SocketAddrV4::new(HOST, 50001 + i as u16),
+                vec![i as u8; UDP_PAYLOAD]
+            )]
+        );
+    }
+}
+
+#[test]
 fn udp_failed_fragmented_opens_release_ports_before_reassembly_timeout() {
     use super::super::datagrams::Datagrams;
     let mut server = Stack::new(SOURCE);
@@ -861,7 +1013,8 @@ fn udp_failed_open_keeps_an_unfinished_packet_on_the_shared_port() {
         .unwrap();
     assert_eq!(relay.dropped, 3);
     assert!(server.pairs.is_empty());
-    assert_eq!(server.udp.len(), 1);
+    // Reassembly remains in the interface without reserving a port.
+    assert!(server.udp.is_empty());
     server.link.inbound.extend(tail);
     server.tick(now + Duration::from_secs(1));
     assert_eq!(
@@ -894,8 +1047,12 @@ fn udp_rejected_ports_do_not_survive_the_full_pair_table() {
             b"declined",
         );
     }
-    server.tick(start + UDP_IDLE - Duration::from_secs(1));
-    assert_eq!(server.take_udp().len(), 1);
+    let sent = start + UDP_IDLE - Duration::from_secs(1);
+    server.tick(sent);
+    let active = server.take_udp();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].2, b"active");
+    server.note_udp_activity((active[0].0, active[0].1), sent);
     let request = discovery_packets().0;
     send_udp(&mut client, &mut server, 31001, 55000, &request);
     server.tick(start + UDP_IDLE + Duration::from_secs(1));
@@ -1194,6 +1351,7 @@ fn invalid_packets_and_wrong_source_do_not_open_flows() {
     for stack in [&mut server, &mut wrong] {
         assert!(stack.tick(Instant::now()).is_empty());
         assert!(stack.take_udp().is_empty());
+        assert!(stack.udp.is_empty() && stack.pairs.is_empty());
         assert!(stack.take_open().is_empty());
         assert!(stack.tcp.is_empty());
     }

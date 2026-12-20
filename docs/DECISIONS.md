@@ -1,5 +1,21 @@
 # Decisions
 
+<a id="windows-desktop-250"></a>
+### 2026-12-20 — Allocate Windows UDP reply ports after reassembly
+
+Keep IPv4 fragment state exclusively in the virtual smoltcp interface.
+Drain one complete IPv4 UDP packet per ingress poll through a single
+receive buffer. Validate the full UDP length, addresses, ports and
+checksum before allocating a reply port. This replaces the per-port
+fragment counter in [246](#windows-desktop-246). The new receive
+buffer lives in memory and has no OS socket or transmit capacity.
+
+Start a provisional pair on admission. Align its idle clock with
+the native socket when opened, including any adapter flush delay.
+Only a successful send or queued reply renews an existing mapping.
+Keep the 300-second timeout, 256-pair limit, per-peer sockets and
+existing voice ownership checks.
+
 <a id="windows-desktop-249"></a>
 ### 2026-12-20 — Keep the paired Gateway retry tied to delivery
 

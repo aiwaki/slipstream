@@ -345,6 +345,9 @@ impl Datagrams {
                     if let Some(start) = &mut self.voice_start {
                         start.note(client, peer, &data, now);
                     }
+                    // Match the native lifetime even if a delayed flush or the
+                    // voice gate defers the first successful send.
+                    stack.note_udp_activity(pair, now);
                     self.rotation.order.push_back(pair);
                     e.insert(Flow {
                         previous: None,
