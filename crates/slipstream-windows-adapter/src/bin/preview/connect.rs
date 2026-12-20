@@ -12,7 +12,7 @@ use std::net::{SocketAddr, ToSocketAddrs};
 use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
-use tokio::time::{timeout, timeout_at, Duration, Instant};
+use tokio::time::{timeout_at, Duration, Instant};
 
 pub(super) const MAX_ENDPOINTS: usize = 16;
 const DNS_TIMEOUT: Duration = Duration::from_secs(6);
@@ -39,29 +39,74 @@ pub(super) async fn resolve(
     fqdn: String,
     protected: bool,
 ) -> Result<Vec<SocketAddr>, &'static str> {
-    let deadline = Instant::now() + DNS_TIMEOUT;
-    let permit = DNS_SLOTS.acquire().await.map_err(|_| "busy")?;
-    tokio::task::spawn_blocking(move || {
-        // A timeout cannot stop getaddrinfo. Retain the slot in the worker
-        // until it actually returns, including when its caller goes away.
-        let _slot = permit;
-        let result = (fqdn.as_str(), 443)
-            .to_socket_addrs()
-            .map_err(|_| "dns")
-            .and_then(public_endpoints);
-        with_tcp_recovery(result, protected && Instant::now() < deadline, || {
+    resolve_for(fqdn, protected, DNS_TIMEOUT).await
+}
+
+type Lookup = Result<Vec<SocketAddr>, &'static str>;
+
+pub(super) async fn resolve_for(fqdn: String, protected: bool, budget: Duration) -> Lookup {
+    let deadline = Instant::now() + budget.min(DNS_TIMEOUT);
+    resolve_with(
+        &DNS_SLOTS,
+        deadline,
+        fqdn,
+        protected,
+        |host| {
+            (host, 443)
+                .to_socket_addrs()
+                .map_err(|_| "dns")
+                .and_then(public_endpoints)
+        },
+        |host| {
             #[cfg(windows)]
             {
-                super::dns_tcp::resolve(&fqdn)
+                super::dns_tcp::resolve(host)
             }
             #[cfg(not(windows))]
             {
+                let _ = host;
                 Err("dns")
             }
-        })
-    })
+        },
+    )
     .await
-    .map_err(|_| "dns")?
+}
+
+async fn resolve_with(
+    slots: &'static Semaphore,
+    deadline: Instant,
+    fqdn: String,
+    protected: bool,
+    primary: impl FnOnce(&str) -> Lookup + Send + 'static,
+    fallback: impl FnOnce(&str) -> Lookup + Send + 'static,
+) -> Lookup {
+    // Admission may end before the DNS deadline, e.g. if the socket owner
+    // check fails. A dropped receiver also cancels work still in the queue.
+    let lookup = async {
+        let permit = slots.acquire().await.map_err(|_| "busy")?;
+        if Instant::now() >= deadline {
+            return Err("timeout");
+        }
+        let (reply, result) = tokio::sync::oneshot::channel();
+        tokio::task::spawn_blocking(move || {
+            // Neither OS lookup can be interrupted. Keep the slot until the
+            // worker returns, even if the caller has already stopped waiting.
+            let _slot = permit;
+            if reply.is_closed() || Instant::now() >= deadline {
+                return;
+            }
+            let answer = primary(&fqdn);
+            let recover = protected && !reply.is_closed() && Instant::now() < deadline;
+            let _ = reply.send(with_tcp_recovery(answer, recover, || fallback(&fqdn)));
+        });
+        result.await.unwrap_or(Err("dns"))
+    };
+    let answer = timeout_at(deadline, lookup).await.map_err(|_| "timeout")?;
+    // A ready result and the deadline can arrive in the same scheduler turn.
+    if Instant::now() >= deadline {
+        return Err("timeout");
+    }
+    answer
 }
 
 pub(super) async fn connect(
@@ -70,12 +115,7 @@ pub(super) async fn connect(
 ) -> Result<TcpStream, &'static str> {
     // Absolute DNS names prevent resolver search suffixes from changing the host.
     let fqdn = format!("{}.", policy.host);
-    let mut endpoints = timeout(
-        DNS_TIMEOUT,
-        resolve(fqdn, policy.service_group.is_protected_local_bypass()),
-    )
-    .await
-    .map_err(|_| "timeout")??;
+    let mut endpoints = resolve(fqdn, policy.service_group.is_protected_local_bypass()).await?;
     connect_ranked(policy, session, &mut endpoints, TcpStream::connect).await
 }
 
@@ -235,6 +275,97 @@ mod tests {
     use std::future::pending;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+    use tokio::time::timeout;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn cancelled_gateway_dns_keeps_its_slot_but_skips_recovery() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        static SLOTS: Semaphore = Semaphore::const_new(1);
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (resume, wait) = std::sync::mpsc::channel();
+        let called = Arc::new(AtomicBool::new(false));
+        let flag = called.clone();
+        let lookup = tokio::spawn(resolve_with(
+            &SLOTS,
+            Instant::now() + DNS_TIMEOUT,
+            "gateway.discord.gg.".into(),
+            true,
+            move |_| {
+                entered.send(()).unwrap();
+                wait.recv_timeout(DNS_TIMEOUT).unwrap();
+                Err("dns")
+            },
+            move |_| {
+                flag.store(true, Ordering::SeqCst);
+                Err("dns")
+            },
+        ));
+        started.await.unwrap();
+        // The socket check can rule out admission before the DNS deadline.
+        lookup.abort();
+        assert!(lookup.await.unwrap_err().is_cancelled());
+        assert!(SLOTS.try_acquire().is_err());
+        resume.send(()).unwrap();
+        let permit = timeout(DNS_TIMEOUT, SLOTS.acquire())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!called.load(Ordering::SeqCst));
+        drop(permit);
+        let peer = SocketAddr::from(([1, 1, 1, 1], 443));
+        let result = resolve_with(
+            &SLOTS,
+            Instant::now() + DNS_TIMEOUT,
+            "gateway.discord.gg.".into(),
+            true,
+            |_| Err("dns"),
+            move |name| {
+                assert_eq!(name, "gateway.discord.gg.");
+                Ok(vec![peer])
+            },
+        )
+        .await;
+        assert_eq!(result, Ok(vec![peer]));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn expired_gateway_dns_never_starts_a_lookup() {
+        static SLOTS: Semaphore = Semaphore::const_new(1);
+        let result = resolve_with(
+            &SLOTS,
+            Instant::now(),
+            "gateway.discord.gg.".into(),
+            true,
+            |_| panic!("expired primary"),
+            |_| panic!("expired recovery"),
+        )
+        .await;
+        assert_eq!(result, Err("timeout"));
+        assert_eq!(SLOTS.available_permits(), 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn queued_gateway_dns_uses_the_admission_deadline() {
+        static SLOTS: Semaphore = Semaphore::const_new(1);
+        let held = SLOTS.try_acquire().unwrap();
+        let result = timeout(
+            DNS_TIMEOUT,
+            resolve_with(
+                &SLOTS,
+                Instant::now() + Duration::from_millis(30),
+                "gateway.discord.gg.".into(),
+                true,
+                |_| panic!("queued primary"),
+                |_| panic!("queued recovery"),
+            ),
+        )
+        .await
+        .expect("lookup must expire while queued");
+        assert_eq!(result, Err("timeout"));
+        drop(held);
+        assert_eq!(SLOTS.available_permits(), 1);
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn saturated_dns_waits_without_occupying_local_workers() {

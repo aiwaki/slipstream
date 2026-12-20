@@ -2,6 +2,14 @@
 //! before IP Helper drops its interface row. No identity returned here
 //! authorizes opening, reconfiguring or deleting an existing adapter.
 use std::io;
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND};
+
+// Keep the same IP Helper responses in portable tray tests.
+#[cfg(all(test, not(windows)))]
+const ERROR_FILE_NOT_FOUND: u32 = 2;
+#[cfg(all(test, not(windows)))]
+const ERROR_NOT_FOUND: u32 = 1168;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Link {
@@ -78,33 +86,80 @@ fn address_and_route_checks_include_disappeared_rows_by_either_identifier() {
     assert!(!watched(&old, &[survivor], 9, 5));
 }
 
-#[cfg(windows)]
-fn families_detached(statuses: [u32; 2]) -> io::Result<bool> {
-    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND};
-    let mut detached = true;
+#[derive(PartialEq, Eq)]
+enum Bindings {
+    Detached,
+    Present,
+    MissingInterface,
+}
+
+fn bindings(statuses: [u32; 2]) -> io::Result<Bindings> {
     for code in statuses {
         match code {
-            ERROR_NOT_FOUND => {}
-            // If the row disappeared mid-snapshot, wait for a fresh table.
-            ERROR_FILE_NOT_FOUND | 0 => detached = false,
+            ERROR_NOT_FOUND | ERROR_FILE_NOT_FOUND | 0 => {}
             code => return Err(io::Error::from_raw_os_error(code as i32)),
         }
     }
-    Ok(detached)
+    // A live binding in either family wins over a missing interface in the other.
+    Ok(if statuses.contains(&0) {
+        Bindings::Present
+    } else if statuses.contains(&ERROR_FILE_NOT_FOUND) {
+        Bindings::MissingInterface
+    } else {
+        Bindings::Detached
+    })
+}
+
+fn snapshot_with(
+    expected: &[Link],
+    mut tables: impl FnMut(&[Link]) -> io::Result<Vec<Link>>,
+    mut ip_status: impl FnMut(&Link) -> [u32; 2],
+) -> io::Result<Vec<Link>> {
+    let mut observe = || -> io::Result<_> {
+        // Keep watching every original LUID and index on both reads, even
+        // if the first interface table no longer listed some of them.
+        let mut found = tables(expected)?;
+        let mut disappearing = false;
+        for link in &mut found {
+            let state = bindings(ip_status(link))?;
+            link.detached &= link.guid != Default::default();
+            disappearing |=
+                state == Bindings::MissingInterface && link.detached && expected.contains(link);
+            link.detached &= state == Bindings::Detached;
+        }
+        Ok((found, disappearing))
+    };
+    let (found, disappearing) = observe()?;
+    // PnP can remove the last unchanged, already detached interface between
+    // GetIfTable2 and GetIpInterfaceEntry. Only a fresh, empty snapshot
+    // confirms this case. Never retry a changed row or accept a replacement.
+    if found.len() == 1 && disappearing {
+        let (again, _) = observe()?;
+        if !again.is_empty() {
+            return Err(busy());
+        }
+        return Ok(again);
+    }
+    Ok(found)
 }
 
 #[cfg(windows)]
 pub(crate) fn snapshot(expected: &[Link]) -> io::Result<Vec<Link>> {
+    snapshot_with(expected, read_tables, ip_status)
+}
+
+#[cfg(windows)]
+fn read_tables(expected: &[Link]) -> io::Result<Vec<Link>> {
     use super::tables::{preview_link, status, table_any, ADAPTER_PREFIX};
     use windows_sys::Win32::{
         NetworkManagement::{
             IpHelper::{
-                GetIfTable2, GetIpForwardTable2, GetIpInterfaceEntry, GetUnicastIpAddressTable,
-                MIB_IF_ROW2, MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW, MIB_UNICASTIPADDRESS_ROW,
+                GetIfTable2, GetIpForwardTable2, GetUnicastIpAddressTable, MIB_IF_ROW2,
+                MIB_IPFORWARD_ROW2, MIB_UNICASTIPADDRESS_ROW,
             },
-            Ndis::{IfOperStatusDown, MediaConnectStateUnknown, NET_LUID_LH},
+            Ndis::{IfOperStatusDown, MediaConnectStateUnknown},
         },
-        Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC},
+        Networking::WinSock::AF_UNSPEC,
     };
 
     let mut found: Vec<Link> = Vec::new();
@@ -162,36 +217,163 @@ pub(crate) fn snapshot(expected: &[Link]) -> io::Result<Vec<Link>> {
             return Err(busy());
         }
     }
-    for link in &mut found {
-        let codes = [AF_INET, AF_INET6].map(|family| {
-            let mut row = MIB_IPINTERFACE_ROW {
-                Family: family,
-                InterfaceLuid: NET_LUID_LH { Value: link.luid },
-                InterfaceIndex: link.index,
-                ..Default::default()
-            };
-            // SAFETY: the LUID selects a single stack-owned row.
-            unsafe { GetIpInterfaceEntry(&mut row) }
-        });
-        link.detached &= families_detached(codes)? && link.guid != Default::default();
-    }
     Ok(found)
 }
 
-#[cfg(all(test, windows))]
+#[cfg(windows)]
+fn ip_status(link: &Link) -> [u32; 2] {
+    use windows_sys::Win32::{
+        NetworkManagement::{
+            IpHelper::{GetIpInterfaceEntry, MIB_IPINTERFACE_ROW},
+            Ndis::NET_LUID_LH,
+        },
+        Networking::WinSock::{AF_INET, AF_INET6},
+    };
+    [AF_INET, AF_INET6].map(|family| {
+        let mut row = MIB_IPINTERFACE_ROW {
+            Family: family,
+            InterfaceLuid: NET_LUID_LH { Value: link.luid },
+            InterfaceIndex: link.index,
+            ..Default::default()
+        };
+        // SAFETY: the LUID selects a single stack-owned row.
+        unsafe { GetIpInterfaceEntry(&mut row) }
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::Foundation::{
-        ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND,
+    const FIRST: Link = Link {
+        luid: 7,
+        index: 3,
+        received: 1024,
+        sent: 48,
+        alias: [48; 16],
+        guid: (1, 0, 0, [0; 8]),
+        detached: true,
     };
+    const SECOND: Link = Link {
+        luid: 8,
+        index: 4,
+        alias: [49; 16],
+        guid: (2, 0, 0, [0; 8]),
+        ..FIRST
+    };
+    const MISSING: [u32; 2] = [ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND];
 
     #[test]
     fn only_explicit_absence_of_both_ip_families_qualifies() {
-        assert!(families_detached([ERROR_NOT_FOUND; 2]).unwrap());
+        assert!(bindings([ERROR_NOT_FOUND; 2]).unwrap() == Bindings::Detached);
         for pending in [0, ERROR_FILE_NOT_FOUND] {
-            assert!(!families_detached([pending, ERROR_NOT_FOUND]).unwrap());
-            assert!(!families_detached([ERROR_NOT_FOUND, pending]).unwrap());
-            assert!(families_detached([pending, ERROR_ACCESS_DENIED]).is_err());
+            assert!(bindings([pending, ERROR_NOT_FOUND]).unwrap() != Bindings::Detached);
+            assert!(bindings([ERROR_NOT_FOUND, pending]).unwrap() != Bindings::Detached);
+            assert!(bindings([pending, 5]).is_err());
         }
+    }
+
+    #[test]
+    fn disappearing_last_link_needs_a_full_empty_snapshot() {
+        for (expected, status) in [
+            (vec![FIRST], MISSING),
+            (vec![FIRST, SECOND], [ERROR_NOT_FOUND, ERROR_FILE_NOT_FOUND]),
+            (vec![FIRST], [ERROR_FILE_NOT_FOUND; 2]),
+        ] {
+            let mut reads = [vec![FIRST], vec![]].into_iter();
+            let current = snapshot_with(
+                &expected,
+                |watch| {
+                    assert!(watch == expected);
+                    Ok(reads.next().unwrap())
+                },
+                |_| status,
+            )
+            .unwrap();
+            assert!(current.is_empty() && reads.next().is_none());
+            assert!(permits_restart(&expected, &current).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_changed_or_rebound_link_cannot_be_retried_as_disappeared() {
+        let reject = |row, status| {
+            let mut once = Some(vec![row]);
+            let found = snapshot_with(&[FIRST], |_| Ok(once.take().unwrap()), |_| status).unwrap();
+            assert!(permits_restart(&[FIRST], &found).is_err());
+        };
+        for row in [
+            Link {
+                detached: false,
+                ..FIRST
+            },
+            Link { sent: 49, ..FIRST },
+            Link {
+                received: 1025,
+                ..FIRST
+            },
+            Link {
+                guid: SECOND.guid,
+                ..FIRST
+            },
+            Link {
+                alias: SECOND.alias,
+                ..FIRST
+            },
+            Link { index: 4, ..FIRST },
+            Link { luid: 8, ..FIRST },
+        ] {
+            reject(row, MISSING);
+        }
+        reject(FIRST, [0, ERROR_FILE_NOT_FOUND]);
+        reject(FIRST, [ERROR_FILE_NOT_FOUND, 0]);
+        let mut once = Some(vec![FIRST, SECOND]);
+        let found = snapshot_with(&[FIRST], |_| Ok(once.take().unwrap()), |_| MISSING).unwrap();
+        assert!(permits_restart(&[FIRST], &found).is_err());
+    }
+
+    #[test]
+    fn no_replacement_or_second_ambiguous_snapshot_after_disappearance() {
+        for (row, status) in [
+            (FIRST, MISSING),
+            (FIRST, [ERROR_NOT_FOUND; 2]),
+            (FIRST, [0, ERROR_NOT_FOUND]),
+            (SECOND, [ERROR_NOT_FOUND; 2]),
+            (Link { index: 3, ..SECOND }, MISSING),
+            (Link { luid: 7, ..SECOND }, MISSING),
+        ] {
+            let mut reads = [vec![FIRST], vec![row]].into_iter();
+            let mut codes = [MISSING, status].into_iter();
+            let result = snapshot_with(
+                &[FIRST],
+                |_| Ok(reads.next().unwrap()),
+                |_| codes.next().unwrap(),
+            );
+            assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::AlreadyExists));
+            assert!(codes.next().is_none());
+        }
+    }
+
+    #[test]
+    fn reread_rejects_residual_routes_addresses_and_read_errors() {
+        for (luid, index) in [(7, 0), (0, 3), (8, 0), (0, 4)] {
+            let mut first = true;
+            let result = snapshot_with(
+                &[FIRST, SECOND],
+                |watch| {
+                    if std::mem::take(&mut first) {
+                        return Ok(vec![FIRST]);
+                    }
+                    if watched(watch, &[], luid, index) {
+                        return Err(busy());
+                    }
+                    Ok(vec![])
+                },
+                |_| MISSING,
+            );
+            assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::AlreadyExists));
+        }
+        let mut reads = [Ok(vec![FIRST]), Err(io::ErrorKind::PermissionDenied.into())].into_iter();
+        let result = snapshot_with(&[FIRST], |_| reads.next().unwrap(), |_| MISSING);
+        assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::PermissionDenied));
     }
 }

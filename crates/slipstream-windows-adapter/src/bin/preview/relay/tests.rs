@@ -268,6 +268,31 @@ fn session() -> Session {
     Session::new("127.0.0.1:41411".parse().unwrap(), "test", None)
 }
 
+#[test]
+fn paired_gateway_fragmented_policy_only_extends_local_assets_for_paired_launches() {
+    let session = session();
+    for paired in [false, true] {
+        assert_eq!(
+            session.allow_fragmented("gateway.discord.gg", paired),
+            paired
+        );
+        for host in ["cdn.discordapp.com", "media.discordapp.net"] {
+            assert!(session.allow_fragmented(host, paired), "{host}");
+        }
+        for host in [
+            "discord.com",
+            "updates.discord.com",
+            "gateway.discord.gg.example",
+            "sub.gateway.discord.gg",
+            "chatgpt.com",
+            "www.youtube.com",
+            "example.org",
+        ] {
+            assert!(!session.allow_fragmented(host, paired), "{host}");
+        }
+    }
+}
+
 // The relay sends these four handshake bytes in three records. Consume
 // all 19 bytes before replying. Closing with unread input can reset
 // Winsock before the reply reaches the relay, even after write_all.
@@ -2918,6 +2943,7 @@ fn paired_gateway_eof_requires_an_open_client_and_a_truncated_early_reply() {
 #[cfg(feature = "media-engine")]
 enum GatewayEnd {
     Complete,
+    ClientFin,
     EarlyEof,
     Reset,
 }
@@ -2961,8 +2987,13 @@ async fn paired_gateway_exchange(
                 .unwrap();
             drop(server);
         } else {
-            if matches!(end, GatewayEnd::Complete) {
+            if matches!(end, GatewayEnd::Complete | GatewayEnd::ClientFin) {
                 client.shutdown().await.unwrap();
+            }
+            if matches!(end, GatewayEnd::ClientFin) {
+                // Observe the upload FIN before closing the reply. Merely
+                // calling shutdown on both halves would race the relay.
+                assert_eq!(server.read(&mut [0]).await.unwrap(), 0);
             }
             server.shutdown().await.unwrap();
         }
@@ -3068,6 +3099,89 @@ async fn paired_gateway_write_reset_advances_while_the_client_is_still_reading()
         assert_eq!(failures.load(Ordering::Relaxed), 1);
         assert_eq!(s.paired_gateway_progress(), (true, true));
     }
+}
+
+#[cfg(feature = "media-engine")]
+async fn overlapping_paired_gateway(path: TrialPath, issue_retry: bool) {
+    let s = session();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let policy = s.classify("gateway.discord.gg").unwrap();
+    let failures = AtomicU64::new(0);
+    let (outbound, (mut server, _)) = tokio::try_join!(
+        TcpStream::connect(listener.local_addr().unwrap()),
+        listener.accept()
+    )
+    .unwrap();
+    let (mut client, inbound) = tokio::io::duplex(8192);
+    let relay = s.relay_trial(inbound, outbound, &policy, &failures, path);
+    let complete = [23, 3, 3, 0, 1, 7];
+    let exchange = async {
+        // Keep one connection open on the original ticket. A parallel
+        // transfer fails after a client FIN, earning one same-mode retry.
+        exchange_test_hello(&mut client, &mut server).await;
+        let mut partial = [0; 8192];
+        partial[..5].copy_from_slice(&[23, 3, 3, 64, 0]);
+        paired_gateway_exchange(
+            &s,
+            &listener,
+            &failures,
+            path,
+            5,
+            &partial[..5000],
+            GatewayEnd::ClientFin,
+        )
+        .await;
+        assert_eq!(s.paired_gateway_progress(), (false, false));
+        if issue_retry {
+            paired_gateway_exchange(
+                &s,
+                &listener,
+                &failures,
+                path,
+                5,
+                &complete,
+                GatewayEnd::Complete,
+            )
+            .await;
+        }
+        // The original client is still open when its reply is truncated.
+        server.write_all(&partial).await.unwrap();
+        client.read_exact(&mut partial).await.unwrap();
+        server.shutdown().await.unwrap();
+        assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+    };
+    timeout(Duration::from_secs(5), async {
+        tokio::join!(relay, exchange)
+    })
+    .await
+    .unwrap();
+    assert_eq!(failures.load(Ordering::Relaxed), 2);
+    assert_eq!(s.paired_gateway_progress(), (true, false));
+    paired_gateway_exchange(
+        &s,
+        &listener,
+        &failures,
+        path,
+        if issue_retry { 5 } else { 64 },
+        &complete,
+        GatewayEnd::Complete,
+    )
+    .await;
+    assert_eq!(s.paired_gateway_progress(), (true, !issue_retry));
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn paired_gateway_early_failure_replaces_only_an_unissued_same_mode_retry() {
+    overlapping_paired_gateway(TrialPath::PairedGateway, true).await;
+    overlapping_paired_gateway(TrialPath::PairedGateway, false).await;
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn paired_gateway_outer_early_failure_replaces_only_an_unissued_same_mode_retry() {
+    overlapping_paired_gateway(TrialPath::PairedOuterGateway, true).await;
+    overlapping_paired_gateway(TrialPath::PairedOuterGateway, false).await;
 }
 
 #[cfg(feature = "media-engine")]

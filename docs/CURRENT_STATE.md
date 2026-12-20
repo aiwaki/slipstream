@@ -2,6 +2,29 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 20
 
+**245, private x64 candidate.** [Gateway and tray restart](ROUTING_RESEARCH.md#desktop-245-gateway)
+covers fragmented Gateway hellos, cancelled DNS lookups, concurrent
+failures and the last detached interface disappearing mid-read.
+Local checks passed (71 relay, 38 system, 14 tray, formatting and
+host/x64 Clippy). Five race tests passed 12 times. Installer SHA-256
+`315f6104d0d431b2b29f02ffe126121a2d07635299dfc2063fd2d9b6bffbbe58`
+in `engine-native/continuity/desktop245/out/`. Verified 12 payload files,
+six x64 binaries, both tray pins and four offline observer cases.
+Native Windows CI is pending for the source push.
+
+Physical PC temporarily offline. Defer SSH and interactive testing.
+On return verify installed version, upgrade the last observed 237 to
+245, confirm hashes, and use the read-only local
+`desktop245/observe245.ps1 -WatchSeconds 180` at startup
+for three consecutive system-mode launches without Geph or zapret.
+Compare [first observed flags](TROUBLESHOOTING.md#private-windows-x64-desktop)
+with that launch's READY timestamp. Use 237 as the baseline for time
+and closures (170 s/4 and 72 s/2). Check
+paired admission and strategy changes, rendered stickers and images,
+then take a single snapshot without the watch for the latest UDP pair
+within 40 s of joining. Real audio and video remain open. The 237 logs
+cannot prove the cause of the original delays.
+
 **244, private x64 candidate.** [UDP under load](ROUTING_RESEARCH.md#desktop-244-udp)
 covers voice ownership under socket churn, bursts during discovery,
 sticker TCP checks and expiry before the first packet. Local checks
@@ -14,19 +37,6 @@ Local UDP loopback passed 75 s with 60 s of silence, zero drops.
 [Native x64](https://github.com/aiwaki/slipstream/actions/runs/50654263199)
 passed at `389a86d0f`. Matched 24 targeted results, driver cleanup,
 the runner's installer and rollback, and three Wintun cycles in 1553 ms.
-
-Physical PC temporarily offline. Defer SSH and interactive testing.
-On return verify installed version, upgrade the last observed 237 to
-244, confirm hashes, and use the read-only local
-`desktop244/observe244.ps1 -WatchSeconds 180` at startup
-for three consecutive system-mode launches without Geph or zapret.
-Compare [first observed flags](TROUBLESHOOTING.md#private-windows-x64-desktop)
-with that launch's READY timestamp. Use 237 as the baseline for time
-and closures (170 s/4 and 72 s/2). Check
-paired admission and strategy changes, rendered stickers and images,
-then take a single snapshot without the watch for the latest UDP pair
-within 40 s of joining. Real audio and video remain open. The 237 logs
-cannot prove the cause of the original delays.
 
 **243, private x64 candidate.** [Gateway recovery](ROUTING_RESEARCH.md#desktop-243-gateway)
 covers a growing TCP owner table, lost observation windows before an

@@ -1,5 +1,31 @@
 # Decisions
 
+<a id="windows-desktop-245"></a>
+### 2026-12-20 — Recognize the paired Gateway across TLS records
+
+Extend the [fragmented ClientHello rule](#windows-discord-fragmented-hello)
+to the exact local `gateway.discord.gg` policy in the paired x64
+system launch only. Revalidate the assembled message with the desktop
+parser. Keep only the public name classification until the first read.
+Keep clear and outer names in separate histories. The same owner,
+controller and original public peer checks still apply. Preserve the
+original bytes and peer even on timeout or failed admission.
+
+Start the 500 ms address check before waiting for a DNS slot. Stop
+waiting at the deadline. Skip queued work and further recovery if the
+receiver has closed or the deadline has passed. An OS lookup in flight
+keeps its slot until it returns.
+
+An early failure can replace a pending same-mode Gateway retry only
+for the same peer and immediately preceding attempt. Issuing that
+retry or observing fresh progress closes the window. Never change a
+live connection or replay its data.
+
+If the last known detached adapter disappears during the binding
+checks, allow one complete reread. Require an empty interface result
+and clean IPv4 and IPv6 address and route tables for every watched
+identifier. Keep the existing deadlines and reject ambiguous reads.
+
 <a id="windows-desktop-244"></a>
 ### 2026-12-20 — Keep the UDP pair fresh under concurrent traffic
 

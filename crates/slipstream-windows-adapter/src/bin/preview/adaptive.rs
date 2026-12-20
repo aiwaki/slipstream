@@ -94,6 +94,9 @@ struct Entry {
     desktop_direct: bool,
     // One eligible ticket for late progress after a failed transfer or open.
     parallel_progress: Option<Attempt>,
+    // Only the paired Gateway may amend a same-mode retry before first use.
+    #[cfg(feature = "media-engine")]
+    unissued_gateway_retry: bool,
     expires: Instant,
     direct_retry: Option<Instant>,
     short_close: bool,
@@ -349,8 +352,12 @@ impl Learning {
         desktop_direct: bool,
     ) -> Option<Attempt> {
         let first = Self::initial_mode(policy)?;
-        if let Some(entry) = self.entries.get(&policy.host) {
+        if let Some(entry) = self.entries.get_mut(&policy.host) {
             if now < entry.expires && entry.direct_retry.is_none_or(|t| now < t) {
+                #[cfg(feature = "media-engine")]
+                {
+                    entry.unissued_gateway_retry = false;
+                }
                 return Some(entry.attempt);
             }
         }
@@ -378,6 +385,8 @@ impl Learning {
                 expires: now + MEMORY,
                 direct_retry: None,
                 parallel_progress: None,
+                #[cfg(feature = "media-engine")]
+                unissued_gateway_retry: false,
                 short_close: false,
                 peers: Peers::default(),
                 media: MediaModes::default(),
@@ -475,6 +484,25 @@ impl Learning {
         }
     }
 
+    // A weak failure can reserve another attempt in the same mode while a
+    // concurrent transfer is still reading. A confirmed early failure on
+    // that same peer may replace the reservation, never a live attempt.
+    #[cfg(feature = "media-engine")]
+    pub(super) fn paired_gateway_failure_ticket(
+        &self,
+        failed: Attempt,
+        peer: Option<SocketAddr>,
+    ) -> Attempt {
+        self.entries
+            .get("gateway.discord.gg")
+            .filter(|entry| {
+                entry.unissued_gateway_retry
+                    && entry.parallel_progress == Some(failed)
+                    && peer.is_some_and(|p| entry.peers.failed.contains(&p))
+            })
+            .map_or(failed, |entry| entry.attempt)
+    }
+
     // Called while still holding the learning lock after Change::Advanced.
     // A replacement ticket can reuse the same mode if another connection
     // is making progress. Only mark an actual framing change on this book.
@@ -482,6 +510,9 @@ impl Learning {
     pub(super) fn mark_paired_gateway_retry(&mut self, failed: Attempt) {
         if let Some(entry) = self.entries.get_mut("gateway.discord.gg") {
             entry.attempt.paired_gateway_retry = entry.attempt.mode != failed.mode;
+            // parallel_progress excludes both mode changes and retries
+            // protected by progress on a different peer.
+            entry.unissued_gateway_retry = entry.parallel_progress == Some(failed);
             // Discord selects the peer. Progress on another peer can keep
             // this mode once, but each failure renews the entry lifetime.
             // Spend that hint now; only fresh progress may protect it again.
@@ -613,6 +644,12 @@ impl Learning {
         peer: SocketAddr,
     ) -> Option<u64> {
         let entry = self.entries.get_mut(&policy.host)?;
+        // Even a peer ineligible for a new preference can have delivered
+        // a large response since the retry was reserved.
+        #[cfg(feature = "media-engine")]
+        if entry.parallel_progress == Some(attempt) {
+            entry.unissued_gateway_retry = false;
+        }
         if now >= entry.expires || (entry.attempt != attempt && !entry.can_resume(attempt, peer)) {
             return None;
         }
@@ -694,6 +731,10 @@ impl Learning {
             }
         }
         if entry.attempt != attempt {
+            #[cfg(feature = "media-engine")]
+            if outcome == Outcome::Progress && entry.parallel_progress == Some(attempt) {
+                entry.unissued_gateway_retry = false;
+            }
             // Revoke only our own provisional preference. A stale failure
             // must never demote a peer, change mode or advance the ticket.
             if outcome == Outcome::Failure && entry.peers.owns_progress(&transport) {
@@ -810,6 +851,8 @@ impl Learning {
                 expires: now + MEMORY,
                 direct_retry,
                 parallel_progress,
+                #[cfg(feature = "media-engine")]
+                unissued_gateway_retry: false,
                 short_close: false,
                 peers,
                 media,
@@ -1019,6 +1062,42 @@ mod tests {
         );
         book.mark_paired_gateway_retry(current);
         book.begin(policy, now).unwrap()
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[test]
+    fn paired_gateway_pending_retry_requires_the_same_peer_and_no_fresh_progress() {
+        let policy = route("gateway.discord.gg");
+        let now = Instant::now();
+        let [peer, other] = [1, 2].map(|n| SocketAddr::from(([127, 0, 0, n], 443)));
+        let response = |received| Transport {
+            peer: Some(peer),
+            received,
+            ..Transport::default()
+        };
+        for live in [Some(peer), Some(other), None] {
+            let mut book = Learning::default();
+            let old = book.begin(&policy, now).unwrap();
+            assert!(book.finish(&policy, old, Outcome::Failure, now, response(5000)));
+            book.mark_paired_gateway_retry(old);
+            let reserved = book.paired_gateway_failure_ticket(old, Some(peer));
+            assert_ne!(reserved, old);
+            assert_eq!(reserved.mode, old.mode);
+            assert_eq!(book.paired_gateway_failure_ticket(old, None), old);
+            assert_eq!(book.paired_gateway_failure_ticket(old, Some(other)), old);
+
+            if let Some(active) = live {
+                // A live transfer passed 256 KiB. Only an independent
+                // peer may also earn the address preference.
+                let hint = book.progressing(&policy, old, now, active);
+                assert_eq!(hint.is_some(), active == other);
+            } else {
+                // A completed transfer can prove progress below 256 KiB.
+                assert!(!book.finish(&policy, old, Outcome::Progress, now, response(32768)));
+            }
+            assert_eq!(book.paired_gateway_failure_ticket(old, Some(peer)), old);
+            assert_eq!(book.begin(&policy, now), Some(reserved));
+        }
     }
 
     #[cfg(feature = "media-engine")]

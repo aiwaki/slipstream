@@ -262,6 +262,102 @@ fn outer_hello(name: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn paired_gateway_fragments_only_identify_the_unread_gateway() {
+    let name = "gateway.discord.gg";
+    for (ext, kind) in [
+        (sni(name.as_bytes()), GatewayHello::Clear),
+        (outer_hello(name), GatewayHello::Outer),
+    ] {
+        let hello = record(&ext);
+        let body = &hello[HEADER..];
+        for at in 1..body.len() {
+            let mut wire = fragments(&[&body[..at], &body[at..]]);
+            wire.extend([20, 3, 3, 0, 1, 1]); // following CCS
+            let (mut client, stream) = duplex(512);
+            client.write_all(&wire).await.unwrap();
+            client.shutdown().await.unwrap();
+            let (host, mut replay) = inspect_for(stream, vec![], HELLO_BUDGET, |h| h == name)
+                .await
+                .unwrap();
+            assert_eq!(host.as_deref(), Some(name));
+            assert_eq!(replay.gateway_hello(), Some(kind));
+            assert!(!replay.visible_origin(name));
+            assert!(!replay.supports_gateway());
+            assert_eq!(replay.tray_media_site(name), None);
+            let mut output = vec![replay.read_u8().await.unwrap()];
+            assert_eq!(replay.gateway_hello(), None);
+            replay.read_to_end(&mut output).await.unwrap();
+            assert_eq!(replay.gateway_hello(), None);
+            assert_eq!(output, wire);
+        }
+    }
+}
+
+#[tokio::test]
+async fn paired_gateway_fragments_require_exact_name_scope_and_strict_hello() {
+    let name = "gateway.discord.gg";
+    let sni_ext = sni(name.as_bytes());
+    let split = |ext: &[u8]| {
+        let hello = record(ext);
+        fragments(&[&hello[HEADER..7], &hello[7..]])
+    };
+    let hello = record(&sni_ext);
+    let msg = &hello[HEADER..];
+    let mut remainder = msg[2..].to_vec();
+    remainder.push(0);
+    let mut parts = msg[..MAX_HELLO_RECORDS].chunks(1).collect::<Vec<_>>();
+    parts.push(&msg[MAX_HELLO_RECORDS..]);
+    let mut malformed = sni_ext.clone();
+    malformed.extend([0xfe, 0x0d, 0, 1, 0]);
+    for (wire, paired) in [
+        (split(&sni_ext), false),
+        (split(&sni(b"gateway.discord.gg.example")), true),
+        (split(&sni(b"discord.com")), true),
+        (split(&sni_ext.repeat(2)), true),
+        (split(&malformed), true),
+        (fragments(&[&msg[..2], &remainder]), true),
+        (fragments(&parts), true),
+        (fragments(&[&[1], &[0, 0x40, 1]]), true),
+    ] {
+        let (mut client, stream) = duplex(512);
+        client.write_all(&wire).await.unwrap();
+        client.shutdown().await.unwrap();
+        let (host, mut replay) = inspect_for(stream, vec![], HELLO_BUDGET, |h| paired && h == name)
+            .await
+            .unwrap();
+        assert_eq!(host, None);
+        assert_eq!(replay.gateway_hello(), None);
+        let mut output = vec![];
+        replay.read_to_end(&mut output).await.unwrap();
+        assert_eq!(output, wire);
+    }
+}
+
+#[tokio::test]
+async fn paired_gateway_fragments_reject_late_and_unfinished_proof() {
+    let name = "gateway.discord.gg";
+    let hello = record(&outer_hello(name));
+    let wire = fragments(&[&hello[HEADER..7], &hello[7..]]);
+    for (end, budget) in [
+        (wire.len(), Duration::ZERO),
+        (wire.len() - 1, Duration::from_millis(10)),
+    ] {
+        let (mut client, stream) = duplex(512);
+        client.write_all(&wire[..end]).await.unwrap();
+        let (host, mut replay) = inspect_for(stream, vec![], budget, |h| h == name)
+            .await
+            .unwrap();
+        assert_eq!(host, None);
+        assert_eq!(replay.gateway_hello(), None);
+        client.write_all(&wire[end..]).await.unwrap();
+        client.shutdown().await.unwrap();
+        let mut output = vec![];
+        replay.read_to_end(&mut output).await.unwrap();
+        assert_eq!(output, wire);
+    }
+}
+
+#[tokio::test]
 async fn desktop_outer_extension_requires_an_intact_deliverable_gateway_prefix() {
     let name = "gateway.discord.gg";
     let mut ext = outer_hello(name);

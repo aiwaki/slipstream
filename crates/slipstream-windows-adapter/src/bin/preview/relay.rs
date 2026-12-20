@@ -760,6 +760,16 @@ impl Session {
         Some(classify_route_policy(&host, &self.tables))
     }
 
+    // The system adapter can inspect a fragmented Gateway hello only
+    // for paired launches. The owner and original peer still need proof.
+    #[cfg(any(test, feature = "system-preview"))]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn allow_fragmented(&self, host: &str, paired_gateway: bool) -> bool {
+        self.classify(host).is_some_and(|policy| {
+            discord_asset(&policy) || (paired_gateway && local_gateway(&policy))
+        })
+    }
+
     fn rejection(&self, policy: &RoutePolicyResult) -> Option<&'static str> {
         if self.scope != Scope::Preview
             && !discord_asset(policy)
@@ -1427,6 +1437,12 @@ impl Session {
             }
             if let Some(attempt) = attempt {
                 let mut book = learning.lock().unwrap();
+                #[cfg(feature = "media-engine")]
+                let attempt = if paired_gateway && keep_peer_failure {
+                    book.paired_gateway_failure_ticket(attempt, peer)
+                } else {
+                    attempt
+                };
                 let change = book.record_outcome(
                     policy,
                     attempt,

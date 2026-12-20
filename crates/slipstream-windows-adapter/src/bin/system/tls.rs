@@ -1,6 +1,7 @@
 //! Peek at one cleartext ClientHello (RFC 8446 §4.1.2, RFC 6066 §3).
 //! Only the outer SNI is visible. This is a routing hint, never a verified
-//! identity. Only the caller's local media policy may use a multi-record hint.
+//! identity. Multi-record hints require explicit local media or paired
+//! Gateway policy.
 use std::collections::HashSet;
 use std::io;
 use std::pin::Pin;
@@ -91,10 +92,28 @@ async fn inspect_for(
     budget: Duration,
     allow_fragmented: impl FnOnce(&str) -> bool,
 ) -> io::Result<(Option<String>, Replay)> {
-    let host = timeout(budget, probe(&mut client, &mut prefix, allow_fragmented))
+    let deadline = tokio::time::Instant::now() + budget;
+    let hint = tokio::time::timeout_at(deadline, probe(&mut client, &mut prefix, allow_fragmented))
         .await
         .unwrap_or(Ok(None))?;
-    Ok((host, Replay::new(client, prefix)))
+    let stream = Replay::new(client, prefix);
+    match hint {
+        Some(Hint::Name(name)) => Ok((Some(name), stream)),
+        #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+        Some(Hint::FragmentedGateway(name, kind)) if tokio::time::Instant::now() < deadline => {
+            // A ready read can win the timer poll after the deadline.
+            let mut stream = stream;
+            stream.fragmented_gateway = Some(kind);
+            Ok((Some(name), stream))
+        }
+        _ => Ok((None, stream)),
+    }
+}
+
+enum Hint {
+    Name(String),
+    #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+    FragmentedGateway(String, GatewayHello),
 }
 
 // Release the prefix once delivered, including on long-lived connections.
@@ -103,6 +122,8 @@ pub(super) struct Replay {
     client: DuplexStream,
     prefix: Vec<u8>,
     offset: usize,
+    #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+    fragmented_gateway: Option<GatewayHello>,
     #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
     delivered: Option<Arc<AtomicU64>>,
     #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
@@ -244,10 +265,13 @@ impl Replay {
         matches!(expected, "discord.com" | "gateway.discord.gg") && self.visible_host(expected)
     }
 
-    // Only identifies the public name in an intact, unread record.
+    // Only identifies the public name in a complete, unread ClientHello.
     // Never use it to infer the inner name or redirect an outer connection.
     #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
     pub(super) fn gateway_hello(&self) -> Option<GatewayHello> {
+        if let Some(kind) = self.fragmented_gateway {
+            return Some(kind);
+        }
         let (name, outer) = self.desktop_identity()?;
         (name == "gateway.discord.gg").then_some(if outer {
             GatewayHello::Outer
@@ -342,6 +366,8 @@ impl Replay {
             prefix,
             offset: 0,
             #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+            fragmented_gateway: None,
+            #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
             delivered: None,
             #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
             has_reply: false,
@@ -362,6 +388,10 @@ impl AsyncRead for Replay {
         let remaining = &stream.prefix[stream.offset..];
         let count = buf.remaining().min(remaining.len());
         buf.put_slice(&remaining[..count]);
+        #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+        if count != 0 {
+            stream.fragmented_gateway = None;
+        }
         stream.offset += count;
         if stream.offset == stream.prefix.len() {
             stream.prefix = Vec::new();
@@ -418,7 +448,7 @@ async fn probe(
     client: &mut DuplexStream,
     prefix: &mut Vec<u8>,
     allow_fragmented: impl FnOnce(&str) -> bool,
-) -> io::Result<Option<String>> {
+) -> io::Result<Option<Hint>> {
     let mut message = Vec::new();
     let mut offset = 0;
     for _ in 0..MAX_HELLO_RECORDS {
@@ -452,7 +482,21 @@ async fn probe(
                 return Ok(None);
             }
             if body.len() == expected {
-                return Ok(hello(body).filter(|h| offset == 0 || allow_fragmented(h)));
+                let name = hello(body).filter(|h| offset == 0 || allow_fragmented(h));
+                #[cfg(all(feature = "media-engine", any(test, target_arch = "x86_64")))]
+                if offset != 0 && name.as_deref() == Some("gateway.discord.gg") {
+                    // Reuse the assembled handshake with the desktop ECH
+                    // rules. Never elevate the general routing hint alone.
+                    return Ok(parse_hello(body, true).map(|(name, outer)| {
+                        let kind = if outer {
+                            GatewayHello::Outer
+                        } else {
+                            GatewayHello::Clear
+                        };
+                        Hint::FragmentedGateway(name, kind)
+                    }));
+                }
+                return Ok(name.map(Hint::Name));
             }
         }
         if offset == 0 {

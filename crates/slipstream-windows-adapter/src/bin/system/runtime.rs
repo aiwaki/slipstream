@@ -126,6 +126,9 @@ struct Gateway {
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     media: Option<tray_media::PairedMedia>,
 }
+// One budget from slot acquisition through the last DNS response.
+const PEER_LOOKUP: Duration = Duration::from_millis(500);
+
 impl Gateway {
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     fn controller_active(&self) -> io::Result<bool> {
@@ -199,13 +202,9 @@ impl Gateway {
         // The common ranker can reorder without a positive hint. In this
         // narrow trial only a live preference can change the original.
         let current = || async {
-            let fresh = timeout(
-                Duration::from_millis(500),
-                wintun_media::addresses(crate::adaptive::DISCORD_ORIGIN),
-            )
-            .await
-            .ok()?
-            .ok()?;
+            let fresh = wintun_media::addresses_for(crate::adaptive::DISCORD_ORIGIN, PEER_LOOKUP)
+                .await
+                .ok()?;
             desktop.origins.login_candidates(original, &fresh)
         };
         let mut peers = current().await?;
@@ -246,12 +245,7 @@ impl Gateway {
             counter.fetch_add(1, Relaxed);
             return None;
         }
-        let Ok(Ok(fresh)) = timeout(
-            Duration::from_millis(500),
-            wintun_media::addresses("gateway.discord.gg"),
-        )
-        .await
-        else {
+        let Ok(fresh) = wintun_media::addresses_for("gateway.discord.gg", PEER_LOOKUP).await else {
             kept.dns.fetch_add(1, Relaxed);
             return None;
         };
@@ -299,13 +293,13 @@ impl Gateway {
             copy_bidirectional(&mut client, &mut remote).await?;
             return Ok(());
         }
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        let paired_gateway = self.voice_start && self.controller.is_some() && self.media.is_some();
+        #[cfg(not(all(feature = "media-engine", target_arch = "x86_64")))]
+        let paired_gateway = false;
         let (name, mut client, preconnected) =
             tls::inspect(client, self.uplink.tcp(original), |host| {
-                // A multi-record hello cannot grant a new geo route.
-                self.session
-                    .classify(host)
-                    .as_ref()
-                    .is_some_and(crate::adaptive::discord_asset)
+                self.session.allow_fragmented(host, paired_gateway)
             })
             .await?;
         let policy = name.as_deref().and_then(|host| self.session.classify(host));
@@ -566,14 +560,9 @@ impl Gateway {
             {
                 // Outer SNI alone is never permission to redirect a socket.
                 // All endpoints must be public, with the original IP included.
-                let answer = timeout(
-                    Duration::from_millis(500),
-                    connect::resolve(format!("{}.", p.host), protected),
-                )
-                .await;
-                let peers = answer
+                let peers = connect::resolve_for(format!("{}.", p.host), protected, PEER_LOOKUP)
+                    .await
                     .ok()
-                    .and_then(Result::ok)
                     .filter(|a| a.contains(&SocketAddr::V4(original)));
                 if geo {
                     drop(preconnected);
@@ -661,10 +650,9 @@ impl Gateway {
                                     && media.owns_gateway(source, original).await
                             },
                             async {
-                                matches!(timeout(
-                                    Duration::from_millis(500),
-                                    wintun_media::addresses("gateway.discord.gg")
-                                ).await, Ok(Ok(peers)) if peers.contains(&original))
+                                wintun_media::addresses_for("gateway.discord.gg", PEER_LOOKUP)
+                                    .await
+                                    .is_ok_and(|peers| peers.contains(&original))
                             },
                             || self.controller_active(),
                         )

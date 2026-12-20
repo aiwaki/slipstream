@@ -253,8 +253,16 @@ pub(crate) async fn origins(session: bool) -> io::Result<crate::media_engine::Di
 
 #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
 pub(super) async fn addresses(host: &'static str) -> io::Result<Vec<SocketAddrV4>> {
-    let all = timeout(MEDIA_CONNECT, connect::resolve(format!("{host}."), true))
-        .await?
+    addresses_for(host, MEDIA_CONNECT).await
+}
+
+#[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+pub(super) async fn addresses_for(
+    host: &'static str,
+    budget: Duration,
+) -> io::Result<Vec<SocketAddrV4>> {
+    let all = connect::resolve_for(format!("{host}."), true, budget)
+        .await
         .map_err(io::Error::other)?;
     // The common connector caps mixed IPv4/IPv6 lists. Never treat a
     // possibly truncated result as a complete desktop routing scope.
