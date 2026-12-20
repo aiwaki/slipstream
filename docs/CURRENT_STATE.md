@@ -12,7 +12,14 @@ host tests, format and host/x64 Clippy. Installer SHA-256
 `9438306fb6e03223b4a5574bd88119f88e8b71bd30b7062389065a2b5c75f90a`
 in `engine-native/continuity/desktop254/out/`. Verified 12 payloads,
 both tray pins, six x64 binaries and four offline observer cases.
-Native Windows x64 CI pending.
+Matched 154 package inputs to `308568d18`. Under simulated media and
+DNS pressure, Clear and Outer passed on the first attempt and changed
+strategy on the next connection, including after 51 s and 55 s resets.
+Local `desktop254/rig-evidence.json` pins the two test overlays and logs.
+[Windows x64](https://github.com/aiwaki/slipstream/actions/runs/50671119778)
+passed at that commit. Matched 95 targeted results. Verified the CI
+installer, upgrade, rollback, driver cleanup and three Wintun cycles.
+IPv4 and IPv6 cleared each time, including both interface index reuses.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
