@@ -1,5 +1,26 @@
 # Decisions
 
+<a id="windows-desktop-256"></a>
+### 2026-12-21 — Retire one failed media measurement in the Windows tray
+
+Each measured desktop media result owns a separate retirement flag.
+The worker retires it on a confirmed socket reset while writing the
+first record. The relay retires it on an upstream reset or EOF inside
+a TLS record, including after a large transfer. Neither a client error
+nor a close on a record boundary proves a failed measurement. A complete
+record alone cannot certify the file.
+
+Reject outstanding tickets based on a retired result. The next open
+needs a new measurement with both DNS checks for the same host and
+peer. Ignore retired votes when ordering probes. Keep the 26 s renewal
+window, the separate handoff deadline, existing streams and the fixed
+diagnostic unchanged. Never resend the client's first record.
+
+For adaptive CDN and paired Gateway delivery, account for each accepted
+write before awaiting the rest of the block. Only a complete record can
+establish fresh progress. A blocked next header cannot change the time
+of a previous delivery. Preserve the single write deadline per block.
+
 <a id="windows-desktop-255"></a>
 ### 2026-12-21 — Keep the delivery cutoff after a paired retry starts
 

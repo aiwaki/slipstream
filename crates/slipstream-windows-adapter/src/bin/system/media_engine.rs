@@ -352,11 +352,27 @@ impl Default for ProbePlan {
     }
 }
 
+// A stream may outlive the measurement that admitted it. Share only this
+// one-way signal, never an address-based invalidation of a newer result.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ProofHealth(std::sync::Arc<AtomicBool>);
+
+impl ProofHealth {
+    pub(crate) fn retire(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    fn retired(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 struct Proof {
     endpoint: Endpoint,
     decision: Decision,
     elapsed: Duration,
     completed_at: Instant,
+    health: ProofHealth,
 }
 
 #[derive(Default)]
@@ -395,6 +411,7 @@ impl Strategies {
                 decision: selected.map_or(Decision::Relay, Decision::Engine),
                 elapsed,
                 completed_at,
+                health: ProofHealth::default(),
             },
         );
     }
@@ -404,7 +421,7 @@ impl Strategies {
     fn preferred(&self, site: Site) -> Option<SocketAddrV4> {
         self.verified
             .iter()
-            .filter(|p| p.endpoint.0 == site)
+            .filter(|p| p.endpoint.0 == site && !p.health.retired())
             .map(|p| (p.elapsed, p.decision != Decision::Relay, p.endpoint.1))
             .min()
             .map(|(_, _, peer)| peer)
@@ -424,7 +441,7 @@ impl Strategies {
             decision,
             elapsed,
             ..
-        } in &self.verified
+        } in self.verified.iter().filter(|p| !p.health.retired())
         {
             if s != site {
                 continue;
@@ -461,10 +478,15 @@ impl Strategies {
         plan
     }
 
-    fn decision(&self, endpoint: Endpoint) -> Option<Decision> {
+    fn proof(&self, endpoint: Endpoint) -> Option<&Proof> {
         self.verified
             .iter()
             .find(|proof| proof.endpoint == endpoint)
+    }
+
+    fn decision(&self, endpoint: Endpoint) -> Option<Decision> {
+        self.proof(endpoint)
+            .filter(|p| !p.health.retired())
             .map(|proof| proof.decision)
     }
 

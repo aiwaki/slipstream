@@ -458,6 +458,8 @@ enum Framing<'a> {
     SystemHandoff,
     PairedMedia,
     #[cfg(feature = "media-engine")]
+    PairedAsset(Option<Instant>, &'a (dyn Fn() + Sync)),
+    #[cfg(feature = "media-engine")]
     GatewayHandoff(Instant),
     #[cfg_attr(not(feature = "media-engine"), allow(dead_code))]
     LoginHandoff(Instant, &'a (dyn Fn() + Sync)),
@@ -1104,6 +1106,29 @@ impl Session {
             .await
     }
 
+    /// Only the paired system worker owns this proof. A started transfer
+    /// already sent its first record. Otherwise use the measured relay.
+    #[cfg(feature = "media-engine")]
+    #[allow(dead_code)] // Only the system binary owns this handoff.
+    pub(crate) async fn relay_paired_asset<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        client: S,
+        remote: TcpStream,
+        policy: &RoutePolicyResult,
+        failures: &AtomicU64,
+        started: Option<Instant>,
+        on_failure: &(dyn Fn() + Sync),
+    ) {
+        self.transfer(
+            client,
+            remote,
+            policy,
+            Framing::PairedAsset(started, on_failure),
+            Some((failures, TrialPath::Ordinary)),
+        )
+        .await
+    }
+
     /// The trial caller has pinned the original outer gateway socket and
     /// sent exactly the first TLS record. Continue with the unread client
     /// bytes and the original first-byte deadline. Never reopen or replay.
@@ -1220,6 +1245,16 @@ impl Session {
                 (None, None, None)
             }
             #[cfg(feature = "media-engine")]
+            Framing::PairedAsset(started, _)
+                if discord_asset(policy) && started.is_none_or(|t| t <= Instant::now()) =>
+            {
+                let cap = match started {
+                    Some(_) => None,
+                    None => Learning::initial_mode(policy).and_then(|m| m.cap()),
+                };
+                (None, cap, started)
+            }
+            #[cfg(feature = "media-engine")]
             Framing::GatewayHandoff(started)
                 if gateway
                     && matches!(trial, Some((_, TrialPath::OuterGateway)))
@@ -1243,6 +1278,9 @@ impl Session {
             ),
             _ => return fail("policy"),
         };
+        // The paired proxy already times the engine's first response and
+        // record gaps. Keep forwarding its post-hello bytes immediately.
+        let engine_asset = handoff.is_some() && discord_asset(policy);
         let local = cap.is_some() || system || handoff.is_some();
         if policy.route_class == RouteClass::LocalBypass && !local {
             return fail("policy");
@@ -1366,7 +1404,7 @@ impl Session {
                     self.stats.lock().unwrap().fixed_gateway.1 += 1;
                 }
             }
-            let start = PumpStart::upload(discord_asset(policy));
+            let start = PumpStart::upload(discord_asset(policy) && !engine_asset);
             #[cfg(feature = "media-engine")]
             let start = if gateway || paired_gateway {
                 PumpStart::GatewayUpload(progress)
@@ -1425,6 +1463,19 @@ impl Session {
             #[cfg(feature = "media-engine")]
             if let Framing::LoginHandoff(_, on_failure) = framing {
                 if p.login_upstream_failed(outcome, error) {
+                    on_failure();
+                }
+            }
+            #[cfg(feature = "media-engine")]
+            if let Framing::PairedAsset(_, on_failure) = framing {
+                // A short whole reply, a cancelled client and a stalled
+                // write cannot establish an interrupted upstream record.
+                if !p.client_read_failed
+                    && !p.upload_failed
+                    && p.downstream.truncated()
+                    && (p.server_eof
+                        || (p.server_failed && error == Some(io::ErrorKind::ConnectionReset)))
+                {
                     on_failure();
                 }
             }
@@ -1540,7 +1591,11 @@ impl Session {
         let download = pump(
             sr,
             &mut cw,
-            PumpStart::Reply(progress, &self.stats),
+            PumpStart::Reply {
+                progress,
+                stats: &self.stats,
+                live: attempt.is_some() && (paired_gateway || discord_asset(policy)),
+            },
             |bytes| {
                 let mut p = progress.lock().unwrap();
                 p.record(true);
@@ -1604,6 +1659,9 @@ impl Session {
                         }
                     }
                 }
+                if engine_asset {
+                    return None;
+                }
                 let gap = record_gap(policy, &p.downstream);
                 // Desktop gateway responses can span the 16 KiB threshold
                 // inside a second record. Keep the cold timer for a first
@@ -1660,7 +1718,7 @@ impl Session {
                 result = async { tokio::try_join!(upload, &mut download) } => result.map(|_| ()),
                 // Ordinary system connections keep the stack's idle budget.
                 // pump still bounds silence inside a record after delivery.
-                _ = watch(progress), if !desktop_direct => Err(io::ErrorKind::TimedOut.into()),
+                _ = watch(progress), if !desktop_direct && !engine_asset => Err(io::ErrorKind::TimedOut.into()),
             };
             // Record a confirmed upstream failure before waiting on a slow client.
             // Cancellation during the final write cannot erase that evidence.
@@ -2071,7 +2129,11 @@ async fn gather_first_burst(
 enum PumpStart<'a> {
     Immediate,
     Gather,
-    Reply(&'a Mutex<Progress>, &'a Mutex<Stats>),
+    Reply {
+        progress: &'a Mutex<Progress>,
+        stats: &'a Mutex<Stats>,
+        live: bool,
+    },
     #[cfg(feature = "media-engine")]
     GatewayUpload(&'a Mutex<Progress>),
 }
@@ -2083,20 +2145,29 @@ impl PumpStart<'_> {
         &self,
         writer: &mut (impl AsyncWrite + Unpin),
         block: &[u8],
-    ) -> io::Result<()> {
+        mut sent: impl FnMut(&[u8]) -> Option<Duration>,
+    ) -> io::Result<Option<Duration>> {
         if matches!(self, Self::Immediate | Self::Gather) {
-            return writer.write_all(block).await;
+            writer.write_all(block).await?;
+            return Ok(sent(block));
         }
         let mut remaining = block;
+        let mut gap = None;
         while !remaining.is_empty() {
             let written = writer.write(remaining).await?;
             if written == 0 {
                 return Err(io::ErrorKind::WriteZero.into());
             }
-            remaining = &remaining[written..];
-            if let Self::Reply(_, stats) = self {
+            if let Self::Reply { stats, live, .. } = self {
+                // A prefix can finish a TLS record before another connection
+                // reserves a retry. Account for it before waiting on a blocked
+                // tail, which may contain just one byte of the next header.
+                if *live {
+                    gap = sent(&remaining[..written]);
+                }
                 stats.lock().unwrap().received += written as u64;
             }
+            remaining = &remaining[written..];
             #[cfg(feature = "media-engine")]
             if let Self::GatewayUpload(progress) = self {
                 let mut p = progress.lock().unwrap();
@@ -2108,7 +2179,10 @@ impl PumpStart<'_> {
                 }
             }
         }
-        Ok(())
+        if !matches!(self, Self::Reply { live: true, .. }) {
+            gap = sent(block);
+        }
+        Ok(gap)
     }
 
     fn upload(batch: bool) -> Self {
@@ -2137,7 +2211,7 @@ async fn pump(
         let result = if let Some(duration) = gap {
             timeout(duration, read).await.unwrap_or_else(|_| {
                 // A socket can itself return TimedOut before this timer fires.
-                if let PumpStart::Reply(progress, _) = start {
+                if let PumpStart::Reply { progress, .. } = start {
                     progress.lock().unwrap().read_gap_expired = true;
                 }
                 Err(io::ErrorKind::TimedOut.into())
@@ -2161,9 +2235,9 @@ async fn pump(
                 start = PumpStart::Immediate;
                 gather_first_burst(&mut reader, &mut buffer, &mut n).await
             }
-            PumpStart::Reply(progress, _) => {
-                // Stop the hello deadline on read. Only a complete write
-                // contributes to TLS progress and peer learning below.
+            PumpStart::Reply { progress, .. } => {
+                // Stop the hello deadline on read. Only bytes accepted
+                // by the client contribute to TLS progress below.
                 let mut p = progress.lock().unwrap();
                 #[cfg(all(feature = "media-engine", any(windows, test)))]
                 {
@@ -2181,9 +2255,12 @@ async fn pump(
             #[cfg(feature = "media-engine")]
             PumpStart::GatewayUpload(_) => None,
         };
-        timeout(IO_TIMEOUT, start.write_block(&mut writer, &buffer[..n])).await??;
-        gap = sent(&buffer[..n]);
-        if let PumpStart::Reply(progress, _) = start {
+        gap = timeout(
+            IO_TIMEOUT,
+            start.write_block(&mut writer, &buffer[..n], &mut sent),
+        )
+        .await??;
+        if let PumpStart::Reply { progress, .. } = start {
             let mut p = progress.lock().unwrap();
             p.delivering = false;
             if p.upload_failed {

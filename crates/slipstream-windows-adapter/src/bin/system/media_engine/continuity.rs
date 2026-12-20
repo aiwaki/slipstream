@@ -2,8 +2,8 @@
 //! connection needs a fresh proof, while an admitted handshake has a short
 //! margin for its TCP open and owner startup.
 use super::{
-    Decision, Endpoint, NoVerifiedSelection, Sample, Selection, Site, Strategies, MAX_MEDIA_PEERS,
-    SELECTION_LIFETIME,
+    Decision, Endpoint, NoVerifiedSelection, Proof, ProofHealth, Sample, Selection, Site,
+    Strategies, MAX_MEDIA_PEERS, SELECTION_LIFETIME,
 };
 use std::time::{Duration, Instant};
 use std::{io, net::SocketAddr};
@@ -114,9 +114,13 @@ impl WriteResets {
         sent: Result<(), DeliveryError>,
         admission: &mut io::Result<()>,
         desktop: bool,
+        health: Option<&ProofHealth>,
     ) -> io::Result<()> {
         match sent {
             Err(DeliveryError::SocketReset(error)) => {
+                if let Some(health) = health {
+                    health.retire();
+                }
                 self.0 += 1;
                 *admission = Err(error);
                 Ok(())
@@ -329,19 +333,14 @@ impl Book {
         self.deadline.unwrap_or_else(|| completed + SESSION_WINDOW)
     }
 
-    fn ticket(&self, endpoint: Endpoint) -> io::Result<Ticket> {
-        self.strategies
-            .verified
-            .iter()
-            .find(|p| p.endpoint == endpoint)
-            .map(|p| Ticket {
-                endpoint,
-                decision: p.decision,
-                completed_at: p.completed_at,
-                index: self.index,
-                deadline: self.grant_deadline(p.completed_at),
-            })
-            .ok_or_else(|| io::Error::other("Unverified Discord peer"))
+    fn ticket(&self, p: &Proof) -> Ticket {
+        Ticket {
+            endpoint: p.endpoint,
+            decision: p.decision,
+            completed_at: p.completed_at,
+            index: self.index,
+            deadline: self.grant_deadline(p.completed_at),
+        }
     }
 
     // Past transfers only affect timing and order. They cannot authorize
@@ -351,10 +350,18 @@ impl Book {
     }
 
     pub(super) fn current(&self, endpoint: Endpoint, now: Instant) -> io::Result<Option<Ticket>> {
-        if self.desktop && self.strategies.decision(endpoint).is_none() {
-            return Ok(None);
-        }
-        let ticket = self.ticket(endpoint)?;
+        let Some(proof) = self
+            .strategies
+            .proof(endpoint)
+            .filter(|p| !p.health.retired())
+        else {
+            return if self.desktop {
+                Ok(None)
+            } else {
+                Err(io::Error::other("Unverified Discord peer"))
+            };
+        };
+        let ticket = self.ticket(proof);
         if self.deadline.is_none() && now >= ticket.deadline && ticket.index != 0 {
             return Ok(None);
         }
@@ -392,12 +399,12 @@ impl Book {
         sample: Selection,
         now: Instant,
     ) -> io::Result<Ticket> {
-        let fresh_slot = self.desktop && self.strategies.decision(endpoint).is_none();
-        let previous = if fresh_slot {
-            None
-        } else {
-            Some(self.ticket(endpoint)?.completed_at)
-        };
+        // Keep the original timestamp even for retired proofs. A failed
+        // connection cannot make an older measurement fresh again.
+        let previous = self.strategies.proof(endpoint).map(|p| p.completed_at);
+        if !self.desktop && previous.is_none() {
+            return Err(io::Error::other("Unverified Discord peer"));
+        }
         let (selected, elapsed, completed_at) = sample;
         let ticket = Ticket {
             endpoint,
@@ -410,7 +417,7 @@ impl Book {
         if previous.is_some_and(|old| completed_at <= old) || ticket.age(now)? >= REFRESH_AFTER {
             return Err(io::Error::other("Stale Discord media refresh"));
         }
-        if fresh_slot {
+        if previous.is_none() {
             // Proofs are ordered by completion. Evict only within this site,
             // so changing CDN answers cannot invalidate a mirror handoff.
             let proofs = &mut self.strategies.verified;
@@ -431,12 +438,16 @@ impl Book {
 
     // Recheck ownership after waiting, even if the newer proof chose the
     // same strategy and the earlier ticket has time left.
-    pub(super) fn validate(&self, ticket: Ticket, now: Instant) -> io::Result<()> {
-        let current = self.ticket(ticket.endpoint)?;
-        if current != ticket {
+    pub(super) fn validate(&self, ticket: Ticket, now: Instant) -> io::Result<Option<ProofHealth>> {
+        let current = self
+            .strategies
+            .proof(ticket.endpoint)
+            .ok_or_else(|| io::Error::other("Unverified Discord peer"))?;
+        if self.ticket(current) != ticket || current.health.retired() {
             return Err(io::Error::other("Superseded Discord media proof"));
         }
-        ticket.check(current.endpoint, current.index, now)
+        ticket.check(current.endpoint, self.index, now)?;
+        Ok(self.desktop.then(|| current.health.clone()))
     }
 }
 
@@ -457,6 +468,99 @@ mod tests {
         choices.record_at(CDN, None, Duration::ZERO, start);
         choices.record_at(MIRROR, Some(Trial::Flight), Duration::ZERO, start);
         Book::new(choices, INDEX, Some(start + SESSION_WINDOW))
+    }
+
+    #[test]
+    fn desktop_key_media_write_reset_requires_new_proof_on_next_open() {
+        let start = Instant::now();
+        let mut book = Book::desktop(INDEX);
+        let ticket = book
+            .record(CDN, (Some(Trial::Flight), TICK, start), start)
+            .unwrap();
+        let mut resets = WriteResets::default();
+        let mut admission = Ok(());
+        let write = Err(DeliveryError::write(io::ErrorKind::ConnectionReset.into()));
+        let health = book.validate(ticket, start).unwrap();
+        resets
+            .scope_send(write, &mut admission, book.is_desktop(), health.as_ref())
+            .unwrap();
+        assert!(admission.is_err());
+        assert!(book.current(CDN, start + TICK).unwrap().is_none());
+        assert!(book.validate(ticket, start + TICK).is_err());
+        assert_eq!(
+            resets.finish().unwrap_err().kind(),
+            io::ErrorKind::ConnectionReset
+        );
+    }
+
+    #[test]
+    fn desktop_key_media_retirement_follows_the_proof_not_the_site_or_address() {
+        let start = Instant::now();
+        let second = (Site::Cdn, SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 2), 443));
+        for choice in [None, Some(Trial::Flight), Some(Trial::Original)] {
+            let mut session = Book::desktop(INDEX);
+            let sample = (choice, TICK, start);
+            let old = session.record(CDN, sample, start).unwrap();
+            let sibling = session.record(second, sample, start).unwrap();
+            let mirror = session.record(MIRROR, sample, start).unwrap();
+            let a = session.validate(old, start).unwrap().unwrap();
+            let b = session.validate(old, start).unwrap().unwrap();
+            if choice.is_some() {
+                assert!(
+                    session.plan(Site::Cdn).head_start
+                        < super::super::ProbePlan::default().head_start
+                );
+            }
+            a.retire();
+            let now = start + TICK;
+            assert!(session.current(CDN, now).unwrap().is_none());
+            assert!(session.validate(old, now).is_err());
+            assert!(session.record(CDN, sample, now).is_err());
+            assert_eq!(session.strategies.preferred(Site::Cdn), Some(second.1));
+            assert_eq!(
+                session.plan(Site::Cdn).head_start,
+                super::super::ProbePlan::default().head_start
+            );
+            let new = session.record(CDN, (choice, TICK, now), now).unwrap();
+            b.retire();
+            for ticket in [new, sibling, mirror] {
+                assert_eq!(session.current(ticket.endpoint, now).unwrap(), Some(ticket));
+                session.validate(ticket, now).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_key_media_does_not_retire_for_cancellation_or_driver_errors() {
+        let start = Instant::now();
+        let fixed = book(start);
+        assert!(fixed
+            .validate(fixed.current(MIRROR, start).unwrap().unwrap(), start)
+            .unwrap()
+            .is_none());
+        let mut session = Book::desktop(INDEX);
+        let ticket = session
+            .record(CDN, (Some(Trial::Flight), TICK, start), start)
+            .unwrap();
+        let health = session.validate(ticket, start).unwrap();
+        let mut resets = WriteResets::default();
+        for write in [
+            Ok(()),
+            Err(DeliveryError::socket(io::ErrorKind::ConnectionReset.into())),
+            Err(DeliveryError::write(io::ErrorKind::BrokenPipe.into())),
+        ] {
+            resets
+                .scope_send(write, &mut Ok(()), true, health.as_ref())
+                .unwrap();
+        }
+        let driver = Err(DeliveryError::Session(
+            io::ErrorKind::ConnectionReset.into(),
+        ));
+        assert!(resets
+            .scope_send(driver, &mut Ok(()), true, health.as_ref())
+            .is_err());
+        assert_eq!(session.current(CDN, start + TICK).unwrap(), Some(ticket));
+        resets.finish().unwrap();
     }
 
     #[test]
@@ -965,9 +1069,13 @@ mod tests {
             assert!(matches!(closed(), Err(DeliveryError::SocketFailure(_))));
             let mut resets = WriteResets::default();
             let mut admission = Ok(());
-            resets.scope_send(closed(), &mut admission, true).unwrap();
+            resets
+                .scope_send(closed(), &mut admission, true, None)
+                .unwrap();
             assert_eq!(admission.unwrap_err().kind(), kind);
-            assert!(resets.scope_send(closed(), &mut Ok(()), false).is_err());
+            assert!(resets
+                .scope_send(closed(), &mut Ok(()), false, None)
+                .is_err());
             resets.finish().unwrap();
         }
     }
@@ -993,7 +1101,7 @@ mod tests {
 
             let mut resets = WriteResets::default();
             let mut admission = Ok(());
-            let result = resets.scope_send(write(), &mut admission, true);
+            let result = resets.scope_send(write(), &mut admission, true, None);
             assert_eq!(
                 finish_delivery(admission, result)
                     .unwrap()
@@ -1002,11 +1110,15 @@ mod tests {
                 kind
             );
             let mut next = Ok(());
-            resets.scope_send(Ok(()), &mut next, true).unwrap();
+            resets.scope_send(Ok(()), &mut next, true, None).unwrap();
             next.unwrap();
-            assert!(resets.scope_send(driver(), &mut Ok(()), true).is_err());
+            assert!(resets
+                .scope_send(driver(), &mut Ok(()), true, None)
+                .is_err());
             if kind != ConnectionReset {
-                assert!(resets.scope_send(write(), &mut Ok(()), false).is_err());
+                assert!(resets
+                    .scope_send(write(), &mut Ok(()), false, None)
+                    .is_err());
             }
         }
     }
@@ -1036,7 +1148,7 @@ mod tests {
         let mut results = Vec::new();
         for sent in [Err(DeliveryError::write(reset.into())), Ok(())] {
             let mut admission = Ok(());
-            let session = errors.scope_send(sent, &mut admission, false);
+            let session = errors.scope_send(sent, &mut admission, false, None);
             let reply = finish_delivery(admission, session).expect("worker stays alive");
             results.push(reply.err().map(|e| e.kind()));
         }
@@ -1055,6 +1167,7 @@ mod tests {
                 Err(DeliveryError::write(reset.into())),
                 &mut admission,
                 false,
+                None,
             )
             .unwrap();
         tx.send(finish_delivery(admission, Ok(())).unwrap())
@@ -1075,12 +1188,14 @@ mod tests {
             DeliveryError::write(io::ErrorKind::PermissionDenied.into()),
         ] {
             assert!(errors
-                .scope_send(Err(failure), &mut admission, false)
+                .scope_send(Err(failure), &mut admission, false, None)
                 .is_err());
             assert!(admission.is_ok());
         }
         let failure = Err(DeliveryError::write(io::Error::new(reset, "TCP reset")));
-        errors.scope_send(failure, &mut admission, false).unwrap();
+        errors
+            .scope_send(failure, &mut admission, false, None)
+            .unwrap();
         let cleanup = Err(io::Error::new(reset, "observer cleanup"));
         let fatal = finish_delivery(admission, cleanup).unwrap_err();
         assert!(fatal.to_string().contains("observer cleanup"));

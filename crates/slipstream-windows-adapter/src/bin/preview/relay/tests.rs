@@ -5,6 +5,10 @@ use tokio::net::TcpListener;
 #[path = "tests/desktop_direct.rs"]
 mod desktop_direct;
 
+#[cfg(feature = "media-engine")]
+#[path = "paired_asset_tests.rs"]
+mod paired_asset_tests;
+
 #[cfg(windows)]
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires an active public Discord voice host and Edge or Chrome"]
@@ -2731,7 +2735,7 @@ async fn gateway_diagnostics_only_clear_prefix_when_the_upload_finishes() {
     let mut received = [0; 7];
     let start = PumpStart::GatewayUpload(&progress);
     let (written, read) = tokio::join!(
-        start.write_block(&mut writer, block),
+        start.write_block(&mut writer, block, |_| None),
         reader.read_exact(&mut received),
     );
     written.unwrap();
@@ -3177,6 +3181,64 @@ async fn paired_gateway_write_reset_advances_while_the_client_is_still_reading()
     }
 }
 
+// Fill the client pipe with one whole record. The final byte, the start
+// of the next header, can only be delivered after the client reads.
+const RECORD_PIPE: usize = 256;
+
+#[tokio::test]
+async fn paired_media_one_read_reports_the_record_before_a_blocked_header() {
+    // A TCP reader can split the input at the record boundary. A slice
+    // makes the record and one byte of the next header a single read.
+    let reply = record_with_next_header();
+    let progress = Mutex::new(Progress::default());
+    let stats = Mutex::new(Stats::default());
+    let (writer, mut reader) = tokio::io::duplex(RECORD_PIPE);
+    let observations = std::cell::RefCell::new(Vec::new());
+    let transfer = pump(
+        &reply[..],
+        writer,
+        PumpStart::Reply {
+            progress: &progress,
+            stats: &stats,
+            live: true,
+        },
+        |bytes| {
+            observations.borrow_mut().push(bytes.len());
+            None
+        },
+        |failed| assert!(!failed),
+    );
+    tokio::pin!(transfer);
+    tokio::select! {
+        biased;
+        result = &mut transfer => panic!("tail must be blocked: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+    assert_eq!(*observations.borrow(), [RECORD_PIPE]);
+    let mut delivered = Vec::new();
+    tokio::try_join!(transfer, reader.read_to_end(&mut delivered)).unwrap();
+    assert_eq!(delivered, reply);
+    assert_eq!(*observations.borrow(), [RECORD_PIPE, 1]);
+    assert_eq!(stats.lock().unwrap().received, reply.len() as u64);
+}
+
+fn record_with_next_header() -> [u8; RECORD_PIPE + 1] {
+    let mut reply = [0; RECORD_PIPE + 1];
+    reply[..5].copy_from_slice(&[23, 3, 3, 0, (RECORD_PIPE - 5) as u8]);
+    reply[RECORD_PIPE] = 23;
+    reply
+}
+
+async fn block_next_header(s: &Session, server: &mut TcpStream) -> [u8; RECORD_PIPE + 1] {
+    let reply = record_with_next_header();
+    let target = s.stats.lock().unwrap().received + RECORD_PIPE as u64;
+    server.write_all(&reply).await.unwrap();
+    while s.stats.lock().unwrap().received < target {
+        tokio::task::yield_now().await;
+    }
+    reply
+}
+
 #[cfg(feature = "media-engine")]
 enum RetryWindow {
     Pending,
@@ -3187,6 +3249,7 @@ enum RetryWindow {
     FreshReply,
     LiveComplete,
     LivePartial,
+    BlockedHeader,
 }
 
 #[cfg(feature = "media-engine")]
@@ -3226,14 +3289,16 @@ async fn overlapping_paired_gateway(path: TrialPath, window: RetryWindow) {
             server.shutdown().await.unwrap();
             assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
         });
-        let live = matches!(window, RetryWindow::LiveComplete | RetryWindow::LivePartial);
+        let blocked = matches!(window, RetryWindow::BlockedHeader);
+        let live =
+            blocked || matches!(window, RetryWindow::LiveComplete | RetryWindow::LivePartial);
         if live || matches!(window, RetryWindow::OldReply | RetryWindow::FreshReply) {
             let (out, (mut peer, _)) = tokio::try_join!(
                 TcpStream::connect(listener.local_addr().unwrap()),
                 listener.accept()
             )
             .unwrap();
-            let (mut user, stream) = tokio::io::duplex(8192);
+            let (mut user, stream) = tokio::io::duplex(if blocked { RECORD_PIPE } else { 8192 });
             let parallel = s.relay_trial(stream, out, &policy, &failures, path);
             let close = async {
                 exchange_test_hello(&mut user, &mut peer).await;
@@ -3248,14 +3313,25 @@ async fn overlapping_paired_gateway(path: TrialPath, window: RetryWindow) {
                 if live {
                     // This stream has already delivered 256 KiB. Only a
                     // complete new record can protect the reserved retry.
-                    reserve.await;
-                    let n = if matches!(window, RetryWindow::LiveComplete) {
-                        6
+                    let n = if blocked {
+                        let reply = block_next_header(&s, &mut peer).await;
+                        reserve.await;
+                        user.read_exact(&mut delivered[..reply.len()])
+                            .await
+                            .unwrap();
+                        assert_eq!(delivered[..reply.len()], reply);
+                        1
                     } else {
-                        5
+                        reserve.await;
+                        let n = if matches!(window, RetryWindow::LiveComplete) {
+                            6
+                        } else {
+                            5
+                        };
+                        peer.write_all(&complete[..n]).await.unwrap();
+                        user.read_exact(&mut delivered[..n]).await.unwrap();
+                        n
                     };
-                    peer.write_all(&complete[..n]).await.unwrap();
-                    user.read_exact(&mut delivered[..n]).await.unwrap();
                     assert_eq!(s.paired_gateway_progress(), (false, false));
                     truncate.take().unwrap().await;
                     peer.write_all(&complete[n..]).await.unwrap();
@@ -3304,7 +3380,10 @@ async fn overlapping_paired_gateway(path: TrialPath, window: RetryWindow) {
     assert_eq!(s.paired_gateway_progress(), (true, false));
     let advance = matches!(
         window,
-        RetryWindow::Pending | RetryWindow::OldReply | RetryWindow::LivePartial
+        RetryWindow::Pending
+            | RetryWindow::OldReply
+            | RetryWindow::LivePartial
+            | RetryWindow::BlockedHeader
     );
     paired_gateway_exchange(
         &s,
@@ -3348,6 +3427,14 @@ async fn paired_gateway_live_progress_after_threshold_needs_a_complete_new_recor
     for path in [TrialPath::PairedGateway, TrialPath::PairedOuterGateway] {
         overlapping_paired_gateway(path, RetryWindow::LivePartial).await;
         overlapping_paired_gateway(path, RetryWindow::LiveComplete).await;
+    }
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn paired_media_blocked_header_cannot_protect_a_gateway_retry() {
+    for path in [TrialPath::PairedGateway, TrialPath::PairedOuterGateway] {
+        overlapping_paired_gateway(path, RetryWindow::BlockedHeader).await;
     }
 }
 
@@ -4211,7 +4298,11 @@ async fn media_read_distinguishes_socket_timeout_from_record_deadline() {
         let error = pump(
             partial.as_slice().chain(tail),
             tokio::io::sink(),
-            PumpStart::Reply(&progress, &Mutex::new(Stats::default())),
+            PumpStart::Reply {
+                progress: &progress,
+                stats: &Mutex::new(Stats::default()),
+                live: false,
+            },
             |bytes| {
                 progress.lock().unwrap().downstream.record(bytes);
                 Some(Duration::from_millis(10))
@@ -4765,6 +4856,11 @@ async fn media_live_download_reclaims_a_hint_after_another_tcp_open_fails() {
 }
 
 #[tokio::test]
+async fn paired_media_blocked_header_cannot_restore_an_old_cdn_hint() {
+    check_parallel_media_recovery(Withdrawal::BlockedHeader).await;
+}
+
+#[tokio::test]
 async fn media_surviving_download_reclaims_a_hint_after_two_truncations() {
     check_parallel_media_recovery(Withdrawal::LateTruncation).await;
 }
@@ -4778,17 +4874,19 @@ async fn media_surviving_download_first_reaches_threshold_between_failures() {
 enum Withdrawal {
     Truncated,
     OpenFailed,
+    BlockedHeader,
     LateTruncation,
     LateProgress,
 }
 
 async fn check_parallel_media_recovery(withdrawal: Withdrawal) {
-    let open_failed = withdrawal == Withdrawal::OpenFailed;
+    let blocked = withdrawal == Withdrawal::BlockedHeader;
+    let open_failed = blocked || withdrawal == Withdrawal::OpenFailed;
     let delayed = withdrawal == Withdrawal::LateProgress;
     let late = delayed || withdrawal == Withdrawal::LateTruncation;
     let s = session();
     let policy = s.classify("cdn.discordapp.com").unwrap();
-    let (mut client, inbound) = tokio::io::duplex(8192);
+    let (mut client, inbound) = tokio::io::duplex(if blocked { RECORD_PIPE } else { 8192 });
     let (outbound, mut server) = pair().await;
     let a = outbound.peer_addr().unwrap();
     let (mut second, inbound_b) = tokio::io::duplex(8192);
@@ -4866,6 +4964,11 @@ async fn check_parallel_media_recovery(withdrawal: Withdrawal) {
                     client.read_exact(&mut [0; 6]).await.unwrap();
                     assert_eq!(rank(), (b, hint));
                 }
+                let queued = if blocked {
+                    Some(block_next_header(&s, &mut server).await)
+                } else {
+                    None
+                };
                 if open_failed {
                     // A third connection tried to use B's preference. B's
                     // existing stream can still deliver data but cannot
@@ -4879,8 +4982,18 @@ async fn check_parallel_media_recovery(withdrawal: Withdrawal) {
                     server_b.shutdown().await.unwrap();
                     second.read_to_end(&mut Vec::new()).await.unwrap();
                 }
-                server.write_all(&record[..5]).await.unwrap();
-                client.read_exact(&mut [0; 5]).await.unwrap();
+                if let Some(reply) = queued {
+                    client.read_exact(&mut first[..reply.len()]).await.unwrap();
+                    assert_eq!(first[..reply.len()], reply);
+                    server.write_all(&record[1..5]).await.unwrap();
+                    client.read_exact(&mut [0; 4]).await.unwrap();
+                } else {
+                    server.write_all(&record[..5]).await.unwrap();
+                    client.read_exact(&mut [0; 5]).await.unwrap();
+                }
+                // Rank once. It records the selected peer, rotating subsequent
+                // requests even without any preference. The entire five-byte
+                // header, including the formerly blocked byte, is still partial.
                 assert_eq!(rank(), (c, None));
                 server.write_all(&record[5..]).await.unwrap();
                 client.read_exact(&mut [0; 1]).await.unwrap();
@@ -4928,7 +5041,11 @@ async fn gateway_diagnostics_only_count_reads_before_delivery() {
     let transfer = pump(
         &reply[..],
         writer,
-        PumpStart::Reply(&progress, &stats),
+        PumpStart::Reply {
+            progress: &progress,
+            stats: &stats,
+            live: false,
+        },
         |_| panic!("short write cannot complete a block"),
         |_| {},
     );

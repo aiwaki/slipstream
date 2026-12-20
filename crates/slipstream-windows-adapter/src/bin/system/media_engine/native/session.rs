@@ -7,7 +7,7 @@ use crate::media_engine::{
         desktop_probe, finish_delivery, next_request, renew_pending, Book, DeliveryError, Ticket,
         WriteResets,
     },
-    DiscordOrigins, Endpoint,
+    DiscordOrigins, Endpoint, ProofHealth,
 };
 use crate::runtime::wintun_media;
 use crate::uplink::Uplink;
@@ -45,11 +45,19 @@ enum Delivery {
 // prevents a caller from authorizing a second connection with one claim.
 pub(crate) struct OriginPermit(Delivery);
 
-type Delivered = (TcpStream, tokio::time::Instant);
+type DeliveryStart = (tokio::time::Instant, Option<ProofHealth>);
+type Delivered = (TcpStream, DeliveryStart);
+
+pub(crate) struct MediaSocket {
+    pub(crate) remote: TcpStream,
+    pub(crate) decision: Decision,
+    pub(crate) started: Option<tokio::time::Instant>,
+    pub(crate) health: Option<ProofHealth>,
+}
 
 enum Request {
     Select(Endpoint, oneshot::Sender<io::Result<Ticket>>),
-    Confirm(Ticket, oneshot::Sender<io::Result<()>>),
+    Confirm(Ticket, oneshot::Sender<io::Result<Option<ProofHealth>>>),
     Deliver {
         delivery: Delivery,
         flow: Flow,
@@ -150,7 +158,7 @@ impl SessionLink {
             })
             .await
             .map_err(|_| stopped())?;
-        let (remote, started) = delivered.await.map_err(|_| stopped())??;
+        let (remote, (started, _)) = delivered.await.map_err(|_| stopped())??;
         if remote.peer_addr()? != SocketAddr::V4(peer) {
             return Err(io::Error::other("Unexpected Discord origin peer"));
         }
@@ -164,7 +172,7 @@ impl SessionLink {
         policy: &slipstream_core::routing_policy::RoutePolicyResult,
         stream: &mut (impl tokio::io::AsyncRead + Unpin),
         current: impl Fn() -> bool + Send + Sync + 'static,
-    ) -> io::Result<(TcpStream, Decision)> {
+    ) -> io::Result<MediaSocket> {
         if !crate::adaptive::discord_asset(policy) || policy.host != endpoint.0.host() {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -186,7 +194,7 @@ impl SessionLink {
         let (_, peer) = endpoint;
         ticket.check(endpoint, uplink.index(), Instant::now())?;
         live()?;
-        let remote = match ticket.decision {
+        let (remote, started, health) = match ticket.decision {
             Decision::Relay => {
                 let remote = timeout(MEDIA_CONNECT, uplink.tcp(peer)).await??;
                 // A later caller could have replaced the decision during TCP open.
@@ -195,8 +203,8 @@ impl SessionLink {
                     .send(Request::Confirm(ticket, reply))
                     .await
                     .map_err(|_| stopped())?;
-                confirmed.await.map_err(|_| stopped())??;
-                remote
+                let health = confirmed.await.map_err(|_| stopped())??;
+                (remote, None, health)
             }
             Decision::Engine(_) => {
                 let (flow, remote) = reserved(uplink, peer).await?;
@@ -214,7 +222,8 @@ impl SessionLink {
                     record,
                     reply,
                 });
-                delivered.await.map_err(|_| stopped())??.0
+                let (remote, (started, health)) = delivered.await.map_err(|_| stopped())??;
+                (remote, Some(started), health)
             }
         };
         if remote.peer_addr()? != SocketAddr::V4(peer) {
@@ -222,7 +231,12 @@ impl SessionLink {
         }
         ticket.check_handoff(endpoint, uplink.index(), Instant::now())?;
         live()?;
-        Ok((remote, ticket.decision))
+        Ok(MediaSocket {
+            remote,
+            decision: ticket.decision,
+            started,
+            health,
+        })
     }
 }
 
@@ -693,19 +707,21 @@ impl Active {
         Ok(())
     }
 
-    fn check_delivery(&self, delivery: Delivery, flow: &Flow) -> io::Result<()> {
+    fn check_delivery(&self, delivery: Delivery, flow: &Flow) -> io::Result<Option<ProofHealth>> {
         match delivery {
             Delivery::Media(ticket) => self.book.validate(ticket, Instant::now()),
             Delivery::OuterGateway => self
                 .gateway
                 .as_ref()
                 .ok_or(io::ErrorKind::PermissionDenied)?
-                .validate(&self.origins, flow.peer, Instant::now()),
+                .validate(&self.origins, flow.peer, Instant::now())
+                .map(|()| None),
             Delivery::OuterLogin(pin) if pin == flow.peer => self
                 .login
                 .as_ref()
                 .ok_or(io::ErrorKind::PermissionDenied)?
-                .validate(&self.origins, flow.peer, Instant::now()),
+                .validate(&self.origins, flow.peer, Instant::now())
+                .map(|()| None),
             Delivery::OuterLogin(_) => Err(io::ErrorKind::PermissionDenied.into()),
         }
     }
@@ -717,7 +733,7 @@ impl Active {
         remote: &mut TcpStream,
         record: &[u8],
         still_open: impl Fn() -> bool,
-    ) -> io::Result<io::Result<tokio::time::Instant>> {
+    ) -> io::Result<io::Result<DeliveryStart>> {
         let (trial, origin, peer) = match delivery {
             Delivery::Media(ticket) => {
                 let Decision::Engine(trial) = ticket.decision else {
@@ -771,6 +787,7 @@ impl Active {
         }
         let mut admission = Ok(());
         let mut started = None;
+        let mut health = None;
         cancelled(&self.cancel)?;
         self.base.unchanged(Some(self.tun))?;
         driver::absent()?;
@@ -783,7 +800,9 @@ impl Active {
             self.base.unchanged(Some(self.tun))?;
             let mut observer = Observer::open(&self.dir, Some(&flow))?;
             let sent = async {
-                admission = self.check_delivery(delivery, &flow);
+                admission = self
+                    .check_delivery(delivery, &flow)
+                    .map(|proof| health = proof);
                 cancelled(&self.cancel)?;
                 // The controller, pair or per-transfer marker can disappear
                 // while this request waits for the single driver owner.
@@ -811,8 +830,12 @@ impl Active {
                 {
                     login.retire(pin);
                 }
-                self.write_resets
-                    .scope_send(write, &mut admission, self.book.is_desktop())
+                self.write_resets.scope_send(
+                    write,
+                    &mut admission,
+                    self.book.is_desktop(),
+                    health.as_ref(),
+                )
             }
             .await;
             crate::runtime::with_cleanup(sent, observer.close(), "Session observer")?;
@@ -820,6 +843,7 @@ impl Active {
         }
         .await;
         let session = crate::runtime::with_cleanup(result, owner.close(), "Session owner");
-        Ok(finish_delivery(admission, session)?.and_then(|()| started.ok_or_else(stopped)))
+        Ok(finish_delivery(admission, session)?
+            .and_then(|()| Ok((started.ok_or_else(stopped)?, health))))
     }
 }

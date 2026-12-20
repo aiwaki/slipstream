@@ -118,15 +118,30 @@ impl Gateway {
         policy: &RoutePolicyResult,
         current: impl Fn() -> bool + Send + Sync + 'static,
     ) -> io::Result<()> {
-        let (mut remote, decision) = link
+        let socket = link
             .open(&self.uplink, endpoint, policy, &mut client, current)
             .await?;
+        let decision = socket.decision;
+        let mut remote = socket.remote;
         if let Some(media) = &self.media {
             client.count_delivery(media.counter(endpoint.0, decision));
         }
         self.count.connected.fetch_add(1, Relaxed);
         self.count.local.fetch_add(1, Relaxed);
         self.count.discord.fetch_add(1, Relaxed);
+        if let Some(health) = socket.health {
+            self.session
+                .relay_paired_asset(
+                    client,
+                    remote,
+                    policy,
+                    &self.count.failed,
+                    socket.started,
+                    &|| health.retire(),
+                )
+                .await;
+            return Ok(());
+        }
         match decision {
             Decision::Relay => {
                 self.session

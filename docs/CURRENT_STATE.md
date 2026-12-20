@@ -2,6 +2,31 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 21
 
+**256, private x64 candidate.** [Discord media and blocked writes](ROUTING_RESEARCH.md#desktop-256-media).
+Reproduced reuse after an upstream write reset and stale Gateway/CDN
+progress after a blocked one-byte tail. A failed transfer can now retire
+only its own desktop measurement. Confirmed both relay paths at 24 KiB,
+one byte short of 278,613 and at the final record boundary. Passed 30
+continuity, 160 media-engine relay/adaptive and 25 browser-preview tests,
+format and host/x64 Clippy. Five opt-in tests skipped.
+Installer `20a8838abb2b0f5b594f67b301ae8475924edd4be3984561b8add61d7cd65f6f`
+in `engine-native/continuity/desktop256/out/`. Verified 12 payloads,
+both tray pins, six x64 binaries and offline observer controls.
+Windows CI for this change still pending.
+
+Physical PC temporarily offline. Defer SSH and interactive testing.
+On return verify installed version, upgrade the last observed 237 to
+256 and confirm hashes. Run the read-only
+`desktop256/observe256.ps1 -WatchSeconds 180` at startup for three
+consecutive system-mode launches without Geph or zapret. Check
+[the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
+admission, strategy changes and READY against the 237 baseline
+(170 s/4 closures and 72 s/2). Give `desktop256/compare_startups.py`
+the three observer JSON files in order. Verify stickers and images.
+Take a snapshot without the watch for the UDP pair within 40 s of
+joining. Real audio and video remain open. The 237 logs cannot prove
+the original cause.
+
 **255, private x64 candidate.** [Overlapping Gateway connections](ROUTING_RESEARCH.md#desktop-255-delivery).
 Reproduced both directions of the delivery race on 254. A delayed
 observation can no longer preserve a failed strategy after a retry
@@ -21,19 +46,6 @@ passed at `38d14c653`. Verified 97 named results, driver cleanup,
 CI installation, upgrade, rollback and three Wintun cycles with both IP
 families clear. [Desktop diagnostics](https://github.com/aiwaki/slipstream/actions/runs/50672579416)
 passed on Windows PowerShell and PowerShell 7 at `1beb868ed`.
-
-Physical PC temporarily offline. Defer SSH and interactive testing.
-On return verify installed version, upgrade the last observed 237 to
-255 and confirm hashes. Run the read-only
-`desktop255/observe255.ps1 -WatchSeconds 180` at startup for three
-consecutive system-mode launches without Geph or zapret. Check
-[the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
-admission, strategy changes and READY against the 237 baseline
-(170 s/4 closures and 72 s/2). Give `desktop255/compare_startups.py`
-the three observer JSON files in order. Verify stickers and images.
-Take a snapshot without the watch for the UDP pair within 40 s of
-joining. Real audio and video remain open. The 237 logs cannot prove
-the original cause.
 
 **254, private x64 candidate.** [Gateway ownership under load](ROUTING_RESEARCH.md#desktop-254-owner).
 Includes 253's restart fix. Cancelled owner checks queued behind a busy
