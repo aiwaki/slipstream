@@ -54,6 +54,28 @@ fn latest(root: &Path) -> io::Result<([u32; 3], PathBuf)> {
     newest.ok_or_else(|| Failure::Folder.error())
 }
 
+fn updating(error: &io::Error) -> bool {
+    #[cfg(windows)]
+    if error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32)
+    {
+        return true;
+    }
+    error.kind() == io::ErrorKind::NotFound
+}
+
+fn verify_ready<F>(exe: &Path, verify: impl Fn(&Path) -> io::Result<F>) -> io::Result<Option<F>> {
+    match fs::symlink_metadata(exe) {
+        Ok(meta) if meta.is_file() && !reparse(&meta) => {}
+        Err(e) if updating(&e) => return Ok(None),
+        _ => return Err(Failure::Folder.error()),
+    }
+    match verify(exe) {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if updating(&e) => Ok(None),
+        Err(_) => Err(Failure::Signature.error()),
+    }
+}
+
 // An update can create the new directory before the executable. Never
 // downgrade, or reuse the signature check after a version change.
 fn prepare<D, F>(
@@ -67,32 +89,19 @@ fn prepare<D, F>(
     let (mut current, mut dir) = latest(root)?;
     let mut changed = false;
     loop {
-        let dirs = pin(&dir).map_err(|_| Failure::Folder.error())?;
-        let exe = dir.join("Discord.exe");
-        let signed = match fs::symlink_metadata(&exe) {
-            Ok(meta) if meta.is_file() && !reparse(&meta) => match verify(&exe) {
-                Ok(file) => Some(file),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                #[cfg(windows)]
-                Err(e)
-                    if e.raw_os_error()
-                        == Some(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32) =>
-                {
-                    None
-                }
-                Err(_) => return Err(Failure::Signature.error()),
-            },
+        let checked = match pin(&dir) {
+            Ok(dirs) => verify_ready(&dir.join("Discord.exe"), &verify)?.map(|file| (dirs, file)),
+            // A directory can be replaced while the pins are released.
+            // Re-enumerate below, retaining the deadline and version floor.
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            _ => return Err(Failure::Folder.error()),
+            Err(_) => return Err(Failure::Folder.error()),
         };
         active()?;
         let (next, path) = latest(root)?;
         if next == current {
-            if let Some(file) = signed {
+            if let Some((dirs, file)) = checked {
                 return Ok((dir, dirs, file));
             }
-            // Let the updater finish a pending rename during the wait.
-            drop(dirs);
             let remaining = deadline.saturating_duration_since(Instant::now());
             std::thread::sleep(remaining.min(Duration::from_millis(100)));
         } else if changed || next < current {
@@ -233,6 +242,44 @@ mod tests {
         assert_eq!(pinned, dir);
         assert_eq!(file, b"complete");
         assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn discord_client_repins_after_an_updater_replaces_the_directory() {
+        for error in [io::ErrorKind::NotFound, io::ErrorKind::PermissionDenied] {
+            let Install(ref root) = Install::new();
+            let staging = root.join("app-1.0.10");
+            let ready = root.join("app-1.0.11");
+            fs::create_dir(&staging).unwrap();
+            let calls = Cell::new(0);
+            let result = prepare(
+                root,
+                deadline(),
+                || Ok(()),
+                |dir| {
+                    let n = calls.replace(calls.get() + 1);
+                    if n == 1 {
+                        assert_eq!(dir, staging);
+                        fs::rename(&staging, &ready)?;
+                        fs::write(ready.join("Discord.exe"), b"new")?;
+                        return Err(error.into());
+                    }
+                    Ok(dir.to_owned())
+                },
+                |exe| fs::read(exe),
+            );
+            if error == io::ErrorKind::NotFound {
+                let (dir, pinned, file) = result.unwrap();
+                assert_eq!((dir, pinned, file), (ready.clone(), ready, b"new".to_vec()));
+                assert_eq!(calls.get(), 3);
+            } else {
+                assert_eq!(
+                    Failure::exit_code(&result.unwrap_err()),
+                    Failure::Folder as i32
+                );
+                assert_eq!(calls.get(), 2);
+            }
+        }
     }
 
     #[test]
