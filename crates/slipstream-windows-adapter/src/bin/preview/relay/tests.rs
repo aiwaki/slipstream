@@ -2887,11 +2887,219 @@ fn paired_gateway_only_skips_the_retry_on_an_early_upstream_failure() {
 }
 
 #[cfg(feature = "media-engine")]
+#[test]
+fn paired_gateway_eof_requires_an_open_client_and_a_truncated_early_reply() {
+    let mut p = Progress {
+        replied: true,
+        server_first: true,
+        server_eof: true,
+        ..Default::default()
+    };
+    let early = Duration::from_secs(30);
+    p.downstream.record(&[23, 3, 3, 0, 1, 0]);
+    assert!(!p.paired_start_failed(early, None, false));
+    p.downstream.record(&[23, 3, 3, 64, 0, 1]);
+    assert!(p.paired_start_failed(early, None, false));
+    assert!(!p.paired_start_failed(GATEWAY_START_LIMIT, None, false));
+    p.upload_failed = true;
+    assert!(!p.paired_start_failed(early, None, false));
+    p.upload_failed = false;
+    p.client_done = true;
+    assert!(!p.paired_start_failed(early, None, false));
+    p.client_done = false;
+    p.downstream.record(&[0; 16_383]);
+    p.downstream.record(&[23, 3, 3, 64, 0]);
+    p.downstream.record(&[0; 16_368]);
+    assert!(p.downstream.truncated());
+    assert_eq!(p.downstream.bytes, 32 * 1024);
+    assert!(!p.paired_start_failed(early, None, false));
+}
+
+#[cfg(feature = "media-engine")]
+enum GatewayEnd {
+    Complete,
+    EarlyEof,
+    Reset,
+}
+
+#[cfg(feature = "media-engine")]
+async fn paired_gateway_exchange(
+    s: &Session,
+    listener: &TcpListener,
+    failures: &AtomicU64,
+    path: TrialPath,
+    expected: u8,
+    reply: &[u8],
+    end: GatewayEnd,
+) {
+    let policy = s.classify("gateway.discord.gg").unwrap();
+    let (outbound, (mut server, _)) = timeout(Duration::from_secs(5), async {
+        tokio::try_join!(
+            TcpStream::connect(listener.local_addr().unwrap()),
+            listener.accept()
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let (mut client, inbound) = tokio::io::duplex(512);
+    let relay = s.relay_trial(inbound, outbound, &policy, failures, path);
+    let exchange = async {
+        let mut hello = [0; 155];
+        hello[..9].copy_from_slice(&[22, 3, 1, 0, 150, 1, 0, 0, 146]);
+        client.write_all(&hello).await.unwrap();
+        let mut flight = [0; 165];
+        server.read_exact(&mut flight).await.unwrap();
+        assert_eq!(flight[..5], [22, 3, 1, 0, expected]);
+
+        let mut received = vec![0; reply.len()];
+        tokio::try_join!(server.write_all(reply), client.read_exact(&mut received)).unwrap();
+        assert_eq!(received, reply);
+        if matches!(end, GatewayEnd::Reset) {
+            socket2::SockRef::from(&server)
+                .set_linger(Some(Duration::ZERO))
+                .unwrap();
+            drop(server);
+        } else {
+            if matches!(end, GatewayEnd::Complete) {
+                client.shutdown().await.unwrap();
+            }
+            server.shutdown().await.unwrap();
+        }
+        assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+    };
+    timeout(Duration::from_secs(5), async {
+        tokio::join!(relay, exchange)
+    })
+    .await
+    .unwrap();
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn paired_gateway_previous_transfer_cannot_pin_repeated_failed_connections() {
+    let good = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut record = vec![0; 16_389];
+    record[..5].copy_from_slice(&[23, 3, 3, 64, 0]);
+    let full = record.repeat(16);
+    let mut partial = record.clone();
+    partial.extend(&record[..5296]);
+    for path in [TrialPath::PairedGateway, TrialPath::PairedOuterGateway] {
+        let s = session();
+        let failures = AtomicU64::new(0);
+        paired_gateway_exchange(&s, &good, &failures, path, 5, &full, GatewayEnd::Complete).await;
+        // Only one retry may rely on the other endpoint's past progress.
+        for expected in [5, 5, 64, 16, 5] {
+            paired_gateway_exchange(
+                &s,
+                &other,
+                &failures,
+                path,
+                expected,
+                &partial,
+                GatewayEnd::Reset,
+            )
+            .await;
+        }
+        assert_eq!(failures.load(Ordering::Relaxed), 5);
+        assert_eq!(s.paired_gateway_progress(), (true, true));
+    }
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn paired_gateway_change_after_empty_eof_is_separate_from_fast_failure() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let s = session();
+    let failures = AtomicU64::new(0);
+    let path = TrialPath::PairedGateway;
+    paired_gateway_exchange(&s, &listener, &failures, path, 5, &[], GatewayEnd::EarlyEof).await;
+    assert_eq!(s.paired_gateway_progress(), (false, false));
+    assert_eq!(s.voice_gateway_stats().1.empty_eof, 1);
+    let complete = [23, 3, 3, 0, 1, 7];
+    paired_gateway_exchange(
+        &s,
+        &listener,
+        &failures,
+        path,
+        64,
+        &complete,
+        GatewayEnd::Complete,
+    )
+    .await;
+    assert_eq!(s.paired_gateway_progress(), (false, true));
+
+    // A previous success on a different peer must not turn a series of
+    // empty replies into unlimited retries of the same strategy either.
+    let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let s = session();
+    let mut record = vec![0; 16_389];
+    record[..5].copy_from_slice(&[23, 3, 3, 64, 0]);
+    paired_gateway_exchange(
+        &s,
+        &other,
+        &failures,
+        path,
+        5,
+        &record.repeat(16),
+        GatewayEnd::Complete,
+    )
+    .await;
+    for expected in [5, 5, 64] {
+        paired_gateway_exchange(
+            &s,
+            &listener,
+            &failures,
+            path,
+            expected,
+            &[],
+            GatewayEnd::EarlyEof,
+        )
+        .await;
+    }
+    assert_eq!(s.paired_gateway_progress(), (false, true));
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn paired_gateway_partial_eof_does_not_repeat_the_same_failed_startup() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut partial = vec![0; 8192];
+    partial[..5].copy_from_slice(&[23, 3, 3, 64, 0]);
+    for path in [TrialPath::PairedGateway, TrialPath::PairedOuterGateway] {
+        let s = session();
+        let failures = AtomicU64::new(0);
+        paired_gateway_exchange(
+            &s,
+            &listener,
+            &failures,
+            path,
+            5,
+            &partial,
+            GatewayEnd::EarlyEof,
+        )
+        .await;
+        assert_eq!(s.voice_gateway_stats().1.partial_eof, 1);
+        paired_gateway_exchange(
+            &s,
+            &listener,
+            &failures,
+            path,
+            64,
+            &partial,
+            GatewayEnd::EarlyEof,
+        )
+        .await;
+        assert_eq!(s.paired_gateway_progress(), (true, true));
+    }
+}
+
+#[cfg(feature = "media-engine")]
 #[tokio::test]
 async fn paired_gateway_unknown_socket_cannot_consume_a_verified_retry() {
     use TrialPath::{PairedGateway, PairedOuterGateway, UnverifiedGateway};
     let s = session();
-    let policy = s.classify("gateway.discord.gg").unwrap();
     let failures = AtomicU64::new(0);
     // Interleave admitted and rejected opens on one listener. A short
     // truncated record trains only its own socket class. No application
@@ -2905,36 +3113,17 @@ async fn paired_gateway_unknown_socket_cannot_consume_a_verified_retry() {
         (PairedGateway, 64, true),
         (PairedOuterGateway, 64, true),
     ] {
-        let (outbound, accept) = tokio::join!(
-            TcpStream::connect(listener.local_addr().unwrap()),
-            listener.accept()
-        );
-        let (mut server, _) = accept.unwrap();
-        let (mut client, inbound) = tokio::io::duplex(512);
-        let relay = s.relay_trial(inbound, outbound.unwrap(), &policy, &failures, path);
-        let exchange = async {
-            let mut hello = [0; 155];
-            hello[..9].copy_from_slice(&[22, 3, 1, 0, 150, 1, 0, 0, 146]);
-            client.write_all(&hello).await.unwrap();
-            let mut flight = [0; 165];
-            server.read_exact(&mut flight).await.unwrap();
-            assert_eq!(flight[..5], [22, 3, 1, 0, expected]);
-            let response = [23, 3, 3, 0, 2, 1];
-            server.write_all(&response).await.unwrap();
-            let mut received = [0; 6];
-            client.read_exact(&mut received).await.unwrap();
-            assert_eq!(received, response);
-            socket2::SockRef::from(&server)
-                .set_linger(Some(Duration::ZERO))
-                .unwrap();
-            drop(server);
-            assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
-        };
-        timeout(Duration::from_secs(3), async {
-            tokio::join!(relay, exchange)
-        })
-        .await
-        .unwrap();
+        let response = [23, 3, 3, 0, 2, 1];
+        paired_gateway_exchange(
+            &s,
+            &listener,
+            &failures,
+            path,
+            expected,
+            &response,
+            GatewayEnd::Reset,
+        )
+        .await;
         assert_eq!(s.paired_gateway_progress(), (true, changed));
     }
     assert_eq!(failures.load(Ordering::Relaxed), 6);

@@ -1,5 +1,20 @@
 # Decisions
 
+<a id="windows-desktop-241"></a>
+### 2026-12-20 — Bound the effect of prior Gateway progress on Windows
+
+For a paired Discord launch, stop waiting as soon as either the DNS or
+owner check fails. Record only observed failures. Both proofs and an
+active controller remain mandatory for the [paired path](#windows-desktop-238).
+
+On a confirmed failure of the current attempt, progress on another
+Gateway peer protects one retry. Further protection requires new progress.
+Count an early server EOF inside a TLS record under the same time and
+byte limits as a reset when the client is still open and upload has
+not failed. Leave clean short replies alone. Report a strategy change
+after a successful first write on a new connection, including after an
+empty response. Keep the original destination and never replay a request.
+
 <a id="windows-desktop-239"></a>
 ### 2026-12-20 — Keep unverified Gateway traffic separate during startup
 

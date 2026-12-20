@@ -648,9 +648,11 @@ impl Gateway {
             #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
             if self.voice_start && crate::relay::local_gateway(p) {
                 let path = if self.controller.is_some() {
-                    let hello = client.gateway_hello();
-                    let (owned, dns) = if hello.is_some() {
-                        tokio::join!(
+                    let admission = self
+                        .count
+                        .paired_gateway
+                        .select(
+                            client.gateway_hello(),
                             async {
                                 let (Some(media), Some(source)) = (&self.media, source) else {
                                     return false;
@@ -664,15 +666,10 @@ impl Gateway {
                                     wintun_media::addresses("gateway.discord.gg")
                                 ).await, Ok(Ok(peers)) if peers.contains(&original))
                             },
+                            || self.controller_active(),
                         )
-                    } else {
-                        (false, false)
-                    };
-                    match self.count.paired_gateway.select(
-                        hello,
-                        owned && self.controller_active()?,
-                        dns,
-                    ) {
+                        .await?;
+                    match admission {
                         Some(tls::GatewayHello::Clear) => crate::relay::TrialPath::PairedGateway,
                         Some(tls::GatewayHello::Outer) => {
                             crate::relay::TrialPath::PairedOuterGateway

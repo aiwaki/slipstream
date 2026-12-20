@@ -2,6 +2,24 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 20
 
+**241, private x64 candidate.** [Gateway retries](ROUTING_RESEARCH.md#desktop-241-gateway)
+consume cross-peer progress once. Failed admission no longer waits for
+the other check. Early partial EOF and empty responses have distinct
+diagnostics. Local tests passed (51 relay/learning, 6 admission/ownership,
+5 tray diagnostics), formatting and host/x64 Clippy. Installer SHA-256
+`1859e3cf434de96795c03ce735dd01a6aa3c72f1ca3bc2750539aa0084f6f34a`
+in `engine-native/continuity/desktop241/out/`. Verified 12 extracted
+files and four offline observer cases. Native Windows CI pending.
+
+Physical PC temporarily offline. Defer SSH and interactive testing.
+On return verify installed version, upgrade the last observed 237 to
+241, confirm hashes, and use the read-only local `desktop241/observe241.ps1`
+for three consecutive system-mode launches without Geph or zapret.
+Compare READY time and closures with 237 (170 s/4 and 72 s/2). Check
+paired admission and strategy changes, rendered stickers and images,
+then the latest UDP pair within 40 s of joining. Real audio and video
+remain open. The 237 logs cannot prove the cause of the original delays.
+
 **240, private x64 candidate.** [Discord tray diagnostics](ROUTING_RESEARCH.md#desktop-240-tray)
 and the paired PowerShell report separate cumulative Gateway/media events
 from the last verified UDP exchange. Installer SHA-256
@@ -13,13 +31,6 @@ files. Local checks passed (67 system, 75 s UDP loopback, 18 tray,
 and [both PowerShell editions](https://github.com/aiwaki/slipstream/actions/runs/50647346410)
 passed at `8c09e76ec`. The runner built its own installer. Checked driver
 cleanup, tray, upgrade, rollback and two Wintun cycles (1176 ms total).
-Physical PC temporarily offline. Defer SSH and interactive testing.
-On return verify installed version, upgrade the last observed 237 to
-240, confirm hashes, and use the read-only local `desktop240/observe240.ps1`
-for three consecutive system-mode launches
-without Geph or zapret. Compare time to READY, closures, paired admission
-and strategy changes. Check rendered stickers and images, then the
-latest UDP pair within 40 s of joining. Real audio and video remain open.
 
 **239, private x64 candidate.** Installer SHA-256
 `857f9cacfd6a8384010aa3b8ad508197af5030256402cfb9e0aee44cbe392c5c`

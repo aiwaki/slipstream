@@ -482,6 +482,11 @@ impl Learning {
     pub(super) fn mark_paired_gateway_retry(&mut self, failed: Attempt) {
         if let Some(entry) = self.entries.get_mut("gateway.discord.gg") {
             entry.attempt.paired_gateway_retry = entry.attempt.mode != failed.mode;
+            // Discord selects the peer. Progress on another peer can keep
+            // this mode once, but each failure renews the entry lifetime.
+            // Spend that hint now; only fresh progress may protect it again.
+            entry.peers.good = None;
+            entry.peers.hint_id = None;
         }
     }
 
@@ -989,6 +994,34 @@ mod tests {
     }
 
     #[cfg(feature = "media-engine")]
+    fn paired_failure(
+        book: &mut Learning,
+        policy: &RoutePolicyResult,
+        now: Instant,
+        failed: SocketAddr,
+        keep_peer_failure: bool,
+    ) -> Attempt {
+        let current = book.begin(policy, now).unwrap();
+        assert_eq!(
+            book.record_outcome(
+                policy,
+                current,
+                Outcome::Failure,
+                now,
+                Transport {
+                    peer: Some(failed),
+                    received: 21_685,
+                    ..Transport::default()
+                },
+                keep_peer_failure,
+            ),
+            Change::Advanced
+        );
+        book.mark_paired_gateway_retry(current);
+        book.begin(policy, now).unwrap()
+    }
+
+    #[cfg(feature = "media-engine")]
     #[test]
     fn paired_gateway_does_not_count_an_unchanged_mode_as_recovery() {
         let policy = route("gateway.discord.gg");
@@ -998,26 +1031,80 @@ mod tests {
         let healthy = SocketAddr::from(([1, 1, 1, 1], 443));
         let failed = SocketAddr::from(([1, 1, 1, 2], 443));
         book.progressing(&policy, first, now, healthy).unwrap();
+        let next = paired_failure(&mut book, &policy, now, failed, true);
+        assert_ne!(first.generation, next.generation);
+        assert_eq!(first.mode, next.mode);
+        assert!(!next.paired_gateway_retry);
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[test]
+    fn paired_gateway_one_old_success_cannot_freeze_repeated_starts_on_another_peer() {
+        let policy = route("gateway.discord.gg");
+        let start = Instant::now();
+        let healthy = SocketAddr::from(([127, 0, 0, 1], 443));
+        let failed = SocketAddr::from(([127, 0, 0, 2], 443));
+        let mut book = Learning::default();
+        let first = book.begin(&policy, start).unwrap();
+        let hint = book.progressing(&policy, first, start, healthy).unwrap();
         assert_eq!(
             book.record_outcome(
                 &policy,
                 first,
+                Outcome::Progress,
+                start,
+                large_transfer(healthy, hint),
+                false
+            ),
+            Change::None
+        );
+        let mut expected = first.mode;
+        // Repeated failures refresh the entry lifetime beyond MEMORY.
+        // Only the first one can defer to that earlier transfer.
+        for i in 1..=12 {
+            let now = start + Duration::from_secs(i * 30);
+            let next = paired_failure(&mut book, &policy, now, failed, true);
+            if i > 1 {
+                expected = expected.next(true);
+            }
+            assert_eq!(next.mode, expected, "failure {i}");
+            assert_eq!(next.paired_gateway_retry, i > 1);
+        }
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[test]
+    fn paired_gateway_fresh_progress_survives_late_feedback_and_protects_one_retry() {
+        let policy = route("gateway.discord.gg");
+        let now = Instant::now();
+        let healthy = SocketAddr::from(([127, 0, 0, 1], 443));
+        let failed = SocketAddr::from(([127, 0, 0, 2], 443));
+        let mut book = Learning::default();
+        let old = book.begin(&policy, now).unwrap();
+        let previous = book.progressing(&policy, old, now, healthy).unwrap();
+        let current = paired_failure(&mut book, &policy, now, failed, true);
+        assert!(book.progressing(&policy, old, now, healthy).is_none());
+        let fresh = book.progressing(&policy, current, now, healthy).unwrap();
+        assert_ne!(fresh, previous);
+        assert_eq!(
+            book.record_outcome(
+                &policy,
+                old,
                 Outcome::Failure,
                 now,
-                Transport {
-                    peer: Some(failed),
-                    received: 21_685,
-                    ..Transport::default()
-                },
-                true,
+                large_transfer(healthy, previous),
+                false
             ),
-            Change::Advanced
+            Change::None
         );
-        book.mark_paired_gateway_retry(first);
-        let next = book.begin(&policy, now).unwrap();
-        assert_ne!(first.generation, next.generation);
-        assert_eq!(first.mode, next.mode);
-        assert!(!next.paired_gateway_retry);
+        assert_eq!(book.current_preference(&policy, now, healthy), Some(fresh));
+        let ordinary = paired_failure(&mut book, &policy, now, failed, false);
+        assert_eq!(ordinary.mode, old.mode);
+        assert!(!ordinary.paired_gateway_retry);
+        assert_eq!(book.current_preference(&policy, now, healthy), None);
+        let advanced = paired_failure(&mut book, &policy, now, failed, true);
+        assert_ne!(advanced.mode, old.mode);
+        assert!(advanced.paired_gateway_retry);
     }
 
     fn large_transfer(peer: SocketAddr, hint: u64) -> Transport {

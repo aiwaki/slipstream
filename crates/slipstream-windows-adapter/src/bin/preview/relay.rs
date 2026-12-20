@@ -1441,7 +1441,9 @@ impl Session {
                     keep_peer_failure,
                 );
                 #[cfg(feature = "media-engine")]
-                if paired_gateway && keep_peer_failure && change == Change::Advanced {
+                // Ordinary failures (e.g. empty EOF) can also advance the
+                // selector. Report the change only on the next first write.
+                if paired_gateway && change == Change::Advanced {
                     book.mark_paired_gateway_retry(attempt);
                 }
                 #[cfg(feature = "media-engine")]
@@ -1709,11 +1711,20 @@ impl Progress {
         error: Option<io::ErrorKind>,
         ack_timeout: bool,
     ) -> bool {
+        if !self.replied
+            || self.client_done
+            || age >= GATEWAY_START_LIMIT
+            || self.downstream.bytes >= 32 * 1024
+        {
+            return false;
+        }
+        // A peer FIN inside a record is conclusive even before the gap
+        // deadline. The paired client chooses its own next connection.
+        // A clean record boundary or a cancelled upload proves nothing.
+        if self.server_eof {
+            return self.server_first && !self.upload_failed && self.downstream.truncated();
+        }
         self.server_failed
-            && self.replied
-            && !self.client_done
-            && age < GATEWAY_START_LIMIT
-            && self.downstream.bytes < 32 * 1024
             && (error == Some(io::ErrorKind::ConnectionReset)
                 || ack_timeout
                 || (error == Some(io::ErrorKind::TimedOut)

@@ -25,7 +25,7 @@ and shortcut. Leave unrelated startup entries in place.
 * **Состояние и диагностика…** shows a snapshot. Reopen it for a fresh
   reading. If startup failed, the last result remains available until the
   next session finishes or the tray exits.
-  In private build 240, once the tray has attached Discord, look for three
+  In private build 240 and later, once the tray has attached Discord, look for three
   separate lines. Gateway shows whether Slipstream verified the client and
   destination and tried another strategy. Media lists routes that carried
   response bytes. Voice shows only the latest verified pair of UDP sockets
@@ -108,7 +108,7 @@ describe TCP traffic. Voice socket attempts have separate UDP counters.
 | `GatewayPaired` | In 237 this only identified a visible Gateway name. Starting with 238 the socket must belong to the paired Discord process tree and its original peer must match the current DNS answer. Verify READY in Discord's own log. |
 | `GatewayOuter` (238+) | The intact ClientHello named the Gateway and carried the outer ECH extension. This also covers GREASE. The inner name is unknown. |
 | `GatewayUnverified`, `GatewayUnbound`, `GatewayDnsMiss` (238+) | Check for an ambiguous hello, an unverified process or socket, or an absent or mismatched DNS answer. These flows retain ordinary handling. |
-| `GatewayFastFailure`, `GatewayChanged` (238+) | The first flag records an eligible startup failure. The second requires a successful first write with a different strategy on a subsequent connection. Neither confirms READY. |
+| `GatewayFastFailure`, `GatewayChanged` (238+) | The first flag records an eligible startup failure. The second requires a successful first write with a different strategy on a subsequent connection. In 241+ an empty reply can lead to `GatewayChanged` alone. Neither confirms READY. |
 | `GatewayMarkerError` (238+) | At least one progress marker could not be published. Missing flags are inconclusive. |
 | `GatewayAckStall` (237+) | Two TCP samples confirmed stalled delivery of an early upload. Discord's own heartbeat timeout is a separate signal. |
 | `GatewayRead`, `GatewayReset` | The relay saw an upstream read error. Reset identifies a connection reset, without identifying who sent it. |
@@ -121,6 +121,8 @@ without both proofs can no longer spend the paired client's retry.
 Flags accumulate within one session. Seeing both `GatewayUnbound` and
 `GatewayPaired` can indicate two different sockets. Use a fresh session
 for each launch and compare its flags with Discord's READY time.
+From 241, a failed DNS or ownership check stops the other check if it
+is pending. A missing failure flag alone cannot establish that it passed.
 
 Starting with 238 the tray and elevated helper independently check whether the
 old interface has lost both IP bindings. A disabled row alone can

@@ -184,6 +184,11 @@ mod tests {
         assert!(text.contains("соединение закрыто без ответа"));
         assert!(text.contains("ошибка чтения ответа"));
         assert!(!text.contains("применена другая стратегия"));
+
+        let changed = snapshot(&["GatewayPaired", "GatewayEmptyEof", "GatewayChanged"]);
+        assert!(changed.contains("соединение закрыто без ответа"));
+        assert!(changed.contains("применена другая стратегия"));
+        assert!(!changed.contains("Был сбой при запуске"));
     }
 
     #[test]
