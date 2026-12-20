@@ -13,8 +13,14 @@ in `engine-native/continuity/desktop255/out/`. Matched 155 inputs to
 `38d14c653`, 12 payloads, both tray pins and six x64 binaries. The
 observer now counts later connections and repeated READY/RESUMED events
 even without CLOSED. Reproduced three false clean verdicts and excluded
-all three without changing either 237 timing. Native x64 and Windows
-PowerShell qualification pending.
+all three without changing either 237 timing. With the two recorded
+schedules, 16 local TCP sessions produced six switches on six forced
+resets and none on clean closes. See `desktop255/rig-evidence.json`.
+[Windows x64](https://github.com/aiwaki/slipstream/actions/runs/50672302945)
+passed at `38d14c653`. Verified 97 named results, driver cleanup,
+CI installation, upgrade, rollback and three Wintun cycles with both IP
+families clear. [Desktop diagnostics](https://github.com/aiwaki/slipstream/actions/runs/50672579416)
+passed on Windows PowerShell and PowerShell 7 at `1beb868ed`.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
