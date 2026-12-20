@@ -12,7 +12,13 @@ Installer SHA-256
 `c6fcb3f01c9a6ba4c2e44d2eb3e1fda712048c601cfd18a76843a4da46610b92`
 in `engine-native/continuity/desktop253/out/`. Verified 12 payloads,
 both tray pins, six x64 binaries and four offline observer cases.
-Native Windows x64 CI pending.
+Matched 154 package inputs to `799205525`. On the timed test rig,
+252 refused the restart and 253 accepted it after the same 153 polls.
+[Windows x64](https://github.com/aiwaki/slipstream/actions/runs/50669571275)
+passed at that commit. Matched 91 targeted tests including modal exit.
+Verified the CI installer, rollback, driver cleanup and three real
+Wintun cycles with the system reservation held. Windows reused the
+interface index on both restarts.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
@@ -21,7 +27,10 @@ On return verify installed version, upgrade the last observed 237 to
 consecutive system-mode launches without
 Geph or zapret. Check [the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
 admission, strategy changes and READY against the 237 baseline
-(170 s/4 closures and 72 s/2). Verify stickers and images. Take a single
+(170 s/4 closures and 72 s/2). The local `desktop253/compare_startups.py`
+takes the three observer JSON files in order. It rejects duplicate or
+overlapping sessions and separates clean starts from recoveries.
+Verify stickers and images. Take a single
 snapshot without the watch for the UDP pair within 40 s of joining.
 Real audio and video remain open. The 237 logs cannot prove the original cause.
 
