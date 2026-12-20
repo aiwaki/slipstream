@@ -1094,8 +1094,14 @@ async fn pump_packets(
             busy = i == 127;
         }
         let now = Instant::now();
+        let batch = stack.tick_io(now).await;
+        // A busy tick may have yielded to other tasks. Do not start a
+        // new adapter write, UDP send or relay after cancellation.
+        if done(stop) {
+            break;
+        }
         let waited = flush_to_adapter(
-            stack.tick(now),
+            batch,
             |packet| tun.send(packet),
             &mut ring_drops,
             || done(stop),

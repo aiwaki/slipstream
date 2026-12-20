@@ -251,14 +251,15 @@ impl TcpFlow {
         let _ = closed.send(tail);
     }
 
-    fn pump(&mut self, socket: &mut tcp::Socket<'_>, now: Instant) {
+    async fn pump(&mut self, socket: &mut tcp::Socket<'_>, now: Instant) {
         let Some((pipe, _)) = &mut self.pipe else {
             return;
         };
         // The timer is the readiness source for this side. Smoltcp advances
         // its ring cursors only by the actual DuplexStream transfer count.
-        let cx = &mut Context::from_waker(Waker::noop());
         if socket.can_recv() && !self.relay_gone {
+            pipe_turn().await;
+            let cx = &mut Context::from_waker(Waker::noop());
             let wrote = socket.recv(|bytes| match Pin::new(&mut *pipe).poll_write(cx, bytes) {
                 Poll::Ready(Ok(n)) => (n, Some(n)),
                 // Stop accepting uploads, but drain any final reply queued
@@ -281,12 +282,17 @@ impl TcpFlow {
         }
         // FIN may arrive together with the last bytes. Propagate it only
         // after those bytes have passed into the relay.
-        if !self.fin_sent && !socket.may_recv() && Pin::new(&mut *pipe).poll_shutdown(cx).is_ready()
-        {
-            self.fin_sent = true;
-            self.activity = now;
+        if !self.fin_sent && !socket.may_recv() {
+            pipe_turn().await;
+            let cx = &mut Context::from_waker(Waker::noop());
+            if Pin::new(&mut *pipe).poll_shutdown(cx).is_ready() {
+                self.fin_sent = true;
+                self.activity = now;
+            }
         }
         if socket.can_send() {
+            pipe_turn().await;
+            let cx = &mut Context::from_waker(Waker::noop());
             let read = socket.send(|space| {
                 let mut buf = ReadBuf::new(space);
                 match Pin::new(&mut *pipe).poll_read(cx, &mut buf) {
@@ -322,6 +328,15 @@ impl TcpFlow {
         if self.relay_gone && !self.replied && !socket.may_send() {
             socket.abort();
         }
+    }
+}
+
+// A manual pipe poll with a noop waker cannot tell an exhausted Tokio
+// budget from socket backpressure. Yield with the real task waker at
+// that boundary and resume at this direction of this flow.
+async fn pipe_turn() {
+    if !tokio::task::coop::has_budget_remaining() {
+        tokio::task::coop::consume_budget().await;
     }
 }
 
@@ -612,7 +627,7 @@ impl Stack {
         self.datagrams.push((pair.0, pair.1, data));
     }
 
-    pub(super) fn tick(&mut self, now: Instant) -> Vec<Vec<u8>> {
+    pub(super) async fn tick_io(&mut self, now: Instant) -> Vec<Vec<u8>> {
         let now = self.last_tick.max(now);
         self.last_tick = now;
         let clock =
@@ -653,7 +668,7 @@ impl Stack {
                 });
                 flow.activity = now;
             }
-            flow.pump(socket, now);
+            flow.pump(socket, now).await;
             if now.saturating_duration_since(flow.activity) >= flow.idle_budget(socket) {
                 socket.abort();
             }

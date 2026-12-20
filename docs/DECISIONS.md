@@ -1,5 +1,21 @@
 # Decisions
 
+<a id="windows-desktop-258"></a>
+### 2026-12-21 — Resume a busy TCP sweep and account for Gateway half-closes
+
+Windows polls each TCP pipe manually. On cooperative budget exhaustion
+yield with the task waker and continue at the same socket and direction.
+Keep ordinary backpressure nonblocking. After the sweep, check for stop
+before forwarding frames or starting another relay. Keep the existing
+flow limit, ring retry bound and UDP deadlines.
+
+At clean upstream EOF on a paired Gateway connection, protect a pending
+same-mode retry if the delivered reply meets the existing 32 KiB progress
+rule. Compare the last delivery time with the reservation. Closing an old
+reply cannot refresh it. Keep the upload open for its independent result
+and preserve the 256 KiB threshold for live streams. This event alone
+cannot install an address preference or prove Discord readiness.
+
 <a id="windows-desktop-257"></a>
 ### 2026-12-21 — Group queued desktop media requests by exact endpoint
 

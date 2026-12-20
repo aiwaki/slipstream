@@ -1,4 +1,5 @@
 use super::*;
+use std::future::Future;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const SOURCE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
@@ -30,6 +31,18 @@ async fn stop_flows_reports_a_late_panic_and_drains_other_tasks() {
         .is_some_and(tokio::task::JoinError::is_panic));
     assert!(pending.is_finished());
     assert!(flows.is_empty());
+}
+
+// Synchronous virtual-clock fixtures have no executor to resume a yield.
+// The saturation tests below drive the normal cooperative tick directly.
+impl Stack {
+    fn tick(&mut self, now: Instant) -> Vec<Vec<u8>> {
+        let tick = tokio::task::coop::unconstrained(self.tick_io(now));
+        match std::pin::pin!(tick).poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(frames) => frames,
+            Poll::Pending => panic!("a virtual tick cannot wait for socket readiness"),
+        }
+    }
 }
 
 struct Client {
@@ -69,6 +82,13 @@ impl Client {
         self.link
             .inbound
             .extend(stack.tick(self.start + Duration::from_millis(self.time)));
+        self.time += 2;
+    }
+
+    async fn step_io(&mut self, stack: &mut Stack) {
+        self.send_to_stack(stack);
+        let now = self.start + Duration::from_millis(self.time);
+        self.link.inbound.extend(stack.tick_io(now).await);
         self.time += 2;
     }
 
@@ -139,6 +159,97 @@ fn media_trial_admits_only_reserved_tcp_connections() {
     scope.peer = SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), 443);
     assert!(packets.iter().all(|p| !scope.accepts(p)));
     assert!(!scope.accepts(&[]));
+}
+
+#[tokio::test]
+async fn tcp_client_hello_tail_survives_busy_neighbours() {
+    let mut stack = Stack::new(SOURCE);
+    let mut client = Client::new();
+    let ports: HashMap<_, _> = (31000..31129).map(|p| (p, client.tcp(p))).collect();
+    for _ in 0..6 {
+        client.step_io(&mut stack).await;
+    }
+    let mut relays = stack.take_open();
+    assert_eq!(relays.len(), ports.len());
+    // Choose the final socket in this map regardless of the random seed.
+    let pair = *stack.tcp.keys().last().unwrap();
+    let mut tail = relays.swap_remove(relays.iter().position(|f| f.source == pair.0).unwrap());
+    let handle = ports[&tail.source.port()];
+    let send = |client: &mut Client, bytes: &[u8]| {
+        assert_eq!(
+            client
+                .sockets
+                .get_mut::<tcp::Socket>(handle)
+                .send_slice(bytes)
+                .unwrap(),
+            bytes.len()
+        );
+    };
+    send(&mut client, &[22]);
+    client.step_io(&mut stack).await;
+    let mut first = [0];
+    tail.stream.read_exact(&mut first).await.unwrap();
+    assert_eq!(first, [22]);
+    send(&mut client, &[3, 1, 0, 1, 1]);
+    for _ in 0..6 {
+        for relay in &mut relays {
+            relay.stream.write_all(&[1]).await.unwrap();
+        }
+        tokio::task::yield_now().await;
+        client.step_io(&mut stack).await;
+    }
+    let socket = stack.sockets.get::<tcp::Socket>(stack.tcp[&pair].handle);
+    assert_eq!(socket.recv_queue(), 0, "queued client bytes starved");
+    let mut reply = [0; 5];
+    tokio::time::timeout(Duration::from_secs(1), tail.stream.read_exact(&mut reply))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply, [3, 1, 0, 1, 1]);
+}
+
+#[tokio::test]
+async fn tcp_full_table_pumps_both_directions_in_one_tick() {
+    let mut stack = Stack::new(SOURCE);
+    let mut client = Client::new();
+    let handles: Vec<_> = (0..TCP_LIMIT)
+        .map(|i| client.tcp(31000 + i as u16))
+        .collect();
+    for _ in 0..6 {
+        client.step_io(&mut stack).await;
+    }
+    let mut relays = stack.take_open();
+    assert_eq!(relays.len(), TCP_LIMIT);
+    for relay in &mut relays {
+        let port = relay.source.port();
+        let handle = handles[usize::from(port - 31000)];
+        let sock = client.sockets.get_mut::<tcp::Socket>(handle);
+        assert_eq!(sock.send_slice(&port.to_be_bytes()).unwrap(), 2);
+        relay.stream.write_all(&port.to_le_bytes()).await.unwrap();
+    }
+    // Prime the task so that a budget boundary can also fall between
+    // the two directions of one socket.
+    tokio::task::yield_now().await;
+    tokio::task::coop::consume_budget().await;
+    client.step_io(&mut stack).await;
+    client.send_to_stack(&mut stack);
+    for relay in &relays {
+        let port = relay.source.port();
+        let handle = handles[usize::from(port - 31000)];
+        let mut bytes = [0; 2];
+        let sock = client.sockets.get_mut::<tcp::Socket>(handle);
+        assert_eq!(sock.recv_slice(&mut bytes).unwrap(), 2);
+        assert_eq!(bytes, port.to_le_bytes());
+    }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        for relay in &mut relays {
+            let mut bytes = [0; 2];
+            relay.stream.read_exact(&mut bytes).await.unwrap();
+            assert_eq!(bytes, relay.source.port().to_be_bytes());
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[test]

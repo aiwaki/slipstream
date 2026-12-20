@@ -666,8 +666,8 @@ impl Learning {
         false
     }
 
-    // The stream already crossed 256 KiB. A later complete record can
-    // protect a pending retry without creating another address preference.
+    // A qualifying server EOF or another complete record on a live large
+    // stream can protect a retry without creating an address preference.
     #[cfg(feature = "media-engine")]
     pub(super) fn paired_gateway_delivery(&mut self, attempt: Attempt, delivered: Instant) {
         if let Some(entry) = self.entries.get_mut("gateway.discord.gg") {

@@ -1687,6 +1687,17 @@ impl Session {
                 if p.failed_eof() {
                     report(&mut p, None);
                 }
+                // A complete reply can protect a parallel retry as soon as
+                // the server finishes. Keep the final upload outcome pending.
+                #[cfg(feature = "media-engine")]
+                if paired_gateway && p.server_eof && p.outcome(false) == Outcome::Progress {
+                    if let Some(attempt) = attempt {
+                        learning
+                            .lock()
+                            .unwrap()
+                            .paired_gateway_delivery(attempt, p.last_reply);
+                    }
+                }
             },
         );
         let download = async {
