@@ -2423,6 +2423,16 @@ async fn gateway_client_reset_after_reply_is_not_an_upstream_reset() {
         assert_eq!(ticket(), initial);
         assert_eq!(s.gateway_reset(), None);
         assert_eq!(s.fixed_gateway(), (0, 0));
+        if path.paired_gateway() {
+            assert_eq!(
+                s.voice_gateway_stats().1,
+                RelayEnds {
+                    upload_error: 1,
+                    input_errors: 1,
+                    ..Default::default()
+                }
+            );
+        }
         assert_eq!(failures.load(Ordering::Relaxed), 0);
     }
 }
@@ -3038,6 +3048,64 @@ fn paired_gateway_write_failure_requires_an_early_delivered_reply_and_open_clien
 
 #[cfg(feature = "media-engine")]
 #[tokio::test]
+async fn paired_gateway_broken_client_hello_is_an_input_error_before_pump() {
+    for path in [TrialPath::PairedGateway, TrialPath::PairedOuterGateway] {
+        let s = session();
+        let policy = s.classify("gateway.discord.gg").unwrap();
+        let failures = AtomicU64::new(0);
+        let (outbound, mut server) = pair().await;
+        let input = (&[22, 3, 1][..]).chain(ReadFault(io::ErrorKind::ConnectionReset));
+        let client = tokio::io::join(input, tokio::io::sink());
+        timeout(Duration::from_secs(3), async {
+            s.relay_trial(client, outbound, &policy, &failures, path)
+                .await;
+            assert_eq!(server.read(&mut [0]).await.unwrap(), 0);
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            s.voice_gateway_stats().1,
+            RelayEnds {
+                upload_error: 1,
+                input_errors: 1,
+                ..Default::default()
+            }
+        );
+        assert_eq!(failures.load(Ordering::Relaxed), 0);
+        assert_eq!(s.paired_gateway_progress(), (false, false));
+    }
+}
+
+#[cfg(feature = "media-engine")]
+#[test]
+fn paired_gateway_shutdown_after_fin_counts_only_the_winning_error() {
+    let policy = session().classify("gateway.discord.gg").unwrap();
+    let path = Some(TrialPath::PairedGateway);
+    let mut stats = Stats::default();
+    let mut p = Progress {
+        client_done: true,
+        upload_failed: true,
+        ..Default::default()
+    };
+    stats.observe_end(&policy, &p, Some(io::ErrorKind::BrokenPipe), path);
+    // Neither a timeout nor a server read error is a second shutdown error.
+    stats.observe_end(&policy, &p, Some(io::ErrorKind::TimedOut), path);
+    p.server_failed = true;
+    stats.observe_end(&policy, &p, Some(io::ErrorKind::ConnectionReset), path);
+    assert_eq!(
+        stats.voice_gateway.1,
+        RelayEnds {
+            upload_error: 1,
+            shutdown_errors: 1,
+            other_timeout: 1,
+            upstream_read: 1,
+            ..Default::default()
+        }
+    );
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
 async fn paired_gateway_write_reset_advances_while_the_client_is_still_reading() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     for path in [TrialPath::PairedGateway, TrialPath::PairedOuterGateway] {
@@ -3074,7 +3142,14 @@ async fn paired_gateway_write_reset_advances_while_the_client_is_still_reading()
                 client.write_all(b"next").await.unwrap();
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            assert_eq!(s.voice_gateway_stats().1.upstream_read, 0);
+            assert_eq!(
+                s.voice_gateway_stats().1,
+                RelayEnds {
+                    upload_error: 1,
+                    write_errors: 1,
+                    ..Default::default()
+                }
+            );
             assert_eq!(s.paired_gateway_progress(), (true, false));
             // Discord can reconnect before the original delivery finishes.
             paired_gateway_exchange(

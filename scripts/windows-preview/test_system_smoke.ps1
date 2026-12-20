@@ -441,9 +441,13 @@ function Test-RunningDesktop {
     $expectedRows = @(
         'CdnRelay=not observed','CdnFlight=observed','CdnOriginal=not observed'
         'MirrorRelay=unavailable','MirrorFlight=not observed','MirrorOriginal=not observed'
+        'GatewayFirstPaired=not observed','GatewayFirstPairedOuter=not observed','GatewayFirstUnverified=not observed'
+        'GatewayFirstUnbound=not observed','GatewayFirstDnsMiss=not observed','GatewayFirstBothMiss=not observed'
+        'GatewayFirstOpenError=not observed','GatewayFirstCancelled=not observed','GatewayFirstControllerError=not observed'
         'GatewayOpen=observed','GatewayPaired=not observed','GatewayGap=not observed','GatewayPartialEof=not observed'
         'GatewayEmptyEof=not observed','GatewayRead=observed','GatewayReset=observed'
-        'GatewayAckStall=not observed','GatewayUpload=not observed','GatewayTimeout=not observed','GatewayDelivery=unavailable'
+        'GatewayAckStall=not observed','GatewayUpload=not observed','GatewayInputError=not observed'
+        'GatewayWriteError=not observed','GatewayShutdownError=not observed','GatewayTimeout=not observed','GatewayDelivery=unavailable'
         'GatewayOuter=not observed','GatewayUnverified=not observed','GatewayUnbound=not observed','GatewayDnsMiss=not observed'
         'GatewayFastFailure=not observed','GatewayChanged=not observed','GatewayMarkerError=not observed'
         'CheckedFour=not observed','PreparedFour=not observed','Limited=not observed','MediaMarkerError=not observed'
@@ -471,21 +475,26 @@ function Test-RunningDesktop {
         }
     }
 
-    # Watch the same helper through a failed check and a later successful
-    # connection. A clock tick stands in for one second on the runner.
+    # The first attempt's result may arrive after a later connection is admitted.
+    # A clock tick stands in for one second on the runner.
     function Start-Sleep([int]$Seconds) {
         if ($Seconds -ne 1) { throw 'Unexpected sampling interval.' }
         $ticks.Add($Seconds)
     }
     function Read-SlipstreamProgressFlag($Name) {
         if ($Name -notlike '*-456-*') { throw 'Watched the wrong process.' }
+        if ($Name.EndsWith('-GatewayFirstPaired') -and $case -eq 'conflict') { return 'observed' }
+        if ($Name.EndsWith('-GatewayFirstUnbound') -and $case -eq 'denied') { return 'unavailable' }
+        if ($Name.EndsWith('-GatewayMarkerError') -and $case -eq 'markerError' -and $ticks.Count -eq 2) { return 'observed' }
+        if ($Name.EndsWith('-GatewayFirstDnsMiss') -and $ticks.Count -eq 2) { return 'observed' }
+        if ($Name -match '-Gateway(Upload|InputError|WriteError|ShutdownError)$' -and $ticks.Count -eq 2) { return 'observed' }
         if ($Name.EndsWith('-GatewayDnsMiss') -and ($case -ne 'lostMarker' -or !$ticks.Count)) { return 'observed' }
         if ($Name.EndsWith('-GatewayReset')) { return 'unavailable' }
         if ($Name.EndsWith('-GatewayPaired') -and $ticks.Count -ge 1) { return 'observed' }
         if ($Name.EndsWith('-GatewayChanged') -and $ticks.Count -eq 2) { return 'observed' }
         return 'not observed'
     }
-    foreach ($case in 'complete','changed','otherLink','lostMarker') {
+    foreach ($case in 'complete','changed','otherLink','lostMarker','conflict','denied','markerError') {
         $calls = [Collections.Generic.List[string]]::new()
         $ticks = [Collections.Generic.List[int]]::new()
         $lines = [Collections.Generic.List[string]]::new()
@@ -503,7 +512,8 @@ function Test-RunningDesktop {
         if ($ticks.Count -ne 2 -or $events.Count -ne 3 -or
             $events[0] -cnotmatch '^Gateway sample 0 \d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} baseline=GatewayDnsMiss unreadable=GatewayReset$' -or
             $events[1] -cnotmatch '^Gateway sample 1 .+ firstSeen=GatewayPaired$' -or
-            $events[2] -cnotmatch '^Gateway sample 2 .+ firstSeen=GatewayChanged$' -or
+            $events[2] -cnotmatch '^Gateway sample 2 .+ firstSeen=GatewayFirstDnsMiss,GatewayUpload,GatewayInputError,GatewayWriteError,GatewayShutdownError,GatewayChanged$' -or
+            $lines -cnotcontains 'GatewayFirstDnsMiss=observed' -or $lines -cnotcontains 'GatewayFirstPaired=not observed' -or
             $lines -cnotcontains 'GatewayChanged=observed' -or $lines[-1] -cne 'UdpLatestPair=unavailable') {
             throw 'Unexpected Gateway observation sequence.'
         }

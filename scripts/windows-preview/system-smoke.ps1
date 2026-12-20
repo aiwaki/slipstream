@@ -542,9 +542,18 @@ function Read-SlipstreamDiscordProgress {
     $systemId = 0
     $initial = Assert-SlipstreamDesktop $folder $ExpectedSha256 -SystemId ([ref]$systemId)
     $index = Get-SlipstreamDesktopIndex
-    $gateway = @(
+    # This result belongs to the first attempt, which may finish after a retry.
+    # Older helpers publish none of these markers.
+    $firstGateway = @(
+        'GatewayFirstPaired','GatewayFirstPairedOuter','GatewayFirstUnverified','GatewayFirstUnbound'
+        'GatewayFirstDnsMiss','GatewayFirstBothMiss','GatewayFirstOpenError','GatewayFirstCancelled'
+        'GatewayFirstControllerError'
+    )
+    $firstResult = $null
+    $gateway = $firstGateway + @(
         'GatewayOpen','GatewayPaired','GatewayGap','GatewayPartialEof','GatewayEmptyEof','GatewayRead'
-        'GatewayReset','GatewayAckStall','GatewayUpload','GatewayTimeout','GatewayDelivery'
+        'GatewayReset','GatewayAckStall','GatewayUpload','GatewayInputError','GatewayWriteError'
+        'GatewayShutdownError','GatewayTimeout','GatewayDelivery'
         'GatewayOuter','GatewayUnverified','GatewayUnbound','GatewayDnsMiss'
         'GatewayFastFailure','GatewayChanged','GatewayMarkerError'
     )
@@ -561,6 +570,15 @@ function Read-SlipstreamDiscordProgress {
         $errors = @()
         $rows = foreach ($label in $labels) {
             $state = Read-SlipstreamProgressFlag "Global\Slipstream-VoiceProgress-$systemId-$label"
+            if ($label -in $firstGateway -and $state -ne 'not observed') {
+                if ($state -ne 'observed' -or ($firstResult -and $label -ne $firstResult)) {
+                    throw 'Cannot verify a unique first Gateway result.'
+                }
+                $firstResult = $label
+            }
+            if ($label -eq 'GatewayMarkerError' -and $state -ne 'not observed') {
+                throw 'Cannot verify Gateway markers.'
+            }
             if ($WatchSeconds -and $label -in $gateway) {
                 if ($state -eq 'observed' -and !$seen[$label]) {
                     $seen[$label] = $true

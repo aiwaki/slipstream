@@ -20,7 +20,8 @@ const CONNECT_DEADLINE_MS: u64 = 8_000;
 // Keep four of the runtime's blocking workers available for local socket
 // ownership checks, even when the OS resolver is stalled.
 pub(super) const BLOCKING_WORKERS: usize = 12;
-static DNS_SLOTS: Semaphore = Semaphore::const_new(BLOCKING_WORKERS - 4);
+const DNS_LIMIT: usize = BLOCKING_WORKERS - 4;
+static DNS_SLOTS: Semaphore = Semaphore::const_new(DNS_LIMIT);
 
 fn with_tcp_recovery(
     primary: Result<Vec<SocketAddr>, &'static str>,
@@ -45,9 +46,28 @@ pub(super) async fn resolve(
 type Lookup = Result<Vec<SocketAddr>, &'static str>;
 
 pub(super) async fn resolve_for(fqdn: String, protected: bool, budget: Duration) -> Lookup {
+    resolve_system(fqdn, protected, budget, None).await
+}
+
+// During a paired launch, slow Discord assets can occupy every DNS worker
+// before the Gateway gets its 500 ms to prove the original peer. Queue
+// those requests before the shared pool, leaving one place for admission.
+#[allow(dead_code)] // Only the paired x64 system component calls this entry point.
+pub(super) async fn resolve_background(fqdn: String, protected: bool, budget: Duration) -> Lookup {
+    static BACKGROUND: Semaphore = Semaphore::const_new(DNS_LIMIT - 1);
+    resolve_system(fqdn, protected, budget, Some(&BACKGROUND)).await
+}
+
+async fn resolve_system(
+    fqdn: String,
+    protected: bool,
+    budget: Duration,
+    background: Option<&'static Semaphore>,
+) -> Lookup {
     let deadline = Instant::now() + budget.min(DNS_TIMEOUT);
     resolve_with(
         &DNS_SLOTS,
+        background,
         deadline,
         fqdn,
         protected,
@@ -74,6 +94,7 @@ pub(super) async fn resolve_for(fqdn: String, protected: bool, budget: Duration)
 
 async fn resolve_with(
     slots: &'static Semaphore,
+    background: Option<&'static Semaphore>,
     deadline: Instant,
     fqdn: String,
     protected: bool,
@@ -83,15 +104,19 @@ async fn resolve_with(
     // Admission may end before the DNS deadline, e.g. if the socket owner
     // check fails. A dropped receiver also cancels work still in the queue.
     let lookup = async {
+        let reservation = match background {
+            Some(pool) => Some(pool.acquire().await.map_err(|_| "busy")?),
+            None => None,
+        };
         let permit = slots.acquire().await.map_err(|_| "busy")?;
         if Instant::now() >= deadline {
             return Err("timeout");
         }
         let (reply, result) = tokio::sync::oneshot::channel();
         tokio::task::spawn_blocking(move || {
-            // Neither OS lookup can be interrupted. Keep the slot until the
-            // worker returns, even if the caller has already stopped waiting.
-            let _slot = permit;
+            // Neither OS lookup can be interrupted. Keep both permits until
+            // the worker returns, even if the caller stopped waiting.
+            let _held = (permit, reservation);
             if reply.is_closed() || Instant::now() >= deadline {
                 return;
             }
@@ -278,6 +303,111 @@ mod tests {
     use tokio::time::timeout;
 
     #[tokio::test(flavor = "current_thread")]
+    async fn discord_client_gateway_has_room_during_a_paired_startup_burst() {
+        static SLOTS: Semaphore = Semaphore::const_new(DNS_LIMIT);
+        static BACKGROUND: Semaphore = Semaphore::const_new(DNS_LIMIT - 1);
+        let peer = SocketAddr::from(([1, 1, 1, 1], 443));
+        for paired in [false, true] {
+            // Same eight slow lookups, no OS DNS calls. Ordinary mode
+            // exercises the original queue, which uses all eight slots.
+            let (entered, mut started) = tokio::sync::mpsc::unbounded_channel();
+            let mut workers = JoinSet::new();
+            let mut release = Vec::new();
+            for _ in 0..DNS_LIMIT {
+                let (resume, wait) = std::sync::mpsc::channel();
+                release.push(resume);
+                let entered = entered.clone();
+                workers.spawn(resolve_with(
+                    &SLOTS,
+                    paired.then_some(&BACKGROUND),
+                    Instant::now() + DNS_TIMEOUT,
+                    "cdn.discordapp.com.".into(),
+                    true,
+                    move |_| {
+                        entered.send(()).unwrap();
+                        wait.recv_timeout(DNS_TIMEOUT).unwrap();
+                        Ok(vec![peer])
+                    },
+                    |_| panic!("unexpected recovery"),
+                ));
+            }
+            let free = usize::from(paired);
+            for _ in 0..DNS_LIMIT - free {
+                timeout(DNS_TIMEOUT, started.recv()).await.unwrap().unwrap();
+            }
+            assert_eq!(SLOTS.available_permits(), free);
+            let gateway = resolve_with(
+                &SLOTS,
+                None,
+                Instant::now() + Duration::from_millis(500),
+                "gateway.discord.gg.".into(),
+                true,
+                move |_| Ok(vec![peer]),
+                |_| panic!("unexpected recovery"),
+            )
+            .await;
+            if paired {
+                assert_eq!(gateway, Ok(vec![peer]));
+            } else {
+                assert_eq!(gateway, Err("timeout"));
+            }
+
+            // Cancelling all callers also removes any waiter. Neither
+            // permit of a running worker can return until its OS call ends.
+            workers.abort_all();
+            while let Some(join) = workers.join_next().await {
+                assert!(join.unwrap_err().is_cancelled());
+            }
+            if paired {
+                assert!(BACKGROUND.try_acquire().is_err());
+            }
+            let spare = timeout(DNS_TIMEOUT, SLOTS.acquire_many(free as u32))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(SLOTS.try_acquire().is_err());
+            drop(spare);
+            let resumed = release.into_iter().filter(|tx| tx.send(()).is_ok()).count();
+            assert_eq!(resumed, DNS_LIMIT - free);
+            for (pool, count) in [(&SLOTS, DNS_LIMIT), (&BACKGROUND, DNS_LIMIT - 1)] {
+                drop(
+                    timeout(DNS_TIMEOUT, pool.acquire_many(count as u32))
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                );
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn discord_client_background_deadline_covers_both_queues() {
+        static SLOTS: Semaphore = Semaphore::const_new(1);
+        static BACKGROUND: Semaphore = Semaphore::const_new(1);
+        for held in [&BACKGROUND, &SLOTS] {
+            let permit = held.try_acquire().unwrap();
+            let result = timeout(
+                DNS_TIMEOUT,
+                resolve_with(
+                    &SLOTS,
+                    Some(&BACKGROUND),
+                    Instant::now() + Duration::from_millis(30),
+                    "cdn.discordapp.com.".into(),
+                    true,
+                    |_| panic!("queued primary"),
+                    |_| panic!("queued recovery"),
+                ),
+            )
+            .await
+            .expect("lookup must expire while queued");
+            assert_eq!(result, Err("timeout"));
+            drop(permit);
+            assert_eq!(BACKGROUND.available_permits(), 1);
+            assert_eq!(SLOTS.available_permits(), 1);
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn cancelled_gateway_dns_keeps_its_slot_but_skips_recovery() {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
@@ -288,6 +418,7 @@ mod tests {
         let flag = called.clone();
         let lookup = tokio::spawn(resolve_with(
             &SLOTS,
+            None,
             Instant::now() + DNS_TIMEOUT,
             "gateway.discord.gg.".into(),
             true,
@@ -316,6 +447,7 @@ mod tests {
         let peer = SocketAddr::from(([1, 1, 1, 1], 443));
         let result = resolve_with(
             &SLOTS,
+            None,
             Instant::now() + DNS_TIMEOUT,
             "gateway.discord.gg.".into(),
             true,
@@ -334,6 +466,7 @@ mod tests {
         static SLOTS: Semaphore = Semaphore::const_new(1);
         let result = resolve_with(
             &SLOTS,
+            None,
             Instant::now(),
             "gateway.discord.gg.".into(),
             true,
@@ -353,6 +486,7 @@ mod tests {
             DNS_TIMEOUT,
             resolve_with(
                 &SLOTS,
+                None,
                 Instant::now() + Duration::from_millis(30),
                 "gateway.discord.gg.".into(),
                 true,

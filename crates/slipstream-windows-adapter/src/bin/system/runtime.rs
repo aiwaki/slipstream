@@ -530,10 +530,12 @@ impl Gateway {
         // A paired Gateway must retain its original peer even when the
         // public name is visible. Its only adaptive choice is local framing.
         #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
-        let fixed_peer = fixed_peer
-            || (self.voice_start
-                && self.controller.is_some()
-                && policy.as_ref().is_some_and(crate::relay::local_gateway));
+        let candidate = (self.voice_start
+            && self.controller.is_some()
+            && policy.as_ref().is_some_and(crate::relay::local_gateway))
+        .then(|| self.count.paired_gateway.begin());
+        #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+        let fixed_peer = fixed_peer || candidate.is_some();
         let mut dest = original;
         let mut backup = None;
         let mut preferred = None;
@@ -560,10 +562,14 @@ impl Gateway {
             {
                 // Outer SNI alone is never permission to redirect a socket.
                 // All endpoints must be public, with the original IP included.
-                let peers = connect::resolve_for(format!("{}.", p.host), protected, PEER_LOOKUP)
-                    .await
-                    .ok()
-                    .filter(|a| a.contains(&SocketAddr::V4(original)));
+                let host = format!("{}.", p.host);
+                let peers = if paired_gateway {
+                    connect::resolve_background(host, protected, PEER_LOOKUP).await
+                } else {
+                    connect::resolve_for(host, protected, PEER_LOOKUP).await
+                }
+                .ok()
+                .filter(|a| a.contains(&SocketAddr::V4(original)));
                 if geo {
                     drop(preconnected);
                     if peers.is_none() {
@@ -592,7 +598,7 @@ impl Gateway {
                 }
             }
         }
-        let mut remote = self
+        let opened = self
             .open_uplink(
                 original,
                 dest,
@@ -601,10 +607,23 @@ impl Gateway {
                 preferred,
                 preconnected,
             )
-            .await?;
-        if fixed_peer && remote.peer_addr()? != SocketAddr::V4(original) {
-            return Err(io::Error::other("Discord trial upstream changed"));
-        }
+            .await
+            .and_then(|remote| {
+                if fixed_peer && remote.peer_addr()? != SocketAddr::V4(original) {
+                    return Err(io::Error::other("Discord trial upstream changed"));
+                }
+                Ok(remote)
+            });
+        let mut remote = match opened {
+            Ok(remote) => remote,
+            Err(error) => {
+                #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+                if let Some(first) = candidate {
+                    first.open_failed();
+                }
+                return Err(error);
+            }
+        };
         self.count.connected.fetch_add(1, Relaxed);
         if let Some(p) = policy
             .as_ref()
@@ -636,10 +655,8 @@ impl Gateway {
             }
             #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
             if self.voice_start && crate::relay::local_gateway(p) {
-                let path = if self.controller.is_some() {
-                    let admission = self
-                        .count
-                        .paired_gateway
+                let path = if let Some(candidate) = candidate {
+                    let admission = candidate
                         .select(
                             client.gateway_hello(),
                             async {
@@ -655,6 +672,11 @@ impl Gateway {
                                     .is_ok_and(|peers| peers.contains(&original))
                             },
                             || self.controller_active(),
+                            || {
+                                self.media
+                                    .as_ref()
+                                    .is_some_and(tray_media::PairedMedia::launcher_active)
+                            },
                         )
                         .await?;
                     match admission {
@@ -757,6 +779,8 @@ async fn pump_packets(
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let mut gateway_progress = crate::wintun::VoiceProgress::new();
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let mut gateway_first = crate::wintun::VoiceProgress::new();
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let mut gateway_diagnostics = crate::wintun::VoiceProgress::new();
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let mut media_progress = crate::wintun::VoiceProgress::new();
@@ -773,12 +797,14 @@ async fn pump_packets(
             let current = (
                 gateway.session.voice_gateway_stats(),
                 gateway.session.paired_gateway_progress(),
+                gateway.count.paired_gateway.first(),
                 gateway.count.paired_gateway.flags(),
             );
             if current != previous_gateway {
                 let (
                     (opens, end),
                     (fast_failure, changed),
+                    first,
                     [paired, outer, invalid, unbound, miss],
                 ) = current;
                 let (_, largest, complete) = gateway.session.gateway_gaps();
@@ -802,6 +828,9 @@ async fn pump_packets(
                         gateway.session.gateway_ack_stalls().0 > 0,
                     ),
                     ("GatewayUpload", end.upload_error > 0),
+                    ("GatewayInputError", end.input_errors > 0),
+                    ("GatewayWriteError", end.write_errors > 0),
+                    ("GatewayShutdownError", end.shutdown_errors > 0),
                     (
                         "GatewayTimeout",
                         end.socket_record_timeout > 0 || end.other_timeout > 0,
@@ -811,7 +840,8 @@ async fn pump_packets(
                         end.delivery_timeout > 0 || end.delivery_error > 0,
                     ),
                 ]);
-                gateway_diagnostics.publish([("GatewayMarkerError", !published)]);
+                let first_ok = first.is_none_or(|name| gateway_first.publish([(name, true)]));
+                gateway_diagnostics.publish([("GatewayMarkerError", !published || !first_ok)]);
                 let _ = writeln!(
                     io::stdout(),
                     "Discord Gateway | opens {opens} record gaps {} largest {largest} complete {complete} | EOF partial {} empty {} | read before {before} after {after} resets {resets} | upload {} delivery {} | socket timeout {} delivery timeout {} other timeout {}",

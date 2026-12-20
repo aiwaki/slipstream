@@ -134,6 +134,26 @@ for each launch and compare its flags with Discord's READY time.
 From 241, a failed DNS or ownership check stops the other check if it
 is pending. A missing failure flag alone cannot establish that it passed.
 
+From [248](ROUTING_RESEARCH.md#desktop-248-admission), read **Первое
+соединение Gateway** separately from the session totals. It describes
+the first recognized Gateway socket reaching the paired route. A later
+socket can finish its checks earlier. Wait for the first result before
+attributing a failure. Missing evidence cannot identify a failed login.
+
+| First marker suffix after `GatewayFirst` | What the first socket showed |
+|---|---|
+| `Paired`, `PairedOuter` | Client and destination confirmed. The latter used the public outer name. Check READY separately. |
+| `Unbound`, `DnsMiss`, `BothMiss` | Owner or session lifetime, address, or both could not be verified. A pending check can be cancelled after the other fails. |
+| `Unverified` | The name did not pass the full Gateway hello check. |
+| `OpenError` | Opening or validating the original upstream failed before admission. |
+| `Cancelled`, `ControllerError` | Attempt cancelled or tray state unreadable. |
+
+`GatewayUpload` combines several errors. Use `GatewayInputError` for a
+read from Discord, `GatewayWriteError` for a write to the upstream and
+`GatewayShutdownError` for a failure ending that write after client FIN.
+These counts cover the session. A result on one socket cannot explain
+an error on another without separate evidence.
+
 From 243, an early upstream write reset or broken pipe after reply
 delivery can set `GatewayFastFailure` along with `GatewayUpload`.
 Check for `GatewayChanged` on a later connection. An upload error alone

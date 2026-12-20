@@ -182,18 +182,9 @@ impl Stats {
                 // Attribute only the winning terminal event. A late upload
                 // error during drain must not also count as a read failure.
                 let row = self.login_paths.entry(path).or_default();
-                if self.ends.upload_error != previous.upload_error {
-                    // Before the first TLS write, input errors can return
-                    // without entering pump. A clean client FIN, on the
-                    // other hand, invokes shutdown on the remote writer.
-                    if p.client_done && !p.client_read_failed {
-                        row.shutdown_errors += 1;
-                    } else if p.upload_failed {
-                        row.write_errors += 1;
-                    } else {
-                        row.input_errors += 1;
-                    }
-                }
+                row.input_errors += self.ends.input_errors - previous.input_errors;
+                row.write_errors += self.ends.write_errors - previous.write_errors;
+                row.shutdown_errors += self.ends.shutdown_errors - previous.shutdown_errors;
                 if self.ends.upstream_read != previous.upstream_read
                     && error == Some(io::ErrorKind::ConnectionReset)
                 {
@@ -260,6 +251,10 @@ pub(crate) struct RelayEnds {
     pub delivery_timeout: u64,
     pub delivery_error: u64,
     pub upload_error: u64,
+    // Break down upload_error without changing the terminal event totals.
+    pub(crate) input_errors: u64,
+    pub(crate) write_errors: u64,
+    pub(crate) shutdown_errors: u64,
     pub unused: u64,
     pub cancelled: u64,
 }
@@ -292,7 +287,19 @@ impl RelayEnds {
             Some(io::ErrorKind::TimedOut) => self.other_timeout += 1,
             Some(_) if p.server_failed => self.upstream_read += 1,
             Some(_) if p.download_failed => self.delivery_error += 1,
-            Some(_) => self.upload_error += 1,
+            Some(_) => {
+                self.upload_error += 1;
+                // A clean client FIN leads to shutdown of the remote writer.
+                // A failed ClientHello read can return before pump starts,
+                // with neither client_done nor upload_failed set.
+                if p.client_done && !p.client_read_failed {
+                    self.shutdown_errors += 1;
+                } else if p.upload_failed {
+                    self.write_errors += 1;
+                } else {
+                    self.input_errors += 1;
+                }
+            }
             None if !p.replied && p.client_done && p.waiting.is_none() => self.unused += 1,
             _ => {}
         }

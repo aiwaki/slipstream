@@ -2,6 +2,28 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 20
 
+**248, private x64 candidate.** [First Gateway attempt](ROUTING_RESEARCH.md#desktop-248-admission)
+reserves DNS capacity for admission and rechecks both live processes
+after DNS. Tray and PowerShell distinguish the first recognized socket
+from later retries and split the upload error by stage. Local checks
+passed (31 tray, 45 system, 66 relay and resolver, formatting, host/x64
+Clippy and offline PowerShell). Installer SHA-256
+`02facef26c64ee00f3ccb611419a27ec38cef4f4ad6c13af345ce14e9b3861b3`
+in `engine-native/continuity/desktop248/out/`. Verified 12 payload files,
+six x64 binaries, both tray pins and four offline observer cases.
+Native Windows and both PowerShell versions pending on CI.
+
+Physical PC temporarily offline. Defer SSH and interactive testing.
+On return verify installed version, upgrade the last observed 237 to
+the latest qualified candidate and confirm hashes. Run the read-only
+`desktop248/observe248.ps1 -WatchSeconds 180` at startup for three
+consecutive system-mode launches without
+Geph or zapret. Check [the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
+admission, strategy changes and READY against the 237 baseline
+(170 s/4 closures and 72 s/2). Verify stickers and images. Take a single
+snapshot without the watch for the UDP pair within 40 s of joining.
+Real audio and video remain open. The 237 logs cannot prove the original cause.
+
 **247, private x64 candidate.** [Paired restart and updater EOF](ROUTING_RESEARCH.md#desktop-247-restart)
 adds a cancellable Discord exit wait, checks both parent links across
 attachment and releases stalled uploads on broken control responses.
@@ -16,19 +38,6 @@ passed at `2a8d578b3`. Matched 46 targeted results including all eight
 new tests, both driver cleanup cases, installation and rollback, and
 three clean Wintun cycles in 1305 ms. On loopback, all four 51/55 s
 resets advanced the next attempt. Both 62 s idle controls resumed.
-
-Physical PC temporarily offline. Defer SSH and interactive testing.
-On return verify installed version, upgrade the last observed 237 to
-247, confirm hashes, and use the read-only local
-`desktop247/observe247.ps1 -WatchSeconds 180` at startup
-for three consecutive system-mode launches without Geph or zapret.
-Compare [first observed flags](TROUBLESHOOTING.md#private-windows-x64-desktop)
-with that launch's READY timestamp. Use 237 as the baseline for time
-and closures (170 s/4 and 72 s/2). Check
-paired admission and strategy changes, rendered stickers and images,
-then take a single snapshot without the watch for the latest UDP pair
-within 40 s of joining. Real audio and video remain open. The 237 logs
-cannot prove the cause of the original delays.
 
 **246, private x64 candidate.** [UDP replies and voice control](ROUTING_RESEARCH.md#desktop-246-udp)
 covers shared IPv4 fragmentation, late-port starvation, provisional

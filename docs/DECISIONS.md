@@ -1,5 +1,23 @@
 # Decisions
 
+<a id="windows-desktop-248"></a>
+### 2026-12-20 — Distinguish the first paired Gateway attempt
+
+In the paired Windows desktop session, allow up to seven concurrent
+background lookups in the system relay. Gateway validation may take
+the eighth slot. Keep the same total of eight, four remaining blocking
+workers and the original 500 ms deadline across both queues. Hold
+permits until the blocking resolver returns even on cancellation.
+
+After both proofs, check the pinned launcher and Discord handles again
+alongside the original controller. Never admit an exited pair using
+an earlier TCP observation. Preserve the peer and isolated histories.
+
+Record one outcome per session for the first recognized Gateway
+request reaching the paired route before its upstream open. Concurrent
+success or failure cannot replace it. The labels describe local
+observations only and carry no addresses, request IDs or login data.
+
 <a id="windows-desktop-247"></a>
 ### 2026-12-20 — Keep the original Windows Discord launch chain
 

@@ -71,6 +71,14 @@ impl PairedMedia {
         .await
     }
 
+    // observe() stores only the first launcher and never replaces it.
+    pub(super) fn launcher_active(&self) -> bool {
+        self.launcher
+            .borrow()
+            .as_ref()
+            .is_some_and(Launcher::active)
+    }
+
     pub(super) async fn relay(
         &self,
         gateway: &Gateway,

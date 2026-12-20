@@ -4,7 +4,8 @@ use crate::tls::GatewayHello;
 use std::future::{poll_fn, Future};
 use std::io;
 use std::pin::pin;
-use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
+use std::sync::OnceLock;
 use std::task::Poll::{Pending, Ready};
 
 const PAIRED: u8 = 1;
@@ -14,18 +15,71 @@ const UNBOUND: u8 = 8;
 const DNS_MISS: u8 = 16;
 
 #[derive(Default)]
-pub(super) struct Admission(AtomicU8);
+pub(super) struct Admission {
+    flags: AtomicU8,
+    claimed: AtomicBool,
+    first: OnceLock<&'static str>,
+}
+
+// Reserve the first *recognized* connection before any wait for its upstream.
+// Neither completion order nor subsequent retries can change that result.
+pub(super) struct Candidate<'a> {
+    admission: &'a Admission,
+    first: Option<&'a OnceLock<&'static str>>,
+}
 
 impl Admission {
+    pub(super) fn begin(&self) -> Candidate<'_> {
+        Candidate {
+            admission: self,
+            first: (!self.claimed.swap(true, Relaxed)).then_some(&self.first),
+        }
+    }
+
+    pub(super) fn first(&self) -> Option<&'static str> {
+        self.first.get().copied()
+    }
+
+    pub(super) fn flags(&self) -> [(&'static str, bool); 5] {
+        let flags = self.flags.load(Relaxed);
+        [
+            ("GatewayPaired", flags & PAIRED != 0),
+            ("GatewayOuter", flags & OUTER != 0),
+            ("GatewayUnverified", flags & UNVERIFIED != 0),
+            ("GatewayUnbound", flags & UNBOUND != 0),
+            ("GatewayDnsMiss", flags & DNS_MISS != 0),
+        ]
+    }
+}
+
+impl Drop for Candidate<'_> {
+    fn drop(&mut self) {
+        self.finish("GatewayFirstCancelled");
+    }
+}
+
+impl Candidate<'_> {
+    fn finish(&mut self, label: &'static str) {
+        if let Some(first) = self.first.take() {
+            let _ = first.set(label);
+        }
+    }
+
+    pub(super) fn open_failed(mut self) {
+        self.finish("GatewayFirstOpenError");
+    }
+
     pub(super) async fn select(
-        &self,
+        mut self,
         hello: Option<GatewayHello>,
         owner: impl Future<Output = bool>,
         lookup: impl Future<Output = bool>,
-        active: impl FnOnce() -> io::Result<bool>,
+        controller: impl FnOnce() -> io::Result<bool>,
+        launcher_active: impl FnOnce() -> bool,
     ) -> io::Result<Option<GatewayHello>> {
         let Some(kind) = hello else {
-            self.0.fetch_or(UNVERIFIED, Relaxed);
+            self.admission.flags.fetch_or(UNVERIFIED, Relaxed);
+            self.finish("GatewayFirstUnverified");
             return Ok(None);
         };
         let (mut owner, mut lookup) = (pin!(owner), pin!(lookup));
@@ -47,8 +101,14 @@ impl Admission {
         })
         .await;
 
-        if owned == Ready(true) && !active()? {
-            owned = Ready(false);
+        if owned == Ready(true) {
+            // Discord or its launcher can exit while the DNS check is still
+            // pending, before the next controller tick notices the exit.
+            let active =
+                controller().inspect_err(|_| self.finish("GatewayFirstControllerError"))?;
+            if !active || !launcher_active() {
+                owned = Ready(false);
+            }
         }
         let mut flags = if kind == GatewayHello::Outer {
             OUTER
@@ -67,19 +127,15 @@ impl Admission {
             }
             None
         };
-        self.0.fetch_or(flags, Relaxed);
+        self.admission.flags.fetch_or(flags, Relaxed);
+        self.finish(match path {
+            Some(GatewayHello::Outer) => "GatewayFirstPairedOuter",
+            Some(GatewayHello::Clear) => "GatewayFirstPaired",
+            None if owned == Ready(false) && dns == Ready(false) => "GatewayFirstBothMiss",
+            None if owned == Ready(false) => "GatewayFirstUnbound",
+            None => "GatewayFirstDnsMiss",
+        });
         Ok(path)
-    }
-
-    pub(super) fn flags(&self) -> [(&'static str, bool); 5] {
-        let flags = self.0.load(Relaxed);
-        [
-            ("GatewayPaired", flags & PAIRED != 0),
-            ("GatewayOuter", flags & OUTER != 0),
-            ("GatewayUnverified", flags & UNVERIFIED != 0),
-            ("GatewayUnbound", flags & UNBOUND != 0),
-            ("GatewayDnsMiss", flags & DNS_MISS != 0),
-        ]
     }
 }
 
@@ -95,10 +151,20 @@ mod tests {
                 for dns in [false, true] {
                     let admission = Admission::default();
                     let path = admission
-                        .select(hello, ready(owned), ready(dns), || Ok(true))
+                        .begin()
+                        .select(hello, ready(owned), ready(dns), || Ok(true), || true)
                         .await
                         .unwrap();
                     let ok = hello.is_some() && owned && dns;
+                    let expected = match (hello, owned, dns) {
+                        (None, _, _) => "GatewayFirstUnverified",
+                        (_, false, false) => "GatewayFirstBothMiss",
+                        (_, false, true) => "GatewayFirstUnbound",
+                        (_, true, false) => "GatewayFirstDnsMiss",
+                        (Some(GatewayHello::Outer), true, true) => "GatewayFirstPairedOuter",
+                        (Some(GatewayHello::Clear), true, true) => "GatewayFirstPaired",
+                    };
+                    assert_eq!(admission.first(), Some(expected));
                     assert_eq!(path, hello.filter(|_| owned && dns));
                     assert_eq!(
                         admission.flags().map(|(_, v)| v),
@@ -116,6 +182,127 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn desktop_key_gateway_first_candidate_keeps_its_place_across_slow_open_and_dns() {
+        let mut summary = None;
+        for dns in [true, false] {
+            for delay_open in [true, false] {
+                let admission = Admission::default();
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let first = admission.begin().select(
+                    Some(GatewayHello::Clear),
+                    ready(true),
+                    async { rx.await.unwrap() },
+                    || Ok(true),
+                    || true,
+                );
+                tokio::pin!(first);
+                if !delay_open {
+                    tokio::select! {
+                        biased;
+                        _ = &mut first => panic!("missing DNS answer"),
+                        _ = ready(()) => (),
+                    }
+                }
+                let second = admission
+                    .begin()
+                    .select(
+                        Some(GatewayHello::Clear),
+                        ready(true),
+                        ready(!dns),
+                        || Ok(true),
+                        || true,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(second.is_some(), !dns);
+                assert_eq!(admission.first(), None);
+                tx.send(dns).unwrap();
+                assert_eq!(first.await.unwrap().is_some(), dns);
+                assert_eq!(
+                    admission.first(),
+                    Some(if dns {
+                        "GatewayFirstPaired"
+                    } else {
+                        "GatewayFirstDnsMiss"
+                    })
+                );
+                assert_eq!(*summary.get_or_insert(admission.flags()), admission.flags());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn desktop_key_gateway_first_open_error_or_cancellation_is_not_a_dns_failure() {
+        for error in [true, false] {
+            let admission = Admission::default();
+            let first = admission.begin();
+            if error {
+                first.open_failed();
+            } else {
+                let check = first.select(
+                    Some(GatewayHello::Clear),
+                    ready(true),
+                    pending(),
+                    || Ok(true),
+                    || true,
+                );
+                tokio::select! {
+                    biased;
+                    _ = check => panic!("premature admission"),
+                    _ = ready(()) => (),
+                }
+            }
+            assert!(admission.flags().iter().all(|(_, v)| !v));
+            let label = if error {
+                "GatewayFirstOpenError"
+            } else {
+                "GatewayFirstCancelled"
+            };
+            assert_eq!(admission.first(), Some(label));
+            admission
+                .begin()
+                .select(
+                    Some(GatewayHello::Outer),
+                    ready(true),
+                    ready(true),
+                    || Ok(true),
+                    || true,
+                )
+                .await
+                .unwrap();
+            assert!(admission.flags()[0].1);
+            assert_eq!(admission.first(), Some(label));
+        }
+    }
+
+    #[tokio::test]
+    async fn desktop_key_gateway_rechecks_the_pinned_pair_after_dns() {
+        let admission = Admission::default();
+        let alive = std::cell::Cell::new(true);
+        let result = admission
+            .begin()
+            .select(
+                Some(GatewayHello::Clear),
+                async { alive.get() },
+                async {
+                    tokio::task::yield_now().await;
+                    alive.set(false);
+                    true
+                },
+                || Ok(true),
+                || alive.get(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result, None);
+        assert_eq!(admission.first(), Some("GatewayFirstUnbound"));
+        assert_eq!(
+            admission.flags().map(|(_, v)| v),
+            [false, false, false, true, false]
+        );
+    }
+
+    #[tokio::test]
     async fn desktop_key_gateway_rejection_does_not_wait_for_the_other_proof() {
         for dns_miss in [true, false] {
             let admission = Admission::default();
@@ -126,11 +313,12 @@ mod tests {
                     pending().await
                 }
             };
-            let check = admission.select(
+            let check = admission.begin().select(
                 Some(GatewayHello::Outer),
                 failed_or_pending(!dns_miss),
                 failed_or_pending(dns_miss),
                 || Ok(true),
+                || true,
             );
             tokio::select! {
                 biased;
@@ -157,11 +345,12 @@ mod tests {
                 }
                 true
             };
-            let check = admission.select(
+            let check = admission.begin().select(
                 Some(GatewayHello::Clear),
                 proof(owner_first),
                 proof(!owner_first),
                 || Ok(live.get()),
+                || true,
             );
             tokio::pin!(check);
             tokio::select! {
@@ -177,12 +366,18 @@ mod tests {
         }
         let admission = Admission::default();
         let error = admission
-            .select(Some(GatewayHello::Clear), ready(true), ready(true), || {
-                Err(io::ErrorKind::Interrupted.into())
-            })
+            .begin()
+            .select(
+                Some(GatewayHello::Clear),
+                ready(true),
+                ready(true),
+                || Err(io::ErrorKind::Interrupted.into()),
+                || true,
+            )
             .await
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(admission.first(), Some("GatewayFirstControllerError"));
         assert!(!admission.flags()[0].1);
     }
 }

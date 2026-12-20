@@ -5,7 +5,34 @@ use std::io;
 const UNAVAILABLE: &str = "данные недоступны";
 type ReadMarker<'a> = dyn FnMut(&str) -> io::Result<bool> + 'a;
 
-fn gateway(read: &mut ReadMarker<'_>) -> io::Result<String> {
+fn gateway(read: &mut ReadMarker<'_>) -> io::Result<(Option<&'static str>, String)> {
+    // Later connections can finish first. Only the dedicated result
+    // describes the original attempt, even if no relay started.
+    let mut first = None;
+    for (marker, message) in [
+        ("GatewayFirstPaired", "клиент и адрес подтверждены"),
+        (
+            "GatewayFirstPairedOuter",
+            "клиент и адрес подтверждены, видно внешнее имя",
+        ),
+        ("GatewayFirstUnverified", "имя не подтверждено"),
+        ("GatewayFirstUnbound", "владелец сокета не подтверждён"),
+        ("GatewayFirstDnsMiss", "адрес не подтверждён через DNS"),
+        (
+            "GatewayFirstBothMiss",
+            "владелец сокета и адрес из DNS не подтверждены",
+        ),
+        ("GatewayFirstOpenError", "не удалось открыть TCP-соединение"),
+        ("GatewayFirstCancelled", "попытка отменена"),
+        (
+            "GatewayFirstControllerError",
+            "не удалось проверить процесс трея",
+        ),
+    ] {
+        if read(marker)? && first.replace(message).is_some() {
+            return Ok((None, UNAVAILABLE.into()));
+        }
+    }
     let paired = read("GatewayPaired")?;
     let opened = read("GatewayOpen")?;
     let changed = read("GatewayChanged")?;
@@ -17,7 +44,6 @@ fn gateway(read: &mut ReadMarker<'_>) -> io::Result<String> {
         ("GatewayDnsMiss", "адрес не подтверждён через DNS"),
         ("GatewayPartialEof", "обрыв внутри записи TLS"),
         ("GatewayEmptyEof", "соединение закрыто без ответа"),
-        ("GatewayUpload", "ошибка отправки на сервер"),
         ("GatewayAckStall", "задержка подтверждения TCP"),
         ("GatewayGap", "неполная запись TLS"),
         ("GatewayTimeout", "тайм-аут"),
@@ -27,18 +53,34 @@ fn gateway(read: &mut ReadMarker<'_>) -> io::Result<String> {
             notes.push(message);
         }
     }
+    let upload = read("GatewayUpload")?;
+    let before = notes.len();
+    for (marker, message) in [
+        ("GatewayInputError", "ошибка чтения из Discord"),
+        ("GatewayWriteError", "ошибка записи на сервер"),
+        ("GatewayShutdownError", "ошибка завершения записи после FIN"),
+    ] {
+        if read(marker)? {
+            notes.push(message);
+        }
+    }
+    if upload && notes.len() == before {
+        notes.push("ошибка передачи от Discord");
+    }
     if read("GatewayReset")? {
         notes.push("сброс соединения");
     } else if read("GatewayRead")? {
         notes.push("ошибка чтения ответа");
     }
     if read("GatewayMarkerError")? || (changed || failed) && !paired {
-        return Ok(UNAVAILABLE.into());
+        return Ok((None, UNAVAILABLE.into()));
     }
     let mut text = if paired {
         "клиент и адрес подтверждены"
     } else if opened {
         "было TCP-соединение, привязка к Discord пока не подтверждена"
+    } else if first.is_some() {
+        "начало передачи пока не подтверждено"
     } else {
         "пока нет данных о подключении"
     }
@@ -55,7 +97,7 @@ fn gateway(read: &mut ReadMarker<'_>) -> io::Result<String> {
             text.push_str(&line.join(", "));
         }
     }
-    Ok(text)
+    Ok((first, text))
 }
 
 fn media(read: &mut ReadMarker<'_>) -> io::Result<String> {
@@ -111,11 +153,14 @@ fn recent_voice(read: &mut ReadMarker<'_>) -> io::Result<&'static str> {
 }
 
 pub(super) fn describe(mut marker: impl FnMut(&str) -> io::Result<bool>) -> String {
-    let gateway = gateway(&mut marker).unwrap_or_else(|_| UNAVAILABLE.into());
+    let (first, gateway) = gateway(&mut marker).unwrap_or_else(|_| (None, UNAVAILABLE.into()));
+    let first = first.map_or_else(String::new, |result| {
+        format!("Первое соединение Gateway · {result}\n")
+    });
     let media = media(&mut marker).unwrap_or_else(|_| UNAVAILABLE.into());
     let voice = recent_voice(&mut marker).unwrap_or(UNAVAILABLE);
     format!(
-        "Gateway за сеанс · {gateway}\nМедиа за сеанс · {media}\n\
+        "{first}Gateway за сеанс · {gateway}\nМедиа за сеанс · {media}\n\
          Голос, последняя проверенная пара UDP за 40 с · {voice}\n\
          Вход, полную загрузку файлов и звук проверь в Discord."
     )
@@ -127,6 +172,61 @@ mod tests {
 
     fn snapshot(flags: &[&str]) -> String {
         describe(|name| Ok(flags.contains(&name)))
+    }
+
+    #[test]
+    fn first_gateway_result_survives_opposite_session_outcomes() {
+        for (marker, detail) in [
+            ("GatewayFirstPaired", "клиент и адрес подтверждены"),
+            ("GatewayFirstPairedOuter", "внешнее имя"),
+            ("GatewayFirstUnverified", "имя не подтверждено"),
+            ("GatewayFirstUnbound", "владелец сокета не подтверждён"),
+            ("GatewayFirstDnsMiss", "через DNS"),
+            ("GatewayFirstBothMiss", "владелец сокета и адрес из DNS"),
+            ("GatewayFirstOpenError", "TCP-соединение"),
+            ("GatewayFirstCancelled", "попытка отменена"),
+            ("GatewayFirstControllerError", "проверить процесс трея"),
+        ] {
+            let text = snapshot(&[marker, "GatewayPaired", "GatewayDnsMiss", "GatewayChanged"]);
+            let line = text.lines().next().unwrap();
+            assert!(line.starts_with("Первое соединение Gateway") && line.contains(detail));
+            assert!(text.contains("Gateway за сеанс · клиент и адрес подтверждены"));
+            assert!(text.contains("применена другая стратегия"));
+        }
+        assert!(snapshot(&["GatewayPaired"]).starts_with("Gateway за сеанс"));
+        let failed = snapshot(&["GatewayFirstOpenError"]);
+        assert!(failed.contains("не удалось открыть TCP-соединение"));
+        assert!(!failed.contains("пока нет данных о подключении"));
+    }
+
+    #[test]
+    fn first_gateway_result_is_withheld_on_conflict_or_marker_failure() {
+        for marker in ["GatewayFirstPaired", "GatewayMarkerError"] {
+            let text = snapshot(&["GatewayFirstDnsMiss", marker, "GatewayPaired", "CdnFlight"]);
+            assert!(!text.contains("Первое соединение"));
+            assert!(text.starts_with("Gateway за сеанс · данные недоступны"));
+            assert!(text.contains("CDN (Flight)"));
+        }
+    }
+
+    #[test]
+    fn gateway_upload_reports_only_observed_error_stages() {
+        let legacy = snapshot(&["GatewayUpload"]);
+        assert!(legacy.contains("ошибка передачи от Discord"));
+        assert!(!legacy.contains("на сервер"));
+        let input = snapshot(&["GatewayUpload", "GatewayInputError"]);
+        assert!(input.contains("ошибка чтения из Discord"));
+        assert!(!input.contains("на сервер"));
+        let all = snapshot(&[
+            "GatewayUpload",
+            "GatewayInputError",
+            "GatewayWriteError",
+            "GatewayShutdownError",
+        ]);
+        assert!(all.contains("ошибка чтения из Discord"));
+        assert!(all.contains("ошибка записи на сервер"));
+        assert!(all.contains("после FIN"));
+        assert!(!all.contains("ошибка передачи от Discord"));
     }
 
     #[test]
