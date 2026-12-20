@@ -515,14 +515,20 @@ function Read-SlipstreamProgressFlag {
 }
 
 function Read-SlipstreamUdpSnapshot {
-    param([int]$SystemId)
-    # This marker is replaced on a new attempt or expiry. Old helpers
-    # publish none. Accept only one state, stable over two complete reads.
+    param([int]$SystemId, [switch]$Flow)
+    # Discovery and recent traffic change independently. For each family
+    # accept only one state, stable over two complete reads.
     $prefix = "Global\Slipstream-VoiceProgress-$SystemId-Udp"
+    if ($Flow) {
+        $prefix += 'Flow'
+        $states = 'Idle','Quiet','Sent','Queued','Duplex','Split'
+    } else {
+        $states = 'Idle','Prepared','Waiting','Exchanged','Expired','Unknown'
+    }
     $previous = $null
     foreach ($pass in 1,2) {
         $current = $null
-        foreach ($state in 'Idle','Prepared','Waiting','Exchanged','Expired','Unknown') {
+        foreach ($state in $states) {
             $flag = Read-SlipstreamProgressFlag "$prefix$state"
             if ($flag -eq 'not observed') { continue }
             if ($flag -ne 'observed' -or $current) { return 'unavailable' }
@@ -600,7 +606,13 @@ function Read-SlipstreamDiscordProgress {
             "Gateway sample $sample $stamp $kind=$value$note"
         }
     }
+    $udpFlow = Read-SlipstreamUdpSnapshot $systemId -Flow
     $udp = Read-SlipstreamUdpSnapshot $systemId
+    # Each marker may be stable while the helper is replacing the pair.
+    # Idle can also mean that discovery aged out during a long call.
+    if ($udp -in 'Prepared','Waiting','Expired','Unknown' -and $udpFlow -ne 'Idle') {
+        $udpFlow = 'unavailable'
+    }
     $null = Assert-SlipstreamDesktop $folder $ExpectedSha256 $initial
     if ($index -ne (Get-SlipstreamDesktopIndex)) { throw 'Slipstream IPv4 adapter changed during the check.' }
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -609,6 +621,7 @@ function Read-SlipstreamDiscordProgress {
     "Discord session $tag, cumulative markers. Delivery, rendering, audio and isolation are unverified."
     if ($WatchSeconds) { $timeline }
     $rows
+    "UdpFlow10s=$udpFlow"
     "UdpLatestPair=$udp"
 }
 

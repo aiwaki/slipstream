@@ -123,32 +123,55 @@ fn media(read: &mut ReadMarker<'_>) -> io::Result<String> {
     })
 }
 
-fn recent_voice(read: &mut ReadMarker<'_>) -> io::Result<&'static str> {
-    // The pair is replaced independently of the session. A transition
-    // between reads must never leave the old success on screen.
-    let mut sample = || -> io::Result<Option<&'static str>> {
+const DISCOVERY: &[(&str, &str)] = &[
+    ("UdpIdle", "нет данных"),
+    (
+        "UdpPrepared",
+        "сокеты проверены, отправка ещё не подтверждена",
+    ),
+    ("UdpWaiting", "запрос отправлен, ждём ответ"),
+    ("UdpExchanged", "ответ принят и поставлен в очередь"),
+    ("UdpExpired", "за 30 с ответ не подтверждён"),
+    ("UdpUnknown", "результат обмена неизвестен"),
+];
+
+const FLOW: &[(&str, &str)] = &[
+    ("UdpFlowIdle", "нет данных"),
+    ("UdpFlowQuiet", "отправки и приёма не видно"),
+    ("UdpFlowSent", "только отправка"),
+    ("UdpFlowQueued", "только приём в очередь"),
+    (
+        "UdpFlowDuplex",
+        "отправка и приём в очередь на одном сокете",
+    ),
+    (
+        "UdpFlowSplit",
+        "отправка и приём в очередь на разных сокетах",
+    ),
+];
+
+type State = (&'static str, &'static str);
+
+fn recent_state(
+    read: &mut ReadMarker<'_>,
+    states: &[State],
+    fault: &str,
+) -> io::Result<Option<State>> {
+    // Discovery and subsequent traffic have independent lifetimes. Require
+    // exactly one stable state per group, even during marker replacement.
+    let mut sample = || -> io::Result<Option<State>> {
         let mut seen = None;
-        for (marker, message) in [
-            ("UdpIdle", "нет данных"),
-            (
-                "UdpPrepared",
-                "сокеты проверены, отправка ещё не подтверждена",
-            ),
-            ("UdpWaiting", "запрос отправлен, ждём ответ"),
-            ("UdpExchanged", "ответ принят и поставлен в очередь"),
-            ("UdpExpired", "за 30 с ответ не подтверждён"),
-            ("UdpUnknown", "результат обмена неизвестен"),
-        ] {
-            if read(marker)? && seen.replace(message).is_some() {
+        for &state in states {
+            if read(state.0)? && seen.replace(state).is_some() {
                 return Ok(None);
             }
         }
-        Ok(if read("UdpMarkerError")? { None } else { seen })
+        Ok(if read(fault)? { None } else { seen })
     };
     let first = sample()?;
     Ok(match (first, sample()?) {
-        (Some(a), Some(b)) if a == b => a,
-        _ => UNAVAILABLE,
+        (Some(a), Some(b)) if a == b => Some(a),
+        _ => None,
     })
 }
 
@@ -158,10 +181,24 @@ pub(super) fn describe(mut marker: impl FnMut(&str) -> io::Result<bool>) -> Stri
         format!("Первое соединение Gateway · {result}\n")
     });
     let media = media(&mut marker).unwrap_or_else(|_| UNAVAILABLE.into());
-    let voice = recent_voice(&mut marker).unwrap_or(UNAVAILABLE);
+    let discovery = recent_state(&mut marker, DISCOVERY, "UdpMarkerError")
+        .ok()
+        .flatten();
+    let activity = recent_state(&mut marker, FLOW, "UdpFlowMarkerError")
+        .ok()
+        .flatten();
+    let voice = discovery.map_or(UNAVAILABLE, |state| state.1);
+    // The helper publishes two markers separately. A new, unconfirmed
+    // pair cannot own the previous socket's activity. Idle after 40 s can.
+    let flow = match (discovery, activity) {
+        (_, Some(("UdpFlowIdle", text))) => text,
+        (None | Some(("UdpIdle" | "UdpExchanged", _)), Some((_, text))) => text,
+        _ => UNAVAILABLE,
+    };
     format!(
         "{first}Gateway за сеанс · {gateway}\nМедиа за сеанс · {media}\n\
          Голос, последняя проверенная пара UDP за 40 с · {voice}\n\
+         UDP после проверки, последние 10 с · {flow}\n\
          Вход, полную загрузку файлов и звук проверь в Discord."
     )
 }
@@ -309,11 +346,14 @@ mod tests {
                 "UdpMarkerError",
             ],
         ] {
-            assert_eq!(snapshot(&flags).matches(UNAVAILABLE).count(), 3);
+            assert_eq!(snapshot(&flags).matches(UNAVAILABLE).count(), 4);
         }
         let text = describe(|label| match label {
             "GatewayPaired" => Err(io::Error::other("private details")),
-            _ => Ok(matches!(label, "MirrorOriginal" | "UdpExpired")),
+            _ => Ok(matches!(
+                label,
+                "MirrorOriginal" | "UdpExpired" | "UdpFlowIdle"
+            )),
         });
         assert!(!text.contains("private details"));
         assert_eq!(text.matches(UNAVAILABLE).count(), 1);
@@ -337,5 +377,69 @@ mod tests {
         });
         assert!(text.contains(UNAVAILABLE));
         assert!(!text.contains("ответ принят"));
+    }
+
+    #[test]
+    fn recent_udp_distinguishes_one_socket_from_split_directions_after_discovery() {
+        for (marker, detail) in [
+            ("UdpFlowIdle", "нет данных"),
+            ("UdpFlowQuiet", "отправки и приёма не видно"),
+            ("UdpFlowSent", "только отправка"),
+            ("UdpFlowQueued", "только приём в очередь"),
+            ("UdpFlowDuplex", "на одном сокете"),
+            ("UdpFlowSplit", "на разных сокетах"),
+        ] {
+            let text = snapshot(&["UdpIdle", marker]);
+            assert!(text.contains("за 40 с · нет данных"));
+            let line = text
+                .lines()
+                .find(|line| line.contains("последние 10 с"))
+                .unwrap();
+            assert!(line.ends_with(detail));
+            assert!(text.contains("звук проверь в Discord"));
+        }
+        let text = snapshot(&["UdpMarkerError", "UdpFlowSent"]);
+        assert!(text.contains("за 40 с · данные недоступны"));
+        assert!(text.contains("последние 10 с · только отправка"));
+    }
+
+    #[test]
+    fn recent_udp_does_not_credit_a_new_waiting_pair_with_old_traffic() {
+        for state in ["UdpWaiting", "UdpPrepared", "UdpExpired", "UdpUnknown"] {
+            let text = snapshot(&[state, "UdpFlowDuplex"]);
+            assert!(text.contains("последние 10 с · данные недоступны"));
+            assert!(!text.contains("на одном сокете"));
+        }
+        assert!(snapshot(&["UdpIdle", "UdpFlowDuplex"]).contains("на одном сокете"));
+    }
+
+    #[test]
+    fn recent_udp_rejects_missing_overlapping_faulty_or_changing_flow_only() {
+        for flags in [
+            vec!["UdpExchanged"],
+            vec!["UdpExchanged", "UdpFlowDuplex", "UdpFlowSent"],
+            vec!["UdpExchanged", "UdpFlowDuplex", "UdpFlowMarkerError"],
+        ] {
+            let text = snapshot(&flags);
+            assert!(text.contains("ответ принят"));
+            assert!(text.contains("последние 10 с · данные недоступны"));
+        }
+        for denied in [false, true] {
+            let mut first = true;
+            let text = describe(|name| match name {
+                "UdpExchanged" => Ok(true),
+                "UdpFlowDuplex" => Ok(first),
+                "UdpFlowSent" => Ok(!first),
+                "UdpFlowMarkerError" if denied => Err(io::Error::other("private details")),
+                "UdpFlowMarkerError" => {
+                    first = false;
+                    Ok(false)
+                }
+                _ => Ok(false),
+            });
+            assert!(text.contains("ответ принят"));
+            assert!(text.contains("последние 10 с · данные недоступны"));
+            assert!(!text.contains("private details"));
+        }
     }
 }

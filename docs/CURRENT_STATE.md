@@ -2,6 +2,32 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 21
 
+**261, private x64 candidate.** [Recent UDP directions](ROUTING_RESEARCH.md#desktop-261-udp)
+in tray diagnostics and PowerShell. A discovery reply alone cannot
+produce `Duplex`. Tested same vs separate sockets, a minute of simulated
+silence, failed enqueue, setup duplicates, repeated joins and replacement
+during observation. Host tests, both Clippy targets and PowerShell fixtures
+passed. Local installer
+`eb488cc3c98aacc6adec78e7c13c167c8fdcafca5ca8c94fa27d9d91718fea30`
+in `engine-native/continuity/desktop261/out/`. Verified 12 payloads,
+two tray pins and six x64 binaries. Only system and desktop changed.
+Pending native CI and desktop smoke checks on the branch.
+
+Physical PC temporarily offline. Defer SSH and interactive testing.
+On return verify installed version, upgrade the last observed 237 to
+261 and confirm hashes. Run the read-only
+`desktop261/observe261.ps1 -WatchSeconds 180` at startup for three
+consecutive system-mode launches without Geph or zapret. Check
+[the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
+admission, strategy changes and READY against the 237 baseline
+(170 s/4 closures and 72 s/2). Give `desktop261/compare_startups.py`
+the three observer JSON files in order. Exit 0 means three clean starts,
+1 means at least one was not clean, 2 means invalid input. Verify stickers
+and images. Check `UdpLatestPair` within 40 s of joining. Reopen diagnostics
+or run the observer without the watch for `UdpFlow10s` during speech and
+after silence. Check two-way audio and a viewer stream alongside downloads.
+The 237 logs cannot prove the original cause.
+
 **260, private x64 candidate.** [UDP receive turns and Gateway expiry](ROUTING_RESEARCH.md#desktop-260-udp).
 In a 48-flow loopback test a small UDP packet stream went from 0/96
 to 96/96 delivered. All 288 outgoing messages passed on both versions.
@@ -25,20 +51,6 @@ the PC. Local `desktop260/live-lab-comparison.json` covers eight UDP
 load runs and 12 real-time loopback reconnects comparing 259 and 260.
 At 302 s only 260 retained the mode after 256 KiB delivered by 298 s
 and let a delayed FIN expire without renewing a stale mode.
-
-Physical PC temporarily offline. Defer SSH and interactive testing.
-On return verify installed version, upgrade the last observed 237 to
-260 and confirm hashes. Run the read-only
-`desktop260/observe260.ps1 -WatchSeconds 180` at startup for three
-consecutive system-mode launches without Geph or zapret. Check
-[the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
-admission, strategy changes and READY against the 237 baseline
-(170 s/4 closures and 72 s/2). Give `desktop260/compare_startups.py`
-the three observer JSON files in order. Exit 0 means three clean starts,
-1 means at least one was not clean, 2 means invalid input. Verify stickers
-and images. Take a snapshot without the watch for the UDP pair within
-40 s of joining. Check two-way audio after silence and a viewer stream
-alongside downloads. The 237 logs cannot prove the original cause.
 
 **259, private x64 candidate.** [Gateway slow partial replies](ROUTING_RESEARCH.md#desktop-259-wait).
 On 258 one byte every two seconds kept a partial record alive for

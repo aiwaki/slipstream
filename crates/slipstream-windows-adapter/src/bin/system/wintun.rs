@@ -268,6 +268,23 @@ impl RecentVoice {
             Some(Expired) => "UdpExpired",
             Some(Unknown) => "UdpUnknown",
         };
+        self.replace(label, "UdpMarkerError");
+    }
+
+    pub(super) fn observe_activity(&mut self, activity: crate::datagrams::activity::Activity) {
+        use crate::datagrams::activity::Activity::*;
+        let label = match activity {
+            Idle => "UdpFlowIdle",
+            Quiet => "UdpFlowQuiet",
+            Sent => "UdpFlowSent",
+            Queued => "UdpFlowQueued",
+            Duplex => "UdpFlowDuplex",
+            Split => "UdpFlowSplit",
+        };
+        self.replace(label, "UdpFlowMarkerError");
+    }
+
+    fn replace(&mut self, label: &'static str, error: &'static str) {
         if self.label == Some(label) {
             return;
         }
@@ -275,7 +292,7 @@ impl RecentVoice {
         self.state = VoiceProgress::new();
         if !self.state.publish([(label, true)]) {
             // A pre-existing name cannot be trusted in this session.
-            self.fault.publish([("UdpMarkerError", true)]);
+            self.fault.publish([(error, true)]);
         }
     }
 }
@@ -815,6 +832,50 @@ mod tests {
         drop(recent);
         drop(reserve("UdpIdle").unwrap());
         drop(reserve("UdpMarkerError").unwrap());
+    }
+
+    #[test]
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    fn recent_udp_activity_rotates_and_releases_its_own_markers() {
+        use crate::datagrams::activity::Activity::*;
+        let reserve = |label: &str| {
+            acquire(&format!(
+                r"Global\Slipstream-VoiceProgress-{}-{label}",
+                std::process::id()
+            ))
+        };
+        let mut recent = RecentVoice::new();
+        for (activity, label) in [
+            (Idle, "UdpFlowIdle"),
+            (Quiet, "UdpFlowQuiet"),
+            (Queued, "UdpFlowQueued"),
+            (Split, "UdpFlowSplit"),
+            (Duplex, "UdpFlowDuplex"),
+            (Sent, "UdpFlowSent"),
+        ] {
+            let previous = recent.label;
+            recent.observe_activity(activity);
+            recent.observe_activity(activity);
+            if let Some(old) = previous {
+                drop(reserve(old).unwrap());
+            }
+            assert_eq!(
+                reserve(label).unwrap_err().kind(),
+                io::ErrorKind::AlreadyExists
+            );
+        }
+        drop(reserve("UdpFlowMarkerError").unwrap());
+        let collision = reserve("UdpFlowDuplex").unwrap();
+        recent.observe_activity(Duplex);
+        drop(collision);
+        recent.observe_activity(Idle);
+        assert_eq!(
+            reserve("UdpFlowMarkerError").unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        drop(recent);
+        drop(reserve("UdpFlowIdle").unwrap());
+        drop(reserve("UdpFlowMarkerError").unwrap());
     }
 
     #[test]

@@ -789,6 +789,8 @@ async fn pump_packets(
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let mut recent_voice = crate::wintun::RecentVoice::new();
     #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
+    let mut recent_activity = crate::wintun::RecentVoice::new();
+    #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
     let mut gateway_reports = crate::tray_gateway::Reports::default();
     let mut report_discovery = |udp: &Datagrams, console_due: bool| {
         // Gateway login can fail before Discord creates any voice sockets.
@@ -956,6 +958,7 @@ async fn pump_packets(
             }
             if gateway.voice_start {
                 recent_voice.observe(udp.voice_observation(now));
+                recent_activity.observe_activity(udp.voice_activity(now));
                 // A retry can complete between console reports. Publish its
                 // markers without increasing the log or process scan rate.
                 if now < print {

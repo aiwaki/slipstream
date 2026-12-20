@@ -1,5 +1,27 @@
 # Decisions
 
+<a id="windows-desktop-261"></a>
+### 2026-12-21 — Keep discovery and recent UDP activity separate in the Windows tray
+
+For the [paired desktop session](#windows-desktop-session), keep the
+30 s discovery window and discard the result and identifying keys at
+40 s. Only the first matching reply accepted by the stack for a waiting
+leg of the latest verified pair starts [activity reporting](../crates/slipstream-windows-adapter/src/bin/system/datagrams/activity.rs)
+on that connected socket. A new approved pair clears both observations.
+A new discovery send on a confirmed socket clears that leg. Never transfer
+timestamps to a replacement socket or extend the 300 s idle timeout.
+
+Keep two monotonic timestamps per confirmed socket. Count a full native
+send and a successful enqueue separately. Ignore datagrams of eight
+bytes or fewer, discovery frames and recognized STUN handshakes. Compare
+each timestamp against ten seconds at read time. Report both directions
+only when one socket has both. Keep split directions distinct.
+
+Publish only a session-scoped state, with a separate fault marker.
+Do not store packet contents or introduce identifiers, network probes,
+ownership checks, routing decisions or learning based on this indicator.
+It cannot establish present application ownership, playback or a call.
+
 <a id="windows-desktop-260"></a>
 ### 2026-12-21 — Keep UDP receive turns and expire paired Gateway state by delivery
 

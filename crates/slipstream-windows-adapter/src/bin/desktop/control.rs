@@ -867,10 +867,22 @@ mod tests {
         let _udp = mutex(&format!(
             r"Global\Slipstream-VoiceProgress-{pid}-UdpExchanged"
         ));
+        let activity = mutex(&format!(
+            r"Global\Slipstream-VoiceProgress-{pid}-UdpFlowDuplex"
+        ));
         let next = app.diagnostics();
         assert!(next.contains("клиент и адрес подтверждены"));
         assert!(next.contains("применена другая стратегия"));
         assert!(next.contains("ответ принят"));
+        assert!(next.contains("на одном сокете"));
+        drop(activity);
+        let _sent = mutex(&format!(
+            r"Global\Slipstream-VoiceProgress-{pid}-UdpFlowSent"
+        ));
+        let changed = app.diagnostics();
+        assert!(changed.contains("ответ принят"));
+        assert!(changed.contains("последние 10 с · только отправка"));
+        assert!(!changed.contains("на одном сокете"));
 
         // A different object type in the same namespace is a read error.
         // Creating it also proves that the previous snapshot closed its handle.

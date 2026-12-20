@@ -3232,6 +3232,7 @@ fn voice_observation_rejects_an_owned_pair_with_a_changed_queue() -> io::Result<
 #[cfg(feature = "media-engine")]
 #[test]
 fn voice_observation_matches_only_the_latest_approved_pair_and_original_key() -> io::Result<()> {
+    use crate::datagrams::activity::Activity;
     use crate::datagrams::{Datagrams, VoiceObservation::*};
     use crate::media_engine::voice_start::Gate;
     use std::net::UdpSocket;
@@ -3293,6 +3294,7 @@ fn voice_observation_matches_only_the_latest_approved_pair_and_original_key() ->
     wrong[7] ^= 1;
     receive(&mut relay, &mut stack, 3, &wrong)?;
     assert_eq!(relay.voice_observation(now), Some(Waiting));
+    assert_eq!(relay.voice_activity(now), Activity::Idle);
 
     // Even the same SSRC on the same socket can denote another request.
     // Find the affected mapping by its observed endpoint, not arrival order.
@@ -3308,10 +3310,98 @@ fn voice_observation_matches_only_the_latest_approved_pair_and_original_key() ->
     receive(&mut relay, &mut stack, changed, &reply)?;
     assert_eq!(relay.discovery.queued, 2);
     assert_eq!(relay.voice_observation(now), Some(Unknown));
+    receive(&mut relay, &mut stack, changed, b"unconfirmed data")?;
+    assert_eq!(relay.voice_activity(now), Activity::Idle);
     receive(&mut relay, &mut stack, changed ^ 1, &reply)?;
     assert_eq!(relay.discovery.queued, 3);
     assert_eq!(relay.voice_observation(now), Some(Exchanged));
+    assert_eq!(relay.voice_activity(now), Activity::Quiet);
     assert_eq!(relay.voice_observation(now + Duration::from_secs(39)), None);
+    Ok(())
+}
+
+#[cfg(feature = "media-engine")]
+#[test]
+fn voice_activity_requires_same_live_socket_and_ages_each_direction() -> io::Result<()> {
+    use crate::datagrams::{activity::Activity::*, Datagrams};
+    use crate::media_engine::voice_start::Gate;
+    use std::net::UdpSocket;
+
+    let mut relay = Datagrams::default();
+    let mut stack = Stack::new(SOURCE);
+    let mut client = Client::new();
+    let ports = [47000, 47001];
+    relay.voice_start = Some(Gate::fixture(ports));
+    let start = Instant::now();
+    let peer = SocketAddrV4::new(HOST, 50001);
+    let sink = UdpSocket::bind("127.0.0.1:0")?;
+    sink.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let (request, reply) = discovery_packets();
+    for port in ports {
+        let handle = client.udp(port);
+        client
+            .sockets
+            .get_mut::<udp::Socket>(handle)
+            .send_slice(&request, peer)
+            .unwrap();
+    }
+    client.step(&mut stack);
+    relay.pump(&mut stack, start, |_| {
+        let socket = UdpSocket::bind("127.0.0.1:0")?;
+        socket.connect(sink.local_addr()?)?;
+        socket.set_nonblocking(true)?;
+        Ok(socket)
+    })?;
+    let mut buf = [0; 128];
+    let mut endpoints = Vec::new();
+    for _ in 0..14 {
+        let (n, from) = sink.recv_from(&mut buf)?;
+        if buf[..n] == request {
+            endpoints.push(from);
+        }
+    }
+    assert_eq!(endpoints.len(), 2);
+    let at = |s| start + Duration::from_secs(s);
+    let no_open = |_| panic!("unexpected socket");
+    let inbound =
+        |relay: &mut Datagrams, stack: &mut Stack, from, bytes: &[u8], s| -> io::Result<()> {
+            sink.send_to(bytes, from)?;
+            let before = relay.received + relay.dropped;
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while relay.received + relay.dropped == before {
+                assert!(Instant::now() < deadline);
+                relay.pump(stack, at(s), no_open)?;
+            }
+            Ok(())
+        };
+    for &endpoint in &endpoints {
+        inbound(&mut relay, &mut stack, endpoint, &reply, 1)?;
+        inbound(&mut relay, &mut stack, endpoint, &reply, 2)?;
+    }
+    assert_eq!(relay.discovery.queued, 2);
+    assert_eq!(relay.voice_activity(at(2)), Quiet);
+    // Let the discovery result age out, including a minute of silence.
+    let source = SocketAddrV4::new(SOURCE, ports[0]);
+    stack.datagrams.push((source, peer, vec![1; 96]));
+    relay.pump(&mut stack, at(62), no_open)?;
+    let (n, first) = sink.recv_from(&mut buf)?;
+    assert_eq!(n, 96);
+    let other = *endpoints.iter().find(|&&addr| addr != first).unwrap();
+    assert_eq!(relay.voice_observation(at(62)), None);
+    assert_eq!(relay.voice_activity(at(62)), Sent);
+    inbound(&mut relay, &mut stack, other, &[2; 96], 63)?;
+    assert_eq!(relay.voice_activity(at(63)), Split);
+    inbound(&mut relay, &mut stack, first, &[3; 96], 64)?;
+    assert_eq!(relay.voice_activity(at(71)), Duplex);
+    assert_eq!(relay.voice_activity(at(72)), Queued);
+    assert_eq!(relay.voice_activity(at(74)), Quiet);
+
+    // A native read without admission into the reply queue is not delivery.
+    stack.pairs.remove(&(source, peer)).unwrap();
+    inbound(&mut relay, &mut stack, first, &[4; 96], 75)?;
+    assert_eq!(relay.dropped, 1);
+    assert_eq!(relay.voice_activity(at(75)), Quiet);
+    assert_eq!(relay.voice_activity(at(364)), Idle);
     Ok(())
 }
 
@@ -3381,6 +3471,10 @@ fn exercise_voice_joins<const N: usize>(offsets: [Duration; N]) -> io::Result<()
         })?;
         let n = i + 1;
         assert_eq!(relay.voice_observation(t), Some(Waiting));
+        assert_eq!(
+            relay.voice_activity(t),
+            crate::datagrams::activity::Activity::Idle
+        );
         let stats = relay.voice_start.as_ref().unwrap().counts;
         assert_eq!(stats.admitted, 2 * n, "attempt {n} at +{offset:?}");
         assert_eq!(stats.sent, 12 * n);
@@ -3411,6 +3505,10 @@ fn exercise_voice_joins<const N: usize>(offsets: [Duration; N]) -> io::Result<()
         assert_eq!(
             relay.voice_observation(t + Duration::from_millis(10)),
             Some(Exchanged)
+        );
+        assert_eq!(
+            relay.voice_activity(t + Duration::from_millis(10)),
+            crate::datagrams::activity::Activity::Quiet
         );
         client.step(&mut stack);
         client.step(&mut stack);

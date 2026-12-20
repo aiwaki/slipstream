@@ -112,6 +112,26 @@ it. After 40 seconds the helper reports `Idle`, even during a healthy call.
 is older, the snapshot changed during the read or the markers could not
 be read reliably. None of these states confirms two-way audio or video.
 
+On 261, reopen the tray diagnostics during the failure or read
+`UdpFlow10s` in a fresh paired snapshot. It counts recent data on the
+last verified pair's confirmed sockets, including after `UdpLatestPair`
+has returned to `Idle`. The time window ends at the snapshot. A startup
+watch reports it once at the end.
+
+| UdpFlow10s | Last ten seconds at the relay |
+|---|---|
+| `Idle` | No confirmed socket to observe. Check the discovery result. |
+| `Quiet` | A socket was confirmed, but no qualifying data was seen. |
+| `Sent` | Outgoing only. Check again while someone is speaking. |
+| `Queued` | Incoming queued only. Check while sending too. |
+| `Split` | Outgoing and queued incoming data used different sockets. |
+| `Duplex` | At least one socket saw both directions. Check actual sound at both ends. |
+| `unavailable` | Older helper, read error, collision or inconsistent snapshot. |
+
+Short keepalives and recognized setup traffic do not count. Other data
+can include control packets or video. A successful enqueue cannot prove
+delivery to Discord. See [the measurement limits](DECISIONS.md#windows-desktop-261).
+
 If a call goes silent during a download, check whether packets arrive
 in a burst when the load ends. Zero relay drops can coexist with a
 backlog on the native socket. See the [260 shared-port test](ROUTING_RESEARCH.md#desktop-260-udp).

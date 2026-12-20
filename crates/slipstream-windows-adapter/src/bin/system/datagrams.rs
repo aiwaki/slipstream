@@ -12,6 +12,12 @@ use windows_sys::Win32::Networking::WinSock::WSAEMSGSIZE;
 
 type Pair = (SocketAddrV4, SocketAddrV4);
 
+#[cfg(all(
+    feature = "media-engine",
+    any(test, all(windows, target_arch = "x86_64"))
+))]
+pub(crate) mod activity;
+
 // Cap both work per tick and latency behind a busy port. The pending queue
 // holds only whole datagrams. Failed/partial sends are never replayed.
 const IO_BUDGET: usize = 512;
@@ -81,17 +87,20 @@ impl VoiceAttempt {
         }
     }
 
-    fn matched(&mut self, pair: Pair, queued: bool, now: Instant) {
+    // Only the first successful transition can start a socket observation.
+    fn matched(&mut self, pair: Pair, queued: bool, now: Instant) -> bool {
         let Some(i) = self.active_leg(pair, now) else {
-            return;
+            return false;
         };
-        if self.states[i] == VoiceObservation::Waiting {
-            self.states[i] = if queued {
-                VoiceObservation::Exchanged
-            } else {
-                VoiceObservation::Unknown
-            };
+        if self.states[i] != VoiceObservation::Waiting {
+            return false;
         }
+        self.states[i] = if queued {
+            VoiceObservation::Exchanged
+        } else {
+            VoiceObservation::Unknown
+        };
+        queued
     }
 }
 
@@ -127,6 +136,11 @@ struct Previous {
 }
 
 struct Flow {
+    #[cfg(all(
+        feature = "media-engine",
+        any(test, all(windows, target_arch = "x86_64"))
+    ))]
+    activity: Option<activity::Leg>,
     previous: Option<Previous>,
     socket: UdpSocket,
     last: Instant,
@@ -350,6 +364,11 @@ impl Datagrams {
                     stack.note_udp_activity(pair, now);
                     self.rotation.order.push_back(pair);
                     e.insert(Flow {
+                        #[cfg(all(
+                            feature = "media-engine",
+                            any(test, all(windows, target_arch = "x86_64"))
+                        ))]
+                        activity: None,
                         previous: None,
                         socket,
                         last: now,
@@ -428,6 +447,11 @@ impl Datagrams {
             any(test, all(windows, target_arch = "x86_64"))
         ))]
         if let Some(pairs) = approved {
+            // Supersede the old pair even if it is still busy. The new
+            // flows are unarmed until their own matching replies queue.
+            for flow in self.flows.values_mut() {
+                flow.activity = None;
+            }
             self.rotation.prioritize(pairs);
         } else if self.voice_attempt.as_ref().is_some_and(|attempt| {
             now.saturating_duration_since(attempt.approved) >= VoiceAttempt::KEEP
@@ -475,6 +499,11 @@ impl Datagrams {
                 match flow.socket.send(data) {
                     Ok(n) if n == data.len() => {
                         self.sent = self.sent.saturating_add(1);
+                        #[cfg(all(
+                            feature = "media-engine",
+                            any(test, all(windows, target_arch = "x86_64"))
+                        ))]
+                        activity::sent(&mut flow.activity, data, now);
                         if let Some(key) = discovery_request(data) {
                             // Only a too-early repeat retains both the pending
                             // request and eligibility. Count after a full send
@@ -536,8 +565,16 @@ impl Datagrams {
                             any(test, all(windows, target_arch = "x86_64"))
                         ))]
                         if matched {
-                            if let Some(attempt) = &mut self.voice_attempt {
-                                attempt.matched(pair, queued, now);
+                            if self
+                                .voice_attempt
+                                .as_mut()
+                                .is_some_and(|attempt| attempt.matched(pair, queued, now))
+                            {
+                                flow.activity = Some(activity::Leg::default());
+                            }
+                        } else if queued {
+                            if let Some(leg) = &mut flow.activity {
+                                leg.queued(data, now);
                             }
                         }
                         if queued {
