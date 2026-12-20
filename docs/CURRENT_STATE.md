@@ -2,6 +2,33 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 21
 
+**259, private x64 candidate.** [Gateway slow partial replies](ROUTING_RESEARCH.md#desktop-259-wait).
+On 258 one byte every two seconds kept a partial record alive for
+61 s and the next connection repeated the same mode. On 259 both
+paired paths timed out at 30 s and switched on the next connection.
+A complete slow response took 44 s and a tail after client FIN took
+30.5 s. Both arrived intact. Passed 56 Gateway/media and eight browser
+checks, host/x64 Clippy and format. Installer
+`3f523dd8495cb74c867e2fbb82d0d6113457856fd42b9b8ef6ea91a05bc7e7a3`
+in `engine-native/continuity/desktop259/out/`. Verified 12 payloads,
+both tray pins, six x64 binaries and unchanged imports. Windows CI and
+the new startup observer controls are pending.
+
+Physical PC temporarily offline. Defer SSH and interactive testing.
+On return verify installed version, upgrade the last observed 237 to
+259 and confirm hashes. Run the read-only
+`desktop259/observe259.ps1 -WatchSeconds 180` at startup for three
+consecutive system-mode launches without Geph or zapret. Check
+[the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
+admission, strategy changes and READY against the 237 baseline
+(170 s/4 closures and 72 s/2). Give `desktop259/compare_startups.py`
+the three observer JSON files in order. It reports the strategy switch
+and seconds observed after readiness separately. Exit 0 means three
+clean starts, 1 means at least one was not clean, 2 means invalid input.
+Verify stickers and images. Take a snapshot without the watch for the UDP
+pair within 40 s of joining. Real audio and video remain open. The 237
+logs cannot prove the original cause.
+
 **258, private x64 candidate.** [TCP scheduling and Gateway half-closes](ROUTING_RESEARCH.md#desktop-258-tcp).
 Reproduced starvation with 128 busy neighbours and a premature strategy
 switch while a complete Gateway response waited for client FIN. All 256
@@ -20,22 +47,6 @@ passed at that commit. Matched 114 named tests including all three
 new ones. Verified cleanup after normal and forced exit and three
 Wintun cycles with IPv4 and IPv6 clear. Install, upgrade and rollback
 used the separate CI build. The local installer has not run on the PC.
-
-Physical PC temporarily offline. Defer SSH and interactive testing.
-On return verify installed version, upgrade the last observed 237 to
-258 and confirm hashes. Run the read-only
-`desktop258/observe258.ps1 -WatchSeconds 180` at startup for three
-consecutive system-mode launches without Geph or zapret. Check
-[the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
-admission, strategy changes and READY against the 237 baseline
-(170 s/4 closures and 72 s/2). Give `desktop258/compare_startups.py`
-the three observer JSON files in order. It reports the strategy switch
-and seconds observed after readiness separately. Exit 0 means three
-clean starts, 1 means at least one was not clean, 2 means invalid input.
-Verify stickers and images.
-Take a snapshot without the watch for the UDP pair within 40 s of
-joining. Real audio and video remain open. The 237 logs cannot prove
-the original cause.
 
 **257, private x64 candidate.** [Discord media queue](ROUTING_RESEARCH.md#desktop-257-queue).
 Reproduced head-of-line blocking behind a cancelled request and loss

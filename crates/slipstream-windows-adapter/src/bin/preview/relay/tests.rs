@@ -2928,6 +2928,130 @@ fn paired_gateway_only_skips_the_retry_on_an_early_upstream_failure() {
 
 #[cfg(feature = "media-engine")]
 #[test]
+fn paired_gateway_trickle_spends_only_one_wait_per_kib() {
+    let mut timer = GatewayRecordWait::new(Instant::now());
+    let mut p = Progress::default();
+    let gap = DISCORD_START_RECORD_GAP;
+    let step = Duration::from_secs(2);
+    p.downstream.record(&[23, 3, 3, 64, 0]);
+    p.downstream.record(&[0; 4995]);
+    assert_eq!(timer.limit(&p, gap, None), gap);
+    for i in 1..=15 {
+        p.downstream.record(&[0]);
+        assert_eq!(
+            timer.limit(&p, gap, Some(step)),
+            gap.min(IO_TIMEOUT - step * i)
+        );
+    }
+    assert_eq!(timer.remaining, Duration::ZERO);
+
+    // Bytes in the same record earn another interval at exactly 1 KiB.
+    p.downstream.record(&[0; 1008]);
+    assert_eq!(timer.limit(&p, gap, Some(Duration::ZERO)), Duration::ZERO);
+    p.downstream.record(&[0]);
+    assert_eq!(timer.limit(&p, gap, Some(Duration::ZERO)), gap);
+    assert_eq!(timer.remaining, IO_TIMEOUT);
+}
+
+#[cfg(feature = "media-engine")]
+#[test]
+fn paired_gateway_record_wait_resets_even_when_next_header_shares_a_read() {
+    let mut p = Progress::default();
+    let mut timer = GatewayRecordWait::new(Instant::now());
+    let gap = DISCORD_PROGRESS_GAP;
+    // The last two bytes of a record and the first byte of another
+    // arrive together. This is progress even if far less than 1 KiB.
+    p.downstream.record(&[23, 3, 3, 0, 4, 1, 2]);
+    assert_eq!(timer.limit(&p, gap, None), gap);
+    p.downstream.record(&[3]);
+    assert_eq!(
+        timer.limit(&p, gap, Some(IO_TIMEOUT - Duration::from_secs(1))),
+        Duration::from_secs(1)
+    );
+    p.downstream.record(&[4, 23]);
+    assert_eq!(timer.limit(&p, gap, Some(Duration::from_millis(900))), gap);
+    assert_eq!(timer.remaining, IO_TIMEOUT);
+
+    // Waiting between records or blocking on the client writer does
+    // not count against the server's unfinished record.
+    p.downstream.record(&[3, 3, 0, 1, 0]);
+    assert!(!p.downstream.truncated());
+    p.downstream.record(&[23, 3]);
+    assert_eq!(timer.limit(&p, gap, None), gap);
+    timer.started -= Duration::from_secs(40);
+    p.downstream.record(&[3]);
+    assert_eq!(timer.limit(&p, gap, Some(Duration::from_secs(2))), gap);
+    assert_eq!(timer.remaining, IO_TIMEOUT - Duration::from_secs(2));
+}
+
+#[cfg(feature = "media-engine")]
+#[test]
+fn paired_gateway_record_wait_does_not_shorten_established_or_closing_reads() {
+    let mut p = Progress::default();
+    let gap = DISCORD_PROGRESS_GAP;
+    let mut timer = GatewayRecordWait::new(Instant::now() - GATEWAY_START_LIMIT);
+    p.downstream.record(&[23, 3, 3, 64, 0, 1]);
+    timer.limit(&p, gap, None);
+    assert_eq!(timer.limit(&p, gap, Some(IO_TIMEOUT)), gap);
+    timer.started = Instant::now();
+    p.client_done = true;
+    assert_eq!(timer.limit(&p, gap, Some(IO_TIMEOUT)), gap);
+    p.client_done = false;
+    p.downstream.record(&[0; 16383]);
+    p.downstream.record(&[23, 3, 3, 64, 0]);
+    p.downstream.record(&[0; 16373]);
+    timer.limit(&p, gap, None);
+    assert_eq!(p.downstream.bytes, 32767);
+    assert_eq!(timer.limit(&p, gap, Some(IO_TIMEOUT)), Duration::ZERO);
+    p.downstream.record(&[0]);
+    assert_eq!(timer.limit(&p, gap, Some(IO_TIMEOUT)), gap);
+}
+
+#[cfg(feature = "media-engine")]
+#[tokio::test]
+async fn paired_gateway_client_fin_while_reading_restores_original_gap() {
+    let progress = Mutex::new(Progress::default());
+    let stats = Mutex::new(Stats::default());
+    let reply = PumpStart::Reply {
+        progress: &progress,
+        stats: &stats,
+        live: true,
+        startup: Some(GatewayRecordWait::new(Instant::now())),
+    };
+    let gap = DISCORD_START_RECORD_GAP;
+    let short = Some(Duration::ZERO);
+    // The limit was already chosen. Observe FIN only after polling the
+    // upstream read, which then takes longer than the remaining budget.
+    for fin in [false, true] {
+        let read = async {
+            progress.lock().unwrap().client_done = fin;
+            if !fin {
+                return std::future::pending().await;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Ok(7)
+        };
+        let result = reply
+            .read_with_gap(read, gap, short)
+            .await
+            .transpose()
+            .unwrap();
+        assert_eq!(result, fin.then_some(7));
+    }
+    let socket_timeout = async { Err(io::Error::from(io::ErrorKind::TimedOut)) };
+    assert_eq!(
+        reply
+            .read_with_gap(socket_timeout, gap, short)
+            .await
+            .unwrap()
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::TimedOut,
+    );
+}
+
+#[cfg(feature = "media-engine")]
+#[test]
 fn paired_gateway_eof_requires_an_open_client_and_a_truncated_early_reply() {
     let mut p = Progress {
         replied: true,
@@ -3201,6 +3325,7 @@ async fn paired_media_one_read_reports_the_record_before_a_blocked_header() {
             progress: &progress,
             stats: &stats,
             live: true,
+            startup: None,
         },
         |bytes| {
             observations.borrow_mut().push(bytes.len());
@@ -4354,6 +4479,7 @@ async fn media_read_distinguishes_socket_timeout_from_record_deadline() {
                 progress: &progress,
                 stats: &Mutex::new(Stats::default()),
                 live: false,
+                startup: None,
             },
             |bytes| {
                 progress.lock().unwrap().downstream.record(bytes);
@@ -5097,6 +5223,7 @@ async fn gateway_diagnostics_only_count_reads_before_delivery() {
             progress: &progress,
             stats: &stats,
             live: false,
+            startup: None,
         },
         |_| panic!("short write cannot complete a block"),
         |_| {},

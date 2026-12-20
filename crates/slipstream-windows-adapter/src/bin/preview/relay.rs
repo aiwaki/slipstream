@@ -1595,6 +1595,7 @@ impl Session {
                 progress,
                 stats: &self.stats,
                 live: attempt.is_some() && (paired_gateway || discord_asset(policy)),
+                startup: paired_gateway.then(|| GatewayRecordWait::new(started)),
             },
             |bytes| {
                 let mut p = progress.lock().unwrap();
@@ -2137,6 +2138,48 @@ async fn gather_first_burst(
     None
 }
 
+// A byte at a time can keep renewing the short gap until the paired
+// startup window has already closed. Within one unfinished reply record,
+// allow a full I/O budget per KiB. This measures upstream waits only.
+struct GatewayRecordWait {
+    started: Instant,
+    checkpoint: u64,
+    remaining: Duration,
+}
+
+impl GatewayRecordWait {
+    fn new(started: Instant) -> Self {
+        Self {
+            started,
+            checkpoint: 0,
+            remaining: IO_TIMEOUT,
+        }
+    }
+
+    fn limit(&mut self, p: &Progress, gap: Duration, waited: Option<Duration>) -> Duration {
+        let data = &p.downstream;
+        if p.client_done || data.bytes >= 32 * 1024 || data.alert_first {
+            return gap;
+        }
+        // The first piece after a boundary starts a fresh interval. A
+        // single read can also finish a record and start the next one.
+        if waited.is_none()
+            || data.progress_bytes() > self.checkpoint
+            || data.bytes - self.checkpoint >= 1024
+        {
+            self.checkpoint = data.bytes;
+            self.remaining = IO_TIMEOUT;
+        } else if let Some(wait) = waited {
+            self.remaining = self.remaining.saturating_sub(wait);
+        }
+        if self.started.elapsed() + self.remaining < GATEWAY_START_LIMIT {
+            gap.min(self.remaining)
+        } else {
+            gap
+        }
+    }
+}
+
 enum PumpStart<'a> {
     Immediate,
     Gather,
@@ -2144,12 +2187,37 @@ enum PumpStart<'a> {
         progress: &'a Mutex<Progress>,
         stats: &'a Mutex<Stats>,
         live: bool,
+        startup: Option<GatewayRecordWait>,
     },
     #[cfg(feature = "media-engine")]
     GatewayUpload(&'a Mutex<Progress>),
 }
 
 impl PumpStart<'_> {
+    async fn read_with_gap(
+        &self,
+        read: impl std::future::Future<Output = io::Result<usize>>,
+        gap: Duration,
+        limit: Option<Duration>,
+    ) -> Option<io::Result<usize>> {
+        let Some(shorter) = limit.filter(|&t| t < gap) else {
+            return timeout(gap, read).await.ok();
+        };
+        let end = Instant::now() + gap;
+        tokio::pin!(read);
+        if let Ok(result) = timeout(shorter, &mut read).await {
+            return Some(result);
+        }
+        // A client FIN during the wait restores the ordinary gap. Keep
+        // the original read and its deadline, not another full interval.
+        if let Self::Reply { progress, .. } = self {
+            if progress.lock().unwrap().client_done {
+                return tokio::time::timeout_at(end, read).await.ok();
+            }
+        }
+        None
+    }
+
     // Keep a single deadline for the entire block. A failed or cancelled
     // write_all would lose the count of bytes already accepted.
     async fn write_block(
@@ -2214,22 +2282,28 @@ async fn pump(
 ) -> io::Result<()> {
     let mut buffer = vec![0; 16384];
     let mut gap = None;
+    let mut startup_gap = None;
     loop {
         // Bound silence *inside* a record only. Backpressure from a slow
         // browser is governed by the separate writer deadline. At a record
         // boundary, idle WebSockets retain their normal idle allowance.
+        let waiting = startup_gap.map(|_| Instant::now());
         let read = reader.read(&mut buffer);
         let result = if let Some(duration) = gap {
-            timeout(duration, read).await.unwrap_or_else(|_| {
-                // A socket can itself return TimedOut before this timer fires.
-                if let PumpStart::Reply { progress, .. } = start {
-                    progress.lock().unwrap().read_gap_expired = true;
-                }
-                Err(io::ErrorKind::TimedOut.into())
-            })
+            start
+                .read_with_gap(read, duration, startup_gap.take())
+                .await
+                .unwrap_or_else(|| {
+                    // A socket can itself return TimedOut before this timer fires.
+                    if let PumpStart::Reply { progress, .. } = start {
+                        progress.lock().unwrap().read_gap_expired = true;
+                    }
+                    Err(io::ErrorKind::TimedOut.into())
+                })
         } else {
             read.await
         };
+        let waited = waiting.map(|at| at.elapsed());
         let mut n = match result {
             Err(error) => {
                 input_closed(true);
@@ -2271,11 +2345,17 @@ async fn pump(
             start.write_block(&mut writer, &buffer[..n], &mut sent),
         )
         .await??;
-        if let PumpStart::Reply { progress, .. } = start {
+        if let PumpStart::Reply {
+            progress, startup, ..
+        } = &mut start
+        {
             let mut p = progress.lock().unwrap();
             p.delivering = false;
             if p.upload_failed {
                 return Ok(());
+            }
+            if let (Some(timer), Some(limit)) = (startup, gap) {
+                startup_gap = Some(timer.limit(&p, limit, waited));
             }
         }
         if let Some(result) = trailing {

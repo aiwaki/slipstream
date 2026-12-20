@@ -1,5 +1,21 @@
 # Decisions
 
+<a id="windows-desktop-259"></a>
+### 2026-12-21 — Bound slow partial replies during paired Gateway startup
+
+Only for an admitted paired Discord Gateway, bound cumulative upstream
+waits within one unfinished reply record. Use the existing 30 s I/O
+budget. Start another interval on a new record or after 1 KiB more
+arrives. This checkpoint grants time only, never evidence of success.
+Exclude time spent writing to the client. Keep the existing 3 s and
+5 s gaps as upper bounds for each read.
+
+Shorten a read only below 32 KiB and within the first 60 s. Keep the
+original deadline on a client FIN, including one received while the
+read is pending. Never shorten an idle WebSocket between records. A
+timed-out partial reply can affect only a new client connection. Keep
+the original peer, admission proofs and separate Clear and Outer history.
+
 <a id="windows-desktop-258"></a>
 ### 2026-12-21 — Resume a busy TCP sweep and account for Gateway half-closes
 
