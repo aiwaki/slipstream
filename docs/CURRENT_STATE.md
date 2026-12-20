@@ -12,7 +12,15 @@ Clippy passed on host and for Windows. Installer
 `4135ef1eba34b4ffd877a693beb8d5dbe8fa5b868593b1edd521e0374fbad85d`
 in `engine-native/continuity/desktop263/out/`. Verified 12 payloads,
 both tray pins, six x64 binaries, unchanged DLL imports and both observer
-fixture suites. Next verify native Windows CI for this change.
+fixture suites. Another 24 loopback cases passed with real timers
+and scripted counters. See `real-data.log` and `real-time.log`.
+The local kit `desktop263/Slipstream-Windows-x64-263.zip` has SHA-256
+`fdf78e31a121aae0882085828ee02131d283c355e418dc6b4534b4c41b16f1b0`.
+Matched 167 build inputs to `421b7c5f8`. The separate
+[native Windows run](https://github.com/aiwaki/slipstream/actions/runs/50688104060)
+passed at that commit. Matched 147 named results including the four new
+tests and extended loopback case. Verified both driver cleanup paths,
+install, busy refusal, rollback, removal and three Wintun cycles.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
