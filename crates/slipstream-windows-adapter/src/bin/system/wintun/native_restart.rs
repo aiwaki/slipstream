@@ -1,7 +1,7 @@
 //! Real adapter lifecycle on a fresh Windows x64 runner. The only configured
 //! address is the preview's 192.0.2.1/32. No capture routes or packet pump.
 use super::{
-    interface,
+    detached, interface,
     tables::{preview_link, status, table_any, ADAPTER_PREFIX},
     Tun,
 };
@@ -25,7 +25,8 @@ fn cycle(package: &Path) -> io::Result<Identity> {
     let reservation = Tun::exclusive_check()?;
     // WinDivert is outside this test. Exercise both real IP Helper checks.
     Tun::check_desktop_idle(true, || Ok(()))?;
-    let tun = Tun::open_reserved(package, reservation)?;
+    // The paired tray owner keeps its own reservation through cleanup.
+    let tun = Tun::open_reserved(package, reservation.try_clone()?)?;
     let mut row = MIB_IF_ROW2 {
         InterfaceLuid: tun.luid,
         ..Default::default()
@@ -59,11 +60,22 @@ fn cycle(package: &Path) -> io::Result<Identity> {
         Tun::check_session_link().unwrap_err().kind(),
         io::ErrorKind::AlreadyExists
     );
+    assert!(matches!(
+        detached::snapshot(&[]),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists
+    ));
     assert_eq!(
         Tun::check_desktop_idle(true, || Ok(())).unwrap_err().kind(),
         io::ErrorKind::AlreadyExists
     );
     tun.close_with_observation(|| false)?;
+    assert_eq!(
+        Tun::exclusive_check().unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert!(detached::snapshot(&[])?.is_empty());
+    drop(reservation);
+    println!("Verified Wintun reservation through adapter cleanup");
     Ok(id)
 }
 

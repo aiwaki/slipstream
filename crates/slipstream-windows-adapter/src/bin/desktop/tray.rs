@@ -11,7 +11,7 @@ use std::{
 use windows_sys::{
     core::w,
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{GetLastError, HWND, LPARAM, LRESULT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
         UI::{Shell::*, WindowsAndMessaging::*},
     },
@@ -57,6 +57,12 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         }
         WM_CLOSE | WM_ENDSESSION if msg == WM_CLOSE || w != 0 => {
             EXIT.set(true);
+            // EndMenu cannot dismiss a diagnostics dialog. Cancel pending
+            // startup now, before the outer message loop regains control.
+            if let Some(mut app) = MODAL.take() {
+                app.stop();
+                MODAL.set(Some(app));
+            }
             // SAFETY: cancel our thread's popup if shutdown interrupted it.
             unsafe { EndMenu() };
         }
@@ -98,8 +104,17 @@ impl Tray {
                 lpfnWndProc: Some(window),
                 ..Default::default()
             };
-            if RegisterClassW(&class) == 0 {
-                return Err(io::Error::last_os_error());
+            // A class belongs to the module, even when separate UI threads
+            // create their own windows and maintain their own modal state.
+            static CLASS: std::sync::OnceLock<Result<(), i32>> = std::sync::OnceLock::new();
+            if let Err(code) = CLASS.get_or_init(|| {
+                if RegisterClassW(&class) == 0 {
+                    Err(GetLastError() as i32)
+                } else {
+                    Ok(())
+                }
+            }) {
+                return Err(io::Error::from_raw_os_error(*code));
             }
             CreateWindowExW(
                 WS_EX_TOOLWINDOW,
@@ -568,6 +583,31 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn desktop_modal_close_signals_stop_before_the_dialog_returns() {
+        let tray = Tray::new().unwrap();
+        let hwnd = tray.data.hWnd;
+        for (message, wparam) in [(WM_CLOSE, 0), (WM_ENDSESSION, 1)] {
+            let (app, stopped) = App::waiting_discord_for_test();
+            let (mut app, ()) = modal(app, || {
+                // SAFETY: only this thread's hidden window receives the
+                // simulated cancelled logoff and subsequent exit request.
+                unsafe { SendMessageW(hwnd, WM_ENDSESSION, 0, 0) };
+                assert!(!EXIT.get() && !stopped());
+                unsafe { SendMessageW(hwnd, message, wparam, 0) };
+                assert!(EXIT.get() && stopped());
+            });
+            assert!(EXIT.take());
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !app.idle() && Instant::now() < deadline {
+                app.tick();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(app.idle());
+            assert!(app.take_error().is_none());
         }
     }
 

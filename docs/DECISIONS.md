@@ -1,5 +1,21 @@
 # Decisions
 
+<a id="windows-desktop-253"></a>
+### 2026-12-21 — Cancel a pending Discord restart while Windows retires adapters
+
+If IP Helper loses an interface between reads, allow one fresh snapshot
+only when every listed row was already verified detached and unchanged.
+Check addresses and routes for every original identifier on both reads.
+Every missing row must disappear. All survivors must still be detached
+and identical. [Multiple rows still block startup](#windows-desktop-239).
+
+Keep the tray's table reader separate from the worker that can request
+elevation. Stop, confirmed shutdown and the shared six-minute deadline
+can retire the request while Windows finishes a read. Discard its result
+and reject overlapping reads until it returns. The elevated owner still
+checks the adapter independently and retains its reservation through
+cleanup. [Reproduction and tests](ROUTING_RESEARCH.md#desktop-253-restart).
+
 <a id="windows-desktop-251"></a>
 ### 2026-12-21 — Keep paired media ownership checks off the Gateway queue
 

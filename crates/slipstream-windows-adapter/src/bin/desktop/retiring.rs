@@ -61,7 +61,72 @@ pub(super) fn wait_for_discord(
     }
 }
 
-pub(super) fn wait(
+fn timeout() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "Windows не освободила адаптер Slipstream за 6 минут. Запуск отменён.",
+    )
+}
+
+// IP Helper can block in a native call. Only the read-only snapshot runs
+// on this thread. It has no controller, session handles or launch callback.
+// One reader can be stuck across starts. Never queue another behind it.
+pub(super) fn wait_interruptible(
+    mut read: impl FnMut(&[Link]) -> io::Result<Vec<Link>> + Send + 'static,
+    elapsed: impl Fn() -> Duration,
+    cancelled: impl Fn() -> bool,
+    notify: impl FnOnce(),
+    pause: impl FnMut(),
+) -> io::Result<Next> {
+    use std::sync::{
+        mpsc::{sync_channel, RecvTimeoutError},
+        Mutex,
+    };
+    static READING: Mutex<()> = Mutex::new(());
+    let (request, work) = sync_channel::<Vec<Link>>(1);
+    let (reply, result) = sync_channel(1);
+    std::thread::Builder::new()
+        .name("desktop-adapter-check".into())
+        .spawn(move || {
+            while let Ok(previous) = work.recv() {
+                let snapshot = match READING.try_lock() {
+                    Ok(_guard) => read(&previous),
+                    Err(_) => Err(io::Error::other(
+                        "Windows ещё выполняет предыдущую проверку адаптера Slipstream.",
+                    )),
+                };
+                if reply.send(snapshot).is_err() {
+                    break;
+                }
+            }
+        })?;
+    let closed = || io::Error::other("Проверка адаптера Slipstream прервана.");
+    wait(
+        |previous| {
+            request.try_send(previous.to_vec()).map_err(|_| closed())?;
+            loop {
+                if cancelled() {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                let left = LIMIT.saturating_sub(elapsed());
+                if left.is_zero() {
+                    return Err(timeout());
+                }
+                match result.recv_timeout(left.min(Duration::from_millis(100))) {
+                    Ok(value) => return value,
+                    Err(RecvTimeoutError::Disconnected) => return Err(closed()),
+                    Err(RecvTimeoutError::Timeout) => {}
+                }
+            }
+        },
+        &elapsed,
+        &cancelled,
+        notify,
+        pause,
+    )
+}
+
+fn wait(
     mut read: impl FnMut(&[Link]) -> io::Result<Vec<Link>>,
     elapsed: impl Fn() -> Duration,
     cancelled: impl Fn() -> bool,
@@ -70,10 +135,7 @@ pub(super) fn wait(
 ) -> io::Result<Next> {
     let within_limit = || {
         if elapsed() >= LIMIT {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "Windows не освободила адаптер Slipstream за 6 минут. Запуск отменён.",
-            ));
+            return Err(timeout());
         }
         Ok(())
     };
@@ -112,6 +174,77 @@ pub(super) fn wait(
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn adapter_stop_and_deadline_do_not_wait_for_a_stuck_snapshot() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering::SeqCst},
+            mpsc, Arc,
+        };
+        const BOUND: Duration = Duration::from_secs(2);
+        for cancel in [true, false] {
+            let (entered, pending) = mpsc::channel();
+            let (release, stalled) = mpsc::channel();
+            let (done, result) = mpsc::channel();
+            let signal = Arc::new(AtomicBool::new(false));
+            let requested = signal.clone();
+            let worker = std::thread::spawn(move || {
+                let outcome = wait_interruptible(
+                    move |_| {
+                        entered.send(()).unwrap();
+                        stalled.recv_timeout(Duration::from_secs(8)).unwrap();
+                        Ok(vec![])
+                    },
+                    || {
+                        if !cancel && requested.load(SeqCst) {
+                            LIMIT
+                        } else {
+                            Duration::ZERO
+                        }
+                    },
+                    || cancel && requested.load(SeqCst),
+                    || panic!("no snapshot returned"),
+                    || panic!("no pause"),
+                );
+                done.send(outcome).unwrap();
+            });
+            pending.recv_timeout(BOUND).unwrap();
+            signal.store(true, SeqCst);
+            let outcome = result.recv_timeout(BOUND).unwrap();
+            if cancel {
+                assert_eq!(outcome.unwrap(), Next::Cancelled);
+            } else {
+                assert_eq!(outcome.unwrap_err().kind(), io::ErrorKind::TimedOut);
+            }
+            worker.join().unwrap();
+            // Until the OS call returns, even a new attempt cannot issue
+            // a second one. A stale empty table must never admit a launch.
+            let conflict =
+                wait_interruptible(|_| Ok(vec![]), || Duration::ZERO, || false, || {}, || {});
+            assert!(conflict
+                .unwrap_err()
+                .to_string()
+                .contains("предыдущую проверку"));
+            release.send(()).unwrap();
+            assert_eq!(
+                pending.recv_timeout(BOUND),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            );
+            let mut reads = [vec![FIRST, SECOND], vec![FIRST]].into_iter();
+            let next = wait_interruptible(
+                move |watch| {
+                    let rows = reads.next().unwrap();
+                    assert_eq!(watch.len(), if rows.len() == 2 { 0 } else { 2 });
+                    Ok(rows)
+                },
+                || Duration::ZERO,
+                || false,
+                || {},
+                || {},
+            );
+            assert_eq!(next.unwrap(), Next::Ready);
+        }
+    }
 
     #[test]
     fn discord_start_waits_for_exit_and_a_stable_gap_only_after_a_hit() {

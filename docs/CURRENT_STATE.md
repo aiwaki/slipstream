@@ -2,6 +2,29 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 21
 
+**253, private x64 candidate.** [Discord restart and cancellation](ROUTING_RESEARCH.md#desktop-253-restart).
+Includes 252's update handling and [Gateway checks](ROUTING_RESEARCH.md#desktop-251-admission).
+Reproduced false adapter conflicts when one of several disabled rows
+disappeared mid-read. The tray can now cancel a pending adapter check
+even if Windows has not returned the table. Confirmed 36 host tests,
+18,190 simulated table transitions, format and host/x64 Clippy.
+Installer SHA-256
+`c6fcb3f01c9a6ba4c2e44d2eb3e1fda712048c601cfd18a76843a4da46610b92`
+in `engine-native/continuity/desktop253/out/`. Verified 12 payloads,
+both tray pins, six x64 binaries and four offline observer cases.
+Native Windows x64 CI pending.
+
+Physical PC temporarily offline. Defer SSH and interactive testing.
+On return verify installed version, upgrade the last observed 237 to
+253 and confirm hashes. Run the read-only
+`desktop253/observe253.ps1 -WatchSeconds 180` at startup for three
+consecutive system-mode launches without
+Geph or zapret. Check [the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
+admission, strategy changes and READY against the 237 baseline
+(170 s/4 closures and 72 s/2). Verify stickers and images. Take a single
+snapshot without the watch for the UDP pair within 40 s of joining.
+Real audio and video remain open. The 237 logs cannot prove the original cause.
+
 **252, private x64 candidate.** Includes [251's Gateway fix](ROUTING_RESEARCH.md#desktop-251-admission).
 Discord can replace its version folder while Slipstream waits for
 the executable. Reproduced the failure on 251. Now reselect and
@@ -20,17 +43,6 @@ installer, rollback, driver cleanup and three clean Wintun cycles.
 On the local test rig all four partial and complete record scenarios
 with retries under load at 51 or 55 s changed strategy on the next
 connection. DNS answers and process ownership were simulated.
-
-Physical PC temporarily offline. Defer SSH and interactive testing.
-On return verify installed version, upgrade the last observed 237 to
-252 and confirm hashes. Run the read-only
-`desktop252/observe252.ps1 -WatchSeconds 180` at startup for three
-consecutive system-mode launches without
-Geph or zapret. Check [the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
-admission, strategy changes and READY against the 237 baseline
-(170 s/4 closures and 72 s/2). Verify stickers and images. Take a single
-snapshot without the watch for the UDP pair within 40 s of joining.
-Real audio and video remain open. The 237 logs cannot prove the original cause.
 
 **251, private x64 candidate.** [Gateway under load and Discord updates](ROUTING_RESEARCH.md#desktop-251-admission).
 A paired media burst could starve both Gateway checks on 250. In the

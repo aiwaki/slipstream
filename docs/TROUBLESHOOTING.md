@@ -186,6 +186,12 @@ remain visible after restart. Check the active adapter, the new session
 tag and the client's READY time. In 239 the tray also waits when two
 inactive rows overlap. It cannot start while both remain.
 
+On 253, Stop also cancels a pending restart while Windows reads its
+adapter tables. If the tray says “Windows ещё выполняет предыдущую
+проверку адаптера Slipstream”, the old read is still in progress.
+Its result cannot launch Discord. Wait for it to finish before starting
+again. A new or active adapter still blocks the launch.
+
 Starting with 247, “Ждём завершения Discord” allows up to three seconds
 for an old process to exit before Windows asks for elevation. Stop cancels
 the wait. If Discord relaunched itself during an update, the previous

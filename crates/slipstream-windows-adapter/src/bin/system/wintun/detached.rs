@@ -120,22 +120,26 @@ fn snapshot_with(
         // if the first interface table no longer listed some of them.
         let mut found = tables(expected)?;
         let mut disappearing = false;
+        let mut stable = true;
         for link in &mut found {
             let state = bindings(ip_status(link))?;
             link.detached &= link.guid != Default::default();
-            disappearing |=
-                state == Bindings::MissingInterface && link.detached && expected.contains(link);
+            stable &= link.detached && expected.contains(link) && state != Bindings::Present;
+            disappearing |= state == Bindings::MissingInterface;
             link.detached &= state == Bindings::Detached;
         }
-        Ok((found, disappearing))
+        Ok((found, disappearing && stable))
     };
-    let (found, disappearing) = observe()?;
-    // PnP can remove the last unchanged, already detached interface between
-    // GetIfTable2 and GetIpInterfaceEntry. Only a fresh, empty snapshot
-    // confirms this case. Never retry a changed row or accept a replacement.
-    if found.len() == 1 && disappearing {
+    let (found, recheck) = observe()?;
+    // PnP can remove one of several detached rows between GetIfTable2
+    // and GetIpInterfaceEntry. Recheck all original IDs once. Missing rows
+    // were marked non-detached above, so none can survive this comparison.
+    if recheck {
         let (again, _) = observe()?;
-        if !again.is_empty() {
+        if again
+            .iter()
+            .any(|link| !link.detached || !found.contains(link))
+        {
             return Err(busy());
         }
         return Ok(again);
@@ -261,6 +265,45 @@ mod tests {
         ..FIRST
     };
     const MISSING: [u32; 2] = [ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND];
+    const THIRD: Link = Link {
+        luid: 9,
+        index: 5,
+        alias: [50; 16],
+        guid: (3, 0, 0, [0; 8]),
+        ..FIRST
+    };
+
+    #[test]
+    fn retiring_multiple_links_rechecks_the_whole_set_before_restart() {
+        for (prior, survivor) in [
+            (vec![FIRST, SECOND], vec![FIRST]),
+            (vec![SECOND, FIRST], vec![SECOND]),
+            (vec![FIRST, SECOND], vec![]),
+            (vec![FIRST, SECOND, THIRD], vec![THIRD, FIRST]),
+        ] {
+            let mut reads = [prior.clone(), survivor.clone()].into_iter();
+            let actual = snapshot_with(
+                &prior,
+                |watch| {
+                    assert!(watch == prior);
+                    Ok(reads.next().unwrap())
+                },
+                |row| {
+                    if survivor.contains(row) {
+                        [ERROR_NOT_FOUND; 2]
+                    } else {
+                        MISSING
+                    }
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                permits_restart(&prior, &actual).unwrap(),
+                survivor.len() <= 1
+            );
+            assert!(actual == survivor && reads.next().is_none());
+        }
+    }
 
     #[test]
     fn only_explicit_absence_of_both_ip_families_qualifies() {
@@ -269,6 +312,84 @@ mod tests {
             assert!(bindings([pending, ERROR_NOT_FOUND]).unwrap() != Bindings::Detached);
             assert!(bindings([ERROR_NOT_FOUND, pending]).unwrap() != Bindings::Detached);
             assert!(bindings([pending, 5]).is_err());
+        }
+    }
+
+    #[test]
+    fn retiring_multiple_links_rejects_reappearance_or_mutation_on_either_read() {
+        let prior = [FIRST, SECOND, THIRD];
+        for survivor in [
+            FIRST,
+            THIRD,
+            Link { sent: 49, ..SECOND },
+            Link {
+                index: 42,
+                ..SECOND
+            },
+            Link {
+                detached: false,
+                ..SECOND
+            },
+        ] {
+            // FIRST vanishes during the initial read, THIRD was already
+            // absent. Only the unchanged and still detached SECOND may remain.
+            let mut reads = [vec![FIRST, SECOND], vec![survivor]].into_iter();
+            let mut codes = [MISSING, [ERROR_NOT_FOUND; 2], [ERROR_NOT_FOUND; 2]].into_iter();
+            let got = snapshot_with(
+                &prior,
+                |watch| {
+                    assert!(watch == prior);
+                    Ok(reads.next().unwrap())
+                },
+                |_| codes.next().unwrap(),
+            );
+            assert!(matches!(got, Err(e) if e.kind() == io::ErrorKind::AlreadyExists));
+            assert!(reads.next().is_none());
+        }
+        for (row, state) in [
+            (
+                Link {
+                    received: 1025,
+                    ..SECOND
+                },
+                [ERROR_NOT_FOUND; 2],
+            ),
+            (SECOND, [0, ERROR_NOT_FOUND]),
+            (THIRD, [ERROR_NOT_FOUND; 2]),
+        ] {
+            // A second read must not erase a change seen on the first one.
+            let mut once = Some(vec![FIRST, row]);
+            let mut codes = [MISSING, state].into_iter();
+            let found = snapshot_with(
+                &prior[..2],
+                |_| Ok(once.take().unwrap()),
+                |_| codes.next().unwrap(),
+            )
+            .unwrap();
+            assert!(permits_restart(&prior[..2], &found).is_err());
+        }
+    }
+
+    #[test]
+    fn retiring_multiple_links_requires_all_missing_rows_to_go_away() {
+        let prior = [FIRST, SECOND, THIRD];
+        for status in [MISSING, [0, ERROR_NOT_FOUND], [ERROR_NOT_FOUND; 2]] {
+            let mut reads = [prior.to_vec(), vec![THIRD, SECOND]].into_iter();
+            let mut codes = [
+                MISSING,
+                MISSING,
+                [ERROR_NOT_FOUND; 2],
+                [ERROR_NOT_FOUND; 2],
+                status,
+            ]
+            .into_iter();
+            let got = snapshot_with(
+                &prior,
+                |_| Ok(reads.next().unwrap()),
+                |_| codes.next().unwrap(),
+            );
+            assert!(matches!(got, Err(e) if e.kind() == io::ErrorKind::AlreadyExists));
+            assert!(codes.next().is_none());
         }
     }
 

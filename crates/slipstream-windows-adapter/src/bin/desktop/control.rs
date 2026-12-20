@@ -523,7 +523,7 @@ fn worker(mode: Mode, stop: Arc<Stop>, tx: Sender<&'static str>) -> io::Result<(
         if next == retiring::Next::Cancelled || stop.cancelled() {
             return Ok(());
         }
-        let next = retiring::wait(
+        let next = retiring::wait_interruptible(
             retiring::snapshot,
             || started.elapsed(),
             || stop.cancelled(),
@@ -798,6 +798,32 @@ impl App {
 }
 
 #[cfg(test)]
+impl App {
+    pub(super) fn waiting_discord_for_test() -> (Self, impl Fn() -> bool) {
+        let stop = Arc::new(Stop::new().unwrap());
+        let worker = Arc::clone(&stop);
+        let job = thread::spawn(move || {
+            // Drop for App signals this event even on assertion failure.
+            unsafe { WaitForSingleObject(worker.event.as_raw_handle(), 10_000) };
+            Ok(())
+        });
+        let app = Self {
+            running: Some(Running {
+                mode: Mode::Discord,
+                started: Instant::now(),
+                stop: Arc::clone(&stop),
+                job,
+                changes: channel().1,
+                status: PREPARE,
+            }),
+            error: None,
+            last_session: None,
+        };
+        (app, move || stop.cancelled())
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -809,26 +835,10 @@ mod tests {
     }
 
     fn discord_fixture(owner: Owner) -> App {
-        let stop = Arc::new(Stop::new().unwrap());
+        let (app, _) = App::waiting_discord_for_test();
+        let stop = &app.running.as_ref().unwrap().stop;
         assert!(stop.discord.set(Arc::new(owner)).is_ok());
-        let worker = Arc::clone(&stop);
-        let job = thread::spawn(move || {
-            // Drop for App signals this event even on assertion failure.
-            unsafe { WaitForSingleObject(worker.event.as_raw_handle(), 10_000) };
-            Ok(())
-        });
-        App {
-            running: Some(Running {
-                mode: Mode::Discord,
-                started: Instant::now(),
-                stop,
-                job,
-                changes: channel().1,
-                status: PREPARE,
-            }),
-            error: None,
-            last_session: None,
-        }
+        app
     }
 
     #[test]
