@@ -150,9 +150,30 @@ For a slow Discord start, compare the [paired snapshots](ROUTING_RESEARCH.md#des
 with the client's CONNECTED, CLOSED and READY times. These Gateway flags
 describe TCP traffic. Voice socket attempts have separate UDP counters.
 
+For [264 and later](ROUTING_RESEARCH.md#desktop-264), run the matching
+`observe264.ps1 -WatchSeconds 180` once per isolated tray launch.
+Save each JSON report as UTF-8. Run
+`python compare_startups.py first.json second.json third.json`.
+Use three consecutive, distinct sessions with identical payload IDs.
+To rebuild the observers from a trusted, independently verified extraction,
+run `python scripts/windows-preview/build_observers.py --payload PATH --build 264 --out NEW_DIR`.
+PATH contains the 12 installer payload files. Never derive reference
+hashes from the installation under test.
+
+Exit 0 requires three single connections with READY, paired markers and
+no observed failures or reconnects. Exit 1 indicates at least one unclean
+start. Exit 2 means the evidence is incomplete or inconsistent. Check
+`start_covered` if the renderer log was rotated, truncated or too new.
+Check `time_consistent` if READY falls in the helper's launch second or
+an earlier sample still lacks GatewayOpen after the READY second.
+`baseline` lists markers already present when observation began.
+`first_seen_seconds` records when a flag was noticed, measured from
+the helper's launch second. It cannot identify which socket failed.
+
 | Newly observed marker | What to check |
 |---|---|
 | `GatewayOpen` | Compare with READY. An open connection alone cannot confirm login. |
+| `GatewayOpenError` (264+) | A TCP open or peer validation failed during this session. Compare `GatewayFirstOpenError` with the original admission and check the retry timeline. A later error preserves the first result. |
 | `GatewayPaired` | In 237 this only identified a visible Gateway name. Starting with 238 the socket must belong to the paired Discord process tree and its original peer must match the current DNS answer. Verify READY in Discord's own log. |
 | `GatewayOuter` (238+) | The complete ClientHello named the Gateway and carried the outer ECH extension. This also covers GREASE. The inner name is unknown. |
 | `GatewayUnverified`, `GatewayUnbound`, `GatewayDnsMiss` (238+) | Check for an ambiguous hello, an unverified process or socket, or an absent or mismatched DNS answer. These flows retain ordinary handling. |

@@ -446,7 +446,8 @@ function Test-RunningDesktop {
         'GatewayFirstPaired=not observed','GatewayFirstPairedOuter=not observed','GatewayFirstUnverified=not observed'
         'GatewayFirstUnbound=not observed','GatewayFirstDnsMiss=not observed','GatewayFirstBothMiss=not observed'
         'GatewayFirstOpenError=not observed','GatewayFirstCancelled=not observed','GatewayFirstControllerError=not observed'
-        'GatewayOpen=observed','GatewayPaired=not observed','GatewayGap=not observed','GatewayPartialEof=not observed'
+        'GatewayOpen=observed','GatewayOpenError=not observed','GatewayPaired=not observed'
+        'GatewayGap=not observed','GatewayPartialEof=not observed'
         'GatewayEmptyEof=not observed','GatewayRead=observed','GatewayReset=observed'
         'GatewayAckStall=not observed','GatewayUpload=not observed','GatewayInputError=not observed'
         'GatewayWriteError=not observed','GatewayShutdownError=not observed','GatewayTimeout=not observed','GatewayDelivery=unavailable'
@@ -501,6 +502,7 @@ function Test-RunningDesktop {
         if ($Name.EndsWith('-GatewayDnsMiss') -and ($case -ne 'lostMarker' -or !$ticks.Count)) { return 'observed' }
         if ($Name.EndsWith('-GatewayReset')) { return 'unavailable' }
         if ($Name.EndsWith('-GatewayPaired') -and $ticks.Count -ge 1) { return 'observed' }
+        if ($Name.EndsWith('-GatewayOpenError') -and $ticks.Count -eq 2) { return 'observed' }
         if ($Name.EndsWith('-GatewayChanged') -and $ticks.Count -eq 2) { return 'observed' }
         # Older helpers publish discovery only.
         if ($Name.EndsWith('-UdpExchanged')) { return 'observed' }
@@ -524,7 +526,8 @@ function Test-RunningDesktop {
         if ($ticks.Count -ne 2 -or $events.Count -ne 3 -or
             $events[0] -cnotmatch '^Gateway sample 0 \d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} baseline=GatewayDnsMiss unreadable=GatewayReset$' -or
             $events[1] -cnotmatch '^Gateway sample 1 .+ firstSeen=GatewayPaired$' -or
-            $events[2] -cnotmatch '^Gateway sample 2 .+ firstSeen=GatewayFirstDnsMiss,GatewayUpload,GatewayInputError,GatewayWriteError,GatewayShutdownError,GatewayChanged$' -or
+            $events[2] -cnotmatch '^Gateway sample 2 .+ firstSeen=GatewayFirstDnsMiss,GatewayOpenError,GatewayUpload,GatewayInputError,GatewayWriteError,GatewayShutdownError,GatewayChanged$' -or
+            $lines -cnotcontains 'GatewayFirstOpenError=not observed' -or $lines -cnotcontains 'GatewayOpenError=observed' -or
             $lines -cnotcontains 'GatewayFirstDnsMiss=observed' -or $lines -cnotcontains 'GatewayFirstPaired=not observed' -or
             $lines -cnotcontains 'GatewayChanged=observed' -or
             $lines[-2] -cne 'UdpFlow10s=unavailable' -or $lines[-1] -cne 'UdpLatestPair=Exchanged') {
@@ -608,6 +611,18 @@ function Test-DiscordStartup {
         $timing.BetweenAttemptsSeconds -ne 11 -or $timing.FinalConnectionSeconds -ne 0) {
         throw 'Incorrect startup time split across midnight.'
     }
+    if ($answer.PSObject.Properties['Attempts']) { throw 'Attempt reporting must be opt-in.' }
+    $report = $events | & $select @interval | & $measure @interval -IncludeAttempts
+    $attempts = $report.Attempts
+    if ($attempts -isnot [array] -or $attempts.Count -ne 3 -or
+        $attempts[0].StartSeconds -isnot [long] -or $attempts[0].EndSeconds -isnot [long] -or
+        ($attempts.StartSeconds -join ',') -ne '4,57,72' -or
+        ($attempts.EndSeconds -join ',') -ne '55,63,72' -or
+        ($attempts.End -join ',') -cne 'CLOSED,CLOSED,READY' -or
+        ($report.Timing | ConvertTo-Json) -ne ($timing | ConvertTo-Json) -or
+        ($report | ConvertTo-Json -Depth 4) -match 'omit this|2026-') {
+        throw 'Expected 51, 6 and 0 second attempts without raw events.'
+    }
     $events = @(
         '2026-12-19 23:59:56 CONNECTED'
         '2026-12-19 23:59:58 RESUMED'
@@ -617,6 +632,22 @@ function Test-DiscordStartup {
     if ($timing.ToFirstConnectSeconds -ne 1 -or $timing.ClosedConnectionsSeconds -ne 0 -or
         $timing.BetweenAttemptsSeconds -ne 0 -or $timing.FinalConnectionSeconds -ne 2) {
         throw 'A later close changed the first connection timing.'
+    }
+    $single = ($events | & $measure @interval -IncludeAttempts).Attempts
+    if ($single -isnot [array] -or $single.Count -ne 1 -or $single[0].StartSeconds -ne 1 -or
+        $single[0].EndSeconds -ne 3 -or $single[0].End -cne 'RESUMED') {
+        throw 'A single resumed attempt must stay an array and end at first readiness.'
+    }
+    $pending = @(
+        '2026-12-19 23:59:56 CONNECTED'
+        '2026-12-19 23:59:58 CLOSED'
+        '2026-12-20 00:00:00 CONNECTED'
+    ) | & $measure @interval -IncludeAttempts
+    if ($pending.Attempts.Count -ne 2 -or $pending.Attempts[0].End -cne 'CLOSED' -or
+        $pending.Attempts[0].EndSeconds -ne 3 -or $pending.Attempts[1].StartSeconds -ne 5 -or
+        $pending.Attempts[1].End -cne 'Unresolved' -or $null -ne $pending.Attempts[1].EndSeconds -or
+        $null -ne $pending.Timing) {
+        throw 'An open attempt must not be assigned a synthetic end.'
     }
     # A missing CLOSED line must not hide a second connection or resume.
     foreach ($case in @(
@@ -637,8 +668,10 @@ function Test-DiscordStartup {
         }
     }
     foreach ($case in @(
-        @{ Input = @(); Result = 'NoReadinessObserved' }
-        @{ Input = @('CONNECTED','CLOSED'); Result = 'NoReadinessObserved' }
+        @{ Input = @(); Result = 'NoReadinessObserved'; Attempts = 0 }
+        @{ Input = @('CONNECTED','CLOSED'); Result = 'NoReadinessObserved'; Attempts = 1 }
+        @{ Input = @('CONNECTED','CONNECTED'); Result = 'NoReadinessObserved'; Attempts = $null }
+        @{ Input = @('CLOSED'); Result = 'NoReadinessObserved'; Attempts = $null }
         @{ Input = @('READY'); Result = 'MissingConnect' }
         @{ Input = @('CONNECTED','CLOSED','READY'); Result = 'MissingConnect' }
         @{ Input = @('CONNECTED','CONNECTED','READY'); Result = 'MultipleConnects' }
@@ -647,8 +680,15 @@ function Test-DiscordStartup {
         @{ Input = @('CONNECTED','CONNECTED','CLOSED','CONNECTED','READY'); Result = 'Recovered' }
         @{ Input = @('CONNECTED','RESUMED','CLOSED','CONNECTED','READY'); Result = 'SingleConnect' }
     )) {
-        $result = $case.Input | ForEach-Object { "$($interval.FromLocal) $_" } | & $measure @interval
+        $result = $case.Input | ForEach-Object { "$($interval.FromLocal) $_" } | & $measure @interval -IncludeAttempts
         if ($result.Outcome -ne $case.Result) { throw 'Uncertain startup classified incorrectly.' }
+        if ($case.Result -eq 'NoReadinessObserved' -and $null -ne $case.Attempts) {
+            if ($result.Attempts -isnot [array] -or $result.Attempts.Count -ne $case.Attempts) {
+                throw 'Expected empty or closed attempts without readiness.'
+            }
+        } elseif ($case.Result -ne 'SingleConnect' -and $null -ne $result.Attempts) {
+            throw 'Assigned attempts to an ambiguous startup.'
+        }
         if ($case.Result -ne 'SingleConnect' -and $null -ne $result.Timing) {
             throw 'Assigned durations to an incomplete or ambiguous sequence.'
         }

@@ -6,6 +6,7 @@ const UNAVAILABLE: &str = "данные недоступны";
 type ReadMarker<'a> = dyn FnMut(&str) -> io::Result<bool> + 'a;
 
 fn gateway(read: &mut ReadMarker<'_>) -> io::Result<(Option<&'static str>, String)> {
+    const OPEN_ERROR: &str = "не удалось открыть или проверить TCP-соединение";
     // Later connections can finish first. Only the dedicated result
     // describes the original attempt, even if no relay started.
     let mut first = None;
@@ -22,7 +23,7 @@ fn gateway(read: &mut ReadMarker<'_>) -> io::Result<(Option<&'static str>, Strin
             "GatewayFirstBothMiss",
             "владелец сокета и адрес из DNS не подтверждены",
         ),
-        ("GatewayFirstOpenError", "не удалось открыть TCP-соединение"),
+        ("GatewayFirstOpenError", OPEN_ERROR),
         ("GatewayFirstCancelled", "попытка отменена"),
         (
             "GatewayFirstControllerError",
@@ -39,6 +40,7 @@ fn gateway(read: &mut ReadMarker<'_>) -> io::Result<(Option<&'static str>, Strin
     let failed = read("GatewayFastFailure")?;
     let mut notes = Vec::new();
     for (marker, message) in [
+        ("GatewayOpenError", OPEN_ERROR),
         ("GatewayUnverified", "не удалось проверить имя"),
         ("GatewayUnbound", "не подтверждён владелец сокета"),
         ("GatewayDnsMiss", "адрес не подтверждён через DNS"),
@@ -79,16 +81,19 @@ fn gateway(read: &mut ReadMarker<'_>) -> io::Result<(Option<&'static str>, Strin
         "клиент и адрес подтверждены"
     } else if opened {
         "было TCP-соединение, привязка к Discord пока не подтверждена"
-    } else if first.is_some() {
+    } else if first.is_some() || !notes.is_empty() {
         "начало передачи пока не подтверждено"
     } else {
         "пока нет данных о подключении"
     }
     .to_owned();
+    if failed {
+        text.push_str("\nБыл сбой при запуске.");
+    }
     if changed {
         text.push_str("\nПри повторном подключении применена другая стратегия.");
     } else if failed {
-        text.push_str("\nБыл сбой при запуске. Смена стратегии пока не зафиксирована.");
+        text.push_str(" Смена стратегии пока не зафиксирована.");
     }
     if !notes.is_empty() {
         text.push_str("\nЗа время попыток");
@@ -232,7 +237,7 @@ mod tests {
         }
         assert!(snapshot(&["GatewayPaired"]).starts_with("Gateway за сеанс"));
         let failed = snapshot(&["GatewayFirstOpenError"]);
-        assert!(failed.contains("не удалось открыть TCP-соединение"));
+        assert!(failed.contains("не удалось открыть или проверить TCP-соединение"));
         assert!(!failed.contains("пока нет данных о подключении"));
     }
 
@@ -285,6 +290,18 @@ mod tests {
     }
 
     #[test]
+    fn gateway_later_open_error_is_visible_alongside_first_admission() {
+        let text = snapshot(&["GatewayFirstPaired", "GatewayPaired", "GatewayOpenError"]);
+        assert!(text.starts_with("Первое соединение Gateway · клиент и адрес подтверждены"));
+        assert!(text.contains("не удалось открыть или проверить TCP-соединение"));
+        assert!(!text.contains("Был сбой при запуске"));
+        let pending = snapshot(&["GatewayOpenError"]);
+        assert!(!pending.contains("Первое соединение"));
+        assert!(!pending.contains("пока нет данных"));
+        assert!(pending.contains("не удалось открыть или проверить TCP-соединение"));
+    }
+
+    #[test]
     fn distinguishes_retry_from_verified_change_and_preserves_prior_failures() {
         let mut flags = vec!["GatewayPaired", "GatewayReset", "GatewayFastFailure"];
         assert!(snapshot(&flags).contains("Смена стратегии пока не зафиксирована"));
@@ -299,6 +316,7 @@ mod tests {
         for item in [
             "клиент и адрес подтверждены",
             "применена другая стратегия",
+            "Был сбой при запуске",
             "сброс соединения",
             "владелец сокета",
             "CDN (Flight)",

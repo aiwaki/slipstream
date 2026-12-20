@@ -13,6 +13,7 @@ const OUTER: u8 = 2;
 const UNVERIFIED: u8 = 4;
 const UNBOUND: u8 = 8;
 const DNS_MISS: u8 = 16;
+const OPEN_ERROR: u8 = 32;
 
 // The tray observes changes on the controller tick. Keep a pending
 // console update until the normal log interval or the final flush.
@@ -60,7 +61,7 @@ impl Admission {
         self.first.get().copied()
     }
 
-    pub(super) fn flags(&self) -> [(&'static str, bool); 5] {
+    pub(super) fn flags(&self) -> [(&'static str, bool); 6] {
         let flags = self.flags.load(Relaxed);
         [
             ("GatewayPaired", flags & PAIRED != 0),
@@ -68,6 +69,7 @@ impl Admission {
             ("GatewayUnverified", flags & UNVERIFIED != 0),
             ("GatewayUnbound", flags & UNBOUND != 0),
             ("GatewayDnsMiss", flags & DNS_MISS != 0),
+            ("GatewayOpenError", flags & OPEN_ERROR != 0),
         ]
     }
 }
@@ -86,6 +88,7 @@ impl Candidate<'_> {
     }
 
     pub(super) fn open_failed(mut self) {
+        self.admission.flags.fetch_or(OPEN_ERROR, Relaxed);
         self.finish("GatewayFirstOpenError");
     }
 
@@ -207,7 +210,8 @@ mod tests {
                             hello == Some(GatewayHello::Outer),
                             hello.is_none(),
                             hello.is_some() && !owned,
-                            hello.is_some() && !dns
+                            hello.is_some() && !dns,
+                            false
                         ]
                     );
                 }
@@ -286,7 +290,11 @@ mod tests {
                     _ = ready(()) => (),
                 }
             }
-            assert!(admission.flags().iter().all(|(_, v)| !v));
+            let flags = admission.flags();
+            assert!(flags.contains(&("GatewayOpenError", error)));
+            assert!(flags
+                .iter()
+                .all(|(name, set)| !set || *name == "GatewayOpenError"));
             let label = if error {
                 "GatewayFirstOpenError"
             } else {
@@ -305,7 +313,38 @@ mod tests {
                 .await
                 .unwrap();
             assert!(admission.flags()[0].1);
+            assert!(admission.flags().contains(&("GatewayOpenError", error)));
             assert_eq!(admission.first(), Some(label));
+        }
+    }
+
+    #[tokio::test]
+    async fn desktop_key_gateway_later_open_error_survives_without_replacing_first_result() {
+        for overlap in [false, true] {
+            let admission = Admission::default();
+            let first = admission.begin();
+            drop(admission.begin());
+            assert!(!admission.flags().contains(&("GatewayOpenError", true)));
+            if overlap {
+                admission.begin().open_failed();
+                assert_eq!(admission.first(), None);
+            }
+            first
+                .select(
+                    Some(GatewayHello::Clear),
+                    ready(true),
+                    ready(true),
+                    || Ok(true),
+                    || true,
+                )
+                .await
+                .unwrap();
+            if !overlap {
+                admission.begin().open_failed();
+            }
+            assert_eq!(admission.first(), Some("GatewayFirstPaired"));
+            assert!(admission.flags().contains(&("GatewayOpenError", true)));
+            assert!(admission.flags().contains(&("GatewayPaired", true)));
         }
     }
 
@@ -332,7 +371,7 @@ mod tests {
         assert_eq!(admission.first(), Some("GatewayFirstUnbound"));
         assert_eq!(
             admission.flags().map(|(_, v)| v),
-            [false, false, false, true, false]
+            [false, false, false, true, false, false]
         );
     }
 
@@ -361,7 +400,7 @@ mod tests {
             }
             assert_eq!(
                 admission.flags().map(|(_, v)| v),
-                [false, true, false, !dns_miss, dns_miss]
+                [false, true, false, !dns_miss, dns_miss, false]
             );
         }
     }
@@ -395,7 +434,7 @@ mod tests {
             assert_eq!(check.await.unwrap(), None);
             assert_eq!(
                 admission.flags().map(|(_, v)| v),
-                [false, false, false, true, false]
+                [false, false, false, true, false, false]
             );
         }
         let admission = Admission::default();

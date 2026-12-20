@@ -1,0 +1,35 @@
+$systemId=0
+$initial=Assert-SlipstreamDesktop $folder $ExpectedSha256 -SystemId ([ref]$systemId)
+$index=Get-SlipstreamDesktopIndex
+$watch=[Diagnostics.Stopwatch]::StartNew()
+$events=[Collections.Generic.List[object]]::new()
+$last=''
+$count=0
+$maxGap=0L
+$previousMs=0L
+$verifyAt=30000
+while ($true) {
+    $udpFlow = Read-SlipstreamUdpSnapshot $systemId -Flow
+    $udp = Read-SlipstreamUdpSnapshot $systemId
+    if ($udp -in 'Prepared','Waiting','Expired','Unknown' -and $udpFlow -ne 'Idle') {
+        $udpFlow = 'unavailable'
+    }
+    $ms=$watch.ElapsedMilliseconds
+    $final=$ms -ge 1000*$WatchSeconds
+    $maxGap=[Math]::Max($maxGap,($ms-$previousMs))
+    $previousMs=$ms
+    $count++
+    if ("$udp-$udpFlow" -cne $last -or $final) {
+        $events.Add([pscustomobject]@{AtMs=$ms;UdpLatestPair=$udp;UdpFlow10s=$udpFlow})
+        $last="$udp-$udpFlow"
+    }
+    if ($ms -ge $verifyAt -or $final) {
+        Assert-Isolated
+        $null=Assert-SlipstreamDesktop $folder $ExpectedSha256 $initial
+        if ((Get-SlipstreamDesktopIndex) -ne $index) { throw 'Adapter changed.' }
+        $verifyAt=$ms+30000
+    }
+    if ($final) {break}
+    Start-Sleep -Milliseconds 500
+}
+[pscustomobject]@{Build=$Build;PayloadId=$PayloadId;VerifiedFiles=$files.Count;ReadCount=$count;MaxGapMs=$maxGap;Samples=$events.ToArray()} | ConvertTo-Json -Depth 4 -Compress

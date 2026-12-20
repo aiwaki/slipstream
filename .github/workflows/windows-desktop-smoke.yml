@@ -7,6 +7,11 @@ on:
     branches: [codex/windows-desktop]
     paths:
       - ".github/workflows/windows-desktop-smoke.yml"
+      - "scripts/windows-preview/build_observers.py"
+      - "scripts/windows-preview/observer-*.ps1.in"
+      - "scripts/windows-preview/test_discord_gateway.ps1"
+      - "scripts/windows-preview/compare_startups.py"
+      - "scripts/windows-preview/test_compare_startups.py"
       - "scripts/windows-preview/system-smoke.ps1"
       - "scripts/windows-preview/test_system_smoke.ps1"
       - "scripts/windows-preview/measure_discord_startup.ps1"
@@ -14,6 +19,11 @@ on:
   pull_request:
     paths:
       - ".github/workflows/windows-desktop-smoke.yml"
+      - "scripts/windows-preview/build_observers.py"
+      - "scripts/windows-preview/observer-*.ps1.in"
+      - "scripts/windows-preview/test_discord_gateway.ps1"
+      - "scripts/windows-preview/compare_startups.py"
+      - "scripts/windows-preview/test_compare_startups.py"
       - "scripts/windows-preview/system-smoke.ps1"
       - "scripts/windows-preview/test_system_smoke.ps1"
       - "scripts/windows-preview/measure_discord_startup.ps1"
@@ -36,3 +46,5 @@ jobs:
       - name: Check the same script on PowerShell 7
         shell: pwsh
         run: ./scripts/windows-preview/test_system_smoke.ps1
+      - name: Check generated observers and compare three synthetic Discord launches
+        run: python -B -m unittest discover -s scripts/windows-preview -p test_compare_startups.py

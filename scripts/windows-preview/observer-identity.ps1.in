@@ -1,0 +1,26 @@
+function Assert-Isolated {
+    if (@(Get-Process -Name 'geph*','winws','winws2' -ErrorAction SilentlyContinue).Count) {throw 'Extra client present.'}
+    if (Get-CimInstance Win32_Service -Filter "State <> 'Stopped' AND (Name LIKE 'Geph%' OR Name LIKE 'zapret%')" -Property Name) {throw 'Extra service present.'}
+}
+function Assert-PlainPath([string]$path) {
+    try { $item=Get-Item -LiteralPath $path -Force -ErrorAction Stop }
+    catch { throw 'Required observer file or directory unavailable.' }
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {throw 'Unexpected link.'}
+}
+$dirs=@(Get-Item -Path 'C:\Users\*\AppData\Local\Slipstream Desktop Private' -ErrorAction SilentlyContinue)
+if($dirs.Count -ne 1){throw 'Ambiguous installation.'}
+$folder=$dirs[0].FullName
+$dir=$folder
+while($dir -and $dir.Length -gt 3){Assert-PlainPath $dir; $dir=Split-Path $dir}
+Assert-PlainPath (Join-Path $folder 'media-driver')
+foreach($name in $files.Keys) {
+    $file=Join-Path $folder $name
+    Assert-PlainPath $file
+    if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $files[$name]) {throw 'Installed payload mismatch.'}
+}
+$DiscordPair=$true
+$RequireOver300s=$false
+$ExpectedSha256=$files['slipstream-windows-system.exe']
+$ExpectedTraySha256=$files['slipstream-windows-desktop.exe']
+$ExpectedPreviewSha256=$files['slipstream-windows-preview.exe']
+Assert-Isolated

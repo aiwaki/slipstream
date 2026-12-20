@@ -1,0 +1,42 @@
+$initial=Assert-SlipstreamDesktop $folder $ExpectedSha256
+$index=Get-SlipstreamDesktopIndex
+$p=Get-Process -Name 'slipstream-windows-preview'
+$start=$p.StartTime.ToString('yyyy-MM-dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture)
+$dir=Split-Path (Split-Path $folder)
+foreach($part in 'Roaming','discord','logs','renderer_js.log') {
+    $dir=Join-Path $dir $part
+    Assert-PlainPath $dir
+}
+# Preserve only the initial sequence of public event names and times.
+# A rotated renderer log can otherwise turn a retry into a clean start.
+function Read-RendererWindow {
+    try { Get-Content -LiteralPath $dir -Tail 5000 -Encoding UTF8 -ErrorAction Stop }
+    catch { throw 'Renderer window unavailable.' }
+}
+function Get-RendererInfo {
+    try { Get-Item -LiteralPath $dir -Force -ErrorAction Stop }
+    catch { throw 'Renderer window unavailable.' }
+}
+$before=Get-RendererInfo
+$created=$before.CreationTimeUtc
+$length=$before.Length
+$until=(Get-Date).ToString('yyyy-MM-dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture)
+$initialCovered=$false
+$priorEvents=@(Read-RendererWindow | Select-ProjectEvent -FromLocal $start -ThroughLocal $until -StartCovered ([ref]$initialCovered))
+$progress=@(Read-SlipstreamDiscordProgress -WatchSeconds $WatchSeconds)
+$end=(Get-Date).ToString('yyyy-MM-dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture)
+Assert-PlainPath $dir
+$window=@(Read-RendererWindow)
+$after=Get-RendererInfo
+if ($after.Length -lt $length -or $after.CreationTimeUtc -ne $created) {throw 'Discord log changed.'}
+$covered=$false
+$events=@($window | Select-ProjectEvent -FromLocal $start -ThroughLocal $end -StartCovered ([ref]$covered))
+if ($events.Count -lt $priorEvents.Count) {throw 'Discord log changed.'}
+for ($i=0; $i -lt $priorEvents.Count; $i++) {
+    if ($events[$i] -cne $priorEvents[$i]) {throw 'Discord log changed.'}
+}
+$startup=$events | Measure-LaunchWindow -FromLocal $start -ThroughLocal $end -IncludeAttempts
+Assert-Isolated
+$null=Assert-SlipstreamDesktop $folder $ExpectedSha256 $initial
+if ($p.HasExited -or (Get-SlipstreamDesktopIndex) -ne $index) {throw 'Session changed.'}
+[pscustomobject]@{Build=$Build;PayloadId=$PayloadId;StartCovered=($initialCovered -and $covered);VerifiedFiles=$files.Count;From=$start;Through=$end;Startup=$startup;Progress=$progress} | ConvertTo-Json -Depth 5 -Compress

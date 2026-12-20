@@ -808,7 +808,7 @@ async fn pump_packets(
                     (opens, end),
                     (fast_failure, changed),
                     first,
-                    [paired, outer, invalid, unbound, miss],
+                    [paired, outer, invalid, unbound, miss, open_error],
                 ) = current;
                 let resets = gateway.session.discord_read_errors()[1].2;
                 let published = gateway_progress.publish([
@@ -818,6 +818,7 @@ async fn pump_packets(
                     invalid,
                     unbound,
                     miss,
+                    open_error,
                     ("GatewayFastFailure", fast_failure),
                     ("GatewayChanged", changed),
                     ("GatewayGap", end.record_timeout > 0),

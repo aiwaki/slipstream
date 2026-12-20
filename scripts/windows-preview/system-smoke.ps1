@@ -557,7 +557,7 @@ function Read-SlipstreamDiscordProgress {
     )
     $firstResult = $null
     $gateway = $firstGateway + @(
-        'GatewayOpen','GatewayPaired','GatewayGap','GatewayPartialEof','GatewayEmptyEof','GatewayRead'
+        'GatewayOpen','GatewayOpenError','GatewayPaired','GatewayGap','GatewayPartialEof','GatewayEmptyEof','GatewayRead'
         'GatewayReset','GatewayAckStall','GatewayUpload','GatewayInputError','GatewayWriteError'
         'GatewayShutdownError','GatewayTimeout','GatewayDelivery'
         'GatewayOuter','GatewayUnverified','GatewayUnbound','GatewayDnsMiss'

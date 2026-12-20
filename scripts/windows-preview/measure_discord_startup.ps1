@@ -5,6 +5,7 @@
 param(
     [Parameter(Mandatory)][string]$FromLocal,
     [Parameter(Mandatory)][string]$ThroughLocal,
+    [switch]$IncludeAttempts,
     [Parameter(ValueFromPipeline)][AllowEmptyString()][string]$Line
 )
 begin {
@@ -20,6 +21,7 @@ begin {
     $initial = $lost = $gaps = 0
     $timing = $null
     $first = $seconds = $null
+    if ($IncludeAttempts) { $attempts = [System.Collections.Generic.List[object]]::new() }
 }
 process {
     if ($Line -cnotmatch '\A([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}) (CONNECTED|CLOSED|READY|RESUMED)\z') {
@@ -34,6 +36,20 @@ process {
     $elapsed = ($time - $previous).TotalSeconds
     $previous = $time
     $kind = $Matches[2]
+    if ($IncludeAttempts -and !$first -and $alternating) {
+        $offset = [long]($time - $start).TotalSeconds
+        if ($kind -eq 'CONNECTED') {
+            $attempts.Add([pscustomobject]@{
+                StartSeconds = $offset
+                EndSeconds = $null
+                End = 'Unresolved'
+            })
+        } elseif ($connected) {
+            $attempt = $attempts[$attempts.Count - 1]
+            $attempt.EndSeconds = $offset
+            $attempt.End = $kind
+        }
+    }
     if ($first) {
         # Count observations, not inferred reconnects. A log need not
         # contain the matching close for a later CONNECTED or RESUMED.
@@ -71,7 +87,7 @@ end {
         elseif ($closed) { 'Recovered' }
         elseif ($opens -gt 1) { 'MultipleConnects' }
         else { 'SingleConnect' }
-    [pscustomobject]@{
+    $result = [ordered]@{
         Outcome = $outcome
         FirstReadiness = $first
         SecondsToReadiness = $seconds
@@ -82,4 +98,12 @@ end {
         AdditionalReadinessEvents = $repeats
         Timing = $timing
     }
+    if ($IncludeAttempts) {
+        # A missing CONNECTED before readiness makes the entire sequence ambiguous.
+        $result['Attempts'] = $null
+        if ($alternating -and (!$first -or $connected)) {
+            $result['Attempts'] = $attempts.ToArray()
+        }
+    }
+    [pscustomobject]$result
 }

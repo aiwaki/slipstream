@@ -30,6 +30,46 @@ $expected = @(
 )
 if (($actual -join '|') -cne ($expected -join '|')) { throw 'Wrong gateway event projection.' }
 
+# A short log rotated before the first read can hide the failed attempt.
+# The surviving CONNECTED/READY pair alone cannot establish a clean launch.
+$retry = @(
+    '2026-12-16 00:00:01 [GatewaySocket] [CONNECTED]'
+    '2026-12-16 00:00:02 [GatewaySocket] [READY]'
+)
+$covered = $true
+$actual = @($retry | & $filter -FromLocal $start -ThroughLocal $end -StartCovered ([ref]$covered))
+if ($covered -or ($actual -join '|') -cne '2026-12-16 00:00:01 CONNECTED|2026-12-16 00:00:02 READY') {
+    throw 'A rotated log must still project events without proving launch coverage.'
+}
+$attempt = @(
+    '[2026-12-15 23:59:58.999] [info] [Other] private'
+    '2026-12-15 23:59:59 [GatewaySocket] [CONNECTED]'
+    '2026-12-16 00:00:00 [GatewaySocket] CLOSED 1006 private'
+)
+$actual = @(($attempt + $retry) | & $filter -FromLocal $start -ThroughLocal $end -StartCovered ([ref]$covered))
+if (!$covered -or ($actual -join '|') -cne
+    '2026-12-15 23:59:59 CONNECTED|2026-12-16 00:00:00 CLOSED|2026-12-16 00:00:01 CONNECTED|2026-12-16 00:00:02 READY') {
+    throw 'The preceding renderer record must establish coverage and preserve both attempts.'
+}
+$invalid = @(
+    'cached: [2026-12-15 23:59:58] [Other] private'
+    '2026-02-30 23:59:58 [Other] private'
+    '[2026-12-15 23:59:58 [Other] private'
+    '2026-12-15 23:59:58 [info] quoted [Other] private'
+)
+foreach ($first in '2026-12-15 23:59:59 [Other] same second',
+    '[2026-12-15 23:59:59.001] [debug] [Other] same second',
+    '2026-12-16 00:00:03 [Other] after interval') {
+    $covered = $true
+    ($invalid + $first + $attempt) | & $filter -FromLocal $start -ThroughLocal $end -StartCovered ([ref]$covered) | Out-Null
+    if ($covered) { throw 'Only the first valid renderer time can prove coverage, strictly before launch.' }
+}
+($invalid + '2026-12-15 23:59:58,900 [Renderer] private') |
+    & $filter -FromLocal $start -ThroughLocal $end -StartCovered ([ref]$covered) | Out-Null
+if (!$covered) { throw 'Valid plain timestamps after malformed input must count.' }
+@() | & $filter -FromLocal $start -ThroughLocal $end -StartCovered ([ref]$covered) | Out-Null
+if ($covered) { throw 'Empty input cannot prove coverage.' }
+
 # The 237 replay uses bracketed statuses. The desktop observer also sees
 # plain close messages. An event quoted by another component is not a login.
 $noise = @(
