@@ -162,24 +162,30 @@ impl Outstanding {
         p.partial_upload.is_none() && p.last > p.last_reply
     }
 
-    fn from_snapshot(
-        p: &super::Progress,
-        sample: &Snapshot,
-        at: tokio::time::Instant,
-    ) -> Option<Self> {
+    fn in_flight<'a>(p: &super::Progress, sample: &'a Snapshot) -> Option<&'a TCP_INFO_v0> {
         let info = sample.validated_info()?;
         if sample.queued != Ok(0)
             || info.State != windows_sys::Win32::Networking::WinSock::TCPSTATE_ESTABLISHED
             || info.SndWnd == 0
             || info.RcvWnd == 0
-            || info.TimeoutEpisodes == 0
             || info.BytesInFlight == 0
-            || info.BytesRetrans < info.BytesInFlight
             || info.BytesIn != p.read_bytes
             || p.read_bytes != p.downstream.bytes
             || !(16384..32768).contains(&p.read_bytes)
             || !Self::completed_upload(p)
         {
+            return None;
+        }
+        Some(info)
+    }
+
+    fn from_snapshot(
+        p: &super::Progress,
+        sample: &Snapshot,
+        at: tokio::time::Instant,
+    ) -> Option<Self> {
+        let info = Self::in_flight(p, sample)?;
+        if info.TimeoutEpisodes == 0 || info.BytesRetrans < info.BytesInFlight {
             return None;
         }
         Some(Self {
@@ -203,12 +209,18 @@ impl Outstanding {
 }
 
 #[cfg(feature = "media-engine")]
+enum FollowUp {
+    Recheck,
+    Confirm(Outstanding),
+}
+
+#[cfg(feature = "media-engine")]
 struct GatewayWatch<'a> {
     progress: &'a std::sync::Mutex<super::Progress>,
     remaining: u8,
     path: TrialPath,
     opened: tokio::time::Instant,
-    pending: Option<Outstanding>,
+    pending: Option<FollowUp>,
     timer: Option<Pin<Box<tokio::time::Sleep>>>,
 }
 
@@ -235,12 +247,33 @@ impl GatewayWatch<'_> {
             .flatten();
         if p.quiet.is_none() {
             self.remaining -= 1;
-            self.pending = next;
+            // A paired upload can still be waiting for its first TCP timeout.
+            // An early observation never counts as evidence of a stall.
+            self.pending = match next {
+                Some(first) => Some(FollowUp::Confirm(first)),
+                None if self.remaining > 0
+                    && self.path.paired_gateway()
+                    && check
+                    && Outstanding::in_flight(p, sample).is_some() =>
+                {
+                    Some(FollowUp::Recheck)
+                }
+                None => None,
+            };
             p.quiet = Some(sample.report("quiet"));
-        } else if let Some(first) = self.pending.take() {
-            if let Some(last) = next.filter(|last| first.confirms(*last)) {
-                p.ack_stall = Some((first.bytes, last.retransmitted - first.retransmitted));
-                return true;
+        } else {
+            match (self.pending.take(), next) {
+                (Some(FollowUp::Recheck), Some(first)) => {
+                    // Charge the extra confirmation only if we need it.
+                    // A recovered upload leaves a check for the next pause.
+                    self.remaining -= 1;
+                    self.pending = Some(FollowUp::Confirm(first));
+                }
+                (Some(FollowUp::Confirm(first)), Some(last)) if first.confirms(last) => {
+                    p.ack_stall = Some((first.bytes, last.retransmitted - first.retransmitted));
+                    return true;
+                }
+                _ => {}
             }
         }
         false
@@ -300,10 +333,18 @@ impl GatewayWatch<'_> {
             let sample = ACK_SAMPLES
                 .try_with(|n| {
                     let mut next = tests::stalled_upload();
-                    let extra = n.get() * 139;
-                    next.info.BytesRetrans += extra;
-                    next.info.BytesOut += u64::from(extra);
-                    n.set(n.get() + 1);
+                    if let Some(index) = n.get() {
+                        let extra = index * 139;
+                        next.info.BytesRetrans += extra;
+                        next.info.BytesOut += u64::from(extra);
+                        n.set(Some(index + 1));
+                    } else {
+                        // Outstanding data before the first retransmission.
+                        next.info.BytesOut -= u64::from(next.info.BytesRetrans);
+                        next.info.BytesRetrans = 0;
+                        next.info.TimeoutEpisodes = 0;
+                        n.set(Some(0));
+                    }
                     next
                 })
                 .unwrap_or(sample);
@@ -315,10 +356,10 @@ impl GatewayWatch<'_> {
         // At most one extra sample per outstanding candidate. Never sample
         // again on an unchanged idle connection.
         if self.remaining != 0 || self.pending.is_some() {
-            let wake = self.pending.map_or_else(
-                || tokio::time::Instant::now() + interval,
-                |first| first.at + super::DISCORD_PROGRESS_GAP,
-            );
+            let wake = match self.pending {
+                Some(FollowUp::Confirm(first)) => first.at + super::DISCORD_PROGRESS_GAP,
+                _ => tokio::time::Instant::now() + interval,
+            };
             let timer = self.timer.as_mut().unwrap();
             timer.as_mut().reset(wake);
             let _ = timer.as_mut().poll(cx);
@@ -453,7 +494,7 @@ impl Drop for Observed<'_> {
 // timers, progress, failure accounting and subsequent opens remain real.
 #[cfg(all(test, feature = "media-engine"))]
 tokio::task_local! {
-    pub(super) static ACK_SAMPLES: std::cell::Cell<u32>;
+    pub(super) static ACK_SAMPLES: std::cell::Cell<Option<u32>>;
 }
 
 #[cfg(test)]
@@ -563,7 +604,9 @@ mod tests {
             }
             quiet(&mut watch, true).await;
             assert_eq!(watch.remaining, 1);
-            let first = watch.pending.unwrap();
+            let Some(FollowUp::Confirm(first)) = watch.pending else {
+                panic!("expected a qualifying sample");
+            };
             let mut retry = stalled_upload();
             retry.info.BytesOut += 139;
             retry.info.BytesRetrans += 139;
@@ -649,11 +692,8 @@ mod tests {
     }
 
     #[cfg(feature = "media-engine")]
-    #[test]
-    fn gateway_diagnostics_only_expire_repeated_stalled_uploads() {
-        use super::super::{Progress, DISCORD_PROGRESS_GAP};
-        let snapshot = stalled_upload;
-        let now = tokio::time::Instant::now();
+    fn complete_gateway_reply() -> super::super::Progress {
+        use super::super::Progress;
         let mut p = Progress {
             read_bytes: 21711,
             ..Default::default()
@@ -664,6 +704,117 @@ mod tests {
         p.downstream.record(&[1; 5317]);
         assert_eq!(p.downstream.progress_bytes(), 21711);
         p.record(true);
+        p
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[test]
+    fn paired_gateway_late_ack_needs_two_fresh_samples_within_the_original_budget() {
+        use super::super::DISCORD_PROGRESS_GAP;
+        use std::time::Duration;
+        for path in [TrialPath::PairedGateway, TrialPath::PairedOuterGateway] {
+            for retry in [false, true] {
+                let mut p = complete_gateway_reply();
+                let opened = p.last_reply;
+                p.last += Duration::from_secs(1);
+                let now = p.last + Duration::from_secs(3);
+                let progress = std::sync::Mutex::new(p);
+                let mut watch = GatewayWatch {
+                    progress: &progress,
+                    remaining: 2,
+                    path,
+                    opened,
+                    pending: None,
+                    timer: None,
+                };
+                let mut p = progress.lock().unwrap();
+                let mut early = stalled_upload();
+                early.info.BytesRetrans = if retry { 138 } else { 0 };
+                early.info.TimeoutEpisodes = u32::from(retry);
+                assert!(!watch.sample(&mut p, &early, now));
+                assert!(matches!(watch.pending, Some(FollowUp::Recheck)));
+                assert_eq!(watch.remaining, 1);
+                let later = now + Duration::from_secs(3);
+                let mut next = stalled_upload();
+                if !retry {
+                    next.info.BytesInFlight = 0;
+                }
+                assert!(!watch.sample(&mut p, &next, later));
+                assert!(p.ack_stall.is_none());
+                let mut candidate = later;
+                if !retry {
+                    // ACK arrived without application data. No more samples
+                    // until another upload, which still gets its own check.
+                    assert!(watch.pending.is_none());
+                    assert!(p.quiet.is_some());
+                    assert_eq!(watch.remaining, 1);
+                    p.record(false);
+                    p.last = later + Duration::from_secs(1);
+                    candidate = p.last + Duration::from_secs(3);
+                    assert!(!watch.sample(&mut p, &stalled_upload(), candidate));
+                }
+                assert_eq!(watch.remaining, 0);
+                assert!(matches!(watch.pending, Some(FollowUp::Confirm(_))));
+                let mut last = stalled_upload();
+                last.info.BytesOut += 139;
+                last.info.BytesRetrans += 139;
+                assert!(watch.sample(&mut p, &last, candidate + DISCORD_PROGRESS_GAP));
+                assert_eq!(p.ack_stall, Some((139, 139)));
+            }
+        }
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[test]
+    fn paired_gateway_late_ack_skips_idle_or_inconclusive_counters_and_passive_paths() {
+        let mut p = complete_gateway_reply();
+        let opened = p.last_reply;
+        p.last += std::time::Duration::from_secs(1);
+        let now = p.last + std::time::Duration::from_secs(3);
+        let progress = std::sync::Mutex::new(p);
+        let mut watch = GatewayWatch {
+            progress: &progress,
+            remaining: 2,
+            path: TrialPath::PairedGateway,
+            opened,
+            pending: None,
+            timer: None,
+        };
+        let mut p = progress.lock().unwrap();
+        for change in [
+            |s: &mut Snapshot| s.info.BytesInFlight = 0,
+            |s: &mut Snapshot| s.info.BytesIn += 1,
+            |s: &mut Snapshot| s.info.SndWnd = 0,
+            |s: &mut Snapshot| s.queued = Ok(1),
+            |s: &mut Snapshot| s.queued = Err(10045),
+            |s: &mut Snapshot| s.returned = 0,
+        ] {
+            let mut s = stalled_upload();
+            s.info.TimeoutEpisodes = 0;
+            change(&mut s);
+            p.quiet = None;
+            watch.remaining = 2;
+            assert!(!watch.sample(&mut p, &s, now));
+            assert!(watch.pending.is_none());
+        }
+        for path in [TrialPath::OuterGateway, TrialPath::EligibleGateway] {
+            let mut s = stalled_upload();
+            s.info.TimeoutEpisodes = 0;
+            p.quiet = None;
+            watch.path = path;
+            watch.remaining = 2;
+            assert!(!watch.sample(&mut p, &s, now));
+            assert!(watch.pending.is_none());
+        }
+    }
+
+    #[cfg(feature = "media-engine")]
+    #[test]
+    fn gateway_diagnostics_only_expire_repeated_stalled_uploads() {
+        use super::super::DISCORD_PROGRESS_GAP;
+        let snapshot = stalled_upload;
+        let now = tokio::time::Instant::now();
+        let mut p = complete_gateway_reply();
         assert!(Outstanding::from_snapshot(&p, &snapshot(), now).is_none());
         p.last_reply -= DISCORD_PROGRESS_GAP;
         for reject in [

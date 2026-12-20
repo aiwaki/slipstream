@@ -3842,6 +3842,8 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         Fin,
         #[cfg(windows)]
         Ack,
+        #[cfg(windows)]
+        LateAck,
     }
     for (path, end, bytes, boundary) in [
         #[cfg(windows)]
@@ -3850,6 +3852,8 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         (PairedGateway, End::Ack, 21_711, true),
         #[cfg(windows)]
         (PairedOuterGateway, End::Ack, 21_711, true),
+        #[cfg(windows)]
+        (PairedOuterGateway, End::LateAck, 21_711, true),
         (PairedGateway, End::Reset, 21_685, true),
         (PairedOuterGateway, End::Reset, 21_685, true),
         (PairedOuterGateway, End::Gap, 22_761, false),
@@ -3868,7 +3872,7 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         let gap = matches!(end, End::Gap);
         let fin = matches!(end, End::Fin);
         #[cfg(windows)]
-        let ack = matches!(end, End::Ack);
+        let ack = matches!(end, End::Ack | End::LateAck);
         #[cfg(not(windows))]
         let ack = false;
         let s = session();
@@ -3913,14 +3917,24 @@ async fn fixed_gateway_does_not_spend_the_next_connection_retrying_an_unchanged_
         #[cfg(windows)]
         let relay = async {
             if ack {
+                // In the late case the first sample sees an outstanding
+                // write before any timeout. Two later samples must agree.
+                let first_sample = matches!(end, End::Ack).then_some(0);
                 socket_observer::ACK_SAMPLES
-                    .scope(std::cell::Cell::new(0), relay)
+                    .scope(std::cell::Cell::new(first_sample), relay)
                     .await
             } else {
                 relay.await
             }
         };
-        let slack = if ack { 7 } else { 3 };
+        #[cfg(windows)]
+        let slack = match end {
+            End::Ack => 7,
+            End::LateAck => 10,
+            _ => 3,
+        };
+        #[cfg(not(windows))]
+        let slack = 3;
         timeout(DISCORD_PROGRESS_GAP + Duration::from_secs(slack), async {
             tokio::join!(relay, async {
                 exchange_test_hello(&mut client, &mut server).await;

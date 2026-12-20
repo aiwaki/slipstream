@@ -28,7 +28,7 @@ pub(super) fn transient(error: &io::Error) -> bool {
 
 // Synchronous route lookup and bind can consume the remaining budget.
 // An expired timeout alone can still poll the connect future once.
-async fn connect_before<T>(
+async fn poll_connect<T>(
     deadline: Instant,
     connect: impl Future<Output = io::Result<T>>,
 ) -> io::Result<T> {
@@ -36,6 +36,22 @@ async fn connect_before<T>(
         return Err(io::ErrorKind::TimedOut.into());
     }
     timeout_at(deadline, connect).await?
+}
+
+// On a delayed poll the socket can win even when the timer is ready.
+// Check the deadline again before handing over a connected stream.
+fn accept_before<T>(deadline: Instant, stream: T) -> io::Result<T> {
+    if Instant::now() >= deadline {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    Ok(stream)
+}
+
+async fn connect_before<T>(
+    deadline: Instant,
+    connect: impl Future<Output = io::Result<T>>,
+) -> io::Result<T> {
+    accept_before(deadline, poll_connect(deadline, connect).await?)
 }
 
 // A ranked media peer can replace the original only after DNS validation.
@@ -47,7 +63,9 @@ pub(super) async fn ranked_media<T, F: Future<Output = io::Result<T>>>(
     mut prepare: impl FnMut(SocketAddrV4) -> io::Result<F>,
 ) -> io::Result<T> {
     let first = Instant::now() + Duration::from_secs(2);
-    match connect_before(first, prepare(dest)?).await {
+    match poll_connect(first, prepare(dest)?).await {
+        // A late success is not a failed open and cannot trigger a retry.
+        Ok(stream) => accept_before(first, stream),
         Err(error) if transient(&error) => {
             let fallback = Instant::now() + Duration::from_secs(6);
             connect_before(fallback, prepare(original)?).await
@@ -64,12 +82,14 @@ pub(super) async fn ranked_origin<T, F: Future<Output = io::Result<T>>>(
     original: SocketAddrV4,
     mut prepare: impl FnMut(SocketAddrV4) -> io::Result<F>,
 ) -> io::Result<T> {
-    match tokio::time::timeout(Duration::from_secs(2), async { prepare(dest)?.await }).await {
-        Ok(Ok(stream)) => Ok(stream),
-        _ => {
-            tokio::time::timeout(Duration::from_secs(6), async { prepare(original)?.await }).await?
+    let first = Instant::now() + Duration::from_secs(2);
+    if let Ok(connect) = prepare(dest) {
+        if let Ok(stream) = poll_connect(first, connect).await {
+            return accept_before(first, stream);
         }
     }
+    let fallback = Instant::now() + Duration::from_secs(6);
+    connect_before(fallback, prepare(original)?).await
 }
 
 pub(super) async fn original<T, F: Future<Output = io::Result<T>>>(
@@ -192,6 +212,60 @@ mod tests {
         })
         .await;
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test]
+    async fn delayed_poll_rejects_late_tcp_success_but_preserves_socket_error() {
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let (ready, arrival) = tokio::sync::oneshot::channel();
+        let (fail, failure) = tokio::sync::oneshot::channel();
+        let late = connect_before(deadline, async { Ok(arrival.await.unwrap()) });
+        let refused = connect_before(deadline, async {
+            failure.await.unwrap();
+            Err::<(), _>(io::ErrorKind::ConnectionRefused.into())
+        });
+        tokio::pin!(late, refused);
+        // Start both opens, then let both socket and timer become ready
+        // before polling either open again.
+        tokio::select! {
+            biased;
+            _ = &mut late => panic!("unexpected early success"),
+            _ = &mut refused => panic!("unexpected early failure"),
+            _ = std::future::ready(()) => {}
+        }
+        tokio::time::sleep_until(deadline).await;
+        ready.send(A).unwrap();
+        fail.send(()).unwrap();
+        assert_eq!(
+            refused.await.unwrap_err().kind(),
+            io::ErrorKind::ConnectionRefused
+        );
+        assert_eq!(late.await.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test]
+    async fn late_ranked_media_and_origin_success_never_open_a_second_peer() {
+        let ready = tokio::sync::Notify::new();
+        let prepare = |addr| {
+            assert_eq!(addr, A, "already connected to the preferred peer");
+            Ok(async {
+                ready.notified().await;
+                Ok(A)
+            })
+        };
+        let media = ranked_media(A, B, prepare);
+        let origin = ranked_origin(A, B, prepare);
+        tokio::pin!(media, origin);
+        tokio::select! {
+            biased;
+            _ = &mut media => panic!("unexpected early media completion"),
+            _ = &mut origin => panic!("unexpected early origin completion"),
+            _ = std::future::ready(()) => {}
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        ready.notify_waiters();
+        assert_eq!(media.await.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(origin.await.unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
 
     #[tokio::test]

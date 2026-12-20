@@ -1,5 +1,27 @@
 # Decisions
 
+<a id="windows-desktop-263"></a>
+### 2026-12-21 — Recheck an early paired Gateway upload before its first TCP timeout
+
+For either [paired Gateway](ROUTING_RESEARCH.md#desktop-263), the
+three-second check can observe data in flight before Windows records a
+timeout or a full retransmission. If every other eligibility check passes
+and a second pause is available, check again three seconds later. Discard
+the early counters. Only a qualifying observation can start the five-second
+confirmation interval. Require the same two independent observations of
+retransmission without progress as before.
+
+If the recheck is inconclusive, stop sampling until fresh progress and
+keep the other pause. Otherwise charge the confirmation to that pause.
+This keeps the limit at four snapshots per socket. Keep the existing
+startup cutoffs, read priority and cancellation on activity. Never
+replay data or switch an open stream.
+
+For Windows TCP opens, recheck the deadline before handing a connected
+socket to the relay. Reject a late success without dialing a second peer.
+Keep the shared eight seconds on the original path and the existing
+two and six second budgets for ranked attempts, including preparation.
+
 <a id="windows-desktop-262"></a>
 ### 2026-12-21 — Retire queued Windows replies with their socket
 

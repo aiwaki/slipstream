@@ -158,7 +158,7 @@ describe TCP traffic. Voice socket attempts have separate UDP counters.
 | `GatewayUnverified`, `GatewayUnbound`, `GatewayDnsMiss` (238+) | Check for an ambiguous hello, an unverified process or socket, or an absent or mismatched DNS answer. These flows retain ordinary handling. |
 | `GatewayFastFailure`, `GatewayChanged` (238+) | The first flag records an eligible startup failure. The second requires a successful first write with a different strategy on a subsequent connection. In 241+ an empty reply can lead to `GatewayChanged` alone. Neither confirms READY. |
 | `GatewayMarkerError` (238+) | At least one progress marker could not be published. Missing flags are inconclusive. |
-| `GatewayAckStall` (237+) | Two TCP samples confirmed stalled delivery of an early upload. Discord's own heartbeat timeout is a separate signal. |
+| `GatewayAckStall` (237+) | Two TCP samples confirmed stalled delivery of an early upload. [263+](DECISIONS.md#windows-desktop-263) can recheck outstanding data before the first TCP timeout. Look for `GatewayChanged` on a fresh connection, then verify READY. Discord's heartbeat timeout is a separate signal. |
 | `GatewayRead`, `GatewayReset` | The relay saw an upstream read error. Reset identifies a connection reset, without identifying who sent it. |
 | `GatewayGap`, `GatewayTimeout` | `GatewayGap` means the relay stopped waiting for an incomplete TLS record. On [259+](DECISIONS.md#windows-desktop-259) either a pause in reads or slow progress within the record can trigger it. The marker alone cannot distinguish the two. `GatewayTimeout` covers socket and other timeouts. |
 | `GatewayPartialEof`, `GatewayEmptyEof` | Check whether the upstream stream ended inside a record or without a reply. |
