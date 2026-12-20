@@ -30,7 +30,9 @@ use windows_sys::Win32::Networking::WinSock::{
 };
 
 #[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
-use windows_sys::Win32::Networking::WinSock::{IpDadStatePreferred, AF_INET6, MIB_IPPROTO_NETMGMT};
+use windows_sys::Win32::Networking::WinSock::{
+    IpDadStatePreferred, AF_INET6, AF_UNSPEC, MIB_IPPROTO_NETMGMT,
+};
 
 #[cfg(any(not(test), all(feature = "media-engine", target_arch = "x86_64")))]
 fn absent(code: u32) -> bool {
@@ -205,7 +207,7 @@ fn poll_removal(
         let mut expired = remaining(limit).is_zero();
         let present = snapshot(&mut samples, limit == DOWN_LINK_LIMIT && !expired)?;
         // No grace for a changed index, activity, an ambiguous state or
-        // any IPv4 rows. Never accept a link still present as removed.
+        // any remaining IP rows. Never accept a link still present as removed.
         stable &= present == [true, false, false]
             && samples.index_match == Some(true)
             && !samples.unexpected_state
@@ -292,12 +294,15 @@ pub(super) fn wait_for_removal(
                     "Wintun observation returned another interface",
                 ));
             }
+            // Windows can retain automatic IPv6 rows independently of our
+            // IPv4 configuration. Observe both families on the original LUID.
+            // Only the exact IPv4 rows we created are ever removed by us.
             let routes = table_any!(
-                GetIpForwardTable2(AF_INET),
+                GetIpForwardTable2(AF_UNSPEC),
                 |row: &MIB_IPFORWARD_ROW2| unsafe { row.InterfaceLuid.Value == luid.Value }
             );
             let address = table_any!(
-                GetUnicastIpAddressTable(AF_INET),
+                GetUnicastIpAddressTable(AF_UNSPEC),
                 |row: &MIB_UNICASTIPADDRESS_ROW| unsafe { row.InterfaceLuid.Value == luid.Value }
             );
             Ok([adapter, routes, address])

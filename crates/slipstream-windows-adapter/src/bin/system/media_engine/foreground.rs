@@ -4,9 +4,8 @@ use std::io;
 use std::time::{Duration, Instant};
 use tokio::{sync::watch, time::timeout};
 
-// A launch just after a process snapshot can take two one-second polls
-// plus the signature check to reach Attached. Subscribe to that single
-// job for both media and Gateway. Never retain a watch borrow across I/O.
+// Subscribe to a single launch check for both media and Gateway. Never
+// retain a watch borrow across I/O.
 pub(crate) async fn wait_for_launcher<T: Clone>(
     mut pair: watch::Receiver<Option<T>>,
 ) -> io::Result<T> {
@@ -70,9 +69,47 @@ impl<T> Client<T> {
     }
 }
 
+// A process scan can finish just after the one-second route check.
+// Collect the result on a controller tick without starting a second
+// scan or granting access before the ordinary route and lifetime checks.
+struct LaunchScan<T> {
+    pending: tokio::task::JoinSet<io::Result<Option<T>>>,
+    found: Option<T>,
+}
+
+impl<T: Send + 'static> LaunchScan<T> {
+    fn idle() -> Self {
+        Self {
+            pending: tokio::task::JoinSet::new(),
+            found: None,
+        }
+    }
+
+    fn ready(&mut self) -> io::Result<bool> {
+        if let Some(result) = self.pending.try_join_next() {
+            self.found = result.map_err(io::Error::other)??;
+        }
+        Ok(self.found.is_some())
+    }
+
+    // Only the regular check may schedule work after an empty result.
+    fn take_or_schedule(
+        &mut self,
+        scan: impl FnOnce() -> io::Result<Option<T>> + Send + 'static,
+    ) -> io::Result<Option<T>> {
+        if self.ready()? {
+            return Ok(self.found.take());
+        }
+        if self.pending.is_empty() {
+            self.pending.spawn_blocking(scan);
+        }
+        Ok(None)
+    }
+}
+
 #[cfg(not(test))]
 mod monitor {
-    use super::{Client, Instant, Launcher};
+    use super::{Client, Instant, LaunchScan, Launcher};
     use crate::media_engine::{
         paired::{discord_pair, pair_alive, Pair},
         voice,
@@ -89,7 +126,7 @@ mod monitor {
     // pending results. Jobs do not own any network or driver resources.
     pub(crate) struct Monitor {
         client: Client<Arc<Pair>>,
-        launch: JoinSet<io::Result<Option<Pair>>>,
+        launch: LaunchScan<Pair>,
         sockets: JoinSet<io::Result<voice::Snapshot>>,
         previous: voice::Observation,
     }
@@ -103,30 +140,31 @@ mod monitor {
         }
 
         pub(crate) fn waiting(now: Instant) -> Self {
-            let mut launch = JoinSet::new();
-            launch.spawn_blocking(discord_pair);
+            let mut monitor = Self::at_first_poll(now);
+            monitor.launch.pending.spawn_blocking(discord_pair);
+            monitor
+        }
+
+        // The tray calls voice_launch immediately. Let that call start
+        // the first job so even an instant miss cannot start two scans.
+        pub(crate) fn at_first_poll(now: Instant) -> Self {
             Self {
                 client: Client::waiting(now),
-                launch,
+                launch: LaunchScan::idle(),
                 sockets: JoinSet::new(),
                 previous: voice::Observation::default(),
             }
+        }
+
+        pub(crate) fn launch_ready(&mut self) -> io::Result<bool> {
+            Ok(matches!(self.client, Client::Waiting(_)) && self.launch.ready()?)
         }
 
         fn poll_launch(&mut self, now: Instant) -> io::Result<bool> {
             let waiting = matches!(self.client, Client::Waiting(_));
             if !self.client.running(
                 now,
-                || {
-                    let Some(result) = self.launch.try_join_next() else {
-                        return Ok(None);
-                    };
-                    let pair = result.map_err(io::Error::other)??;
-                    if pair.is_none() {
-                        self.launch.spawn_blocking(discord_pair);
-                    }
-                    Ok(pair.map(Arc::new))
-                },
+                || Ok(self.launch.take_or_schedule(discord_pair)?.map(Arc::new)),
                 |pair| pair_alive(pair),
             )? {
                 return Ok(false);
@@ -198,6 +236,88 @@ pub(crate) use monitor::Monitor;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn desktop_key_gateway_consumes_a_finished_scan_before_the_next_route_tick() {
+        let start = Instant::now();
+        let mut client = Client::waiting(start);
+        let mut scan = LaunchScan::<u32>::idle();
+        assert!(client
+            .running(start, || scan.take_or_schedule(|| Ok(None)), |_| panic!())
+            .unwrap());
+        assert_eq!(scan.pending.len(), 1);
+        timeout(Duration::from_secs(5), async {
+            while !scan.pending.is_empty() {
+                assert!(!scan.ready().unwrap());
+                tokio::task::yield_now().await;
+            }
+            // A controller tick cannot schedule another process walk.
+            for _ in 0..10 {
+                assert!(!scan.ready().unwrap());
+                assert!(scan.pending.is_empty());
+            }
+            // The final regular scan starts one second before expiry.
+            let last = start + SESSION_WINDOW - Duration::from_secs(1);
+            assert!(client
+                .running(last, || scan.take_or_schedule(|| Ok(Some(7))), |_| panic!())
+                .unwrap());
+            while !scan.ready().unwrap() {
+                tokio::task::yield_now().await;
+            }
+            // An ordinary poll at last + 1s would hit the deadline.
+            // The controller can now request an earlier route check.
+            assert!(scan.ready().unwrap());
+            assert!(client
+                .running(
+                    last + Duration::from_millis(100),
+                    || scan.take_or_schedule(|| panic!("unexpected duplicate scan")),
+                    |pair| Ok(*pair == 7),
+                )
+                .unwrap());
+            assert!(matches!(client, Client::Attached(7)));
+            assert!(scan.pending.is_empty());
+            assert!(!scan.ready().unwrap());
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn desktop_key_gateway_pending_scan_cannot_overlap_or_mask_an_error() {
+        let (send, receive) = std::sync::mpsc::channel::<()>();
+        let mut scan = LaunchScan::<u32>::idle();
+        assert_eq!(
+            scan.take_or_schedule(move || {
+                receive.recv_timeout(Duration::from_secs(5)).unwrap();
+                Err(io::ErrorKind::PermissionDenied.into())
+            })
+            .unwrap(),
+            None
+        );
+        for _ in 0..3 {
+            assert!(!scan.ready().unwrap());
+            assert_eq!(
+                scan.take_or_schedule(|| panic!("duplicate scan")).unwrap(),
+                None
+            );
+            assert_eq!(scan.pending.len(), 1);
+        }
+        send.send(()).unwrap();
+        timeout(Duration::from_secs(5), async {
+            loop {
+                match scan.ready() {
+                    Ok(false) => tokio::task::yield_now().await,
+                    Ok(true) => panic!("a failed scan cannot authorize a launch"),
+                    Err(error) => {
+                        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test]
     async fn desktop_key_gateway_waits_for_attachment_before_timing_socket_proof() {

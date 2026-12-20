@@ -2,23 +2,19 @@
 
 ## Windows — System Preview 0.1.8 candidate, December 20
 
-**241, private x64 candidate.** [Gateway retries](ROUTING_RESEARCH.md#desktop-241-gateway)
-consume cross-peer progress once. Failed admission no longer waits for
-the other check. Early partial EOF and empty responses have distinct
-diagnostics. Local tests passed (51 relay/learning, 6 admission/ownership,
-5 tray diagnostics), formatting and host/x64 Clippy. Installer SHA-256
-`1859e3cf434de96795c03ce735dd01a6aa3c72f1ca3bc2750539aa0084f6f34a`
-in `engine-native/continuity/desktop241/out/`. Verified 12 extracted
-files and four offline observer cases. [Native x64](https://github.com/aiwaki/slipstream/actions/runs/50649335544)
-passed at `0fbd07644` with its own installer. Checked driver cleanup,
-upgrade, rollback and two Wintun cycles (1789 ms combined).
-[Windows PowerShell and PowerShell 7](https://github.com/aiwaki/slipstream/actions/runs/50649716187)
-passed the optional Gateway watch at `fc0563449` with identical adapter source.
+**242, private x64 candidate.** [Discord startup and restart](ROUTING_RESEARCH.md#desktop-242-restart)
+now discard late adapter snapshots, collect completed launch checks
+between route polls and verify both IP families on shutdown. Installer
+SHA-256 `dc1749751683ac0333f25dcdb184034cc35a9d711789b05e8ead8626e25a5791`
+in `engine-native/continuity/desktop242/out/`. Verified 12 extracted
+files and four offline observer cases. Local tests passed (20 tray,
+8 launch/admission), formatting, actionlint and host/x64 Clippy.
+Native verification of three consecutive Wintun cycles pending.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
-241, confirm hashes, and use the read-only local
-`desktop241/observe241.ps1 -WatchSeconds 180` at startup
+242, confirm hashes, and use the read-only local
+`desktop242/observe242.ps1 -WatchSeconds 180` at startup
 for three consecutive system-mode launches without Geph or zapret.
 Compare [first observed flags](TROUBLESHOOTING.md#private-windows-x64-desktop)
 with that launch's READY timestamp. Use 237 as the baseline for time
@@ -27,6 +23,13 @@ paired admission and strategy changes, rendered stickers and images,
 then take a single snapshot without the watch for the latest UDP pair
 within 40 s of joining. Real audio and video remain open. The 237 logs
 cannot prove the cause of the original delays.
+
+**241, private x64 candidate.** [Gateway retries](ROUTING_RESEARCH.md#desktop-241-gateway)
+consume cross-peer progress once. Failed admission no longer waits for
+the other check. [Native x64](https://github.com/aiwaki/slipstream/actions/runs/50649335544)
+passed at `0fbd07644` with its own installer.
+[Windows PowerShell and PowerShell 7](https://github.com/aiwaki/slipstream/actions/runs/50649716187)
+passed the optional Gateway watch at `fc0563449` with identical adapter source.
 
 **240, private x64 candidate.** [Discord tray diagnostics](ROUTING_RESEARCH.md#desktop-240-tray)
 and the paired PowerShell report separate cumulative Gateway/media events

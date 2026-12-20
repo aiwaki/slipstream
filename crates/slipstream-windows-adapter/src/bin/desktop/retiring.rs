@@ -26,33 +26,43 @@ pub(super) fn wait(
     notify: impl FnOnce(),
     mut pause: impl FnMut(),
 ) -> io::Result<Next> {
-    if cancelled() {
-        return Ok(Next::Cancelled);
-    }
-    let mut previous = read(&[])?;
-    if previous.is_empty() {
-        return Ok(Next::Ready);
-    }
-    notify();
-    loop {
-        if cancelled() {
-            return Ok(Next::Cancelled);
-        }
-        pause();
-        if cancelled() {
-            return Ok(Next::Cancelled);
-        }
+    let within_limit = || {
         if elapsed() >= LIMIT {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "Windows не освободила адаптер Slipstream за 6 минут. Запуск отменён.",
             ));
         }
-        let current = read(&previous)?;
-        if detached::permits_restart(&previous, &current)? {
+        Ok(())
+    };
+    let mut previous = Vec::new();
+    let mut announce = Some(notify);
+    loop {
+        if cancelled() {
+            return Ok(Next::Cancelled);
+        }
+        within_limit()?;
+        // IP Helper can block while PnP retires a link. Discard a sample
+        // completed after Stop, including an error from that read.
+        let current = read(&previous);
+        if cancelled() {
+            return Ok(Next::Cancelled);
+        }
+        let current = current?;
+        within_limit()?;
+        if current.is_empty()
+            || (!previous.is_empty() && detached::permits_restart(&previous, &current)?)
+        {
             return Ok(Next::Ready);
         }
         previous = current;
+        if let Some(notify) = announce.take() {
+            notify();
+        }
+        if cancelled() {
+            return Ok(Next::Cancelled);
+        }
+        pause();
     }
 }
 
@@ -248,6 +258,60 @@ mod tests {
             .unwrap(),
             Next::Cancelled
         );
+    }
+
+    #[test]
+    fn a_table_read_cannot_authorize_start_after_the_deadline() {
+        for (slow_read, remaining) in [(0, vec![]), (1, vec![]), (1, vec![FIRST])] {
+            let clock = Cell::new(Duration::ZERO);
+            let mut reads = 0;
+            let result = wait(
+                |_| {
+                    reads += 1;
+                    if reads > slow_read {
+                        clock.set(LIMIT);
+                        Ok(remaining.clone())
+                    } else {
+                        Ok(vec![FIRST])
+                    }
+                },
+                || clock.get(),
+                || false,
+                || {},
+                || clock.set(LIMIT - Duration::from_millis(1)),
+            );
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+            assert_eq!(reads, slow_read + 1);
+        }
+    }
+
+    #[test]
+    fn stop_during_table_read_wins_over_removal_or_an_unrelated_read_error() {
+        for stop_at in [0, 1] {
+            for failed in [false, true] {
+                let stopped = Cell::new(false);
+                let mut reads = 0;
+                let result = wait(
+                    |_| {
+                        reads += 1;
+                        if reads <= stop_at {
+                            return Ok(vec![FIRST]);
+                        }
+                        stopped.set(true);
+                        if failed {
+                            return Err(io::ErrorKind::PermissionDenied.into());
+                        }
+                        Ok(vec![])
+                    },
+                    || Duration::ZERO,
+                    || stopped.get(),
+                    || assert!(!stopped.get()),
+                    || assert!(!stopped.get()),
+                );
+                assert_eq!(result.unwrap(), Next::Cancelled);
+                assert_eq!(reads, stop_at + 1);
+            }
+        }
     }
 
     #[test]

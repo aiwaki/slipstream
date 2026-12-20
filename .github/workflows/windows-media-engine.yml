@@ -105,7 +105,7 @@ jobs:
           python -B scripts/windows-preview/build_desktop.py --bin-dir $bin --wintun $env:DESKTOP_WINTUN_ARCHIVE --windivert $windivert --out $out
           if ($LASTEXITCODE) { throw 'Private installer build failed' }
           ./scripts/windows-preview/smoke_desktop_install.ps1 -Installer (Join-Path $out 'Slipstream-Desktop-Private-x64-setup.exe')
-      - name: Exercise two consecutive Wintun sessions without capture routes
+      - name: Verify IPv4 and IPv6 cleanup after each of three Wintun sessions without capture routes
         shell: pwsh
         env:
           MEDIA_RUNNER: ${{ runner.environment }}
@@ -113,10 +113,11 @@ jobs:
         working-directory: crates/slipstream-windows-adapter
         run: |
           $env:SLIPSTREAM_TEST_WINTUN_DIR = Join-Path (Split-Path -Parent $env:DESKTOP_WINTUN_ARCHIVE) 'package'
-          $test = 'wintun::native_restart::paired_wintun_restarts_on_disposable_x64'
+          $test = 'wintun::native_restart::three_wintun_cycles_on_disposable_x64'
           $log = cargo test --release --locked --features media-engine --bin slipstream-windows-system -- --ignored --exact $test --test-threads=1 --nocapture
           $code = $LASTEXITCODE
           $log | Write-Output
-          if ($code -ne 0 -or !($log -match 'test result: ok\. 1 passed; 0 failed;')) {
-            throw 'The paired Wintun restart check failed or did not run.'
+          if ($code -ne 0 -or !($log -match 'test result: ok\. 1 passed; 0 failed;') -or
+              !($log -match 'Verified 3 Wintun cycles in \d+ ms')) {
+            throw 'The three Wintun restart cycles failed or did not all run.'
           }

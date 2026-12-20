@@ -1,5 +1,21 @@
 # Decisions
 
+<a id="windows-desktop-242"></a>
+### 2026-12-20 — Observe Discord startup and Wintun shutdown across restarts
+
+The private Windows tray checks cancellation and the six-minute budget
+again after reading interface tables. Discard a cancelled read. A late
+result cannot trigger elevation. During Wintun shutdown check the creation
+LUID in the interface table and in both families of route and address
+tables. Only remove the exact IPv4 rows Slipstream created.
+
+Start the tray's 90-second attachment window after the initial route check.
+Only regular polling schedules a new process scan after a miss. While
+waiting, a 100 ms controller tick can collect a completed match and
+bring forward the next route check. Recheck the controller, deadline
+and process lifetime before publishing the launcher. Keep the existing
+owner and DNS checks and all trial deadlines.
+
 <a id="windows-desktop-241"></a>
 ### 2026-12-20 — Bound the effect of prior Gateway progress on Windows
 

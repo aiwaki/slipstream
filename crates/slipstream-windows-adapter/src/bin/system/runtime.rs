@@ -907,7 +907,9 @@ async fn pump_packets(
         {
             return Err(io::Error::other("Unexpected voice session scope"));
         }
-        paired = Some(Monitor::waiting(Instant::now()));
+        if gateway.controller.is_none() {
+            paired = Some(Monitor::waiting(Instant::now()));
+        }
     }
     let mut print = check;
     let (mut packets, mut flow_drops) = (0u64, 0u64);
@@ -923,6 +925,15 @@ async fn pump_packets(
             }
             if gateway.voice_start {
                 recent_voice.observe(udp.voice_observation(now));
+                // A verified result may be ready between route checks.
+                // Advance the full check once, never the process scan rate.
+                if now < check && discord_attached.is_none() {
+                    if let Some(client) = paired.as_mut() {
+                        if client.launch_ready()? {
+                            check = now;
+                        }
+                    }
+                }
             }
             next_controller_check = now + Duration::from_millis(100);
         }
@@ -930,11 +941,18 @@ async fn pump_packets(
             base.unchanged(Some(tun.index()))?;
             #[cfg(all(feature = "media-engine", target_arch = "x86_64"))]
             if gateway.voice_start {
-                if !gateway.controller_active()?
-                    || !paired
-                        .as_mut()
-                        .ok_or_else(|| io::Error::other("Missing voice owner"))?
-                        .voice_launch(now, &mut udp.voice_start)?
+                if done(stop) || !gateway.controller_active()? {
+                    break;
+                }
+                // The tray cannot launch Discord until the first route
+                // check passes. Do not spend the attachment window on it.
+                if gateway.controller.is_some() && routing_ready.is_none() {
+                    paired = Some(Monitor::at_first_poll(Instant::now()));
+                }
+                if !paired
+                    .as_mut()
+                    .ok_or_else(|| io::Error::other("Missing voice owner"))?
+                    .voice_launch(Instant::now(), &mut udp.voice_start)?
                 {
                     break;
                 }
