@@ -11,7 +11,14 @@ passed. Local installer
 `eb488cc3c98aacc6adec78e7c13c167c8fdcafca5ca8c94fa27d9d91718fea30`
 in `engine-native/continuity/desktop261/out/`. Verified 12 payloads,
 two tray pins and six x64 binaries. Only system and desktop changed.
-Pending native CI and desktop smoke checks on the branch.
+Matched 167 inputs to `e39688960`. Both shells passed the
+[progress and startup checks](https://github.com/aiwaki/slipstream/actions/runs/50684147080).
+[Native Windows x64](https://github.com/aiwaki/slipstream/actions/runs/50684147008)
+passed at the same commit. Matched 132 named results including the six
+new tests. Verified driver cleanup on both exits, install, busy refusal,
+rollback, removal and three Wintun cycles on a separate CI build.
+Local loopback matched 12/12 checkpoints over 125 s with 6,251
+background packets. See `desktop261/live-lab.log`.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
@@ -23,10 +30,11 @@ admission, strategy changes and READY against the 237 baseline
 (170 s/4 closures and 72 s/2). Give `desktop261/compare_startups.py`
 the three observer JSON files in order. Exit 0 means three clean starts,
 1 means at least one was not clean, 2 means invalid input. Verify stickers
-and images. Check `UdpLatestPair` within 40 s of joining. Reopen diagnostics
-or run the observer without the watch for `UdpFlow10s` during speech and
-after silence. Check two-way audio and a viewer stream alongside downloads.
-The 237 logs cannot prove the original cause.
+and images. Start the local read-only `desktop261/observe-call261.ps1`
+before joining. It samples discovery and `UdpFlow10s` for 120 s without
+reading Discord logs. Eight offline fixtures passed. Check two-way audio,
+pause for a minute, resume, then verify a viewer stream alongside downloads.
+The 237 logs cannot prove the original cause. No PC results yet for 261.
 
 **260, private x64 candidate.** [UDP receive turns and Gateway expiry](ROUTING_RESEARCH.md#desktop-260-udp).
 In a 48-flow loopback test a small UDP packet stream went from 0/96
