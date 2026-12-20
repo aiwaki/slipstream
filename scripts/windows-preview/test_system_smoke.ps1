@@ -555,8 +555,8 @@ function Test-DiscordStartup {
         '2026-12-19 23:59:54 [GatewaySocket] [READY]'
         '2026-12-19 23:59:59 [GatewaySocket] [CONNECTED]'
         '2026-12-20 00:00:50 [GatewaySocket] closed 1006'
-        '2026-12-20 00:00:51 [GatewaySocket] [CONNECTED]'
-        '2026-12-20 00:00:57 [GatewaySocket] closed 1006'
+        '2026-12-20 00:00:52 [GatewaySocket] [CONNECTED]'
+        '2026-12-20 00:00:58 [GatewaySocket] closed 1006'
         '2026-12-20 00:01:07 [GatewaySocket] [CONNECTED]'
         '2026-12-20 00:01:07 [GatewaySocket] [READY] omit this'
         '2026-12-20 00:01:07 [GatewaySocket] closed'
@@ -566,16 +566,37 @@ function Test-DiscordStartup {
         $answer.SecondsToReadiness -ne 72 -or $answer.ConnectsBeforeReadiness -ne 3 -or
         $answer.ClosesBeforeReadiness -ne 2 -or $answer.ClosesAfterReadiness -ne 1 -or
         ($answer | ConvertTo-Json) -match 'omit this') { throw 'Incorrect startup recovery or redaction.' }
+    $timing = $answer.Timing
+    if ($timing.ToFirstConnectSeconds -ne 4 -or $timing.ClosedConnectionsSeconds -ne 57 -or
+        $timing.BetweenAttemptsSeconds -ne 11 -or $timing.FinalConnectionSeconds -ne 0) {
+        throw 'Incorrect startup time split across midnight.'
+    }
+    $events = @(
+        '2026-12-19 23:59:56 CONNECTED'
+        '2026-12-19 23:59:58 RESUMED'
+        '2026-12-20 00:00:00 CLOSED'
+    )
+    $timing = ($events | & $measure @interval).Timing
+    if ($timing.ToFirstConnectSeconds -ne 1 -or $timing.ClosedConnectionsSeconds -ne 0 -or
+        $timing.BetweenAttemptsSeconds -ne 0 -or $timing.FinalConnectionSeconds -ne 2) {
+        throw 'A later close changed the first connection timing.'
+    }
     foreach ($case in @(
         @{ Input = @(); Result = 'NoReadinessObserved' }
         @{ Input = @('CONNECTED','CLOSED'); Result = 'NoReadinessObserved' }
         @{ Input = @('READY'); Result = 'MissingConnect' }
         @{ Input = @('CONNECTED','CLOSED','READY'); Result = 'MissingConnect' }
         @{ Input = @('CONNECTED','CONNECTED','READY'); Result = 'MultipleConnects' }
+        @{ Input = @('CLOSED','CONNECTED','READY'); Result = 'Recovered' }
+        @{ Input = @('CONNECTED','CLOSED','CLOSED','CONNECTED','READY'); Result = 'Recovered' }
+        @{ Input = @('CONNECTED','CONNECTED','CLOSED','CONNECTED','READY'); Result = 'Recovered' }
         @{ Input = @('CONNECTED','RESUMED','CLOSED','CONNECTED','READY'); Result = 'SingleConnect' }
     )) {
         $result = $case.Input | ForEach-Object { "$($interval.FromLocal) $_" } | & $measure @interval
         if ($result.Outcome -ne $case.Result) { throw 'Uncertain startup classified incorrectly.' }
+        if ($case.Result -ne 'SingleConnect' -and $null -ne $result.Timing) {
+            throw 'Assigned durations to an incomplete or ambiguous sequence.'
+        }
         if ($case.Result -eq 'NoReadinessObserved' -and $null -ne $result.SecondsToReadiness) {
             throw 'Missing readiness received a timestamp.'
         }

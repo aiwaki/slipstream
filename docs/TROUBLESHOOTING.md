@@ -732,6 +732,21 @@ preceded a successful connection. Check `ClosesAfterReadiness` separately.
 confirm first-try success. Compare runs only after checking the build,
 session tag, adapter and absence of external clients.
 
+`Timing` divides the seconds up to the first `READY` or `RESUMED` into
+four intervals. Add them to check `SecondsToReadiness`.
+
+| Field | Interval in the local log |
+|---|---|
+| `ToFirstConnectSeconds` | Preview process start to first CONNECTED |
+| `ClosedConnectionsSeconds` | Sum of CONNECTED to CLOSED for attempts that ended before readiness |
+| `BetweenAttemptsSeconds` | Sum of CLOSED to next CONNECTED, including work to reconnect |
+| `FinalConnectionSeconds` | Last CONNECTED to first READY or RESUMED |
+
+The timestamps have one-second resolution. Zero means both events fell
+in the same logged second. If readiness is missing or CONNECTED and CLOSED
+do not alternate from the first connection through readiness, `Timing`
+is null. The log cannot say which endpoint closed a connection.
+
 A session can now stop before selection with `a Slipstream adapter is still
 listed` even when the IPv4 address is free. The previous disabled link
 can remain visible to IP Helper after a clean PowerShell check. Wait for

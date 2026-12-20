@@ -9,7 +9,9 @@ SHA-256 `dc1749751683ac0333f25dcdb184034cc35a9d711789b05e8ead8626e25a5791`
 in `engine-native/continuity/desktop242/out/`. Verified 12 extracted
 files and four offline observer cases. Local tests passed (20 tray,
 8 launch/admission), formatting, actionlint and host/x64 Clippy.
-Native verification of three consecutive Wintun cycles pending.
+Replayed both 237 launches. Connections closed before readiness accounted
+for 126 of 170 s and 57 of 72 s. Startup timing tests passed locally.
+Native verification of three consecutive Wintun cycles and PowerShell pending.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to

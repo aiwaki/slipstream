@@ -16,6 +16,9 @@ begin {
     $previous = $start
     $opens = $closed = $later = 0
     $connected = $false
+    $alternating = $true
+    $initial = $lost = $gaps = 0
+    $timing = $null
     $first = $seconds = $null
 }
 process {
@@ -28,19 +31,34 @@ process {
             $time -lt $previous -or $time -gt $end) {
         throw 'Gateway events are unordered or outside the observation.'
     }
+    $elapsed = ($time - $previous).TotalSeconds
     $previous = $time
     $kind = $Matches[2]
     if ($first) {
         if ($kind -eq 'CLOSED') { $later++ }
     } elseif ($kind -eq 'CONNECTED') {
+        if ($connected) { $alternating = $false }
+        if ($opens -eq 0) { $initial = $elapsed } else { $gaps += $elapsed }
         $opens++
         $connected = $true
     } elseif ($kind -eq 'CLOSED') {
+        if (!$connected) { $alternating = $false }
+        $lost += $elapsed
         $closed++
         $connected = $false
     } else {
         $first = $kind
         $seconds = ($time - $start).TotalSeconds
+        # Without socket IDs only alternating events define timing intervals.
+        # A gap includes reconnect work up to the next CONNECTED log entry.
+        if ($alternating -and $connected) {
+            $timing = [pscustomobject]@{
+                ToFirstConnectSeconds = $initial
+                ClosedConnectionsSeconds = $lost
+                BetweenAttemptsSeconds = $gaps
+                FinalConnectionSeconds = $elapsed
+            }
+        }
     }
 }
 end {
@@ -56,5 +74,6 @@ end {
         ConnectsBeforeReadiness = $opens
         ClosesBeforeReadiness = $closed
         ClosesAfterReadiness = $later
+        Timing = $timing
     }
 }
