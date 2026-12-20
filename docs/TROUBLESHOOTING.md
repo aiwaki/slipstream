@@ -346,6 +346,7 @@ system relay. A zero in one mode says nothing about the other.
 
 | System relay counter | Interpretation |
 |---|---|
+| `requests` | A complete Discovery request reached the UDP relay. If this stays flat during a new attempt, check client activity and [adapter admission](ROUTING_RESEARCH.md#desktop-250-udp) before investigating the return path. |
 | `sent` and `rebound` | The local socket accepted a send or the relay changed source port. Neither confirms a response. |
 | `restored` (from kit 222) | A delayed matching reply selected the original port. Verify `queued` and the client result separately. |
 | `unmatched` (after kit 220) | A complete datagram arrived on a socket awaiting Discovery, but did not match. Check the reply format and timing. |

@@ -12,7 +12,13 @@ Installer SHA-256
 `aa2cc679c047510f71ebdc2ce88d0bd64e8cd9eb4d123457cddb66f74cb3b9d4`
 in `engine-native/continuity/desktop250/out/`. Verified 12 payloads,
 both tray pins, six x64 binaries and four offline observer cases.
-Native Windows x64 CI pending.
+[Windows x64](https://github.com/aiwaki/slipstream/actions/runs/50665609053)
+passed at `66f076cd6`. Matched 73 targeted results including the three
+new tests, installation, rollback, both driver cleanup cases and three
+clean Wintun cycles. Local matrices passed across payloads of 0–4068
+bytes (24,414 ingress and 8,664 egress datagrams). In a 310-second
+loopback run, voice resumed on the same socket after 295 seconds of
+silence while all 15,501 maximum-size video packets arrived intact.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
