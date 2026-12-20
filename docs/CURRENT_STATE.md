@@ -11,11 +11,16 @@ Clippy and offline PowerShell). Installer SHA-256
 `02facef26c64ee00f3ccb611419a27ec38cef4f4ad6c13af345ce14e9b3861b3`
 in `engine-native/continuity/desktop248/out/`. Verified 12 payload files,
 six x64 binaries, both tray pins and four offline observer cases.
-Native Windows and both PowerShell versions pending on CI.
+[Windows x64](https://github.com/aiwaki/slipstream/actions/runs/50662257285)
+and [both PowerShell versions](https://github.com/aiwaki/slipstream/actions/runs/50662257221)
+passed at `4d677a6dc`. Matched 61 targeted results, installation,
+rollback, both driver cleanup cases and three clean Wintun cycles.
+In the local eight-lookup burst, the reserved slot allowed a strategy
+change on the first retry. A mismatched address still failed admission.
 
 Physical PC temporarily offline. Defer SSH and interactive testing.
 On return verify installed version, upgrade the last observed 237 to
-the latest qualified candidate and confirm hashes. Run the read-only
+248 and confirm hashes. Run the read-only
 `desktop248/observe248.ps1 -WatchSeconds 180` at startup for three
 consecutive system-mode launches without
 Geph or zapret. Check [the first result](TROUBLESHOOTING.md#private-windows-x64-desktop),
